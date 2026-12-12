@@ -1,5 +1,6 @@
 //! Pure validation and workflows. No disk, transport or provider access.
 mod reading;
+mod retrieval;
 use agent_protocol::{
     Api, Choice, MAX_SOURCE_BYTES, MAX_TURN_BYTES, Model, Service, Upload, WebMode,
 };
@@ -285,9 +286,9 @@ pub fn relevance(query: &str, name: &str, body: &str) -> usize {
             }
         }
     }
-    terms
+    let lexical: usize = terms
         .iter()
-        .filter(|t| t.chars().count() > 1)
+        .filter(|t| t.chars().count() > 1 && !retrieval::stop_word(t))
         .take(96)
         .map(|term| {
             let weight = term.chars().count().min(16);
@@ -299,7 +300,8 @@ pub fn relevance(query: &str, name: &str, body: &str) -> usize {
                 0
             }
         })
-        .sum()
+        .sum();
+    lexical + retrieval::hints(&q, &name, &text)
 }
 
 #[cfg(test)]

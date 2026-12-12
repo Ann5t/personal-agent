@@ -8,6 +8,7 @@ import { Discussion, Detail, Permission } from './messages'
 import { Composer } from './composer'
 import { FileView, Files, HistoryView } from './files'
 import { Busy, Sheet } from './primitives'
+import { Devices, ReturnLocal } from './devices'
 import './styles.css'
 import './panels.css'
 
@@ -15,6 +16,8 @@ function View({ page, previous, visible }: { page: Panel; previous: boolean; vis
   switch (page.view) {
     case 'settings':
       return <Settings previous={previous} />
+    case 'devices':
+      return <Devices standalone />
     case 'connect':
       return <Connect service={page.service} previous={previous} />
     case 'title':
@@ -51,6 +54,7 @@ function area(page: Panel) {
   switch (page.view) {
     case 'settings':
     case 'connect':
+    case 'devices':
     case 'permission':
     case 'create':
     case 'move':
@@ -136,11 +140,17 @@ function App() {
   }, [back, notice])
   const started = useRef(false)
   useEffect(() => {
-    if (!info || !data.ready || started.current) return
+    const id = sessionStorage.getItem('just-connected')
+    if (!id || !info) return
+    sessionStorage.removeItem('just-connected')
+    if (info.linked?.id === id) notice('已连接 ' + info.linked.name + '，从左上角打开项目')
+  }, [info, notice])
+  useEffect(() => {
+    if (((!info || !data.ready) && !problem) || started.current) return
     started.current = true
     window.ipc?.postMessage('ready')
     window.PersonalAgent?.ready()
-  }, [info, data.ready])
+  }, [info, data.ready, problem])
   const edge = useRef({ x: 0, y: 0 })
   if (!info)
     return (
@@ -151,6 +161,7 @@ function App() {
             <button className="subtle" onClick={() => location.reload()}>
               重新连接
             </button>
+            <ReturnLocal saveAll={data.saveAll} />
           </>
         ) : (
           <Busy />
@@ -206,7 +217,9 @@ function App() {
           <TopBar collapsed={collapsed} expand={() => collapse(false)} />
           {offline && (
             <div className="offline" role="status">
-              {problem || '正在重新连接…'}
+              {info.linked && problem.includes('连不上主服务')
+                ? '连不上主服务，正在重试。草稿保存在本机。'
+                : problem || '正在重新连接…'}
             </div>
           )}
           <Discussion key={current} scope={current} />

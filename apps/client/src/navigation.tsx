@@ -47,7 +47,7 @@ export function Navigation({ hide }: { hide: () => void }) {
       <header>
         <span className="brand">
           <img alt="" src="/mark.svg" />
-          个人助手
+          <span>{info.linked?.name || '个人助手'}</span>
         </span>
         <Icon className="desktop" label="折叠导航" onClick={hide}>
           <PanelLeft />
@@ -209,7 +209,7 @@ export function SpaceMenu({ create = false }: { create?: boolean }) {
                   onClick={() =>
                     info.services.some((s) => s.models.length)
                       ? showPicker('space')
-                      : panel({ view: 'connect' })
+                      : panel({ view: info.linked ? 'settings' : 'connect' })
                   }
                 >
                   {project ? '项目默认模型与联网' : '对话默认模型与联网'}

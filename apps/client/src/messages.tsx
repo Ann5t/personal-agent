@@ -45,7 +45,10 @@ function Welcome() {
         <>
           <img alt="" src="/mark.svg" />
           <h2>{connected ? '今天想做什么？' : '从一个问题开始'}</h2>
-          {!connected && (
+          {!connected && info.linked && (
+            <p>请在{info.linked.name}上接入模型。这里可以先整理资料。</p>
+          )}
+          {!connected && !info.linked && (
             <>
               <p>接入自己的模型，或先在本机整理资料。</p>
               <button className="primary" onClick={() => panel({ view: 'connect' })}>
@@ -54,6 +57,9 @@ function Welcome() {
               </button>
               <button className="quiet" onClick={() => panel({ view: 'create' })}>
                 先创建项目
+              </button>
+              <button className="quiet" onClick={() => panel({ view: 'devices' })}>
+                连接我的电脑
               </button>
             </>
           )}
@@ -69,7 +75,7 @@ function Welcome() {
           ))}
         </div>
       )}
-      {!connected && project && (
+      {!connected && project && !info.linked && (
         <button className="quiet" onClick={() => panel({ view: 'connect' })}>
           接入模型
         </button>

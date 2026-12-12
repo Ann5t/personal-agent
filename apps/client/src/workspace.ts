@@ -3,7 +3,7 @@ import type { Attachment, Upload } from './schema'
 import { createContext, useContext, useEffect, useState, useRef, useCallback } from 'react'
 import type { Choice, Compose, Draft, Overview, Panel, Space, Thread, Message } from './schema'
 import { emptyChoice, newRequest } from './schema'
-import { api, changed, describe, ExpiredError } from './api'
+import { api, changed, describe, ExpiredError, AccessLost } from './api'
 
 export type Picker = 'message' | 'default' | 'space'
 export type Notice = (text: string) => void
@@ -27,6 +27,7 @@ export type Session = {
   go: (id?: string, target?: string) => void
   notice: Notice
   refresh: () => Promise<void>
+  saveAll: () => Promise<void>
   edit: (op: string, data: object, space?: Space) => Promise<Space>
   focus: () => void
   target: string
@@ -50,6 +51,7 @@ export function useDraft(space: string, notice: Notice) {
   const queued = useRef(new Map<string, ReturnType<typeof setTimeout>>())
   const [, render] = useState(0)
   const chain = useRef(Promise.resolve())
+  const failed = useRef(new Set<string>())
   const flush = useCallback(
     (key: string) => {
       clearTimeout(queued.current.get(key))
@@ -70,8 +72,12 @@ export function useDraft(space: string, notice: Notice) {
             uploads: files,
           })
           stored.current.set(key, current.attachments)
+          failed.current.delete(key)
         })
-        .catch(() => notice('草稿暂未保存，请保持窗口打开。'))
+        .catch(() => {
+          failed.current.add(key)
+          notice('草稿暂未保存，请保持窗口打开。')
+        })
     },
     [notice],
   )
@@ -130,10 +136,16 @@ export function useDraft(space: string, notice: Notice) {
     queued.current.delete(key)
     slots.current.set(key, initial())
     stored.current.delete(key)
+    failed.current.delete(key)
     render((n) => n + 1)
   }, [])
   const draft = slots.current.get(space)
-  return { draft: draft || initial(), ready: !!draft, update, clear }
+  const saveAll = useCallback(async () => {
+    for (const id of new Set([...failed.current, ...queued.current.keys()])) flush(id)
+    await chain.current
+    if (failed.current.size) throw new Error('有草稿尚未保存，请稍后再切换设备。')
+  }, [flush])
+  return { draft: draft || initial(), ready: !!draft, update, clear, saveAll }
 }
 
 const mergePages = (a: Message[], b: Message[]) => {
@@ -191,6 +203,11 @@ export function useWorkspace(current: string, notice: Notice) {
           if (signal.aborted) return
           setOffline(true)
           report(describe(e))
+          if (e instanceof AccessLost) {
+            setInfo(undefined)
+            setThread(undefined)
+            return
+          }
           if (e instanceof ExpiredError) return
           await new Promise((r) => setTimeout(r, 1600))
           recheck = true

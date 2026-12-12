@@ -1,0 +1,89 @@
+.device-flow {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.device-flow .digits {
+  font:
+    600 31px/1.35 system-ui,
+    sans-serif;
+  letter-spacing: 0.145em;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.qr {
+  display: flex;
+  justify-content: center;
+}
+.qr svg {
+  width: min(100%, 300px);
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.device-flow .hint > .busy {
+  vertical-align: middle;
+}
+.device-name {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.device-name > svg {
+  background: var(--wash);
+  color: var(--accent);
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: 50%;
+  padding: 11px;
+}
+.device-flow textarea {
+  resize: none;
+  width: 100%;
+  background: var(--soft);
+  color: inherit;
+  min-height: 76px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font: inherit;
+  line-height: 1.5;
+  padding: 9px 12px;
+}
+.device-flow > p {
+  margin: 0;
+}
+.device-flow input[hidden] {
+  display: none;
+}
+.join-options {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.device-flow label {
+  min-width: 0;
+}
+.device-flow .actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.device-flow .actions .primary {
+  width: auto;
+  flex: 0 1 auto;
+}
+.device-name > div {
+  min-width: 0;
+}
+.device-name h3 {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 450px) {
+  .settings-nav button {
+    padding: 9px 10px;
+  }
+  .device-flow .actions button {
+    padding: 10px 12px;
+  }
+}

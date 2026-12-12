@@ -20,17 +20,44 @@ if (boot) {
 const authorization = 'Bearer ' + (boot || sessionStorage.getItem('local-session') || '')
 export class ConnectionError extends Error {}
 export class ExpiredError extends Error {}
+export class AccessLost extends Error {}
+type Command = { op: string; [key: string]: unknown }
+let owner: Promise<string> | undefined
+function workspace() {
+  owner ??= deviceApi<{ active?: { id: string } }>({ op: 'current' })
+    .then((s) => s.active?.id || '')
+    .catch((e) => {
+      owner = undefined
+      throw e
+    })
+  return owner
+}
+export async function deviceApi<T>(body: Command, signal?: AbortSignal): Promise<T> {
+  return request<T>('/api/devices', body, '', signal)
+}
+async function failure(r: Response): Promise<never> {
+  if (r.status === 401) throw new ExpiredError('会话已结束，请从应用重新打开。')
+  const data = await r.json().catch(() => null)
+  const reason = data?.error || '这次操作没有完成，请重试。'
+  if (r.status === 403 || r.status === 409) throw new AccessLost(reason)
+  throw new Error(reason)
+}
 export const describe = (error: unknown) =>
   error instanceof Error ? error.message : '未能完成操作，请重试。'
-export async function api<T = void>(
-  body: { op: string; [key: string]: unknown },
+export async function api<T = void>(body: Command, signal?: AbortSignal): Promise<T> {
+  return request<T>('/api', body, await workspace(), signal)
+}
+async function request<T>(
+  path: string,
+  body: Command,
+  id: string,
   signal?: AbortSignal,
 ): Promise<T> {
   let r: Response
   try {
-    r = await fetch('/api', {
+    r = await fetch(path, {
       method: 'POST',
-      headers: { authorization, 'Content-Type': 'application/json' },
+      headers: { authorization, 'x-workspace': id, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
       cache: 'no-store',
       signal,
@@ -39,19 +66,17 @@ export async function api<T = void>(
     if (signal?.aborted) throw e
     throw new ConnectionError('暂时连不上本机服务，操作还未确认。')
   }
-  if (r.status === 401) throw new ExpiredError('会话已结束，请从应用重新打开。')
-  const data = await r.json().catch(() => null)
-  if (!r.ok) throw new Error(data?.error || '这次操作没有完成，请重试。')
-  return data as T
+  if (!r.ok) return failure(r)
+  return (await r.json()) as T
 }
 
 export async function changed(after: number, signal: AbortSignal): Promise<number> {
   const r = await fetch('/api/changes?after=' + after, {
-    headers: { authorization },
+    headers: { authorization, 'x-workspace': await workspace() },
     signal,
     cache: 'no-store',
   })
-  if (!r.ok) throw new ConnectionError('正在重新连接…')
+  if (!r.ok) return failure(r)
   return (await r.json()).revision
 }
 

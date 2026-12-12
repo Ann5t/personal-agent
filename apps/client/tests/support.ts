@@ -1,4 +1,4 @@
-import { expect, test as base, type Page } from '@playwright/test'
+import { expect, test as base, type Page, type TestInfo } from '@playwright/test'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
@@ -22,54 +22,56 @@ type Host = {
 }
 type Mock = { url: string; calls: Record<string, unknown>[] }
 
-export const test = base.extend<{ host: Host; provider: Mock }>({
-  host: async ({}, use, testInfo) => {
-    const data = await mkdtemp(join(process.env.PA_LAB || tmpdir(), 'pa-ui-'))
-    let task: ReturnType<typeof spawn> | undefined
-    let cycle = 0
-    const host: Host = {
-      data,
-      base: '',
-      url: '',
-      async start() {
-        const file = join(data, 'run-' + cycle++)
-        await access(bin)
-        const process = spawn(bin, ['--data-dir', data, '--ready-file', file, '--headless'], {
-          windowsHide: true,
-        })
-        task = process
-        let error = ''
-        process.stderr.on('data', (buf) => {
-          error += String(buf)
-        })
-        await expect
-          .poll(
-            async () => {
-              if (process.exitCode !== null) throw Error('Service exited ' + error)
-              host.url = await readFile(file, 'utf8').catch(() => '')
-              return host.url.length
-            },
-            { timeout: 12000 },
-          )
-          .toBeGreaterThan(40)
-        host.base = host.url.split('#')[0]
-      },
-      async stop() {
-        if (task && task.exitCode === null && !task.killed) {
-          const exited = once(task, 'exit')
-          task.kill()
-          await exited
-        }
-      },
-    }
-    await host.start()
-    try {
-      await use(host)
-    } finally {
-      await host.stop()
-      if (testInfo.status !== testInfo.expectedStatus) console.log('Test data in ' + data)
-    }
-  },
+async function launchHost(use: (h: Host) => Promise<void>, testInfo: TestInfo) {
+  const data = await mkdtemp(join(process.env.PA_LAB || tmpdir(), 'pa-ui-'))
+  let task: ReturnType<typeof spawn> | undefined
+  let cycle = 0
+  const host: Host = {
+    data,
+    base: '',
+    url: '',
+    async start() {
+      const file = join(data, 'run-' + cycle++)
+      await access(bin)
+      const process = spawn(bin, ['--data-dir', data, '--ready-file', file, '--headless'], {
+        windowsHide: true,
+      })
+      task = process
+      let error = ''
+      process.stderr.on('data', (buf) => {
+        error += String(buf)
+      })
+      await expect
+        .poll(
+          async () => {
+            if (process.exitCode !== null) throw Error('Service exited ' + error)
+            host.url = await readFile(file, 'utf8').catch(() => '')
+            return host.url.length
+          },
+          { timeout: 12000 },
+        )
+        .toBeGreaterThan(40)
+      host.base = host.url.split('#')[0]
+    },
+    async stop() {
+      if (task && task.exitCode === null && !task.killed) {
+        const exited = once(task, 'exit')
+        task.kill()
+        await exited
+      }
+    },
+  }
+  await host.start()
+  try {
+    await use(host)
+  } finally {
+    await host.stop()
+    if (testInfo.status !== testInfo.expectedStatus) console.log('Test data in ' + data)
+  }
+}
+export const test = base.extend<{ host: Host; peer: Host; provider: Mock }>({
+  host: async ({}, use, testInfo) => launchHost(use, testInfo),
+  peer: async ({}, use, testInfo) => launchHost(use, testInfo),
   provider: async ({}, use) => {
     const calls: Record<string, unknown>[] = []
     const mock = createServer(async (req, res) => {
@@ -148,6 +150,8 @@ export async function setup(page: Page, endpoint: string, name = '本机阅读',
   await button(page, '保存 2 个模型').click()
 }
 export async function nav(page: Page) {
+  // Wait for the page, not the navigation drawer, before choosing a layout.
+  await expect(page.getByRole('main')).toBeVisible()
   if (await button(page, '打开导航').isVisible()) await button(page, '打开导航').click()
 }
 export async function project(page: Page, title: string) {

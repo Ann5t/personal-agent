@@ -4,6 +4,7 @@ mod android;
 mod commands;
 #[cfg(not(target_os = "android"))]
 pub mod desktop;
+mod devices;
 mod engine;
 mod server;
 
@@ -19,6 +20,7 @@ use tokio::{net::TcpListener, sync::watch};
 
 #[derive(Clone)]
 pub struct App {
+    links: Arc<tokio::sync::Mutex<devices::Links>>,
     db: Store,
     http: Transport,
     clock: watch::Sender<i64>,
@@ -54,6 +56,7 @@ impl App {
         let db = Store::with_secret(dir, key)?;
         let (clock, _) = watch::channel(db.revision()?);
         Ok(App {
+            links: Arc::new(tokio::sync::Mutex::new(devices::Links::load(&db)?)),
             db,
             http: Transport::new()?,
             clock,
@@ -81,7 +84,9 @@ impl App {
         let port = listener.local_addr()?.port();
         let token = format!("{}{}", agent_protocol::new_id(), agent_protocol::new_id());
         let url = format!("http://127.0.0.1:{port}/#{token}");
-        let router = server::router(self, port, &token);
+        let owner = Arc::new(self);
+        owner.resume_host().await;
+        let router = server::router(owner, port, &token);
         let server = tokio::spawn(async move { axum::serve(listener, router).await });
         Ok(Running { url, server })
     }

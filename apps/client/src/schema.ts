@@ -82,6 +82,7 @@ export type Revision = {
 }
 export type Content = { document: Doc; text: string; data: string | null }
 export type Overview = {
+  linked?: { id: string; name: string; platform: string; architecture: string; version: string }
   version: string
   protocol: number
   platform: string
@@ -123,6 +124,7 @@ export type Sent = { space: string; user: string; answer: string }
 export type Panel =
   | { view: 'title' | 'create' | 'move' | 'archive' }
   | { view: 'settings' }
+  | { view: 'devices' }
   | { view: 'connect'; service?: Service }
   | { view: 'files' | 'search'; global: boolean }
   | { view: 'file'; id: string; version?: number; page?: number | null }

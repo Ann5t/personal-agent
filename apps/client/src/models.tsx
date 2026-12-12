@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Devices } from './devices'
 import {
   Check,
   ChevronDown,
@@ -494,15 +495,17 @@ export function ModelPicker({ which }: { which: Picker }) {
                 </section>
               )
             })}
-            <Row
-              icon={<Plus />}
-              onClick={() => {
-                close()
-                panel({ view: 'connect' })
-              }}
-            >
-              接入模型
-            </Row>
+            {!info.linked && (
+              <Row
+                icon={<Plus />}
+                onClick={() => {
+                  close()
+                  panel({ view: 'connect' })
+                }}
+              >
+                接入模型
+              </Row>
+            )}
           </>
         ) : (
           <>
@@ -624,7 +627,7 @@ export function ModelButton() {
       onClick={() =>
         info.services.some((s) => s.models.length)
           ? showPicker('message')
-          : panel({ view: 'connect' })
+          : panel({ view: info.linked ? 'settings' : 'connect' })
       }
     >
       <span>
@@ -639,7 +642,7 @@ export function ModelButton() {
 
 export function Settings({ previous }: { previous: boolean }) {
   const { info, showPicker, panel } = useSession()
-  const [tab, setTab] = useState<'models' | 'about'>('models')
+  const [tab, setTab] = useState<'models' | 'about' | 'devices'>(info.linked ? 'devices' : 'models')
   const [loc, setLoc] = useState('')
   const { model, service } = lookup(info, info.defaults)
   const { run, error } = useAction()
@@ -651,12 +654,32 @@ export function Settings({ previous }: { previous: boolean }) {
           <button aria-pressed={tab === 'models'} onClick={() => setTab('models')}>
             模型
           </button>
+          <button aria-pressed={tab === 'devices'} onClick={() => setTab('devices')}>
+            我的设备
+          </button>
           <button aria-pressed={tab === 'about'} onClick={() => setTab('about')}>
             本机与版本
           </button>
         </nav>
         <div className="panel-scroll stack">
-          {tab === 'models' ? (
+          {tab === 'devices' ? (
+            <Devices />
+          ) : tab === 'models' && info.linked ? (
+            <>
+              <h3>{info.linked.name}的模型</h3>
+              <p className="hint">输入框旁可以切换模型。请在这台电脑上管理模型服务和密钥。</p>
+              {info.services
+                .filter((s) => s.models.length)
+                .map((s) => (
+                  <div key={s.id}>
+                    <h4>{s.name}</h4>
+                    {s.models.map((m) => (
+                      <p key={m.id}>{m.name}</p>
+                    ))}
+                  </div>
+                ))}
+            </>
+          ) : tab === 'models' ? (
             <>
               {info.services.length > 0 && (
                 <section>
@@ -698,7 +721,9 @@ export function Settings({ previous }: { previous: boolean }) {
               <section>
                 <h4>本机数据</h4>
                 <p className="hint">
-                  对话、资料和设置保存在本机。发送消息时，所选模型服务会收到问题、近期对话和相关资料。
+                  {info.linked
+                    ? '项目、资料和对话保存在' + info.linked.name + '。未发送的草稿保留在本机。'
+                    : '对话、资料和设置保存在本机。发送消息时，所选模型服务会收到问题、近期对话和相关资料。'}
                 </p>
                 {loc ? (
                   <p className="path">{loc}</p>

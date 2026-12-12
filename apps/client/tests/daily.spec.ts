@@ -24,7 +24,7 @@ test('正在生成时还能补充问题，只停止指定的回答', async ({ pa
   await expect(button(page, '停止')).toBeVisible()
   await send(page, '接着问')
   await expect(page.locator('main .markup')).toHaveCount(1)
-  await button(page, '停止').click()
+  await page.locator('main .assistant').first().getByRole('button', { name: '停止' }).click()
   await expect(page.getByText('已停止', { exact: true })).toBeVisible()
   await expect(page.locator('main .markup')).toHaveCount(1)
   await expect(page.getByRole('link', { name: '原文' })).toHaveAttribute(

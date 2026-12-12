@@ -168,6 +168,10 @@ export function Composer({
   function send(allow = false) {
     if (!ready || !enabled || scope !== current.current) return
     if (!lookup(info, choice).model) {
+      if (info.linked && !info.services.some((s) => s.models.length)) {
+        notice('请在' + info.linked.name + '上接入模型。')
+        return
+      }
       panel({ view: info.services.some((s) => s.models.length) ? 'settings' : 'connect' })
       return
     }

@@ -1,10 +1,13 @@
-use crate::{App, commands::Command};
+use crate::{
+    App,
+    devices::{Action, RemoteError},
+};
 use axum::{
     Json, Router,
     body::Body,
     extract::{DefaultBodyLimit, Query, Request, State, rejection::JsonRejection},
     http::{
-        StatusCode, Uri,
+        HeaderMap, StatusCode, Uri,
         header::{self, HeaderValue},
     },
     middleware::{self, Next},
@@ -13,7 +16,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 use subtle::ConstantTimeEq;
 
 include!(concat!(env!("OUT_DIR"), "/assets.rs"));
@@ -25,7 +28,7 @@ struct Guard {
     auth: Arc<str>,
 }
 
-pub(super) fn router(app: App, port: u16, token: &str) -> Router {
+pub(super) fn router(app: Arc<App>, port: u16, token: &str) -> Router {
     let host = format!("127.0.0.1:{port}");
     let guard = Guard {
         origin: format!("http://{host}"),
@@ -34,25 +37,29 @@ pub(super) fn router(app: App, port: u16, token: &str) -> Router {
     };
     Router::new()
         .route("/api", post(handle))
+        .route(
+            "/api/devices",
+            post(manage).layer(DefaultBodyLimit::max(8192)),
+        )
         .route("/api/changes", get(changes))
         .route("/api/download/{id}/{version}", get(download))
         .fallback(get(ui))
-        .layer(DefaultBodyLimit::max(34 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(36 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(guard, protect))
         .with_state(app)
 }
 
 async fn download(
-    State(app): State<App>,
+    State(app): State<Arc<App>>,
     axum::extract::Path((id, version)): axum::extract::Path<(String, i64)>,
 ) -> Response {
-    match tokio::task::spawn_blocking(move || app.db.content(&id, Some(version))).await {
-        Ok(Ok(content)) => (
+    match app.download(id, version).await {
+        Ok(content) => (
             [
                 (header::CONTENT_TYPE, "application/octet-stream"),
                 (header::CONTENT_DISPOSITION, "attachment"),
             ],
-            Body::from(content.data),
+            Body::from(content),
         )
             .into_response(),
         _ => StatusCode::NOT_FOUND.into_response(),
@@ -111,15 +118,22 @@ struct Watch {
     after: i64,
 }
 
-async fn changes(State(app): State<App>, Query(input): Query<Watch>) -> Response {
-    let mut rx = app.clock.subscribe();
-    if *rx.borrow_and_update() == input.after {
-        let _ = tokio::time::timeout(Duration::from_secs(20), rx.changed()).await;
-    }
-    Json(json!({"revision":*rx.borrow()})).into_response()
+async fn changes(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Query(input): Query<Watch>,
+) -> Response {
+    result(app.changes(&headers, input.after).await)
 }
 
-async fn handle(State(app): State<App>, payload: Result<Json<Command>, JsonRejection>) -> Response {
+async fn manage(State(app): State<Arc<App>>, Json(action): Json<Action>) -> Response {
+    result(app.devices(action).await)
+}
+async fn handle(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    payload: Result<Json<serde_json::Value>, JsonRejection>,
+) -> Response {
     let Json(command) = match payload {
         Ok(cmd) => cmd,
         Err(err) => {
@@ -130,10 +144,15 @@ async fn handle(State(app): State<App>, payload: Result<Json<Command>, JsonRejec
                 .into_response();
         }
     };
-    match app.execute(command).await {
+    result(app.client_action(&headers, command).await)
+}
+pub(crate) fn result(response: anyhow::Result<serde_json::Value>) -> Response {
+    match response {
         Ok(value) => Json(value).into_response(),
         Err(err) => {
             let friendly = if let Some(e) = err.downcast_ref::<agent_domain::Invalid>() {
+                e.to_string()
+            } else if let Some(e) = err.downcast_ref::<RemoteError>() {
                 e.to_string()
             } else if let Some(e) = err.downcast_ref::<agent_providers::Fault>() {
                 e.to_string()
@@ -141,7 +160,11 @@ async fn handle(State(app): State<App>, payload: Result<Json<Command>, JsonRejec
                 "无法完成操作，请检查存储空间后重试。".into()
             };
             (
-                StatusCode::UNPROCESSABLE_ENTITY,
+                if crate::devices::access_lost(&err) {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                },
                 Json(json!({"error":friendly})),
             )
                 .into_response()

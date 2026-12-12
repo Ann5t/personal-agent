@@ -36,6 +36,16 @@ impl Store {
         value: &Draft,
         files: Option<&[Upload]>,
     ) -> Result<()> {
+        self.persist_draft(space, value, files, true)
+    }
+
+    pub(crate) fn persist_draft(
+        &self,
+        space: Option<&str>,
+        value: &Draft,
+        files: Option<&[Upload]>,
+        local: bool,
+    ) -> Result<()> {
         if value.text.chars().count() > 20000
             || value.quote.chars().count() > 2000
             || value.request.len() < 12
@@ -49,8 +59,14 @@ impl Store {
         }
         let mut guard = self.lock()?;
         let db = guard.transaction()?;
-        if let Some(space) = space {
+        if local && let Some(space) = space {
             spaces::get(&db, space)?;
+        }
+        if !local
+            && read_pref::<String>(&db, &format!("last-submitted:{}", slot(space)))?.as_deref()
+                == Some(&value.request)
+        {
+            return Ok(());
         }
         if db.query_row(
             "SELECT EXISTS(SELECT 1 FROM commands WHERE id=?1)",
