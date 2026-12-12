@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import {
   Bookmark,
   ChevronRight,
@@ -18,6 +18,8 @@ import { Busy, Empty, Header, Icon, Problem, Row, SearchField, useAction } from 
 import { bytes, date, type Content, type Doc, type Hit, type Revision } from './schema'
 import { Markup } from './markup'
 import { FileSelect } from './file-select'
+
+const Pdf = lazy(() => import('./pdf'))
 
 function DocIcon({ doc }: { doc: Doc }) {
   if (doc.mime.startsWith('image/')) return <Picture />
@@ -95,7 +97,12 @@ export function Files({ global, previous }: { global: boolean; previous: boolean
     !global && !query.trim()
       ? list.find((d) => d.id === linked && d.summary) || list.find((d) => d.summary)
       : undefined
-  const open = (doc: Doc) => panel({ view: 'file', id: doc.id })
+  const open = (doc: Doc) =>
+    panel({
+      view: 'file',
+      id: doc.id,
+      page: query.trim() ? hits.find((h) => h.target === doc.id)?.page : undefined,
+    })
   const upload = (files: File[]) =>
     run(async () => {
       const saved = await api<Doc[]>({
@@ -232,23 +239,30 @@ function Preview({ value }: { value: Content }) {
 }
 
 export function FileView({
+  visible,
   id,
   version,
   previous,
+  initial,
 }: {
   id: string
   version?: number
   previous: boolean
+  initial: number
+  visible: boolean
 }) {
   const { space, thread, info, panel, go, update, close, focus, refresh, notice, back } =
     useSession()
   const [value, setValue] = useState<Content>()
+  const [page, setPage] = useState(initial)
   const [latest, setLatest] = useState<Doc>()
   const [status, report] = useState('')
   const { busy, error, run } = useAction()
   const [expanded, show] = useState(false)
   const [confirm, ask] = useState(false)
+  const currentVersion = thread?.files.find((file) => file.id === id)?.version
   useEffect(() => {
+    if (!visible) return
     let valid = true
     const load = async () => {
       const file = await api<Content>({ op: 'content', id, version })
@@ -268,7 +282,7 @@ export function FileView({
     return () => {
       valid = false
     }
-  }, [id, version])
+  }, [id, version, visible, currentVersion])
   const doc = value?.document
   const scope = info.spaces.find((s) => s.id === doc?.space)
   const same = !!scope && scope.id === space?.id
@@ -334,7 +348,13 @@ export function FileView({
               <span>{bytes(doc.size)}</span>
               {old && <span>第 {doc.version} 版</span>}
             </div>
-            <Preview value={value} />
+            {doc.mime === 'application/pdf' ? (
+              <Suspense fallback={<Busy />}>
+                <Pdf key={doc.digest} value={value} initial={initial} onPage={setPage} />
+              </Suspense>
+            ) : (
+              <Preview value={value} />
+            )}
             {writable && !doc.shared && !old && (
               <button className="quiet" disabled={busy} onClick={() => save(true)}>
                 <Bookmark />
@@ -395,7 +415,14 @@ export function FileView({
             className="subtle"
             onClick={() => {
               update({
-                reference: { id: doc.id, title: doc.name, version: doc.version, url: '', via: [] },
+                reference: {
+                  id: doc.id,
+                  title: doc.name,
+                  version: doc.version,
+                  url: '',
+                  via: [],
+                  page: page || null,
+                },
               })
               close()
               focus()

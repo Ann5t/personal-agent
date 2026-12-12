@@ -432,6 +432,7 @@ export function ModelPicker({ which }: { which: Picker }) {
   const { run, busy, error } = useAction()
   const close = () => showPicker(null)
   const levels = model?.effort || []
+  const changingService = which === 'space' && !!base.service && base.service !== value.service
   const title =
     which === 'message'
       ? '本条消息'
@@ -565,6 +566,12 @@ export function ModelPicker({ which }: { which: Picker }) {
                 </div>
               </section>
             )}
+            {changingService && (
+              <p className="hint" role="note">
+                保存后，新消息、近期对话、附件和相关资料节选将发给 {service?.name}（
+                {service?.endpoint}）。保存本身不会发送内容。
+              </p>
+            )}
             {which === 'message' && JSON.stringify(base) !== JSON.stringify(value) && (
               <button
                 className="quiet"
@@ -597,7 +604,7 @@ export function ModelPicker({ which }: { which: Picker }) {
               })
             }
           >
-            保存
+            {changingService ? '确认更换服务' : '保存'}
           </button>
         </footer>
       )}

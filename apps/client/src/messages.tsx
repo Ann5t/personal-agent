@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useReading } from './reading'
 import {
   ArrowDown,
   BookOpen,
@@ -124,7 +124,7 @@ function MessageBody({ message: m }: { message: Message }) {
           <button
             key={c.id}
             className="file-link"
-            onClick={() => panel({ view: 'file', id: c.id, version: c.version })}
+            onClick={() => panel({ view: 'file', id: c.id, version: c.version, page: c.page })}
           >
             <FileText />
             <span>{c.title}</span>
@@ -171,80 +171,10 @@ function MessageBody({ message: m }: { message: Message }) {
   )
 }
 
-const positions = new Map<string, { top: number; bottom: boolean }>()
 export function Discussion({ scope }: { scope: string }) {
-  const { thread, space, ready, target, reached, earlier, notice } = useSession()
-  const scroll = useRef<HTMLDivElement>(null)
-  const prev = useRef({ height: 0, top: 0, first: '', last: '', initial: true })
-  const busy = useRef(false)
-  const [away, setAway] = useState(false)
-  const bottom = useRef(true)
+  const { thread, space, ready } = useSession()
+  const { scroll, read, away, more } = useReading(scope)
   const items = thread?.messages || []
-  const latest = items.at(-1)
-  function read() {
-    const el = scroll.current
-    if (!el) return
-    bottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60
-    setAway(!bottom.current)
-    positions.set(scope, { top: el.scrollTop, bottom: bottom.current })
-    prev.current.top = el.scrollTop
-  }
-  async function more() {
-    if (busy.current) return
-    busy.current = true
-    try {
-      await earlier()
-    } catch (e) {
-      notice(describe(e))
-    } finally {
-      busy.current = false
-    }
-  }
-  useLayoutEffect(() => {
-    const el = scroll.current
-    if (!el || !ready) return
-    const last = prev.current
-    let moved = false
-    if (target) {
-      const node = Array.from(el.querySelectorAll<HTMLElement>('[data-message]')).find(
-        (n) => n.dataset.message === target,
-      )
-      if (node) {
-        node.scrollIntoView({ block: 'center' })
-        node.classList.remove('found')
-        void node.offsetWidth
-        node.classList.add('found')
-        reached()
-        moved = true
-      } else if (thread?.has_earlier) void more()
-      else if (items.length) reached()
-    }
-    if (!moved) {
-      const saved = positions.get(scope)
-      if (last.initial) el.scrollTop = saved && !saved.bottom ? saved.top : el.scrollHeight
-      else if (last.first && items[0]?.id !== last.first)
-        el.scrollTop = last.top + el.scrollHeight - last.height
-      else if (bottom.current || (latest?.id !== last.last && latest?.role === 'user'))
-        el.scrollTop = el.scrollHeight
-    }
-    prev.current = {
-      first: items[0]?.id || '',
-      last: latest?.id || '',
-      height: el.scrollHeight,
-      top: el.scrollTop,
-      initial: false,
-    }
-    read()
-  }, [thread, ready, target])
-  useLayoutEffect(() => {
-    const el = scroll.current
-    if (!el) return
-    const observer = new ResizeObserver(() => {
-      if (bottom.current) el.scrollTop = el.scrollHeight
-    })
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [])
   return (
     <div className="reader">
       <div
@@ -328,7 +258,9 @@ export function Detail({ message, previous }: { message: Message; previous: bool
                 <Row
                   key={i}
                   icon={<FileText />}
-                  onClick={() => panel({ view: 'file', id: c.id, version: c.version })}
+                  onClick={() =>
+                    panel({ view: 'file', id: c.id, version: c.version, page: c.page })
+                  }
                 >
                   {c.title}
                   <small>第 {c.version} 版</small>

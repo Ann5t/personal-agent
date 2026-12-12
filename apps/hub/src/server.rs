@@ -87,7 +87,7 @@ async fn protect(State(guard): State<Guard>, req: Request, next: Next) -> Respon
         HeaderValue::from_static("no-referrer"),
     );
     h.insert(header::CONTENT_SECURITY_POLICY,HeaderValue::from_static(
-        "default-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self'"));
+        "default-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; img-src 'self' data: blob:; font-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self'"));
     response
 }
 
@@ -98,7 +98,12 @@ async fn ui(uri: Uri) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     };
     let mime = mime_guess::from_path(name).first_or_octet_stream();
-    ([(header::CONTENT_TYPE, mime.as_ref())], Body::from(content)).into_response()
+    let kind = if name.ends_with(".mjs") {
+        "text/javascript"
+    } else {
+        mime.as_ref()
+    };
+    ([(header::CONTENT_TYPE, kind)], Body::from(content)).into_response()
 }
 
 #[derive(Deserialize)]

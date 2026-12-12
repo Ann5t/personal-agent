@@ -136,7 +136,7 @@ fn context(
     }
     if space.kind == SpaceKind::Project {
         let mut stmt=db.prepare(
-            "SELECT d.id,d.name,substr(r.extracted,1,28000) FROM documents d JOIN revisions r ON r.document=d.id AND r.version=d.version
+            "SELECT d.id,d.name,r.extracted FROM documents d JOIN revisions r ON r.document=d.id AND r.version=d.version
              WHERE d.space=?1 AND d.shared=1 AND length(r.extracted)>0 ORDER BY d.updated DESC LIMIT 100")?;
         let mut ranked = Vec::new();
         let generic = ["项目资料", "刚上传", "参考资料", "已上传", "这份文档"]
@@ -170,14 +170,25 @@ fn context(
         }
         let content = documents::fetch(db, &doc.id, Some(doc.version))?;
         let name = &doc.name;
-        let text = if !content.text.is_empty() {
-            let n = remaining.min(10_000);
-            let mut excerpt: String = content.text.chars().take(n).collect();
-            remaining -= excerpt.chars().count();
-            if excerpt.len() < content.text.len() {
-                excerpt.push_str("\n（节选）");
-            }
-            excerpt
+        let mut citation = doc.citation();
+        let text = if !content.text.is_empty() && remaining > 0 {
+            let reserved = if i < forced { forced - i } else { 1 };
+            let n = (remaining / reserved).min(10_000);
+            let preferred = send
+                .reference
+                .as_ref()
+                .filter(|r| r.id == doc.id && r.version == doc.version)
+                .and_then(|r| r.page);
+            let (part, page) = rules::excerpt(
+                &content.text,
+                query,
+                n,
+                doc.mime == "application/pdf",
+                preferred,
+            );
+            citation.page = page;
+            remaining = remaining.saturating_sub(part.chars().count());
+            part
         } else if doc.mime.starts_with("image/") && images && i < forced {
             if doc.size > 8 * 1024 * 1024 {
                 bail!(Invalid("发送给模型的图片需要小于 8 MB。"));
@@ -187,7 +198,7 @@ fn context(
         } else {
             format!("只提供文件名 {name}，此格式尚未读取正文。请勿推断内容。")
         };
-        prompt.references.push((doc.citation(), text));
+        prompt.references.push((citation, text));
     }
     Ok(prompt)
 }

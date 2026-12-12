@@ -1,0 +1,65 @@
+import {
+  getDocument,
+  GlobalWorkerOptions,
+  type PDFDocumentProxy,
+} from 'pdfjs-dist/legacy/build/pdf.mjs'
+import worker from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
+
+GlobalWorkerOptions.workerSrc = worker
+const base = location.origin + '/pdf/'
+
+export function openBook(data: Uint8Array) {
+  const task = getDocument({
+    data,
+    cMapUrl: base + 'cmaps/',
+    cMapPacked: true,
+    standardFontDataUrl: base + 'standard_fonts/',
+    wasmUrl: base + 'wasm/',
+    useWasm: false,
+    useWorkerFetch: true,
+    enableXfa: false,
+    maxImageSize: 24_000_000,
+    canvasMaxAreaInBytes: 40_000_000,
+    stopAtErrors: false,
+    verbosity: 0,
+  })
+  task.onPassword = () => {
+    void task.destroy()
+  }
+  return task
+}
+
+export async function indexPages(book: PDFDocumentProxy) {
+  const pages: string[] = []
+  let remaining = 398000
+  for (let number = 1; number <= Math.min(book.numPages, 240) && remaining > 0; number++) {
+    const page = await book.getPage(number)
+    const text = await page.getTextContent()
+    let value = ''
+    for (const item of text.items) {
+      if ('str' in item) value += item.str + (item.hasEOL ? '\n' : '')
+      if (value.length >= remaining) break
+    }
+    const clipped = value.slice(0, remaining).replace(/[\0\f]/g, ' ')
+    pages.push(clipped)
+    remaining -= clipped.length
+    page.cleanup()
+  }
+  return pages
+}
+
+export async function extract(data: Uint8Array) {
+  const task = openBook(data)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      task.promise.then(indexPages),
+      new Promise<string[]>((resolve) => {
+        timer = setTimeout(() => resolve([]), 15000)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+    await task.destroy().catch(() => {})
+  }
+}

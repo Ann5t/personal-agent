@@ -103,9 +103,9 @@ impl Store {
         let scope = only.unwrap_or_default();
         let mut stmt=db.prepare(
             "WITH scope AS (SELECT id,kind,title FROM spaces WHERE ?1='' OR id=?1 OR parent=?1)
-             SELECT id,id,title,title,kind FROM scope WHERE instr(lower(title),?2)
-             UNION ALL SELECT m.id,m.space,s.title,m.body,s.kind FROM messages m JOIN scope s ON s.id=m.space WHERE instr(lower(m.body),?2)
-             UNION ALL SELECT d.id,d.space,d.name,r.extracted,'file' FROM documents d
+             SELECT id,id,title,title,kind,NULL,NULL FROM scope WHERE instr(lower(title),?2)
+             UNION ALL SELECT m.id,m.space,s.title,m.body,s.kind,NULL,NULL FROM messages m JOIN scope s ON s.id=m.space WHERE instr(lower(m.body),?2)
+             UNION ALL SELECT d.id,d.space,d.name,r.extracted,'file',d.version,r.mime FROM documents d
                JOIN revisions r ON d.id=r.document AND r.version=d.version JOIN scope s ON s.id=d.space
                WHERE instr(lower(d.name),?2) OR instr(lower(r.extracted),?2)
              LIMIT 160")?;
@@ -124,6 +124,14 @@ impl Store {
                     .unwrap_or(0);
                 let around: String = text.chars().skip(start).take(125).collect();
                 Ok(Hit {
+                    version: r.get(5)?,
+                    page: if r.get::<_, Option<String>>(6)?.as_deref() == Some("application/pdf") {
+                        text.split('\x0C')
+                            .position(|s| s.to_lowercase().contains(&query))
+                            .map(|i| i + 1)
+                    } else {
+                        None
+                    },
                     target: r.get(0)?,
                     space: r.get(1)?,
                     title: r.get(2)?,

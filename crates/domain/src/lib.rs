@@ -1,8 +1,10 @@
 //! Pure validation and workflows. No disk, transport or provider access.
+mod reading;
 use agent_protocol::{
     Api, Choice, MAX_SOURCE_BYTES, MAX_TURN_BYTES, Model, Service, Upload, WebMode,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+pub use reading::{excerpt, pdf_text};
 use sha2::{Digest, Sha256};
 use url::{Host, Url};
 
@@ -242,7 +244,9 @@ pub fn prepare(files: &[Upload]) -> Result<Vec<PreparedFile>> {
                 return Err(Invalid("单份不超过 16 MB，一次最多 24 MB。请分批添加。"));
             }
             let mime = detect(name, &data);
-            let text = if mime.starts_with("text/") {
+            let text = if mime == "application/pdf" {
+                pdf_text(&file.pages)?
+            } else if mime.starts_with("text/") {
                 let raw = std::str::from_utf8(&data)
                     .unwrap_or_default()
                     .trim_start_matches('\u{feff}');
@@ -332,6 +336,7 @@ mod tests {
         let mut upload = Upload {
             name: "摘录.txt".into(),
             data: STANDARD.encode("一行文字"),
+            pages: vec![],
             mime: "image/png".into(),
             shared: true,
         };

@@ -25,6 +25,14 @@ out = args.output
 out.mkdir(parents=True, exist_ok=True)
 name = "personal-agent-" + VERSION
 assets = []
+index = (ROOT / "apps/client/dist/index.html").read_bytes()
+if b"/assets/index-" not in index or not __debug__:
+    raise ValueError("Build the UI first, and run validation without python -O")
+
+
+def check_ui(data: bytes, name: str) -> None:
+    if index not in data:
+        raise ValueError(f"{name} was compiled with a different client bundle")
 
 
 def digest(path: Path) -> str:
@@ -33,6 +41,8 @@ def digest(path: Path) -> str:
 
 def pe_check(path: Path, machine: int) -> None:
     data = path.read_bytes()
+    if path.suffix.lower() == ".exe":
+        check_ui(data, str(path))
     table = struct.unpack_from("<I", data, 0x3C)[0]
     assert data[table:table + 4] == b"PE\0\0" and struct.unpack_from("<H", data, table + 4)[0] == machine
 
@@ -44,7 +54,8 @@ def copy(source: Path, target: str) -> None:
 
 
 with zipfile.ZipFile(args.android) as apk:
-    assert all(f"lib/{abi}/libagent_hub.so" in apk.namelist() for abi in ("arm64-v8a", "x86_64"))
+    for abi in ("arm64-v8a", "x86_64"):
+        check_ui(apk.read(f"lib/{abi}/libagent_hub.so"), abi)
     assert "classes.dex" in apk.namelist()
 copy(args.android, f"{name}-android.apk")
 
@@ -66,10 +77,13 @@ with zipfile.ZipFile(package, "w", compression=zipfile.ZIP_DEFLATED) as archive:
 assets.append(package)
 
 for arch, relative, machine in [
-    ("x64", "release", 62), ("arm64", "aarch64-unknown-linux-gnu/release", 183)
+    ("x64", "x86_64-unknown-linux-musl/release", 62),
+    ("arm64", "aarch64-unknown-linux-musl/release", 183)
 ]:
     exe = args.linux / relative / "personal-agent"
-    head = exe.read_bytes()[:20]
+    data = exe.read_bytes()
+    check_ui(data, str(exe))
+    head = data[:20]
     assert head[:4] == b"\x7fELF" and struct.unpack_from("<H", head, 18)[0] == machine
     package = out / f"{name}-linux-{arch}.tar.gz"
     with tarfile.open(package, "w:gz") as archive:

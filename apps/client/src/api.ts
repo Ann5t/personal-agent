@@ -80,16 +80,34 @@ function content(file: File) {
   }
   return result
 }
-export async function uploads(items: Attachment[]): Promise<Upload[]> {
+const extracted = new WeakMap<File, Promise<string[]>>()
+async function pdfIndex(file: File, encoded: string) {
+  let task = extracted.get(file)
+  if (!task) {
+    task = import('./pdf-load').then((m) => m.extract(binary(encoded))).catch(() => [])
+    extracted.set(file, task)
+  }
+  return task
+}
+export async function uploads(items: Attachment[], includeIndex = true): Promise<Upload[]> {
   checkFiles(items)
-  return Promise.all(
-    items.map(async ({ file, shared }) => ({
-      name: file.name,
-      mime: file.type,
-      data: await content(file),
-      shared,
-    })),
-  )
+  const list: Upload[] = []
+  let available = 400000
+  for (const { file, shared } of items) {
+    const data = await content(file)
+    const value: Upload = { name: file.name, mime: file.type, shared, data }
+    if (includeIndex && data.startsWith('JVBERi0') && available > 0) {
+      value.pages = []
+      for (const text of await pdfIndex(file, data)) {
+        if (available <= 0) break
+        const part = text.slice(0, available)
+        value.pages.push(part)
+        available -= part.length
+      }
+    }
+    list.push(value)
+  }
+  return list
 }
 export function restoreAttachments(items: Upload[]): Attachment[] {
   return items.map(({ name, mime, data, shared }) => {

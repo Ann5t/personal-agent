@@ -426,7 +426,13 @@ export function SearchPanel({ global }: { global: boolean }) {
                     key={hit.target}
                     tail={<ArrowRight />}
                     onClick={() => {
-                      if (hit.kind === 'file') panel({ view: 'file', id: hit.target })
+                      if (hit.kind === 'file')
+                        panel({
+                          view: 'file',
+                          id: hit.target,
+                          page: hit.page,
+                          version: hit.version ?? undefined,
+                        })
                       else go(hit.space, hit.target === hit.space ? undefined : hit.target)
                     }}
                   >

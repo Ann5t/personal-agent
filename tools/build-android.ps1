@@ -5,6 +5,7 @@ param(
     [string]$SigningDirectory = (Join-Path $env:LOCALAPPDATA 'PersonalAgentSigning'),
     [switch]$InitializeSigning,
     [switch]$SkipCompile,
+    [switch]$SkipUi,
     [switch]$DebugWebView
 )
 $ErrorActionPreference = 'Stop'
@@ -30,7 +31,7 @@ $code = [int](Get-Content apps\android\version-code)
 if ((Get-Content Cargo.toml -Raw) -notmatch ('(?m)^version = "'+[regex]::Escape($version)+'"')) {throw 'Version mismatch.'}
 $name = if ($DebugWebView) { "personal-agent-$version-qa" } else {"personal-agent-$version-android"}
 $apk = Join-Path $OutputDirectory "$name.apk"
-if (!$SkipCompile) {
+if (!$SkipCompile -and !$SkipUi) {
     Push-Location apps\client
     try { npm run build } finally { Pop-Location }
 }

@@ -2,7 +2,7 @@
 
 可以在自己的设备上整理资料、和接入的模型对话。目标是让一部手机也能跟进其他设备上的工作。**目前是单机预览版**。名称和图标暂用占位，应用身份和数据位置不随显示名称改变。
 
-[下载 0.0.1](https://github.com/Ann5t/personal-agent/releases/tag/v0.0.1) · [本版验收](docs/releases/0.0.1.md) · [产品定稿](docs/产品与交互.md) · [开发与验证](docs/开发与验证.md) · [迭代规则](docs/交付规则.md)
+[下载 0.0.2](https://github.com/Ann5t/personal-agent/releases/tag/v0.0.2) · [本版验收](docs/releases/0.0.2.md) · [产品定稿](docs/产品与交互.md) · [开发与验证](docs/开发与验证.md) · [迭代规则](docs/交付规则.md)
 
 ## 开始使用
 
@@ -11,11 +11,13 @@
 | 安卓手机 | 打开以 `android.apk` 结尾的安装包。支持 ARM64 和 x86_64。需要能运行现代网页的系统 WebView |
 | Windows x64 | 双击 `windows-x64.exe`。无需管理员安装 |
 | Windows ARM64 | 把 `windows-arm64.zip` 解压到一个目录，保留旁边的 DLL，打开 `personal-agent.exe`。仅已构建 |
-| Linux x64 或 ARM64 | 解压对应的 tar.gz，在目录运行 `./personal-agent`。在本机浏览器打开，需要 glibc 2.39 或更新版本。终端按 Ctrl+C 结束服务 |
+| Linux x64 或 ARM64 | 解压对应的 tar.gz，在目录运行 `./personal-agent`。在本机浏览器打开。主程序静态链接，不要求安装指定版本的 glibc。终端按 Ctrl+C 结束服务 |
 
 Windows 需要 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)。桌面包没有商业代码签名。使用前对照同一私有发布中的 SHA256SUMS.txt 核对文件。
 
 **想先整理资料**，点“先创建项目”，取个名字，从右上角文件夹上传。不会生成聊天消息。点文件看正文或下载原件。聊天里的加号添加一次性附件，点书签才会同时存进项目资料。
+
+**想读 PDF**，打开资料，翻页、输入页数或放大。可以搜索有文字层的内容，也能引用正在看的页面。离开聊天再回来，会从上次读到的消息继续。
 
 **想先聊天**，点“接入模型”，选服务，填自己的 API 密钥，读取并选模型，保存。使用兼容接口时可填服务地址和模型标识。本机服务允许 HTTP 回环地址。需要的模型费用由服务商决定。
 

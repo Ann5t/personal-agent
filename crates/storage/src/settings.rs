@@ -56,17 +56,7 @@ impl Store {
             service.id = id.clone();
             let sealed = match new_key {
                 Some(key) => self.vault.seal(&id, key.trim())?,
-                None => match prev {
-                    Some((old, bytes))
-                        if old.endpoint == service.endpoint && old.api == service.api =>
-                    {
-                        bytes
-                    }
-                    Some((_, bytes)) if !bytes.is_empty() => {
-                        bail!(Invalid("更换接口地址需要重新输入密钥。"))
-                    }
-                    _ => vec![],
-                },
+                None => prev.map(|(_, bytes)| bytes).unwrap_or_default(),
             };
             service.has_key = !sealed.is_empty();
             db.execute(

@@ -87,6 +87,7 @@ mod tests {
             name: "draft.txt".into(),
             mime: "text/plain".into(),
             data: "aGk=".into(),
+            pages: vec![],
             shared: false,
         }];
         db.save_draft(Some(&p.id), &d, Some(&files)).unwrap();

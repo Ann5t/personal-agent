@@ -11,6 +11,19 @@ use serde_json::{Value, json, to_value};
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Overview,
+    Reading {
+        key: String,
+    },
+    Bookmark {
+        key: String,
+        position: agent_protocol::Reading,
+    },
+    IndexPdf {
+        id: String,
+        version: i64,
+        digest: String,
+        pages: Vec<String>,
+    },
     Draft {
         space: Option<String>,
     },
@@ -155,6 +168,14 @@ fn local(db: &Store, command: Command) -> Result<Value> {
     use Command::*;
     let result = match command {
         Overview => to_value(db.overview()?),
+        Reading { key } => to_value(db.reading(&key)?),
+        Bookmark { key, position } => to_value(db.bookmark(&key, &position)?),
+        IndexPdf {
+            id,
+            version,
+            digest,
+            pages,
+        } => to_value(db.index_pdf(&id, version, &digest, &pages)?),
         Location => to_value(db.location().parent()),
         Draft { space } => {
             let mut value = to_value(db.draft(space.as_deref())?)?;

@@ -136,6 +136,7 @@ pub struct Citation {
     pub id: String,
     pub title: String,
     pub version: i64,
+    pub page: Option<usize>,
     pub url: String,
     pub via: Vec<String>,
 }
@@ -197,6 +198,8 @@ pub struct Upload {
     pub name: String,
     pub mime: String,
     pub data: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<String>,
     #[serde(default)]
     pub shared: bool,
 }
@@ -254,6 +257,17 @@ pub struct Hit {
     pub title: String,
     pub excerpt: String,
     pub kind: String,
+    pub page: Option<usize>,
+    pub version: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Reading {
+    pub anchor: String,
+    pub offset: i32,
+    pub page: usize,
+    pub bottom: bool,
 }
 
 /// Only this bounded, prepared context goes into the model adapter.

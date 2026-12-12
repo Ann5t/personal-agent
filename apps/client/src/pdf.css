@@ -1,0 +1,116 @@
+.book {
+  width: 100%;
+}
+.paper-frame {
+  position: relative;
+  overflow: auto;
+  min-height: 84px;
+  max-height: 66vh;
+  max-height: 66dvh;
+  background: #f2f5f3;
+  box-shadow: 0 2px 10px #15392c0c;
+  outline: 1px solid var(--line);
+}
+.page-wrap {
+  position: relative;
+  background: white;
+  overflow: hidden;
+}
+.page-wrap canvas {
+  display: block;
+}
+.page-text {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  text-align: initial;
+  transform-origin: 0 0;
+  text-size-adjust: none;
+  color: transparent;
+  pointer-events: auto;
+  user-select: text;
+}
+.page-text span,
+.page-text br {
+  position: absolute;
+  white-space: pre;
+  transform-origin: 0 0;
+  cursor: text;
+  font-size: calc(var(--total-scale-factor) * var(--min-font-size, 1) * var(--font-height, 1px));
+  transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1))
+    scale(calc(1 / var(--min-font-size, 1)));
+}
+.page-text[data-main-rotation='90'] {
+  transform: rotate(90deg) translateY(-100%);
+}
+.page-text[data-main-rotation='270'] {
+  transform: rotate(270deg) translateX(-100%);
+}
+.page-text[data-main-rotation='180'] {
+  transform: rotate(180deg) translate(-100%, -100%);
+}
+.page-text ::selection {
+  color: transparent;
+  background: #0985d444;
+}
+.paper-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 80px;
+  color: var(--muted);
+}
+.paper-frame .paper-loading {
+  position: absolute;
+  inset: 0;
+}
+.paper-tools {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin: 0 0 7px;
+}
+.paper-tools .icon {
+  height: 40px;
+  width: 40px;
+}
+.page-count {
+  display: flex;
+  align-items: center;
+  font-size: 14px;
+  gap: 6px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.page-count input {
+  padding: 2px 0;
+  width: 47px;
+  height: 32px;
+  min-height: 32px;
+  text-align: center;
+  font-size: 15px;
+  border-color: var(--line);
+}
+.book .hint {
+  margin-top: 10px;
+}
+@media (min-width: 900px) {
+  .layer.side.wide-page {
+    width: min(66vw, 925px);
+  }
+  .shell:has(.wide-page) .rail {
+    display: none;
+  }
+  .shell:has(.wide-page) .topbar .mobile {
+    display: inline-flex;
+  }
+  .shell:has(.wide-page) .top-actions span {
+    display: none;
+  }
+  .shell:has(.wide-page) .topbar {
+    padding: 0 7px;
+  }
+}

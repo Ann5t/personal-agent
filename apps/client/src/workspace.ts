@@ -62,7 +62,7 @@ export function useDraft(space: string, notice: Notice) {
           const files =
             stored.current.get(key) === current.attachments
               ? undefined
-              : await uploads(current.attachments)
+              : await uploads(current.attachments, false)
           await api<void>({
             op: 'save_draft',
             space: key || null,

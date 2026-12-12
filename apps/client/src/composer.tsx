@@ -103,7 +103,7 @@ export function Composer({
           notice('已经添加过了')
           return
         }
-        void uploads(next).catch((e) => notice(describe(e)))
+        void uploads(next, false).catch((e) => notice(describe(e)))
         setError('')
         update({ attachments: next })
       } catch (e) {

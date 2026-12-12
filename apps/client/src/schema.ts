@@ -32,7 +32,14 @@ export type Space = {
   revision: number
   updated: number
 }
-export type Citation = { id: string; title: string; version: number; url: string; via: string[] }
+export type Citation = {
+  id: string
+  title: string
+  version: number
+  url: string
+  via: string[]
+  page?: number | null
+}
 export type Details = {
   choice: Choice
   service_name: string
@@ -94,12 +101,15 @@ export type Thread = {
 }
 export type Hit = {
   target: string
+  page?: number | null
+  version?: number | null
   space: string
   title: string
   excerpt: string
   kind: 'file' | 'chat' | 'project'
 }
-export type Upload = { name: string; mime: string; data: string; shared: boolean }
+export type Upload = { name: string; mime: string; data: string; shared: boolean; pages?: string[] }
+export type Reading = { page: number; anchor: string; offset: number; bottom: boolean }
 export type Draft = {
   request: string
   text: string
@@ -115,7 +125,7 @@ export type Panel =
   | { view: 'settings' }
   | { view: 'connect'; service?: Service }
   | { view: 'files' | 'search'; global: boolean }
-  | { view: 'file'; id: string; version?: number }
+  | { view: 'file'; id: string; version?: number; page?: number | null }
   | { view: 'history'; doc: Doc }
   | { view: 'message'; message: Message }
   | { view: 'permission'; choice: Choice; proceed: () => void }

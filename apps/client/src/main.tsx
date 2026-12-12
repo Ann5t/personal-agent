@@ -11,7 +11,7 @@ import { Busy, Sheet } from './primitives'
 import './styles.css'
 import './panels.css'
 
-function View({ page, previous }: { page: Panel; previous: boolean }) {
+function View({ page, previous, visible }: { page: Panel; previous: boolean; visible: boolean }) {
   switch (page.view) {
     case 'settings':
       return <Settings previous={previous} />
@@ -27,7 +27,15 @@ function View({ page, previous }: { page: Panel; previous: boolean }) {
     case 'files':
       return <Files global={page.global} previous={previous} />
     case 'file':
-      return <FileView id={page.id} version={page.version} previous={previous} />
+      return (
+        <FileView
+          visible={visible}
+          id={page.id}
+          version={page.version}
+          initial={page.page ?? 0}
+          previous={previous}
+        />
+      )
     case 'history':
       return <HistoryView doc={page.doc} />
     case 'search':
@@ -212,7 +220,7 @@ function App() {
         )}
         {pages.map((page, i) => (
           <Sheet key={page.view + i} close={back} area={area(page)} hidden={i !== pages.length - 1}>
-            <View page={page} previous={i > 0} />
+            <View page={page} previous={i > 0} visible={i === pages.length - 1} />
           </Sheet>
         ))}
         {picker && picker !== 'message' && (

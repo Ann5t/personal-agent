@@ -47,6 +47,7 @@ fn upload(name: &str, data: &str, shared: bool) -> Upload {
     Upload {
         name: name.into(),
         data: STANDARD.encode(data),
+        pages: vec![],
         mime: "text/plain".into(),
         shared,
     }

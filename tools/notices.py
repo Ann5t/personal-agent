@@ -61,7 +61,7 @@ cargo = Path(os.getenv("CARGO_HOME", Path.home() / ".cargo")) / "registry/src"
 crates: set[tuple[str, str]] = set()
 for target in ["x86_64-pc-windows-msvc", "aarch64-pc-windows-gnullvm",
                "x86_64-linux-android", "aarch64-linux-android",
-               "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]:
+               "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]:
     tree = run(["cargo", "tree", "--locked", "-p", "agent-hub", "--edges", "normal,build",
                 "--prefix", "none", "--format", "{p}", "--target", target])
     for row in tree.splitlines():
@@ -80,8 +80,15 @@ for path, item in sorted(packages.items()):
         continue
     manifest = json.loads((client / path / "package.json").read_text(encoding="utf-8"))
     name = manifest["name"]
+    if name.startswith("@napi-rs/canvas"):
+        continue  # optional Node renderer, never shipped to WebView
     record(client / path, f"{name} {item['version']}", item.get("license", "see license file"),
            f"https://www.npmjs.com/package/{name}/v/{item['version']}")
+    if name == "pdfjs-dist":
+        for part in ("cmaps", "standard_fonts", "wasm"):
+            for notice in sorted((client / path / part).glob("LICENSE*")):
+                text = notice.read_text(encoding="utf-8-sig").strip()
+                texts.setdefault(text, []).append(f"pdfjs-dist {item['version']} {part}/{notice.name}")
 
 sdk = args.webview_sdk
 expected = "56c9f26bdd07916a2d1949fb58a5c7e434dfa1173577dca879206050c4e718db"

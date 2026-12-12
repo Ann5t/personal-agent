@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "agent-domain"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "agent-protocol",
  "base64 0.22.1",
@@ -15,7 +15,7 @@ dependencies = [
 
 [[package]]
 name = "agent-hub"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "agent-domain",
  "agent-protocol",
@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "agent-protocol"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "serde",
  "uuid",
@@ -50,7 +50,7 @@ dependencies = [
 
 [[package]]
 name = "agent-providers"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "agent-domain",
  "agent-protocol",
@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "agent-storage"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "agent-domain",
  "agent-protocol",
