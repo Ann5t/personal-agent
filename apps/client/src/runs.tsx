@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { ongoing } from './goal-state'
 import {
   Check,
   ChevronRight,
@@ -227,15 +228,25 @@ export function Executor() {
 export function ProgressButton() {
   const { thread, panel } = useSession()
   const entries = thread?.runs || []
-  if (!entries.length) return null
-  const pending = entries.some((x) => x.stage === 'waiting')
+  const goals = ongoing(thread)
+  if (!entries.length && !goals.length) return null
+  const pending =
+    entries.some((x) => x.stage === 'waiting') ||
+    goals.some((g) => g.details.progress?.state === 'paused')
   return (
     <Icon
       className={pending ? 'attention' : ''}
-      label="设备进度"
-      onClick={() =>
-        panel({ view: 'progress', id: entries.length === 1 ? entries[0].ticket.id : undefined })
-      }
+      label={goals.length ? '当前进度' : '设备进度'}
+      onClick={() => {
+        if (!goals.length)
+          panel({ view: 'progress', id: entries.length === 1 ? entries[0].ticket.id : undefined })
+        else if (
+          goals.length === 1 &&
+          !entries.some((e) => e.ticket.message !== goals[0].id && active(e.stage))
+        )
+          panel({ view: 'goal', id: goals[0].id })
+        else panel({ view: 'ongoing' })
+      }}
     >
       <MonitorPlay />
       <span>进度</span>
@@ -277,11 +288,14 @@ export function RunCard({ item, list = false }: { item: DeviceRun; list?: boolea
   )
 }
 
-function confirmText(target: RunTarget) {
+function confirmText(target: RunTarget, service?: string) {
   return (
     '仅在「' +
     target.name +
-    '」的隔离环境中运行一次。最长 20 秒，不联网，不改动个人文件。文字结果回到本对话，追问时可能发给模型。'
+    '」的隔离环境中运行一次。最长 20 秒，不联网，不改动个人文件。' +
+    (service
+      ? '运行状态和输出节选会自动发送给' + service + '，用于继续这项工作。'
+      : '文字结果回到本对话，追问时可能发给模型。')
   )
 }
 
@@ -321,6 +335,9 @@ export function RunView({ id, previous }: { id?: string; previous: boolean }) {
       </>
     )
   const { ticket, stage, output, note } = selected
+  const related = thread?.messages.find((m) => m.id === ticket.message)?.details
+  const continuing =
+    related?.progress?.state === 'waiting' || related?.progress?.state === 'working'
   const {
     proposal: { target, code, title },
   } = ticket
@@ -331,6 +348,7 @@ export function RunView({ id, previous }: { id?: string; previous: boolean }) {
         id,
         fingerprint: selected.fingerprint,
         decision,
+        ...(continuing && decision === 'allow' ? { recipient: related?.choice.service } : {}),
       })
       await refresh()
       notice(stages[result.stage])
@@ -351,7 +369,7 @@ export function RunView({ id, previous }: { id?: string; previous: boolean }) {
             <p>允许在隔离环境中运行这段代码吗？</p>
             <Script code={code} />
             <p className="hint">
-              {confirmText(target)}
+              {confirmText(target, continuing ? related?.service_name : undefined)}
               <br />
               {date(ticket.expires)} 前有效。
             </p>

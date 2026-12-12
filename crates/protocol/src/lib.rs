@@ -1,4 +1,5 @@
 //! Stable records shared by the local UI, the hub and paired devices.
+pub mod goals;
 pub mod inbox;
 pub mod runs;
 use serde::{Deserialize, Serialize};
@@ -168,6 +169,8 @@ pub struct SearchCheck {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Details {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<goals::Progress>,
     pub public_query: String,
     pub checks: Vec<SearchCheck>,
     pub choice: Choice,
@@ -234,6 +237,8 @@ pub struct Upload {
 #[serde(deny_unknown_fields)]
 pub struct Send {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<goals::Limits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub public_query: String,
@@ -260,6 +265,8 @@ pub struct Sent {
 
 #[derive(Serialize, Deserialize)]
 pub struct Overview {
+    #[serde(default)]
+    pub continuous: bool,
     #[serde(default)]
     pub inbox: inbox::Badge,
     pub version: String,
@@ -305,14 +312,17 @@ pub struct Reading {
 }
 
 /// Only this bounded, prepared context goes into the model adapter.
-#[derive(Default)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Prompt {
+    #[serde(skip)]
+    pub instructions: String,
     pub native_search: bool,
     pub external_notes: String,
     pub targets: Vec<runs::Target>,
     pub history: Vec<(Role, String)>,
     pub question: String,
     pub references: Vec<(Citation, String)>,
+    #[serde(skip)]
     pub images: Vec<(String, Vec<u8>)>,
 }
 
@@ -320,6 +330,8 @@ pub struct Prompt {
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Draft {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal: Option<goals::Limits>,
     pub request: String,
     pub text: String,
     pub quote: String,

@@ -8,6 +8,7 @@ import { WebSource } from './web-sources'
 import { Permission } from './evidence'
 import { Discussion, Detail } from './messages'
 import { Inbox, InboxSettings } from './inbox'
+import { GoalView, Ongoing } from './goals'
 import { Composer } from './composer'
 import { FileView, Files, HistoryView } from './files'
 import { Busy, Sheet } from './primitives'
@@ -16,6 +17,7 @@ import './styles.css'
 import './panels.css'
 import './web.css'
 import './inbox.css'
+import './goals.css'
 import { RunView, ManualRun, Executor } from './runs'
 
 function View({ page, previous, visible }: { page: Panel; previous: boolean; visible: boolean }) {
@@ -32,6 +34,10 @@ function View({ page, previous, visible }: { page: Panel; previous: boolean; vis
       )
     case 'inboxSettings':
       return <InboxSettings previous={previous} />
+    case 'goal':
+      return <GoalView id={page.id} previous={previous} />
+    case 'ongoing':
+      return <Ongoing purpose={page.purpose} previous={previous} />
     case 'progress':
       return <RunView id={page.id} previous={previous} />
     case 'runCode':

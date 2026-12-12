@@ -17,8 +17,13 @@ impl Store {
     pub fn attach_search(&self, id: &str, details: &Details) -> Result<bool> {
         self.write(|db| {
             Ok(db.execute(
-                "UPDATE messages SET details=?1 WHERE id=?2 AND phase='running'",
-                params![encode(details)?, id],
+                "UPDATE messages SET details=?1 WHERE id=?2 AND phase='running'
+                  AND json_extract(details,'$.progress.revision') IS ?3",
+                params![
+                    encode(details)?,
+                    id,
+                    details.progress.as_ref().map(|p| p.revision)
+                ],
             )? == 1)
         })
     }

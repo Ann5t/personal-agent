@@ -71,7 +71,10 @@ impl Store {
             if space.revision!=revision {bail!(Invalid("这项设置已在别处改变，请刷新后再试。"));}
             match edit{
                 EditSpace::Rename{title}=>space.title=rules::label(&title)?,
-                EditSpace::Archive{archived}=>space.archived=archived,
+                EditSpace::Archive{archived}=>{
+                    if archived{crate::goals::suspend_space(db,id)?;}
+                    space.archived=archived;
+                }
                 EditSpace::Defaults{choice}=>{
                     rules::check_choice(&choice,&settings::services(db)?)?;
                     space.defaults=choice

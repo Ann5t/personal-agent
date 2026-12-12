@@ -1,0 +1,188 @@
+.message .latest-guidance {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 4px 0;
+  font-size: 14px;
+}
+.latest-guidance span:first-child {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.latest-guidance span:last-child {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.goal-settings label {
+  display: flex;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 44px;
+  gap: 8px;
+}
+.goal-settings input[type='checkbox'] {
+  width: 19px;
+  height: 19px;
+}
+.goal-settings select,
+.update-form select {
+  width: auto;
+  padding: 5px 12px;
+}
+.goal-caps {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin: 4px 0 10px;
+}
+.goal-caps label {
+  flex-direction: column;
+  align-items: stretch;
+  font-size: 14px;
+  color: var(--muted);
+}
+.goal-line,
+.goal-line button,
+.goal-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.goal-line .quiet {
+  min-height: 44px;
+  min-width: 0;
+  text-align: left;
+  padding: 3px 0;
+  color: var(--accent);
+  font-size: 15px;
+}
+.goal-line button > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.goal-line svg {
+  height: 17px;
+  width: 17px;
+  flex: none;
+}
+.goal-line .icon {
+  margin-left: auto;
+  color: var(--muted);
+}
+.pause-reason {
+  font-size: 15px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.goal-view,
+.work-row {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.goal-view h3 {
+  margin: 4px 0 11px;
+  line-height: 1.6;
+}
+.goal-view .hint,
+.goal-view small {
+  display: block;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.62;
+}
+.goal-summary {
+  color: var(--accent);
+  margin-bottom: 6px;
+}
+.goal-controls {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 15px;
+}
+.goal-controls .finish-goal {
+  margin-right: auto;
+  color: var(--muted);
+}
+.goal-controls .subtle,
+.goal-controls .primary {
+  padding: 8px 15px;
+  width: auto;
+}
+.goal-controls .quiet {
+  padding: 6px;
+}
+.goal-view ul {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 16px;
+}
+.goal-view li {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+.goal-view li small,
+.goal-view .updates small {
+  margin: 4px 0;
+}
+.goal-view li p,
+.goal-view .updates p {
+  font-size: 15px;
+  white-space: pre-wrap;
+  margin: 6px 0 0;
+  line-height: 1.65;
+}
+.goal-view .updates {
+  margin: 14px 0;
+  padding: 8px 14px 14px;
+  background: var(--wash);
+  border-radius: 12px;
+}
+.goal-view summary {
+  cursor: pointer;
+  color: var(--accent);
+  padding: 10px 0;
+  font-size: 15px;
+  line-height: 1.6;
+}
+.goal-view .update-form {
+  margin: 14px 0;
+}
+.goal-view .update-form textarea {
+  display: block;
+  resize: none;
+  field-sizing: content;
+  min-height: 78px;
+  max-height: 154px;
+  overflow: auto;
+  scrollbar-width: none;
+  border: 1px solid #bdd2cc;
+  border-radius: 14px;
+  line-height: 1.56;
+  margin-top: 6px;
+  width: 100%;
+  padding: 11px 13px;
+}
+.goal-view .update-form .actions {
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+.goal-view .update-form label:has(select) {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  margin: 10px 0;
+}
+@media (max-width: 350px) {
+  .goal-controls {
+    gap: 2px;
+  }
+  .goal-controls .primary {
+    padding: 7px 10px;
+  }
+}

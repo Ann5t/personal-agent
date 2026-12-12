@@ -9,6 +9,9 @@ pub fn build(api: Api, choice: &Choice, prompt: &Prompt) -> Value {
         .iter()
         .map(|(role, text)| json!({"role":role,"content":text}))
         .collect();
+    if !prompt.instructions.is_empty() {
+        messages.insert(0, json!({"role":"system","content":prompt.instructions}));
+    }
     let mut input = String::new();
     if !prompt.external_notes.is_empty() {
         input.push_str(&prompt.external_notes);

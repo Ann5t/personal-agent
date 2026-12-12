@@ -69,7 +69,12 @@ class Fixture(BaseHTTPRequestHandler):
             self.wfile.write(("data: " + raw + "\n\n").encode())
             self.wfile.flush()
 
-        if payload.get("tools") and "device mean" in text.lower():
+        work = None
+        if messages[0]["role"] == "system":
+            segments = text.rsplit("这项工作的记录（含补充要求、待核对材料和回执）\n", 1)
+            if len(segments) == 2:
+                work = json.loads(segments[1])
+        if payload.get("tools") and "device mean" in text.lower() and not (work and work["设备回执"]):
             delay = 8 if "slow" in text.lower() else 1.5
             code = ("import statistics, time\nprint('reading')\n"
                     f"time.sleep({delay})\nprint(statistics.mean([62,71,85,90]))")
@@ -96,6 +101,21 @@ class Fixture(BaseHTTPRequestHandler):
         if images:
             parts += ["，以及 ", str(images), " 张图片"]
         parts += ["。"]
+        if work:
+            if work["补充要求"]:
+                answer = "已按补充要求调整。只保留周末的课程。"
+            elif work["设备回执"]:
+                item = work["设备回执"][-1]
+                answer = "已取得设备结果。\n\n" + item["原始输出节选"] if item["实际状态"] == "completed" else "未取得确认结果。"
+            elif work["本次分工"]:
+                first = work["本次分工"] == "核对日期"
+                time.sleep(.38 if first else (39 if "slow" in text else 2.7))
+                answer = "周五下午截止" if first else "费用 30 元"
+            elif work["已收到的分析结果"]:
+                answer = "，".join(item["返回"] for item in work["已收到的分析结果"]) + "。"
+            else:
+                answer = json.dumps({"action": "divide", "jobs": ["核对日期", "检查费用"]}, ensure_ascii=False)
+            parts = [answer]
         try:
             for part in parts:
                 if "input" in payload:

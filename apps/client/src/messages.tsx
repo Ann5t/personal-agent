@@ -19,6 +19,7 @@ import { Busy, Empty, Header, Icon, Problem, Row, useAction } from './primitives
 import { Evidence } from './evidence'
 import { Markup } from './markup'
 import { RunCard } from './runs'
+import { GoalLine } from './goals'
 
 function Welcome() {
   const { space, info, panel, go, thread } = useSession()
@@ -93,6 +94,7 @@ function MessageBody({ message: m }: { message: Message }) {
   const { panel, thread, update, focus, refresh, notice } = useSession()
   const user = m.role === 'user'
   const waiting = active(m)
+  const progress = m.details.progress
   const hasProof = m.details.citations.length > 0 || !!m.details.checks?.length
   const partial = m.details.checks?.some((c) => !!c.error)
   const detail = () => panel({ view: 'message', message: m })
@@ -125,6 +127,15 @@ function MessageBody({ message: m }: { message: Message }) {
     >
       <div className="message-contents">
         {m.details.quote && <blockquote>{m.details.quote}</blockquote>}
+        {progress?.latest_guidance && (
+          <button
+            className="quiet latest-guidance"
+            onClick={() => panel({ view: 'goal', id: m.id })}
+          >
+            <span>补充要求</span>
+            <span dir="auto">{progress.latest_guidance}</span>
+          </button>
+        )}
         {m.body &&
           (user ? (
             <div className="literal">{m.body}</div>
@@ -139,7 +150,8 @@ function MessageBody({ message: m }: { message: Message }) {
           thread?.runs
             ?.filter((r) => r.ticket.message === m.id)
             .map((r) => <RunCard key={r.ticket.id} item={r} />)}
-        {waiting && !m.body && (
+        {progress && progress.state !== 'done' && <GoalLine message={m} />}
+        {!progress && waiting && !m.body && (
           <span className="working">
             <Busy />
             {m.details.choice.web === 'multiple' && !m.details.checks?.length
@@ -158,41 +170,44 @@ function MessageBody({ message: m }: { message: Message }) {
           </button>
         ))}
         {m.details.note && <p className="hint">{m.details.note}</p>}
-        {(m.phase === 'failed' || m.phase === 'interrupted' || m.phase === 'stopped') && (
-          <div className="state">
-            <span>
-              {m.phase === 'stopped'
-                ? '已停止'
-                : m.phase === 'interrupted'
-                  ? '上次回答已中断'
-                  : m.details.error || '本次回答没有完成。'}
-            </span>
-            <button className="quiet" onClick={retry}>
-              重新编辑
-            </button>
-          </div>
-        )}
-        {!user && (waiting || m.body || hasProof || m.phase !== 'complete') && (
-          <div className="message-tools">
-            {hasProof && (
-              <button className="quiet" onClick={detail}>
-                <BookOpen />
-                {partial ? '查看依据 · 有来源未查到' : '查看依据'}
+        {!progress &&
+          (m.phase === 'failed' || m.phase === 'interrupted' || m.phase === 'stopped') && (
+            <div className="state">
+              <span>
+                {m.phase === 'stopped'
+                  ? '已停止'
+                  : m.phase === 'interrupted'
+                    ? '上次回答已中断'
+                    : m.details.error || '本次回答没有完成。'}
+              </span>
+              <button className="quiet" onClick={retry}>
+                重新编辑
               </button>
-            )}
-            {m.details.known && <CheckCheck aria-label="已理解" />}
-            {waiting ? (
-              <button className="quiet" onClick={stop}>
-                <Square />
-                停止
-              </button>
-            ) : (
-              <Icon label="回答选项" onClick={detail}>
-                <Ellipsis />
-              </Icon>
-            )}
-          </div>
-        )}
+            </div>
+          )}
+        {!user &&
+          (!progress || progress.state === 'done' || hasProof) &&
+          (waiting || m.body || hasProof || m.phase !== 'complete') && (
+            <div className="message-tools">
+              {hasProof && (
+                <button className="quiet" onClick={detail}>
+                  <BookOpen />
+                  {partial ? '查看依据 · 有来源未查到' : '查看依据'}
+                </button>
+              )}
+              {m.details.known && <CheckCheck aria-label="已理解" />}
+              {waiting && progress ? null : waiting ? (
+                <button className="quiet" onClick={stop}>
+                  <Square />
+                  停止
+                </button>
+              ) : (
+                <Icon label="回答选项" onClick={detail}>
+                  <Ellipsis />
+                </Icon>
+              )}
+            </div>
+          )}
       </div>
     </article>
   )
@@ -292,6 +307,9 @@ export function Detail({ message, previous }: { message: Message; previous: bool
               ) : null,
             )}
           </section>
+        )}
+        {m.details.progress && (
+          <Row onClick={() => panel({ view: 'goal', id: m.id })}>查看推进过程</Row>
         )}
         {m.body && (
           <div>

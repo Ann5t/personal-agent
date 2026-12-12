@@ -1,3 +1,4 @@
+import { GoalChoice } from './goal-choice'
 import { useState } from 'react'
 import { WebSource, WebSettings, WebChoice, searchable } from './web-sources'
 import { Devices } from './devices'
@@ -577,6 +578,7 @@ export function ModelPicker({ which }: { which: Picker }) {
               choose={choose}
               native={!!model?.native_search}
             />
+            {which === 'message' && <GoalChoice />}
             {changingService && (
               <p className="hint" role="note">
                 保存后，新消息、近期对话、附件和相关资料节选将发给 {service?.name}（
@@ -624,7 +626,7 @@ export function ModelPicker({ which }: { which: Picker }) {
 }
 
 export function ModelButton() {
-  const { choice, info, showPicker, panel, ready } = useSession()
+  const { choice, info, showPicker, panel, ready, draft } = useSession()
   const { model } = lookup(info, choice)
   return (
     <button
@@ -639,6 +641,7 @@ export function ModelButton() {
       }
     >
       <span>
+        {draft.goal ? '持续推进 · ' : ''}
         {model?.name || (choice.model ? '切换模型' : '选择模型')}
         {choice.effort ? ' · ' + (intensity[choice.effort] || choice.effort) : ''}
       </span>

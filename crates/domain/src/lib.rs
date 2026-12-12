@@ -1,4 +1,5 @@
 //! Pure validation and workflows. No disk, transport or provider access.
+pub mod goals;
 pub mod inbox;
 mod reading;
 mod retrieval;

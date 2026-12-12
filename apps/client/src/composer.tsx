@@ -1,3 +1,4 @@
+import { ongoing, controlIntent } from './goal-state'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { ArrowUp, Bookmark, BookmarkCheck, FileText, RotateCcw, X } from 'lucide-react'
 import { useSession } from './workspace'
@@ -63,6 +64,7 @@ export function Composer({
     ready,
     notice,
     draft,
+    thread,
     update,
     clear,
     base,
@@ -167,6 +169,25 @@ export function Composer({
   const enabled = !!(text.trim() || attachments.length) && !busy && !offline && ready
   function send(allow = false, publicQuery = '') {
     if (!ready || !enabled || scope !== current.current) return
+    const intent = controlIntent(text)
+    if (
+      !allow &&
+      intent &&
+      !attachments.length &&
+      !reference &&
+      !quote &&
+      !draft.goal &&
+      (ongoing(thread).length ||
+        thread?.runs?.some((r) => r.stage === 'waiting' || r.stage === 'running'))
+    ) {
+      panel({ view: 'ongoing', purpose: intent })
+      update({ text: '' })
+      return
+    }
+    if (draft.goal && !info.continuous) {
+      notice('请先升级主服务，或在模型选择里关闭持续推进。')
+      return
+    }
     if (!lookup(info, choice).model) {
       if (info.linked && !info.services.some((s) => s.models.length)) {
         notice('请在' + info.linked.name + '上接入模型。')
@@ -195,6 +216,7 @@ export function Composer({
           reference,
           quote,
           allow_service: allow && base.service !== choice.service,
+          ...(draft.goal ? { goal: draft.goal } : {}),
           ...(publicQuery ? { public_query: publicQuery } : {}),
         },
       })

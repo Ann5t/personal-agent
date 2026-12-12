@@ -26,7 +26,7 @@ impl App {
             })
     }
 
-    async fn gather(&self, turn: &mut Turn) -> bool {
+    pub(super) async fn gather(&self, turn: &mut Turn) -> bool {
         let mut tasks = JoinSet::new();
         for (index, source) in turn.searches.iter().cloned().enumerate() {
             let app = self.clone();
@@ -76,6 +76,11 @@ impl App {
     }
 
     pub(super) async fn run_turn(&self, mut turn: Turn) {
+        if let Some(progress) = &turn.details.progress {
+            self.advance_goal(turn.sent.answer.clone(), progress.revision, Some(turn))
+                .await;
+            return;
+        }
         let id = &turn.sent.answer;
         if !self.db.claim(id).unwrap_or(false) {
             return;

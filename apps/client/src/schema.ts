@@ -1,3 +1,4 @@
+import type { Limits, Progress } from './goal-state'
 export type Mode = 'off' | 'model' | 'multiple'
 export type Api =
   'chat' | 'responses' | 'deepseek' | 'brave' | 'searxng' | 'tavily' | 'deepseek_search'
@@ -54,6 +55,7 @@ export type SearchCheck = {
   retry_until: number
 }
 export type Details = {
+  progress?: Progress
   public_query?: string
   checks?: SearchCheck[]
   choice: Choice
@@ -97,6 +99,7 @@ export type Revision = {
 }
 export type Content = { document: Doc; text: string; data: string | null }
 export type Overview = {
+  continuous?: boolean
   inbox?: {
     enabled: boolean
     unread: number
@@ -136,6 +139,7 @@ export type Hit = {
 export type Upload = { name: string; mime: string; data: string; shared: boolean; pages?: string[] }
 export type Reading = { page: number; anchor: string; offset: number; bottom: boolean }
 export type Draft = {
+  goal?: Limits | null
   request: string
   text: string
   quote: string
@@ -185,6 +189,8 @@ export type DeviceRun = {
   stop_requested: number | null
 }
 export type Panel =
+  | { view: 'goal'; id: string }
+  | { view: 'ongoing'; purpose?: 'status' | 'pause' }
   | { view: 'inbox'; focus?: string; archived?: boolean; before?: [number, string] }
   | { view: 'inboxSettings' }
   | { view: 'progress'; id?: string }

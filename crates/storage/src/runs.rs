@@ -64,8 +64,9 @@ pub(crate) fn propose(
     let (space, body): (String, String) = db
         .query_row(
             "SELECT s.id,m.body FROM messages m JOIN spaces s ON m.space=s.id
-        WHERE m.id=?1 AND m.role='assistant' AND m.phase='complete' AND s.archived=0",
-            [message],
+        WHERE m.id=?1 AND m.role='assistant' AND s.archived=0 AND
+        (m.phase='complete' OR (?2 AND m.phase='running' AND EXISTS(SELECT 1 FROM goals WHERE message=m.id)))",
+            params![message,request.is_none()],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?
@@ -86,11 +87,14 @@ pub(crate) fn propose(
         Invalid("这条回答的运行记录已满，请用新消息继续。")
     );
     let created = now_ms();
+    let deadline:Option<i64>=db.query_row(
+        "SELECT json_extract(details,'$.progress.deadline') FROM messages WHERE id=?1 AND phase='running'",
+        [message],|r|r.get(0)).optional()?.flatten();
     let ticket = Ticket {
         id: new_id(),
         message: message.to_owned(),
         proposal: input.clone(),
-        expires: created + TTL,
+        expires: deadline.unwrap_or(i64::MAX).min(created + TTL),
     };
     let run = Run {
         fingerprint: fingerprint(&ticket)?,
@@ -188,18 +192,59 @@ fn check(run: &Run, device: &str, hash: &str) -> Result<()> {
     Ok(())
 }
 
+/// Retract old approvals in the same transaction as a requirement change.
+/// A granted task can already be running. Never report a stop without its receipt.
+pub(crate) fn withdraw_message(db: &Connection, message: &str, now: i64) -> Result<()> {
+    let all = db
+        .prepare("SELECT data FROM runs WHERE message=?1 AND active=1")?
+        .query_map([message], |r| decode::<Run>(r.get(0)?))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for mut run in all {
+        run.stage = match run.stage {
+            Stage::Waiting => Stage::Rejected,
+            Stage::Approved | Stage::Received => Stage::Stopped,
+            Stage::Granted | Stage::Running => Stage::Stopping,
+            _ => continue,
+        };
+        run.stop_requested = Some(now);
+        run.note = "这项工作的要求或状态有变化。".into();
+        save(db, &mut run, now)?;
+    }
+    Ok(())
+}
+
 impl Store {
     pub fn propose_script(&self, message: &str, input: &Proposal, request: &str) -> Result<Run> {
         self.write(|db| propose(db, message, input, Some(request)))
     }
 
     pub fn decide(&self, id: &str, hash: &str, decision: Decision) -> Result<Run> {
+        self.decide_with_recipient(id, hash, decision, None)
+    }
+    /// Older clients do not display the recipient of an automatic follow-up.
+    /// They may stop or decline, but cannot consent to a background upload.
+    pub fn decide_with_recipient(
+        &self,
+        id: &str,
+        hash: &str,
+        decision: Decision,
+        recipient: Option<&str>,
+    ) -> Result<Run> {
         self.write(|db| {
             let time = now_ms();
             let mut run = current(db, id, time)?;
             ensure!(hash == run.fingerprint, MISMATCH);
             match (decision, run.stage) {
                 (Decision::Allow, Stage::Waiting) => {
+                    let expected:Option<String>=db.query_row(
+                        "SELECT json_extract(prepared,'$.service.id') FROM goals WHERE message=?1",
+                        [&run.ticket.message],|r|r.get(0)).optional()?.flatten();
+                    if let Some(service) = expected {
+                        ensure!(
+                            recipient == Some(service.as_str()),
+                            Invalid("需要先核对结果会发给哪家模型。请使用新版客户端打开执行详情。")
+                        );
+                    }
                     run.stage = Stage::Approved;
                     run.approved = Some(time);
                 }

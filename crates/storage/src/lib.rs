@@ -1,6 +1,7 @@
 //! Short SQLite transactions. Network calls always happen after the transaction closes.
 mod devices;
 mod documents;
+mod goals;
 mod inbox;
 pub use inbox::FollowUp;
 mod drafts;
@@ -26,6 +27,7 @@ use std::{
 };
 
 pub use documents::{Content, Revision};
+pub use goals::{Follow, Inputs as GoalInputs, Reply, Snapshot as GoalSnapshot};
 pub use spaces::EditSpace;
 pub use turns::{Dispatch, Turn};
 
@@ -40,6 +42,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("001_init.sql"),
     include_str!("002_runs.sql"),
     include_str!("003_inbox.sql"),
+    include_str!("004_goals.sql"),
 ];
 
 impl Store {
@@ -85,6 +88,9 @@ impl Store {
         // An in-flight model request may have been billed. Never replay it automatically.
         let tx = db.transaction()?;
         receipts::recover(&tx)?;
+        if goals::recover(&tx)? {
+            bump(&tx)?;
+        }
         if tx.execute(
             "UPDATE inbox_calls SET state='failed' WHERE state='started'",
             [],
@@ -137,13 +143,18 @@ impl Store {
               UNION SELECT space FROM runs WHERE active=1 AND waiting=0",
         )?;
         let attention = db
-            .prepare("SELECT DISTINCT space FROM runs WHERE waiting=1")?
+            .prepare(
+                "SELECT DISTINCT space FROM runs WHERE waiting=1
+                UNION SELECT m.space FROM messages m JOIN goals g ON g.message=m.id
+                WHERE m.phase='interrupted' AND g.prepared IS NOT NULL",
+            )?
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         let busy = stmt
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(Overview {
+            continuous: true,
             inbox: inbox::badge(&db, agent_protocol::now_ms())?,
             version: VERSION.into(),
             protocol: PROTOCOL,

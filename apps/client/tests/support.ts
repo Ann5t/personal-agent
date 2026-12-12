@@ -151,6 +151,57 @@ export const test = base.extend<{ host: Host; peer: Host; provider: Mock }>({
         const body = JSON.parse(bytes)
         calls.push(body)
         const question = JSON.stringify((body.input || body.messages).at(-1))
+        const messages = body.input || body.messages
+        if (messages[0].role === 'system') {
+          const last = messages.at(-1).content as string
+          const state = JSON.parse(
+            last.split('这项工作的记录（含补充要求、待核对材料和回执）\n').at(-1)!,
+          )
+          const item = state.本次分工
+          const guided = state.补充要求.at(-1)
+          const receipts = state.设备回执
+          let text = ''
+          if (guided) text = '按新要求只列出周末日期。'
+          else if (receipts.length)
+            text =
+              '根据设备回执，' +
+              (receipts.at(-1).实际状态 === 'completed'
+                ? '平均值为 ' + receipts.at(-1).原始输出节选.trim().split('\n').at(-1)
+                : '未执行计算。')
+          else if (question.includes('另做一份简介')) {
+            await new Promise((r) => setTimeout(r, 4200))
+            text = '另一份简介已经返回。'
+          } else if (question.includes('算平均流量')) {
+            /* use the real tool response below */
+          } else if (item) {
+            await new Promise((r) =>
+              setTimeout(r, item === '对照时间' ? 120 : question.includes('稍等') ? 6000 : 570),
+            )
+            text = item === '对照时间' ? '周五截止' : '费用 30 元'
+          } else if (!state.已收到的分析结果.length || question.includes('反复核对')) {
+            text = JSON.stringify({ action: 'divide', jobs: ['对照时间', '对照费用'] })
+          } else {
+            text = JSON.stringify({
+              action: 'done',
+              answer: state.已收到的分析结果.map((s: { 返回: string }) => s.返回).join('，') + '。',
+            })
+          }
+          if (text) {
+            if (res.destroyed) return
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(
+              JSON.stringify(
+                body.input
+                  ? {
+                      status: 'completed',
+                      output: [{ type: 'message', content: [{ type: 'output_text', text }] }],
+                    }
+                  : { choices: [{ message: { content: text }, finish_reason: 'stop' }] },
+              ),
+            )
+            return
+          }
+        }
         if (question.includes('拒绝访问')) {
           res.writeHead(401)
           res.end('never-show-this')

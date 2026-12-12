@@ -54,6 +54,9 @@ impl Store {
         {
             bail!(Invalid("草稿过长，建议保存为文件。"))
         }
+        if let Some(limits) = value.goal {
+            agent_domain::goals::validate(limits)?;
+        }
         if let Some(batch) = files {
             agent_domain::prepare(batch)?;
         }

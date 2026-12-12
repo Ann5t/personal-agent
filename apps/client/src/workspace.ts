@@ -68,7 +68,14 @@ export function useDraft(space: string, notice: Notice) {
           await api<void>({
             op: 'save_draft',
             space: key || null,
-            draft: { request, text, quote, reference, choice },
+            draft: {
+              request,
+              text,
+              quote,
+              reference,
+              choice,
+              ...(current.goal ? { goal: current.goal } : {}),
+            },
             uploads: files,
           })
           stored.current.set(key, current.attachments)

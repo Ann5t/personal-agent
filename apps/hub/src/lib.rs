@@ -6,6 +6,7 @@ mod commands;
 pub mod desktop;
 mod devices;
 mod engine;
+mod goals;
 mod inbox;
 mod server;
 

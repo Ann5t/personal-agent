@@ -68,7 +68,9 @@ fn recent(db: &Connection, id: &str) -> Result<Vec<(Role, String)>> {
     let mut stmt = db.prepare(
         "SELECT role, substr(body,1,6000) || COALESCE((
       SELECT group_concat(substr(summary,1,2200),char(10)) FROM runs
-      WHERE message=messages.id AND summary!=''), ''),details,phase FROM messages
+      WHERE message=messages.id AND summary!=''), ''),details,phase,
+        (SELECT json_extract(data,'$.guidance') FROM goals WHERE message=messages.id)
+      FROM messages
       WHERE space=?1 AND phase IN ('complete','failed') ORDER BY seq DESC LIMIT 24",
     )?;
     let mut result = Vec::new();
@@ -79,9 +81,10 @@ fn recent(db: &Connection, id: &str) -> Result<Vec<(Role, String)>> {
             r.get::<_, String>(1)?,
             decode::<Details>(r.get(2)?)?,
             r.get::<_, String>(3)?,
+            r.get::<_, Option<String>>(4)?,
         ))
     })? {
-        let (role, mut body, details, phase) = item?;
+        let (role, mut body, details, phase, guides) = item?;
         let newer = details
             .checks
             .iter()
@@ -112,6 +115,25 @@ fn recent(db: &Connection, id: &str) -> Result<Vec<(Role, String)>> {
             },
             text,
         ));
+        if let Some(raw) = guides {
+            let instructions: Vec<agent_protocol::goals::Guidance> = decode(raw)?;
+            if !instructions.is_empty() && budget > 0 {
+                let content = instructions
+                    .iter()
+                    .rev()
+                    .take(4)
+                    .rev()
+                    .map(|i| i.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let latest = rules::goals::clip(
+                    &format!("对上一项工作的补充要求\n{content}"),
+                    budget.min(2600),
+                );
+                budget = budget.saturating_sub(latest.chars().count());
+                result.push((Role::User, latest));
+            }
+        }
         if budget == 0 {
             break;
         }
@@ -322,6 +344,10 @@ impl Store {
             let mut prompt = context(db, &space, send, &attached, model.images)?;
             prompt.native_search = rules::web::native(&send.choice, model);
             let mut details = Details {
+                progress: send
+                    .goal
+                    .map(|limits| rules::goals::begin(limits, now_ms(), searches.len()))
+                    .transpose()?,
                 choice: send.choice.clone(),
                 service_name: service.name.clone(),
                 public_query: send.public_query.trim().to_owned(),
@@ -361,6 +387,12 @@ impl Store {
                 Role::User,
             )?;
             record(db, &sent.answer, &space.id, "", &details, Role::Assistant)?;
+            if let Some(progress) = &details.progress {
+                if send.notice.is_some() {
+                    bail!(Invalid("请先在独立对话中开启持续推进。"));
+                }
+                crate::goals::create(db, &sent.answer, send, service, &prompt, progress)?;
+            }
             if send.notice.is_none() {
                 crate::inbox::relate(db, &sent.user)?;
             }
@@ -436,7 +468,10 @@ impl Store {
         })
     }
     pub fn stop(&self, id: &str) -> Result<bool> {
-        self.write(|db|Ok(db.execute("UPDATE messages SET phase='stopped' WHERE id=?1 AND phase IN ('pending','running')",[id])?==1))
+        self.write(|db|{
+            if let Some(done)=crate::goals::stop(db,id)?{return Ok(done)}
+            Ok(db.execute("UPDATE messages SET phase='stopped' WHERE id=?1 AND phase IN ('pending','running')",[id])?==1)
+        })
     }
     pub fn mark(&self, id: &str, known: bool) -> Result<()> {
         self.write(|db|{

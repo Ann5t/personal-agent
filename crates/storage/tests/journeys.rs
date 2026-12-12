@@ -32,6 +32,7 @@ fn model(db: &Store, name: &str) -> Choice {
 }
 fn request(db: &Store, space: Option<String>) -> Send {
     Send {
+        goal: None,
         notice: None,
         public_query: String::new(),
         request: new_id(),

@@ -163,6 +163,8 @@ pub(super) fn allowed(cmd: &Command) -> bool {
     matches!(
         cmd,
         Overview
+            | Goal { .. }
+            | AdjustGoal { .. }
             | Inbox { .. }
             | SetInbox { .. }
             | AllowInbox { .. }

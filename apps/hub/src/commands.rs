@@ -11,6 +11,14 @@ use serde_json::{Value, json, to_value};
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Overview,
+    Goal {
+        message: String,
+    },
+    AdjustGoal {
+        message: String,
+        revision: i64,
+        change: agent_protocol::goals::Change,
+    },
     Inbox {
         #[serde(default)]
         archived: bool,
@@ -50,6 +58,7 @@ pub enum Command {
         id: String,
         fingerprint: String,
         decision: agent_protocol::runs::Decision,
+        recipient: Option<String>,
     },
     Reading {
         key: String,
@@ -149,6 +158,21 @@ impl App {
         use Command::*;
         let db = self.db.clone();
         match command {
+            AdjustGoal {
+                message,
+                revision,
+                change,
+            } => {
+                let next = self.db.adjust_goal(&message, revision, change)?;
+                self.changed();
+                if let Some(rev) = next {
+                    let app = self.clone();
+                    tokio::spawn(async move {
+                        app.advance_goal(message, rev, None).await;
+                    });
+                }
+                Ok(json!({"running":next.is_some()}))
+            }
             Targets => Ok(to_value(self.targets().await)?),
             ProposeRun {
                 message,
@@ -243,6 +267,8 @@ fn local(db: &Store, command: Command) -> Result<Value> {
     use Command::*;
     let result = match command {
         Overview => to_value(db.overview()?),
+        Goal { message } => to_value(db.goal(&message)?),
+        AdjustGoal { .. } => unreachable!("control is handled by the scheduler"),
         InboxSignal => Ok(json!({"latest":db.inbox_signal()?})),
         Inbox {
             archived,
@@ -310,7 +336,10 @@ fn local(db: &Store, command: Command) -> Result<Value> {
             id,
             fingerprint,
             decision,
-        } => to_value(db.decide(&id, &fingerprint, decision)?),
+            recipient,
+        } => {
+            to_value(db.decide_with_recipient(&id, &fingerprint, decision, recipient.as_deref())?)
+        }
         Mark { id, known } => to_value(db.mark(&id, known)?),
         Discover { .. } | Send { .. } | RetrySearch { .. } | Targets | ProposeRun { .. } => {
             unreachable!("network commands are handled separately")
