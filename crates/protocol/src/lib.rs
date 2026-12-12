@@ -1,0 +1,277 @@
+//! Stable records shared by the local UI, the hub and paired devices.
+use serde::{Deserialize, Serialize};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const PROTOCOL: u32 = 1;
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const MAX_SOURCE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_TURN_BYTES: usize = 24 * 1024 * 1024;
+
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceKind {
+    Project,
+    Chat,
+}
+
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WebMode {
+    #[default]
+    Off,
+    Model,
+    Multiple,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Choice {
+    pub service: String,
+    pub model: String,
+    pub effort: String,
+    pub web: WebMode,
+    pub sources: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Api {
+    Chat,
+    Responses,
+    Deepseek,
+    Brave,
+    Searxng,
+    Tavily,
+}
+
+impl Api {
+    pub fn is_model(self) -> bool {
+        matches!(self, Self::Chat | Self::Responses | Self::Deepseek)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    pub effort: Vec<String>,
+    pub native_search: bool,
+    pub images: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Service {
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    pub endpoint: String,
+    pub api: Api,
+    #[serde(default)]
+    pub models: Vec<Model>,
+    #[serde(default)]
+    pub has_key: bool,
+}
+
+/// Never derive Debug or Serialize for an object containing an access key.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceInput {
+    pub service: Service,
+    pub key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Space {
+    pub id: String,
+    pub kind: SpaceKind,
+    pub title: String,
+    pub parent: Option<String>,
+    pub archived: bool,
+    pub defaults: Choice,
+    pub created: i64,
+    pub updated: i64,
+    pub revision: i64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Pending,
+    Running,
+    Complete,
+    Stopped,
+    Failed,
+    Interrupted,
+}
+
+impl Phase {
+    pub fn active(self) -> bool {
+        matches!(self, Self::Pending | Self::Running)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct Citation {
+    pub id: String,
+    pub title: String,
+    pub version: i64,
+    pub url: String,
+    pub via: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Details {
+    pub choice: Choice,
+    pub service_name: String,
+    pub files: Vec<Citation>,
+    pub citations: Vec<Citation>,
+    pub quote: String,
+    pub reply_to: Option<String>,
+    pub error: String,
+    pub known: bool,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Message {
+    pub id: String,
+    pub space: String,
+    pub role: Role,
+    pub body: String,
+    pub phase: Phase,
+    pub created: i64,
+    pub details: Details,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Document {
+    pub id: String,
+    pub space: String,
+    pub name: String,
+    pub mime: String,
+    pub size: i64,
+    pub shared: bool,
+    pub version: i64,
+    pub updated: i64,
+    pub summary: String,
+    pub digest: String,
+    pub source: String,
+}
+
+impl Document {
+    pub fn citation(&self) -> Citation {
+        Citation {
+            id: self.id.clone(),
+            title: self.name.clone(),
+            version: self.version,
+            ..Citation::default()
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Upload {
+    pub name: String,
+    pub mime: String,
+    pub data: String,
+    #[serde(default)]
+    pub shared: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Send {
+    pub request: String,
+    pub space: Option<String>,
+    pub text: String,
+    pub choice: Choice,
+    #[serde(default)]
+    pub uploads: Vec<Upload>,
+    #[serde(default)]
+    pub quote: String,
+    #[serde(default)]
+    pub reference: Option<Citation>,
+    #[serde(default)]
+    pub allow_service: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Sent {
+    pub space: String,
+    pub user: String,
+    pub answer: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Overview {
+    pub version: String,
+    pub protocol: u32,
+    pub platform: String,
+    pub architecture: String,
+    pub revision: i64,
+    pub spaces: Vec<Space>,
+    pub defaults: Choice,
+    pub services: Vec<Service>,
+    pub busy: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Thread {
+    pub space: Space,
+    pub messages: Vec<Message>,
+    pub files: Vec<Document>,
+    pub revision: i64,
+    pub has_earlier: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Hit {
+    pub target: String,
+    pub space: String,
+    pub title: String,
+    pub excerpt: String,
+    pub kind: String,
+}
+
+/// Only this bounded, prepared context goes into the model adapter.
+#[derive(Default)]
+pub struct Prompt {
+    pub history: Vec<(Role, String)>,
+    pub question: String,
+    pub references: Vec<(Citation, String)>,
+    pub images: Vec<(String, Vec<u8>)>,
+}
+
+/// Text and references survive a process restart. Unsent file handles stay on the device.
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Draft {
+    pub request: String,
+    pub text: String,
+    pub quote: String,
+    pub reference: Option<Citation>,
+    pub choice: Option<Choice>,
+}

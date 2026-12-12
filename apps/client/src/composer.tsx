@@ -1,0 +1,333 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { ArrowUp, Bookmark, BookmarkCheck, FileText, RotateCcw, X } from 'lucide-react'
+import { useSession } from './workspace'
+import { lookup, type Sent } from './schema'
+import { api, checkFiles, describe, uploads } from './api'
+import { createPortal } from 'react-dom'
+import { Icon, Busy, Problem, useAction, Sheet } from './primitives'
+import { FileSelect } from './file-select'
+import { ModelButton } from './models'
+
+function Thumb({ file }: { file: File }) {
+  const [img, set] = useState('')
+  const [shown, open] = useState(false)
+  useEffect(() => {
+    if (!/^image\/(jpeg|png|webp|gif)$/.test(file.type)) {
+      set('')
+      return
+    }
+    const url = URL.createObjectURL(file)
+    set(url)
+    return () => URL.revokeObjectURL(url)
+  }, [file])
+  if (!img) return <FileText />
+  return (
+    <>
+      <button
+        type="button"
+        aria-label={'预览 ' + file.name}
+        onClick={() => open(true)}
+        className="thumbnail"
+      >
+        <img src={img} alt="" onError={() => set('')} />
+      </button>
+      {shown &&
+        createPortal(
+          <Sheet area="center" close={() => open(false)}>
+            <header className="panel-head">
+              <h2>{file.name}</h2>
+              <Icon label="关闭预览" data-menu-cancel onClick={() => open(false)}>
+                <X />
+              </Icon>
+            </header>
+            <div className="panel-scroll">
+              <img className="preview" src={img} alt={file.name} />
+            </div>
+          </Sheet>,
+          document.body,
+        )}
+    </>
+  )
+}
+
+export function Composer({
+  input,
+  scope,
+}: {
+  input: RefObject<HTMLTextAreaElement | null>
+  scope: string
+}) {
+  const {
+    info,
+    space,
+    ready,
+    notice,
+    draft,
+    update,
+    clear,
+    base,
+    choice,
+    panel,
+    go,
+    offline,
+    refresh,
+    edit,
+    focus,
+  } = useSession()
+  const { busy, run, error, setError } = useAction()
+  const { attachments, reference, quote, text } = draft
+  const current = useRef(scope)
+  current.current = scope
+  const composing = useRef(false)
+  const [drop, showDrop] = useState(false)
+  const dragCount = useRef(0)
+  const form = useRef<HTMLFormElement>(null)
+  const add = useCallback(
+    (files: File[]) => {
+      if (!ready || busy || space?.archived) return
+      const next = attachments.slice()
+      for (const file of files) {
+        if (
+          !next.some(
+            (x) =>
+              x.file.name === file.name &&
+              x.file.size === file.size &&
+              x.file.lastModified === file.lastModified,
+          )
+        )
+          next.push({ file, shared: false })
+      }
+      try {
+        checkFiles(next)
+        if (next.length === attachments.length) {
+          notice('已经添加过了')
+          return
+        }
+        void uploads(next).catch((e) => notice(describe(e)))
+        setError('')
+        update({ attachments: next })
+      } catch (e) {
+        notice(describe(e))
+      }
+    },
+    [ready, busy, space?.archived, attachments, notice, update],
+  )
+  useEffect(() => {
+    const hasFiles = (e: DragEvent) => e.dataTransfer?.types.includes('Files')
+    const enter = (e: DragEvent) => {
+      if (hasFiles(e)) {
+        e.preventDefault()
+        dragCount.current++
+        showDrop(true)
+      }
+    }
+    const leave = (e: DragEvent) => {
+      if (hasFiles(e) && --dragCount.current <= 0) {
+        dragCount.current = 0
+        showDrop(false)
+      }
+    }
+    const over = (e: DragEvent) => {
+      if (hasFiles(e)) e.preventDefault()
+    }
+    const done = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      showDrop(false)
+      dragCount.current = 0
+      if (document.querySelector('.layer:not([hidden]).center')) return
+      add(Array.from(e.dataTransfer?.files || []))
+    }
+    window.addEventListener('dragenter', enter)
+    window.addEventListener('dragleave', leave)
+    window.addEventListener('dragover', over)
+    window.addEventListener('drop', done)
+    return () => {
+      window.removeEventListener('dragenter', enter)
+      window.removeEventListener('dragleave', leave)
+      window.removeEventListener('dragover', over)
+      window.removeEventListener('drop', done)
+    }
+  }, [add])
+  useEffect(() => {
+    setError('')
+  }, [scope])
+  useLayoutEffect(() => {
+    const el = input.current
+    if (!el) return
+    const grow = () => {
+      el.style.height = '0'
+      el.style.height =
+        Math.min(el.scrollHeight, Math.max(70, Math.min(204, innerHeight * 0.28))) + 'px'
+    }
+    grow()
+    window.addEventListener('resize', grow)
+    return () => window.removeEventListener('resize', grow)
+  }, [input, text, ready])
+  const enabled = !!(text.trim() || attachments.length) && !busy && !offline && ready
+  function send(allow = false) {
+    if (!ready || !enabled || scope !== current.current) return
+    if (!lookup(info, choice).model) {
+      panel({ view: info.services.some((s) => s.models.length) ? 'settings' : 'connect' })
+      return
+    }
+    if (!allow && base.service && base.service !== choice.service) {
+      panel({ view: 'permission', choice, proceed: () => send(true) })
+      return
+    }
+    void run(async () => {
+      const files = await uploads(attachments)
+      const sent = await api<Sent>({
+        op: 'send',
+        input: {
+          request: draft.request,
+          space: scope || null,
+          text,
+          choice,
+          uploads: files,
+          reference,
+          quote,
+          allow_service: allow,
+        },
+      })
+      clear(scope)
+      if (scope !== current.current) return
+      if (!scope) go(sent.space)
+      else await refresh()
+      if (info.platform !== 'android') focus()
+    })
+  }
+  if (space?.archived)
+    return (
+      <div className="archived">
+        <span>已归档</span>
+        <button
+          className="quiet"
+          onClick={() =>
+            run(async () => {
+              await edit('archive', { archived: false })
+            })
+          }
+        >
+          <RotateCcw />
+          恢复对话
+        </button>
+        <Problem text={error} />
+      </div>
+    )
+  return (
+    <div className="composer-wrap">
+      <form
+        ref={form}
+        className={'composer' + (drop ? ' drop' : '')}
+        onSubmit={(e) => {
+          e.preventDefault()
+          send()
+        }}
+      >
+        {drop && <div className="drop-zone">松开以添加附件</div>}
+        {quote && (
+          <div className="reference">
+            <span>{quote}</span>
+            <Icon label="取消引用回答" onClick={() => update({ quote: '' })}>
+              <X />
+            </Icon>
+          </div>
+        )}
+        {(reference || !!attachments.length) && (
+          <div className="attachments">
+            {reference && (
+              <div className="attachment">
+                <FileText />
+                <span>{reference.title}</span>
+                <Icon label="取消引用资料" onClick={() => update({ reference: null })}>
+                  <X />
+                </Icon>
+              </div>
+            )}
+            {attachments.map(({ file, shared }, i) => (
+              <div className="attachment" key={i}>
+                <Thumb file={file} />
+                <span>{file.name}</span>
+                {space?.kind === 'project' && (
+                  <Icon
+                    label={(shared ? '仅作为附件 ' : '同时存入项目资料 ') + file.name}
+                    aria-pressed={shared}
+                    onClick={() => {
+                      update({
+                        attachments: attachments.map((a, j) =>
+                          i === j ? { ...a, shared: !a.shared } : a,
+                        ),
+                      })
+                      notice(shared ? '仅用于这条对话' : '发送时一并存入项目资料')
+                    }}
+                  >
+                    {shared ? <BookmarkCheck /> : <Bookmark />}
+                  </Icon>
+                )}
+                <Icon
+                  label={'移除 ' + file.name}
+                  onClick={() => update({ attachments: attachments.filter((_, j) => i !== j) })}
+                >
+                  <X />
+                </Icon>
+              </div>
+            ))}
+          </div>
+        )}
+        <Problem text={error} />
+        <textarea
+          ref={input}
+          rows={1}
+          value={text}
+          readOnly={!ready || busy}
+          aria-label="发送消息"
+          placeholder="发送消息…"
+          maxLength={20000}
+          spellCheck={false}
+          onChange={(e) => {
+            if (error) setError('')
+            update({ text: e.target.value })
+          }}
+          onCompositionStart={() => {
+            composing.current = true
+          }}
+          onCompositionEnd={() => {
+            composing.current = false
+          }}
+          onPaste={(e) => {
+            if (e.clipboardData.files.length) {
+              e.preventDefault()
+              add(Array.from(e.clipboardData.files))
+            }
+          }}
+          onKeyDown={(e) => {
+            if (
+              e.key !== 'Enter' ||
+              e.shiftKey ||
+              e.nativeEvent.isComposing ||
+              e.keyCode === 229 ||
+              composing.current
+            )
+              return
+            if (
+              !e.ctrlKey &&
+              !e.metaKey &&
+              (info.platform === 'android' || matchMedia('(pointer: coarse)').matches)
+            )
+              return
+            e.preventDefault()
+            send()
+          }}
+        />
+        <div className="composer-actions">
+          <FileSelect onFiles={add} />
+          <ModelButton />
+          <Icon label="发送" type="submit" disabled={!enabled} className="send">
+            <span>{busy ? <Busy /> : <ArrowUp />}</span>
+          </Icon>
+        </div>
+      </form>
+    </div>
+  )
+}

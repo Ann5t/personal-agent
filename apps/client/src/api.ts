@@ -1,0 +1,129 @@
+import type { Attachment, Upload, Content } from './schema'
+
+declare global {
+  interface Window {
+    ipc?: { postMessage: (value: string) => void }
+    PersonalAgent?: {
+      save: (file: string, version: number, name: string, mime: string) => void
+      exit: () => void
+      ready: () => void
+    }
+    agentBack?: () => boolean
+    savedFile?: (message: string) => void
+  }
+}
+const boot = location.hash.slice(1)
+if (boot) {
+  sessionStorage.setItem('local-session', boot)
+  history.replaceState(null, '', location.pathname)
+}
+const authorization = 'Bearer ' + (boot || sessionStorage.getItem('local-session') || '')
+export class ConnectionError extends Error {}
+export class ExpiredError extends Error {}
+export const describe = (error: unknown) =>
+  error instanceof Error ? error.message : '未能完成操作，请重试。'
+export async function api<T = void>(
+  body: { op: string; [key: string]: unknown },
+  signal?: AbortSignal,
+): Promise<T> {
+  let r: Response
+  try {
+    r = await fetch('/api', {
+      method: 'POST',
+      headers: { authorization, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      cache: 'no-store',
+      signal,
+    })
+  } catch (e) {
+    if (signal?.aborted) throw e
+    throw new ConnectionError('暂时连不上本机服务，操作还未确认。')
+  }
+  if (r.status === 401) throw new ExpiredError('会话已结束，请从应用重新打开。')
+  const data = await r.json().catch(() => null)
+  if (!r.ok) throw new Error(data?.error || '这次操作没有完成，请重试。')
+  return data as T
+}
+
+export async function changed(after: number, signal: AbortSignal): Promise<number> {
+  const r = await fetch('/api/changes?after=' + after, {
+    headers: { authorization },
+    signal,
+    cache: 'no-store',
+  })
+  if (!r.ok) throw new ConnectionError('正在重新连接…')
+  return (await r.json()).revision
+}
+
+export function checkFiles(attachments: Attachment[]) {
+  if (attachments.length > 12) throw new Error('一次最多选择 12 份文件。')
+  if (attachments.some((a) => a.file.size > 16 * 1024 * 1024))
+    throw new Error('单份文件不能超过 16 MB。')
+  if (attachments.reduce((n, a) => n + a.file.size, 0) > 24 * 1024 * 1024)
+    throw new Error('附件合计不能超过 24 MB，请分批添加。')
+}
+// Read the selected contents while Android's temporary URI grant is still valid.
+const snapshots = new WeakMap<File, Promise<string>>()
+function content(file: File) {
+  let result = snapshots.get(file)
+  if (!result) {
+    result = new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result).split(',')[1] || '')
+      reader.onerror = reader.onabort = () => {
+        snapshots.delete(file)
+        reject(new Error('无法读取 ' + file.name + '，请重新选择。'))
+      }
+      reader.readAsDataURL(file)
+    })
+    snapshots.set(file, result)
+  }
+  return result
+}
+export async function uploads(items: Attachment[]): Promise<Upload[]> {
+  checkFiles(items)
+  return Promise.all(
+    items.map(async ({ file, shared }) => ({
+      name: file.name,
+      mime: file.type,
+      data: await content(file),
+      shared,
+    })),
+  )
+}
+export function restoreAttachments(items: Upload[]): Attachment[] {
+  return items.map(({ name, mime, data, shared }) => {
+    const file = new File([binary(data)], name, { type: mime, lastModified: 0 })
+    snapshots.set(file, Promise.resolve(data))
+    return { file, shared }
+  })
+}
+
+export function binary(data: string) {
+  const raw = atob(data)
+  const buf = new Uint8Array(raw.length)
+  for (let i = 0; i < raw.length; i++) buf[i] = raw.charCodeAt(i)
+  return buf
+}
+
+export async function download({ document: file }: Content) {
+  if (window.PersonalAgent) {
+    window.PersonalAgent.save(file.id, file.version, file.name, file.mime)
+    return
+  }
+  const res = await api<Content>({
+    op: 'content',
+    id: file.id,
+    version: file.version,
+    download: true,
+  })
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(
+    new Blob([binary(res.data || '')], { type: 'application/octet-stream' }),
+  )
+  link.download = file.name
+  document.body.append(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000)
+}

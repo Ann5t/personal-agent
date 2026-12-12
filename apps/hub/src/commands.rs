@@ -1,0 +1,206 @@
+use crate::App;
+use agent_domain::{self as rules, Invalid};
+use agent_protocol::{Choice, Draft, Send as UserSend, ServiceInput, SpaceKind, Upload, WebMode};
+use agent_storage::{Dispatch, EditSpace, Store};
+use anyhow::{Result, bail};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::Deserialize;
+use serde_json::{Value, json, to_value};
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Command {
+    Overview,
+    Draft {
+        space: Option<String>,
+    },
+    SaveDraft {
+        space: Option<String>,
+        draft: Box<Draft>,
+        uploads: Option<Vec<Upload>>,
+    },
+    Location,
+    Create {
+        kind: SpaceKind,
+        title: String,
+    },
+    Edit {
+        id: String,
+        revision: i64,
+        edit: EditSpace,
+    },
+    Thread {
+        id: String,
+        before: Option<String>,
+    },
+    Search {
+        query: String,
+        space: Option<String>,
+    },
+    Files {
+        space: Option<String>,
+    },
+    Content {
+        id: String,
+        version: Option<i64>,
+        #[serde(default)]
+        download: bool,
+    },
+    Upload {
+        space: String,
+        files: Vec<Upload>,
+    },
+    Share {
+        id: String,
+        shared: bool,
+    },
+    Versions {
+        id: String,
+    },
+    Revise {
+        id: String,
+        base: i64,
+        file: Upload,
+    },
+    Restore {
+        id: String,
+        base: i64,
+        version: i64,
+    },
+    Configure {
+        input: ServiceInput,
+    },
+    Discover {
+        input: ServiceInput,
+    },
+    RemoveService {
+        id: String,
+    },
+    Defaults {
+        choice: Choice,
+    },
+    Send {
+        input: Box<UserSend>,
+    },
+    Stop {
+        id: String,
+    },
+    Mark {
+        id: String,
+        known: bool,
+    },
+}
+
+impl App {
+    pub async fn execute(&self, command: Command) -> Result<Value> {
+        use Command::*;
+        let db = self.db.clone();
+        match command {
+            Discover { mut input } => {
+                input.service.endpoint = rules::endpoint(&input.service.endpoint)?;
+                let key = match input.key {
+                    Some(s) => zeroize::Zeroizing::new(s),
+                    None if input.service.id.is_empty() => zeroize::Zeroizing::new(String::new()),
+                    None => {
+                        // An edited form may never redirect an existing secret.
+                        let existing = db
+                            .overview()?
+                            .services
+                            .into_iter()
+                            .find(|s| {
+                                s.id == input.service.id
+                                    && s.api == input.service.api
+                                    && s.endpoint == input.service.endpoint
+                            })
+                            .ok_or(Invalid("接口地址已改变，请添加新服务。"))?;
+                        db.credential(&existing)?
+                    }
+                };
+                Ok(to_value(self.http.discover(&input.service, &key).await?)?)
+            }
+            Send { input } => {
+                if input.choice.web == WebMode::Multiple {
+                    bail!(Invalid("这个版本尚未启用多源搜索。请选择其他联网方式。"))
+                }
+                let dispatch = tokio::task::spawn_blocking(move || db.begin(&input)).await??;
+                match dispatch {
+                    Dispatch::Existing(sent) => Ok(to_value(sent)?),
+                    Dispatch::Start(turn) => {
+                        let result = to_value(&turn.sent)?;
+                        self.changed();
+                        let app = self.clone();
+                        tokio::spawn(async move {
+                            app.run_turn(*turn).await;
+                        });
+                        Ok(result)
+                    }
+                }
+            }
+            other => {
+                let app = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    let before = db.revision()?;
+                    let result = local(&db, other);
+                    if db.revision()? != before {
+                        app.changed();
+                    }
+                    result
+                })
+                .await?
+            }
+        }
+    }
+}
+fn local(db: &Store, command: Command) -> Result<Value> {
+    use Command::*;
+    let result = match command {
+        Overview => to_value(db.overview()?),
+        Location => to_value(db.location().parent()),
+        Draft { space } => {
+            let mut value = to_value(db.draft(space.as_deref())?)?;
+            value["uploads"] = to_value(db.draft_files(space.as_deref())?)?;
+            Ok(value)
+        }
+        SaveDraft {
+            space,
+            draft,
+            uploads,
+        } => to_value(db.save_draft(space.as_deref(), &draft, uploads.as_deref())?),
+        Create { kind, title } => to_value(db.create_space(kind, &title)?),
+        Edit { id, revision, edit } => to_value(db.edit_space(&id, revision, edit)?),
+        Thread { id, before } => to_value(db.thread(&id, before.as_deref())?),
+        Search { query, space } => to_value(db.search(&query, space.as_deref())?),
+        Files { space } => to_value(db.files(space.as_deref())?),
+        Content {
+            id,
+            version,
+            download,
+        } => {
+            let content = db.content(&id, version)?;
+            let data = if download
+                || content.document.mime.starts_with("image/")
+                || content.document.mime == "application/pdf"
+            {
+                Some(STANDARD.encode(&content.data))
+            } else {
+                None
+            };
+            return Ok(json!({"document":content.document,"text":content.text,"data":data}));
+        }
+        Upload { space, files } => to_value(db.upload(&space, &rules::prepare(&files)?)?),
+        Share { id, shared } => to_value(db.share_file(&id, shared)?),
+        Versions { id } => to_value(db.versions(&id)?),
+        Revise { id, base, file } => {
+            let list = rules::prepare(&[file])?;
+            to_value(db.revise(&id, base, &list[0], "手动更新")?)
+        }
+        Restore { id, base, version } => to_value(db.restore(&id, base, version)?),
+        Configure { input } => to_value(db.configure(input)?),
+        RemoveService { id } => to_value(db.remove_service(&id)?),
+        Defaults { choice } => to_value(db.set_defaults(&choice)?),
+        Stop { id } => to_value(db.stop(&id)?),
+        Mark { id, known } => to_value(db.mark(&id, known)?),
+        Discover { .. } | Send { .. } => unreachable!("network commands are handled separately"),
+    };
+    Ok(result?)
+}

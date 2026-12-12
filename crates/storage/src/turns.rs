@@ -1,0 +1,381 @@
+use crate::{Store, decode, documents, encode, missing, revision, settings, spaces};
+use agent_domain::{self as rules, Invalid, PreparedFile};
+use agent_protocol::{
+    Choice, Details, Document, Message, Phase, Prompt, Role, Send, Sent, Service, Space, SpaceKind,
+    Thread, new_id, now_ms,
+};
+use anyhow::{Result, bail};
+use rusqlite::{Connection, OptionalExtension, params};
+
+pub enum Dispatch {
+    Existing(Sent),
+    Start(Box<Turn>),
+}
+
+pub struct Turn {
+    pub sent: Sent,
+    pub service: Service,
+    pub choice: Choice,
+    pub prompt: Prompt,
+    pub details: Details,
+}
+
+fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
+    let phase: String = r.get(4)?;
+    let phase = match phase.as_str() {
+        "pending" => Phase::Pending,
+        "running" => Phase::Running,
+        "stopped" => Phase::Stopped,
+        "complete" => Phase::Complete,
+        "failed" => Phase::Failed,
+        _ => Phase::Interrupted,
+    };
+    Ok(Message {
+        id: r.get(0)?,
+        space: r.get(1)?,
+        role: if r.get::<_, String>(2)? == "user" {
+            Role::User
+        } else {
+            Role::Assistant
+        },
+        body: r.get(3)?,
+        phase,
+        created: r.get(5)?,
+        details: decode(r.get(6)?)?,
+    })
+}
+
+fn record(
+    db: &Connection,
+    id: &str,
+    space: &str,
+    body: &str,
+    details: &Details,
+    role: Role,
+) -> Result<()> {
+    let (author, phase) = if role == Role::User {
+        ("user", "complete")
+    } else {
+        ("assistant", "pending")
+    };
+    db.execute("INSERT INTO messages(id,space,role,body,phase,created,details) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        params![id,space,author,body,phase,now_ms(),encode(details)?])?;
+    Ok(())
+}
+
+fn recent(db: &Connection, id: &str) -> Result<Vec<(Role, String)>> {
+    let mut stmt=db.prepare("SELECT role,substr(body,1,6000) FROM messages WHERE space=?1 AND phase='complete' ORDER BY seq DESC LIMIT 24")?;
+    let mut result = Vec::new();
+    let mut budget = 20_000;
+    for item in stmt.query_map([id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })? {
+        let (role, body) = item?;
+        let text: String = body.chars().take(budget).collect();
+        budget -= text.chars().count();
+        result.push((
+            if role == "user" {
+                Role::User
+            } else {
+                Role::Assistant
+            },
+            text,
+        ));
+        if budget == 0 {
+            break;
+        }
+    }
+    result.reverse();
+    Ok(result)
+}
+
+fn insert_uploads(
+    db: &Connection,
+    space: &Space,
+    incoming: &[PreparedFile],
+) -> Result<Vec<Document>> {
+    let mut result = vec![];
+    for file in incoming {
+        if file.shared && space.kind != SpaceKind::Project {
+            bail!(Invalid("独立对话的附件不会自动存入项目。"));
+        }
+        let doc = documents::insert(db, &space.id, file, "对话附件")?;
+        if !result.iter().any(|d: &Document| d.id == doc.id) {
+            result.push(doc);
+        }
+    }
+    Ok(result)
+}
+
+fn context(
+    db: &Connection,
+    space: &Space,
+    send: &Send,
+    attached: &[Document],
+    images: bool,
+) -> Result<Prompt> {
+    let query = send.text.trim();
+    let mut prompt = Prompt {
+        history: recent(db, &space.id)?,
+        question: query.to_owned(),
+        ..Prompt::default()
+    };
+    let mut selected = attached.to_vec();
+    if let Some(reference) = &send.reference {
+        let target = documents::doc(db, &reference.id, Some(reference.version))?;
+        if target.space != space.id {
+            bail!(Invalid("只能直接引用当前对话或项目的文件。"));
+        }
+        if !selected.iter().any(|f| f.id == target.id) {
+            selected.push(target);
+        }
+    }
+    let forced = selected.len();
+    if !send.quote.trim().is_empty() {
+        prompt.question = format!("引用下文作为资料\n{}\n\n{}", send.quote, prompt.question);
+    }
+    if space.kind == SpaceKind::Project {
+        let mut stmt=db.prepare(
+            "SELECT d.id,d.name,substr(r.extracted,1,28000) FROM documents d JOIN revisions r ON r.document=d.id AND r.version=d.version
+             WHERE d.space=?1 AND d.shared=1 AND length(r.extracted)>0 ORDER BY d.updated DESC LIMIT 100")?;
+        let mut ranked = Vec::new();
+        let generic = ["项目资料", "刚上传", "参考资料", "已上传", "这份文档"]
+            .iter()
+            .any(|s| query.contains(s));
+        for entry in stmt.query_map([&space.id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })? {
+            let (id, name, text) = entry?;
+            if selected.iter().any(|d| d.id == id) {
+                continue;
+            }
+            let score = rules::relevance(query, &name, &text);
+            if score > 0 || generic {
+                ranked.push((id, score));
+            }
+        }
+        ranked.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+        for (id, _) in ranked.into_iter().take(3) {
+            selected.push(documents::doc(db, &id, None)?);
+        }
+    }
+    let mut remaining = 18_000;
+    for (i, doc) in selected.iter().enumerate() {
+        if i >= forced && remaining == 0 {
+            break;
+        }
+        let content = documents::fetch(db, &doc.id, Some(doc.version))?;
+        let name = &doc.name;
+        let text = if !content.text.is_empty() {
+            let n = remaining.min(10_000);
+            let mut excerpt: String = content.text.chars().take(n).collect();
+            remaining -= excerpt.chars().count();
+            if excerpt.len() < content.text.len() {
+                excerpt.push_str("\n（节选）");
+            }
+            excerpt
+        } else if doc.mime.starts_with("image/") && images && i < forced {
+            if doc.size > 8 * 1024 * 1024 {
+                bail!(Invalid("发送给模型的图片需要小于 8 MB。"));
+            }
+            prompt.images.push((doc.mime.clone(), content.data));
+            "图片已随消息提供".into()
+        } else {
+            format!("只提供文件名 {name}，此格式尚未读取正文。请勿推断内容。")
+        };
+        prompt.references.push((doc.citation(), text));
+    }
+    Ok(prompt)
+}
+
+impl Store {
+    pub fn thread(&self, id: &str, before: Option<&str>) -> Result<Thread> {
+        let db = self.lock()?;
+        let space = spaces::get(&db, id)?;
+        let mut stmt = db.prepare(
+            "SELECT id,space,role,body,phase,created,details FROM messages WHERE space=?1
+             AND (?2 IS NULL OR seq < (SELECT seq FROM messages WHERE id=?2 AND space=?1))
+             ORDER BY seq DESC LIMIT 201",
+        )?;
+        let mut messages = stmt
+            .query_map(params![id, before], row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let has_earlier = messages.len() > 200;
+        messages.truncate(200);
+        messages.reverse();
+        Ok(Thread {
+            space,
+            messages,
+            files: documents::current(&db, Some(id))?,
+            revision: revision(&db)?,
+            has_earlier,
+        })
+    }
+
+    pub fn begin(&self, send: &Send) -> Result<Dispatch> {
+        if send.request.len() < 12 || send.request.len() > 96 {
+            bail!(Invalid("消息编号无效，请重试。"));
+        }
+        if send.text.trim().is_empty() && send.uploads.is_empty() {
+            bail!(Invalid("请填写消息或添加文件。"));
+        }
+        if send.text.chars().count() > 20_000 || send.quote.chars().count() > 2_000 {
+            bail!(Invalid("这段文字太长，请作为文件附上。"));
+        }
+        let hash = rules::digest(&serde_json::to_vec(send)?);
+        let files = rules::prepare(&send.uploads)?;
+        self.write(|db| {
+            if let Some((prev, result)) = db
+                .query_row(
+                    "SELECT fingerprint,result FROM commands WHERE id=?1",
+                    [&send.request],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()?
+            {
+                if prev != hash {
+                    bail!(Invalid("相同的消息编号已用于其他内容，请重新发起。"));
+                }
+                return Ok(Dispatch::Existing(decode(result)?));
+            }
+            let services = settings::services(db)?;
+            let (service, model) = rules::check_choice(&send.choice, &services)?;
+            let space = match &send.space {
+                Some(id) => spaces::get(db, id)?,
+                None => {
+                    let title = if send.text.trim().is_empty() {
+                        rules::summary(&files[0].name, 32)
+                    } else {
+                        rules::summary(&send.text, 32)
+                    };
+                    spaces::create(db, SpaceKind::Chat, &title)?
+                }
+            };
+            if space.archived {
+                bail!(Invalid("请先恢复已归档的对话。"));
+            }
+            if !space.defaults.service.is_empty()
+                && space.defaults.service != service.id
+                && !send.allow_service
+            {
+                bail!(Invalid("更换接收内容的服务前，需要确认本次发送范围。"));
+            }
+            if space.defaults.service.is_empty() {
+                db.execute(
+                    "UPDATE spaces SET config=?1,revision=revision+1 WHERE id=?2",
+                    params![encode(&send.choice)?, space.id],
+                )?;
+            }
+            let attached = insert_uploads(db, &space, &files)?;
+            let prompt = context(db, &space, send, &attached, model.images)?;
+            let mut details = Details {
+                choice: send.choice.clone(),
+                service_name: service.name.clone(),
+                citations: prompt.references.iter().map(|(r, _)| r.clone()).collect(),
+                ..Details::default()
+            };
+            if prompt
+                .references
+                .iter()
+                .any(|(_, t)| t.starts_with("只提供文件名"))
+            {
+                details.note = "部分附件只能保留原件，未把正文交给模型。".into();
+            }
+            let mut info = Details {
+                quote: send.quote.clone(),
+                files: attached.iter().map(Document::citation).collect(),
+                ..Details::default()
+            };
+            if let Some(reference) = &send.reference
+                && let Some(real) = details.citations.iter().find(|r| r.id == reference.id)
+                && !info.files.iter().any(|r| r.id == real.id)
+            {
+                info.files.push(real.clone());
+            }
+            let sent = Sent {
+                space: space.id.clone(),
+                user: new_id(),
+                answer: new_id(),
+            };
+            details.reply_to = Some(sent.user.clone());
+            record(
+                db,
+                &sent.user,
+                &space.id,
+                send.text.trim(),
+                &info,
+                Role::User,
+            )?;
+            record(db, &sent.answer, &space.id, "", &details, Role::Assistant)?;
+            db.execute(
+                "UPDATE spaces SET updated=?1 WHERE id=?2",
+                params![now_ms(), space.id],
+            )?;
+            db.execute(
+                "INSERT INTO commands VALUES (?1,?2,?3,?4)",
+                params![send.request, hash, encode(&sent)?, now_ms()],
+            )?;
+            crate::drafts::submitted(db, send.space.as_deref(), &send.request)?;
+            Ok(Dispatch::Start(Box::new(Turn {
+                sent,
+                service: service.clone(),
+                choice: send.choice.clone(),
+                prompt,
+                details,
+            })))
+        })
+    }
+
+    pub fn active(&self, id: &str) -> Result<bool> {
+        let db = self.lock()?;
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1 AND phase IN ('pending','running'))",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+    pub fn claim(&self, id: &str) -> Result<bool> {
+        self.write(|db| {
+            Ok(db.execute(
+                "UPDATE messages SET phase='running' WHERE id=?1 AND phase='pending'",
+                [id],
+            )? == 1)
+        })
+    }
+    pub fn stream(&self, id: &str, body: &str) -> Result<bool> {
+        self.write(|db| {
+            Ok(db.execute(
+                "UPDATE messages SET body=?1 WHERE id=?2 AND phase='running'",
+                params![body, id],
+            )? == 1)
+        })
+    }
+    pub fn finish(&self, id: &str, body: &str, details: &Details) -> Result<bool> {
+        let status = if details.error.is_empty() {
+            "complete"
+        } else {
+            "failed"
+        };
+        self.write(|db|{
+            let n=db.execute("UPDATE messages SET body=?1,details=?2,phase=?3 WHERE id=?4 AND phase='running'",
+                params![body,encode(details)?,status,id])?;
+            if n>0{db.execute("UPDATE spaces SET updated=?1 WHERE id=(SELECT space FROM messages WHERE id=?2)",params![now_ms(),id])?;}
+            Ok(n==1)
+        })
+    }
+    pub fn stop(&self, id: &str) -> Result<bool> {
+        self.write(|db|Ok(db.execute("UPDATE messages SET phase='stopped' WHERE id=?1 AND phase IN ('pending','running')",[id])?==1))
+    }
+    pub fn mark(&self, id: &str, known: bool) -> Result<()> {
+        self.write(|db|{
+            let mut details:Details=db.query_row("SELECT details FROM messages WHERE id=?1 AND phase='complete' AND role='assistant'",[id],|r|decode(r.get(0)?)).optional()?.ok_or_else(missing)?;
+            details.known=known;
+            db.execute("UPDATE messages SET details=?1 WHERE id=?2",params![encode(&details)?,id])?;
+            Ok(())
+        })
+    }
+}

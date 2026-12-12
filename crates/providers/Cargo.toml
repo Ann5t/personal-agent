@@ -1,0 +1,15 @@
+[package]
+name = "agent-providers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+base64.workspace = true
+agent-domain.workspace = true
+agent-protocol.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+url.workspace = true
+thiserror.workspace = true

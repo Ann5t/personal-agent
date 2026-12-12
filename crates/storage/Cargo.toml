@@ -1,0 +1,23 @@
+[package]
+name = "agent-storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+agent-domain.workspace = true
+agent-protocol.workspace = true
+anyhow.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ring.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version="0.61", features=["Win32_Foundation","Win32_Security_Cryptography"] }

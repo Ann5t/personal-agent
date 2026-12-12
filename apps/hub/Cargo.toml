@@ -1,0 +1,43 @@
+[package]
+name = "agent-hub"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+agent-domain.workspace = true
+agent-protocol.workspace = true
+agent-storage.workspace = true
+agent-providers.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+base64.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+dirs = "7"
+mime_guess = "2"
+subtle = "2"
+zeroize.workspace = true
+
+[lib]
+name = "agent_hub"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "personal-agent"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21.1"
+
+[target.'cfg(windows)'.dependencies]
+tao = "0.38"
+windows-sys = { version="0.61", features=["Win32_Foundation","Win32_UI_Shell","Win32_UI_WindowsAndMessaging"] }
+wry = { version = "0.58", default-features = false }
+
+[dev-dependencies]
+reqwest.workspace = true
+tempfile = "3"

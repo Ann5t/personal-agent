@@ -1,0 +1,324 @@
+package io.github.ann5t.personalagent;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.Insets;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.MediaStore;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+import android.window.OnBackInvokedDispatcher;
+
+
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.Proxy;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public final class MainActivity extends Activity {
+    private static final int ATTACH = 101, CAMERA = 102, SAVE = 103;
+    private static final ExecutorService IO = Executors.newSingleThreadExecutor();
+    private static native String startLocal(String directory, byte[] secret);
+    private FrameLayout root;
+    private WebView web;
+    private String origin;
+    private String session;
+    private ValueCallback<Uri[]> choice;
+    private Uri capture;
+    private String exportPath;
+    private boolean loaded;
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        root = new FrameLayout(this);
+        root.setBackgroundColor(Color.WHITE);
+        setContentView(root);
+        getWindow().setNavigationBarColor(Color.WHITE);
+        getWindow().getDecorView().setSystemUiVisibility(
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
+                Insets size = insets.getInsets(WindowInsets.Type.systemBars() |
+                    WindowInsets.Type.ime() | WindowInsets.Type.displayCutout());
+                v.setPadding(size.left, size.top, size.right, size.bottom);
+                return WindowInsets.CONSUMED;
+            });
+            WindowInsetsController controller = getWindow().getInsetsController();
+            int appearance = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            if (controller != null) controller.setSystemBarsAppearance(appearance, appearance);
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
+        }
+        TextView splash = new TextView(this);
+        splash.setText("个人助手");
+        splash.setTextSize(20);
+        splash.setTextColor(Color.rgb(9,107,94));
+        splash.setGravity(android.view.Gravity.CENTER);
+        root.addView(splash);
+        IO.execute(() -> {
+            try {
+                System.loadLibrary("agent_hub");
+                File directory = getNoBackupFilesDir();
+                byte[] secret = LocalKey.load(directory);
+                String local;
+                try {
+                    local = startLocal(directory.getAbsolutePath(), secret);
+                } finally {
+                    Arrays.fill(secret, (byte) 0);
+                }
+                runOnUiThread(() -> showClient(local));
+                CaptureProvider.prune(this);
+            } catch (Exception | LinkageError failure) {
+                runOnUiThread(() -> failure("无法打开本机数据。请检查存储空间和应用版本。不要清除应用数据。"));
+            }
+        });
+    }
+
+    private boolean alive() { return !isFinishing() && !isDestroyed(); }
+
+    private void failure(String reason) {
+        if (!alive()) return;
+        new AlertDialog.Builder(this).setTitle("个人助手暂时无法启动")
+            .setMessage(reason)
+            .setPositiveButton("重试", (dialog, which) -> recreate())
+            .setNegativeButton("关闭", (dialog, which) -> finish()).show();
+    }
+
+    private void showClient(String local) {
+        if (!alive()) return;
+        origin = local.substring(0, local.indexOf('#'));
+        session = local.substring(local.indexOf('#') + 1);
+        try {
+            web = new WebView(this);
+        } catch (RuntimeException failure) {
+            failure("请在系统中安装或启用 Android System WebView，然后重试。");
+            return;
+        }
+        WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags &
+            android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0);
+        WebSettings settings = web.getSettings();
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        settings.setSaveFormData(false);
+        settings.setGeolocationEnabled(false);
+        web.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        web.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if (uri.toString().startsWith(origin)) return false;
+                if (request.isForMainFrame() && request.hasGesture() &&
+                    ("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE));
+                    } catch (RuntimeException ignored) {
+                        toast("请先安装浏览器。");
+                    }
+                }
+                return true;
+            }
+            @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest request) {
+                String url = request.getUrl().toString();
+                if (url.startsWith(origin) || url.startsWith("blob:" + origin) || url.startsWith("data:image/")) return null;
+                return new WebResourceResponse("text/plain", "UTF-8", new ByteArrayInputStream(new byte[0]));
+            }
+            @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
+                if (r.isForMainFrame()) failure("未能连接本机服务。请重新打开应用。");
+            }
+        });
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams params) {
+                if (v.getUrl() == null || !v.getUrl().startsWith(origin)) return false;
+                choose(cb, params);
+                return true;
+            }
+            @Override public void onPermissionRequest(PermissionRequest request) { request.deny(); }
+        });
+        web.addJavascriptInterface(new Bridge(), "PersonalAgent");
+        root.removeAllViews();
+        root.addView(web);
+        root.requestApplyInsets();
+        web.loadUrl(local);
+        root.postDelayed(() -> {
+            if (!loaded && alive()) failure("界面没有正常加载。请更新 Android System WebView 后重试。");
+        }, 25000);
+    }
+
+    private final class Bridge {
+        @JavascriptInterface public void ready() { runOnUiThread(() -> loaded = true); }
+
+        @JavascriptInterface public void save(String id, int version, String name, String type) {
+            if (id == null || !id.matches("[a-f0-9-]{36}") || version < 1 || name == null ||
+                name.contains("/") || name.contains("\\") || name.length() > 512) return;
+            runOnUiThread(() -> {
+                if (!alive() || exportPath != null) return;
+                exportPath = "api/download/" + id + "/" + version;
+                try {
+                    startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                        .setType(type == null ? "application/octet-stream" : type)
+                        .putExtra(Intent.EXTRA_TITLE, name)
+                        .addCategory(Intent.CATEGORY_OPENABLE), SAVE);
+                } catch (RuntimeException e) {
+                    exportPath = null;
+                    toast("无法打开系统文件选择器。");
+                }
+            });
+        }
+    }
+
+    private void choose(ValueCallback<Uri[]> cb, WebChromeClient.FileChooserParams params) {
+        finishChoice(null);
+        choice = cb;
+        try {
+            if (params.isCaptureEnabled()) {
+                capture = CaptureProvider.create(this);
+                Intent request = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                request.putExtra(MediaStore.EXTRA_OUTPUT, capture);
+                request.setClipData(ClipData.newRawUri("photo", capture));
+                request.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivityForResult(request, CAMERA);
+            } else {
+                boolean photos = Arrays.asList(params.getAcceptTypes()).contains("image/*");
+                boolean multiple = params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE;
+                Intent intent;
+                if (photos && Build.VERSION.SDK_INT >= 33) {
+                    intent = new Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*");
+                    if (multiple) intent.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, Math.min(12, MediaStore.getPickImagesMaxLimit()));
+                } else {
+                    intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple).setType(photos ? "image/*" : "*/*");
+                }
+                startActivityForResult(intent, ATTACH);
+            }
+        } catch (Exception e) {
+            finishChoice(null);
+            toast("无法打开相机或文件选择器，请改用文件。");
+        }
+    }
+
+    private void finishChoice(Uri[] uris) {
+        if (choice != null) choice.onReceiveValue(uris);
+        choice = null;
+        if (capture != null) {
+            revokeUriPermission(capture, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            if (uris == null) CaptureProvider.resolve(this, capture).delete();
+            capture = null;
+        }
+    }
+
+    private boolean externalDocument(Uri uri) {
+        return uri != null && "content".equals(uri.getScheme()) &&
+            !CaptureProvider.AUTHORITY.equals(uri.getAuthority()) && uri.getAuthority() != null;
+    }
+
+    @Override protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code == SAVE) {
+            String path = exportPath;
+            exportPath = null;
+            if (path != null && result == RESULT_OK && data != null && externalDocument(data.getData())) {
+                Uri destination = data.getData();
+                IO.execute(() -> export(path, destination));
+            }
+            return;
+        }
+        if (choice == null) return;
+        List<Uri> files = new ArrayList<>();
+        if (result == RESULT_OK && code == CAMERA && capture != null) {
+            if (CaptureProvider.resolve(this, capture).length() > 0) files.add(capture);
+        } else if (result == RESULT_OK && code == ATTACH && data != null) {
+            ClipData clip = data.getClipData();
+            if (clip == null) {
+                if (externalDocument(data.getData())) files.add(data.getData());
+            } else {
+                for (int i = 0; i < clip.getItemCount() && i < 13; i++) {
+                    Uri item = clip.getItemAt(i).getUri();
+                    if (externalDocument(item)) files.add(item);
+                }
+            }
+        }
+        finishChoice(files.isEmpty() ? null : files.toArray(new Uri[0]));
+    }
+
+    private void export(String path, Uri destination) {
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection) new URL(origin + path).openConnection(Proxy.NO_PROXY);
+            connection.setRequestProperty("Authorization", "Bearer " + session);
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(3000);
+            connection.setReadTimeout(15000);
+            if (connection.getResponseCode() != 200) throw new IllegalStateException();
+            try (InputStream in = connection.getInputStream();
+                 OutputStream out = getContentResolver().openOutputStream(destination, "w")) {
+                if (out == null) throw new IllegalStateException();
+                byte[] buffer = new byte[32768];
+                for (int n; (n = in.read(buffer)) != -1;) out.write(buffer, 0, n);
+            }
+            toast("已保存原件");
+        } catch (Exception e) {
+            toast("未能保存文件，请检查目标位置。");
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    private void toast(String text) {
+        runOnUiThread(() -> {
+            if (alive()) Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+        });
+    }
+
+    private void back() {
+        if (web == null) { moveTaskToBack(true); return; }
+        web.evaluateJavascript("window.agentBack && window.agentBack()", result -> {
+            if (!"true".equals(result)) moveTaskToBack(true);
+        });
+    }
+
+    @Override public void onBackPressed() { back(); }
+    @Override protected void onDestroy() {
+        finishChoice(null);
+        if (web != null) {
+            root.removeView(web);
+            web.removeJavascriptInterface("PersonalAgent");
+            web.destroy();
+        }
+        super.onDestroy();
+    }
+}

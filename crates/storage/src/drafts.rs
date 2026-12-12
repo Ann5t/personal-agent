@@ -1,0 +1,101 @@
+use crate::{Store, read_pref, set_pref, spaces};
+use agent_domain::Invalid;
+use agent_protocol::{Draft, Upload};
+use anyhow::{Result, bail};
+use rusqlite::Connection;
+
+fn slot(space: Option<&str>) -> String {
+    format!("draft:{}", space.unwrap_or_default())
+}
+
+pub(crate) fn submitted(db: &Connection, space: Option<&str>, id: &str) -> Result<()> {
+    let key = slot(space);
+    if read_pref::<Draft>(db, &key)?.is_some_and(|d| d.request == id) {
+        db.execute(
+            "DELETE FROM prefs WHERE key=?1 OR key=?2",
+            [&key, &format!("files:{key}")],
+        )?;
+    }
+    Ok(())
+}
+
+impl Store {
+    pub fn draft(&self, space: Option<&str>) -> Result<Draft> {
+        let db = self.lock()?;
+        Ok(read_pref(&db, &slot(space))?.unwrap_or_default())
+    }
+
+    pub fn draft_files(&self, space: Option<&str>) -> Result<Vec<Upload>> {
+        let db = self.lock()?;
+        Ok(read_pref(&db, &format!("files:{}", slot(space)))?.unwrap_or_default())
+    }
+
+    pub fn save_draft(
+        &self,
+        space: Option<&str>,
+        value: &Draft,
+        files: Option<&[Upload]>,
+    ) -> Result<()> {
+        if value.text.chars().count() > 20000
+            || value.quote.chars().count() > 2000
+            || value.request.len() < 12
+            || value.request.len() > 96
+            || serde_json::to_vec(value)?.len() > 150_000
+        {
+            bail!(Invalid("草稿过长，建议保存为文件。"))
+        }
+        if let Some(batch) = files {
+            agent_domain::prepare(batch)?;
+        }
+        let mut guard = self.lock()?;
+        let db = guard.transaction()?;
+        if let Some(space) = space {
+            spaces::get(&db, space)?;
+        }
+        if db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM commands WHERE id=?1)",
+            [&value.request],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(());
+        }
+        set_pref(&db, &slot(space), value)?;
+        if let Some(batch) = files {
+            set_pref(&db, &format!("files:{}", slot(space)), &batch)?;
+        }
+        db.commit()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reopening_keeps_local_drafts_separate_from_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Store::open(dir.path()).unwrap();
+        let p = db
+            .create_space(agent_protocol::SpaceKind::Project, "提纲")
+            .unwrap();
+        let d = Draft {
+            request: agent_protocol::new_id(),
+            text: "写到一半".into(),
+            ..Default::default()
+        };
+        let files = [Upload {
+            name: "draft.txt".into(),
+            mime: "text/plain".into(),
+            data: "aGk=".into(),
+            shared: false,
+        }];
+        db.save_draft(Some(&p.id), &d, Some(&files)).unwrap();
+        db.save_draft(Some(&p.id), &d, None).unwrap();
+        drop(db);
+        let db = Store::open(dir.path()).unwrap();
+        assert!(db.draft(None).unwrap().text.is_empty());
+        assert!(db.draft_files(None).unwrap().is_empty());
+        assert_eq!(db.draft_files(Some(&p.id)).unwrap()[0].data, "aGk=");
+        assert_eq!(db.draft(Some(&p.id)).unwrap().text, "写到一半");
+    }
+}

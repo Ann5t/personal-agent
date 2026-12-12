@@ -1,0 +1,90 @@
+"""Package previously compiled release binaries without exposing private build artifacts."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import tarfile
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = json.loads((ROOT / "apps/client/package.json").read_text(encoding="utf-8"))["version"]
+parser = argparse.ArgumentParser()
+parser.add_argument("--windows", type=Path, default=os.getenv("CARGO_TARGET_DIR", ROOT / "target"))
+parser.add_argument("--arm-windows", type=Path, required=True)
+parser.add_argument("--linux", type=Path, required=True)
+parser.add_argument("--android", type=Path, required=True)
+parser.add_argument("--output", type=Path, default=ROOT / "out" / VERSION)
+parser.add_argument("--notices", type=Path)
+args = parser.parse_args()
+out = args.output
+out.mkdir(parents=True, exist_ok=True)
+name = "personal-agent-" + VERSION
+assets = []
+
+
+def digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def pe_check(path: Path, machine: int) -> None:
+    data = path.read_bytes()
+    table = struct.unpack_from("<I", data, 0x3C)[0]
+    assert data[table:table + 4] == b"PE\0\0" and struct.unpack_from("<H", data, table + 4)[0] == machine
+
+
+def copy(source: Path, target: str) -> None:
+    path = out / target
+    shutil.copyfile(source, path)
+    assets.append(path)
+
+
+with zipfile.ZipFile(args.android) as apk:
+    assert all(f"lib/{abi}/libagent_hub.so" in apk.namelist() for abi in ("arm64-v8a", "x86_64"))
+    assert "classes.dex" in apk.namelist()
+copy(args.android, f"{name}-android.apk")
+
+x64 = args.windows / "x86_64-pc-windows-msvc/release/personal-agent.exe"
+pe_check(x64, 0x8664)
+copy(x64, f"{name}-windows-x64.exe")
+arm = args.arm_windows / "aarch64-pc-windows-gnullvm/release"
+loaders = list((arm / "build").glob("webview2-com-sys*/**/out/arm64/WebView2Loader.dll"))
+assert loaders and len({digest(item) for item in loaders}) == 1
+loader = loaders[0]
+pe_check(arm / "personal-agent.exe", 0xAA64)
+pe_check(loader, 0xAA64)
+package = out / f"{name}-windows-arm64.zip"
+with zipfile.ZipFile(package, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    archive.write(arm / "personal-agent.exe", "personal-agent.exe")
+    archive.write(loader, loader.name)
+    if args.notices:
+        archive.write(args.notices, "THIRD-PARTY.txt")
+assets.append(package)
+
+for arch, relative, machine in [
+    ("x64", "release", 62), ("arm64", "aarch64-unknown-linux-gnu/release", 183)
+]:
+    exe = args.linux / relative / "personal-agent"
+    head = exe.read_bytes()[:20]
+    assert head[:4] == b"\x7fELF" and struct.unpack_from("<H", head, 18)[0] == machine
+    package = out / f"{name}-linux-{arch}.tar.gz"
+    with tarfile.open(package, "w:gz") as archive:
+        for path, entry, mode in [(exe, "personal-agent", 0o755),
+                                  (args.notices, "THIRD-PARTY.txt", 0o644)]:
+            if path:
+                meta = archive.gettarinfo(str(path), entry)
+                meta.mode, meta.uid, meta.gid = mode, 0, 0
+                meta.uname = meta.gname = ""
+                with path.open("rb") as stream:
+                    archive.addfile(meta, stream)
+    assets.append(package)
+if args.notices:
+    copy(args.notices, "THIRD-PARTY.txt")
+sums = "".join(f"{digest(asset)}  {asset.name}\n" for asset in assets)
+(out / "SHA256SUMS.txt").write_text(sums, encoding="utf-8", newline="\n")
+for asset in assets:
+    print(f"{asset.name:48} {asset.stat().st_size:10}")

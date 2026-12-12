@@ -1,0 +1,246 @@
+use super::{Fault, Result};
+use agent_protocol::{Api, Citation};
+use serde_json::Value;
+
+#[derive(Default)]
+pub struct Output {
+    pub text: String,
+    pub citations: Vec<Citation>,
+}
+const MAX_RESPONSE: usize = 4 * 1024 * 1024;
+
+#[derive(Default)]
+pub(super) struct Decoder {
+    pending: Vec<u8>,
+    output: Output,
+    done: bool,
+    stopped: bool,
+    total: usize,
+}
+
+fn decode(bytes: &[u8]) -> Result<Value> {
+    serde_json::from_slice(bytes).map_err(|_| Fault::Format)
+}
+
+impl Decoder {
+    /// Buffer whole SSE lines, not chunks. A TCP split can be in the middle of a code point.
+    pub fn push(&mut self, api: Api, bytes: &[u8], mut emit: impl FnMut(&str)) -> Result<bool> {
+        self.total += bytes.len();
+        if self.total > 32 * 1024 * 1024 {
+            return Err(Fault::Size);
+        }
+        self.pending.extend_from_slice(bytes);
+        let mut start = 0;
+        let mut events = vec![];
+        for (i, &byte) in self.pending.iter().enumerate() {
+            if byte != b'\n' {
+                continue;
+            }
+            let line = std::str::from_utf8(&self.pending[start..i])
+                .map_err(|_| Fault::Format)?
+                .trim();
+            start = i + 1;
+            if let Some(s) = line.strip_prefix("data:") {
+                let s = s.trim();
+                if !s.is_empty() {
+                    events.push(s.to_string());
+                }
+            }
+        }
+        self.pending.drain(..start);
+        if self.pending.len() > 8 * 1024 * 1024 {
+            return Err(Fault::Size);
+        }
+        for item in events {
+            if item == "[DONE]" {
+                if api != Api::Responses {
+                    self.done = true;
+                }
+                break;
+            }
+            let prev = self.output.text.len();
+            self.event(api, decode(item.as_bytes())?, true)?;
+            if self.output.text.len() != prev {
+                emit(&self.output.text);
+            }
+            if self.done {
+                break;
+            }
+        }
+        Ok(self.done)
+    }
+
+    pub fn finish(self) -> Result<Output> {
+        if !self.done && !self.stopped {
+            return Err(Fault::Incomplete);
+        }
+        if self.output.text.trim().is_empty() {
+            return Err(Fault::Empty);
+        }
+        Ok(self.output)
+    }
+
+    pub fn single(mut self, api: Api, bytes: &[u8]) -> Result<Output> {
+        self.event(api, decode(bytes)?, false)?;
+        self.done = true;
+        self.finish()
+    }
+    fn cite(&mut self, item: &Value) {
+        if self.output.citations.len() >= 40 {
+            return;
+        }
+        let item = if item["url_citation"].is_object() {
+            &item["url_citation"]
+        } else {
+            item
+        };
+        let Some(url) = item["url"].as_str().filter(|u| u.len() <= 4096) else {
+            return;
+        };
+        let Ok(link) = url::Url::parse(url) else {
+            return;
+        };
+        if !matches!(link.scheme(), "http" | "https")
+            || link.host_str().is_none()
+            || !link.username().is_empty()
+            || link.password().is_some()
+        {
+            return;
+        }
+        if self.output.citations.iter().any(|c| c.url == url) {
+            return;
+        }
+        let title = item["title"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| link.host_str().unwrap_or("原文"));
+        self.output.citations.push(Citation {
+            url: url.to_owned(),
+            title: agent_domain::summary(title, 180),
+            ..Default::default()
+        });
+    }
+    fn output_items(&mut self, response: &Value) {
+        let mut full = String::new();
+        for item in response["output"].as_array().into_iter().flatten() {
+            if item["type"] != "message" {
+                continue;
+            }
+            for part in item["content"].as_array().into_iter().flatten() {
+                if part["type"] == "output_text" || part["type"] == "refusal" {
+                    full.push_str(
+                        part["text"]
+                            .as_str()
+                            .or_else(|| part["refusal"].as_str())
+                            .unwrap_or_default(),
+                    );
+                    for cite in part["annotations"].as_array().into_iter().flatten() {
+                        self.cite(cite);
+                    }
+                }
+            }
+        }
+        if !full.is_empty() {
+            self.output.text = full;
+        }
+    }
+    fn event(&mut self, api: Api, body: Value, stream: bool) -> Result<()> {
+        if !body["error"].is_null() {
+            return Err(Fault::Rejected);
+        }
+        if api == Api::Responses {
+            if !stream {
+                match body["status"].as_str() {
+                    Some("failed" | "cancelled") => return Err(Fault::Rejected),
+                    Some("incomplete" | "in_progress" | "queued") => return Err(Fault::Incomplete),
+                    _ => self.output_items(&body),
+                }
+            } else {
+                match body["type"].as_str() {
+                    Some("response.output_text.delta" | "response.refusal.delta") => self
+                        .output
+                        .text
+                        .push_str(body["delta"].as_str().ok_or(Fault::Format)?),
+                    Some("response.output_text.annotation.added") => self.cite(&body["annotation"]),
+                    Some("response.completed") => {
+                        self.output_items(&body["response"]);
+                        self.done = true;
+                    }
+                    Some("response.failed" | "error" | "response.cancelled") => {
+                        return Err(Fault::Rejected);
+                    }
+                    Some("response.incomplete") => return Err(Fault::Incomplete),
+                    _ => {}
+                }
+            }
+        } else {
+            let choice = &body["choices"][0];
+            let message = if stream {
+                &choice["delta"]
+            } else {
+                &choice["message"]
+            };
+            if let Some(s) = message["content"]
+                .as_str()
+                .or_else(|| message["refusal"].as_str())
+            {
+                self.output.text.push_str(s);
+            }
+            for cite in message["annotations"].as_array().into_iter().flatten() {
+                self.cite(cite);
+            }
+            match choice["finish_reason"].as_str() {
+                Some("stop") => self.stopped = true,
+                Some("length" | "insufficient_system_resource") => return Err(Fault::Incomplete),
+                Some("content_filter" | "tool_calls" | "function_call") => {
+                    return Err(Fault::Rejected);
+                }
+                _ => {}
+            }
+        }
+        if self.output.text.len() > MAX_RESPONSE {
+            return Err(Fault::Size);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn response_text_done_does_not_imply_completion() {
+        let mut decoder = Decoder::default();
+        let data = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"中文🌬\"}\r\n\r\ndata: {\"type\":\"response.output_text.done\"}\n\n";
+        let mut out = String::new();
+        for byte in data.as_bytes() {
+            assert!(
+                !decoder
+                    .push(Api::Responses, &[*byte], |s| out = s.to_string())
+                    .unwrap()
+            );
+        }
+        assert_eq!(out, "中文🌬");
+        assert!(matches!(decoder.finish(), Err(Fault::Incomplete)));
+    }
+    #[test]
+    fn private_reasoning_never_becomes_assistant_text() {
+        let mut decoder = Decoder::default();
+        let data = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"not output\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"42\"}}]}\n\ndata: [DONE]\n\n";
+        assert!(
+            decoder
+                .push(Api::Deepseek, data.as_bytes(), |_| {})
+                .unwrap()
+        );
+        assert_eq!(decoder.finish().unwrap().text, "42");
+    }
+    #[test]
+    fn full_response_handles_citations() {
+        let data = r#"{"output":[{"type":"message","content":[{"type":"output_text","text":"42","annotations":[{"url":"https://example.org","title":"原文"},{"url":"javascript:alert(1)"}]}]}]}"#;
+        let result = Decoder::default()
+            .single(Api::Responses, data.as_bytes())
+            .unwrap();
+        assert_eq!(result.text, "42");
+        assert_eq!(result.citations.len(), 1);
+    }
+}

@@ -1,0 +1,162 @@
+export type Mode = 'off' | 'model' | 'multiple'
+export type Api = 'chat' | 'responses' | 'deepseek' | 'brave' | 'searxng' | 'tavily'
+export type Model = {
+  id: string
+  name: string
+  effort: string[]
+  native_search: boolean
+  images: boolean
+}
+export type Service = {
+  id: string
+  name: string
+  endpoint: string
+  api: Api
+  models: Model[]
+  has_key: boolean
+}
+export type Choice = {
+  service: string
+  model: string
+  effort: string
+  web: Mode
+  sources: string[]
+}
+export type Space = {
+  id: string
+  kind: 'chat' | 'project'
+  title: string
+  archived: boolean
+  parent: string | null
+  defaults: Choice
+  revision: number
+  updated: number
+}
+export type Citation = { id: string; title: string; version: number; url: string; via: string[] }
+export type Details = {
+  choice: Choice
+  service_name: string
+  files: Citation[]
+  citations: Citation[]
+  quote: string
+  reply_to: string | null
+  error: string
+  known: boolean
+  note: string
+}
+export type Message = {
+  id: string
+  space: string
+  role: 'user' | 'assistant'
+  body: string
+  phase: 'pending' | 'running' | 'complete' | 'stopped' | 'failed' | 'interrupted'
+  created: number
+  details: Details
+}
+export type Doc = {
+  id: string
+  space: string
+  name: string
+  mime: string
+  size: number
+  shared: boolean
+  version: number
+  updated: number
+  summary: string
+  digest: string
+  source: string
+}
+export type Revision = {
+  version: number
+  created: number
+  source: string
+  size: number
+  digest: string
+}
+export type Content = { document: Doc; text: string; data: string | null }
+export type Overview = {
+  version: string
+  protocol: number
+  platform: string
+  architecture: string
+  revision: number
+  spaces: Space[]
+  defaults: Choice
+  services: Service[]
+  busy: string[]
+}
+export type Thread = {
+  space: Space
+  messages: Message[]
+  files: Doc[]
+  revision: number
+  has_earlier: boolean
+}
+export type Hit = {
+  target: string
+  space: string
+  title: string
+  excerpt: string
+  kind: 'file' | 'chat' | 'project'
+}
+export type Upload = { name: string; mime: string; data: string; shared: boolean }
+export type Draft = {
+  request: string
+  text: string
+  quote: string
+  reference: Citation | null
+  choice: Choice | null
+}
+export type Compose = Draft & { attachments: Attachment[] }
+export type Attachment = { file: File; shared: boolean }
+export type Sent = { space: string; user: string; answer: string }
+export type Panel =
+  | { view: 'title' | 'create' | 'move' | 'archive' }
+  | { view: 'settings' }
+  | { view: 'connect'; service?: Service }
+  | { view: 'files' | 'search'; global: boolean }
+  | { view: 'file'; id: string; version?: number }
+  | { view: 'history'; doc: Doc }
+  | { view: 'message'; message: Message }
+  | { view: 'permission'; choice: Choice; proceed: () => void }
+
+export const emptyChoice: Choice = { service: '', model: '', effort: '', web: 'off', sources: [] }
+export const preset = (s: Service, m: Model): Choice => ({
+  ...emptyChoice,
+  service: s.id,
+  model: m.id,
+})
+export function lookup(info: Overview, choice: Choice) {
+  const service = info.services.find((s) => s.id === choice.service)
+  const model = service?.models.find((m) => m.id === choice.model)
+  return { service, model }
+}
+export const intensity: Record<string, string> = {
+  off: '关闭',
+  none: '关闭',
+  minimal: '极低',
+  low: '低',
+  medium: '中',
+  high: '高',
+  xhigh: '超高',
+  max: '最高',
+}
+export const modeLabels: Record<Mode, string> = {
+  off: '不联网',
+  model: '模型联网',
+  multiple: '多源搜索',
+}
+export const active = (m: Message) => m.phase === 'pending' || m.phase === 'running'
+export const bytes = (n: number) =>
+  n < 1024 ? n + ' B' : n < 1048576 ? Math.ceil(n / 1024) + ' KB' : (n / 1048576).toFixed(1) + ' MB'
+export const date = (t: number) =>
+  new Date(t).toLocaleString('zh-CN', {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+export const newRequest = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
+    n.toString(16).padStart(2, '0'),
+  ).join('')

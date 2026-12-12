@@ -1,0 +1,183 @@
+import { expect, test as base, type Page } from '@playwright/test'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { access, mkdtemp, readFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+
+const bin =
+  process.env.PA_APP ||
+  join(
+    process.env.CARGO_TARGET_DIR || resolve('../../target'),
+    'debug',
+    process.platform === 'win32' ? 'personal-agent.exe' : 'personal-agent',
+  )
+type Host = {
+  base: string
+  url: string
+  data: string
+  start: () => Promise<void>
+  stop: () => Promise<void>
+}
+type Mock = { url: string; calls: Record<string, unknown>[] }
+
+export const test = base.extend<{ host: Host; provider: Mock }>({
+  host: async ({}, use, testInfo) => {
+    const data = await mkdtemp(join(process.env.PA_LAB || tmpdir(), 'pa-ui-'))
+    let task: ReturnType<typeof spawn> | undefined
+    let cycle = 0
+    const host: Host = {
+      data,
+      base: '',
+      url: '',
+      async start() {
+        const file = join(data, 'run-' + cycle++)
+        await access(bin)
+        const process = spawn(bin, ['--data-dir', data, '--ready-file', file, '--headless'], {
+          windowsHide: true,
+        })
+        task = process
+        let error = ''
+        process.stderr.on('data', (buf) => {
+          error += String(buf)
+        })
+        await expect
+          .poll(
+            async () => {
+              if (process.exitCode !== null) throw Error('Service exited ' + error)
+              host.url = await readFile(file, 'utf8').catch(() => '')
+              return host.url.length
+            },
+            { timeout: 12000 },
+          )
+          .toBeGreaterThan(40)
+        host.base = host.url.split('#')[0]
+      },
+      async stop() {
+        if (task && task.exitCode === null && !task.killed) {
+          const exited = once(task, 'exit')
+          task.kill()
+          await exited
+        }
+      },
+    }
+    await host.start()
+    try {
+      await use(host)
+    } finally {
+      await host.stop()
+      if (testInfo.status !== testInfo.expectedStatus) console.log('Test data in ' + data)
+    }
+  },
+  provider: async ({}, use) => {
+    const calls: Record<string, unknown>[] = []
+    const mock = createServer(async (req, res) => {
+      if (req.url === '/v1/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            data: [
+              {
+                id: 'reader',
+                name: '阅读模型',
+                tools: ['web_search'],
+                effort: { supported_levels: ['low', 'medium', 'high'] },
+              },
+              { id: 'alternate', name: '长名称用于检测窄屏时会不会挤掉发送和附件按钮的模型' },
+            ],
+          }),
+        )
+        return
+      }
+      if (req.url === '/v1/chat/completions' || req.url === '/v1/responses') {
+        let bytes = ''
+        for await (const data of req) bytes += data
+        const body = JSON.parse(bytes)
+        calls.push(body)
+        const question = JSON.stringify((body.input || body.messages).at(-1))
+        if (question.includes('拒绝访问')) {
+          res.writeHead(401)
+          res.end('never-show-this')
+          return
+        }
+        if (question.includes('慢回答')) await new Promise((r) => setTimeout(r, 1300))
+        const answer = question.includes('七点')
+          ? '读书会在 **七点** 开始。'
+          : '已收到。请看[原文](https://example.org/info)。'
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        const write = (msg: unknown) => res.write('data: ' + JSON.stringify(msg) + '\n\n')
+        if (body.input) {
+          write({ type: 'response.output_text.delta', delta: answer })
+          write({ type: 'response.completed' })
+        } else {
+          write({ choices: [{ delta: { content: answer } }] })
+          res.write('data: [DONE]\n\n')
+        }
+        res.end()
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    mock.listen(0, '127.0.0.1')
+    await once(mock, 'listening')
+    const address = mock.address()
+    if (!address || typeof address === 'string') throw Error('Local test port')
+    try {
+      await use({ url: 'http://127.0.0.1:' + address.port + '/v1', calls })
+    } finally {
+      mock.closeAllConnections()
+      mock.close()
+    }
+  },
+})
+export { expect }
+export const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+export const field = (page: Page) => page.getByRole('textbox', { name: '发送消息', exact: true })
+export const dialog = (page: Page) => page.getByRole('dialog').last()
+export async function setup(page: Page, endpoint: string, name = '本机阅读', protocol = 'chat') {
+  await button(page, '接入模型').last().click()
+  await button(page, '其他服务').click()
+  await page.getByLabel('服务名称').fill(name)
+  await page.getByLabel('接口类型').selectOption(protocol)
+  await page.getByLabel('服务地址').fill(endpoint)
+  await button(page, '读取模型列表').click()
+  await button(page, '阅读模型').click()
+  await page.getByRole('button', { name: /长名称用于/ }).click()
+  await button(page, '保存 2 个模型').click()
+}
+export async function nav(page: Page) {
+  if (await button(page, '打开导航').isVisible()) await button(page, '打开导航').click()
+}
+export async function project(page: Page, title: string) {
+  await nav(page)
+  await button(page, '新建项目').click()
+  await page.getByLabel('项目名称').fill(title)
+  await dialog(page).getByRole('button', { name: '创建项目' }).click()
+  await expect(page.locator('main .title')).toContainText(title)
+  await expect(field(page)).toBeEditable()
+}
+export async function snap(page: Page, name: string) {
+  if (process.env.PA_SHOTS)
+    await page.screenshot({
+      path: join(process.env.PA_SHOTS, name + '.png'),
+      animations: 'disabled',
+    })
+}
+export async function noClipping(page: Page) {
+  const failures = await page.locator('button:visible').evaluateAll((nodes) =>
+    nodes
+      .filter((node) => {
+        const r = node.getBoundingClientRect()
+        return (
+          r.width < 1 ||
+          r.x < -1 ||
+          r.right > innerWidth + 1 ||
+          node.scrollWidth > node.clientWidth + 2
+        )
+      })
+      .map((node) => node.getAttribute('aria-label') || node.textContent),
+  )
+  expect(failures).toEqual([])
+}
