@@ -7,7 +7,9 @@ mod windows;
 #[cfg(windows)]
 pub use windows::helper;
 
+use agent_protocol::runs::INPUT_LIMIT;
 use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
     io::{Read, Write},
     process::{Child, Stdio},
@@ -15,8 +17,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const MAX_SCRIPT: usize = 32 * 1024;
-pub const MAX_OUTPUT: usize = 48 * 1024;
+pub const MAX_SCRIPT: usize = agent_protocol::runs::SCRIPT_LIMIT;
+pub const MAX_OUTPUT: usize = agent_protocol::runs::OUTPUT_LIMIT;
+#[cfg(windows)]
+const MAX_ENVELOPE: usize = (INPUT_LIMIT + MAX_SCRIPT).div_ceil(3) * 4 + 512;
 const LIMIT: Duration = Duration::from_secs(20);
 const HEADER: &str = "# coding: utf-8\n";
 
@@ -56,11 +60,34 @@ fn drain(mut input: impl Read + Send + 'static, queue: mpsc::SyncSender<Vec<u8>>
 
 /// The caller must check a live, single-use grant before entering. Returning
 /// false from update asks for cancellation and waits for the process to exit.
-pub fn run(script: &str, mut update: impl FnMut(&str) -> bool) -> Result<Report> {
+pub fn run(script: &str, update: impl FnMut(&str) -> bool) -> Result<Report> {
+    run_with_data(script, None, update)
+}
+
+/// Immutable data travels as a byte literal over the existing input pipe.
+/// No filename, host path or shell interpolation crosses the boundary.
+pub fn run_with_data(
+    script: &str,
+    data: Option<&[u8]>,
+    mut update: impl FnMut(&str) -> bool,
+) -> Result<Report> {
     ensure!(
         !script.trim().is_empty() && script.len() <= MAX_SCRIPT,
         "代码为空或超过 32 KB。"
     );
+    let input = if let Some(bytes) = data {
+        ensure!(
+            !bytes.is_empty() && bytes.len() <= INPUT_LIMIT,
+            "数据文件需要在 1 MB 内。"
+        );
+        format!(
+            "{HEADER}from base64 import b64decode\ninput_data = b64decode('{}')\nexec(compile(b64decode('{}').decode('utf-8'), '<task>', 'exec'), {{'__name__': '__main__', 'input_data': input_data}})\n",
+            STANDARD.encode(bytes),
+            STANDARD.encode(script)
+        )
+    } else {
+        format!("{HEADER}{script}\n")
+    };
     #[cfg(windows)]
     let work = tempfile::tempdir().context("无法创建隔离工作目录。")?;
     #[cfg(windows)]
@@ -79,7 +106,6 @@ pub fn run(script: &str, mut update: impl FnMut(&str) -> bool) -> Result<Report>
     #[cfg(windows)]
     let _limits = windows::limit(&child.0).context("无法限制隔离进程的资源。")?;
     let mut stdin = child.0.stdin.take().context("缺少输入通道。")?;
-    let input = format!("{HEADER}{script}\n");
     std::thread::spawn(move || {
         let _ = stdin.write_all(input.as_bytes());
     });

@@ -239,6 +239,12 @@ impl Channel {
         secret: Option<&str>,
     ) -> Result<serde_json::Value> {
         let call: RequestBuilder = self.client.post(format!("{}{path}", self.base)).json(body);
+        // Keep the original poll and report bodies readable by older hosts.
+        let call = if path == "/v1/work" {
+            call.header("x-pa-run-input", "1")
+        } else {
+            call
+        };
         let request = if let Some(token) = secret {
             call.bearer_auth(token)
         } else {

@@ -266,6 +266,8 @@ pub struct Sent {
 #[derive(Serialize, Deserialize)]
 pub struct Overview {
     #[serde(default)]
+    pub data_runs: bool,
+    #[serde(default)]
     pub continuous: bool,
     #[serde(default)]
     pub inbox: inbox::Badge,

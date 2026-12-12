@@ -14,6 +14,7 @@ import {
 import { api, deviceApi, describe } from './api'
 import { Busy, Header, Icon, Problem, Row, useAction } from './primitives'
 import { useSession } from './workspace'
+import { useExecutionInput, useResult, Output, SaveResult } from './run-data'
 import { date, newRequest, type DeviceRun, type RunStage, type RunTarget } from './schema'
 import './runs.css'
 
@@ -279,10 +280,16 @@ export function RunCard({ item, list = false }: { item: DeviceRun; list?: boolea
         </small>
       </Row>
       {preview && !list && (
-        <pre dir="auto">
-          {preview}
-          {preview.length < output.length ? '…' : ''}
-        </pre>
+        <button
+          className="result-peek"
+          aria-label="打开运行结果"
+          onClick={() => panel({ view: 'progress', id: ticket.id })}
+        >
+          <span dir="auto">
+            {preview}
+            {preview.length < output.length ? '…' : ''}
+          </span>
+        </button>
       )}
     </div>
   )
@@ -312,6 +319,11 @@ export function RunView({ id, previous }: { id?: string; previous: boolean }) {
   const { busy, run, error } = useAction()
   const items = thread?.runs || []
   const selected = items.find((x) => x.ticket.id === id)
+  const input = useExecutionInput(
+    selected?.stage === 'waiting' ? selected.ticket.proposal.code : '',
+    busy,
+  )
+  const resultInfo = useResult(selected)
   if (!id) {
     const list = [...items]
       .reverse()
@@ -348,6 +360,7 @@ export function RunView({ id, previous }: { id?: string; previous: boolean }) {
         id,
         fingerprint: selected.fingerprint,
         decision,
+        ...(decision === 'allow' ? input.selection : {}),
         ...(continuing && decision === 'allow' ? { recipient: related?.choice.service } : {}),
       })
       await refresh()
@@ -356,7 +369,7 @@ export function RunView({ id, previous }: { id?: string; previous: boolean }) {
     })
   return (
     <>
-      <Header title="执行详情" previous={previous} />
+      <Header title={stage === 'waiting' ? '运行前确认' : '执行详情'} previous={previous} />
       <div className="panel-scroll stack run-view">
         <div>
           <h3>{title}</h3>
@@ -366,13 +379,13 @@ export function RunView({ id, previous }: { id?: string; previous: boolean }) {
         </div>
         {stage === 'waiting' ? (
           <>
-            <p>允许在隔离环境中运行这段代码吗？</p>
-            <Script code={code} />
             <p className="hint">
               {confirmText(target, continuing ? related?.service_name : undefined)}
               <br />
               {date(ticket.expires)} 前有效。
             </p>
+            {input.selector}
+            <Script code={code} />
           </>
         ) : (
           <>
@@ -381,31 +394,46 @@ export function RunView({ id, previous }: { id?: string; previous: boolean }) {
               <strong>{stages[stage]}</strong>
             </div>
             {note && <p>{note}</p>}
+            {ticket.input && (
+              <p className="run-data-source">
+                {ticket.input.name} · 第 {ticket.input.version} 版
+              </p>
+            )}
             {stage === 'stopping' && <p>正在等设备确认。已经完成的结果会保留。</p>}
             {stage === 'completed' && selected.stop_requested && (
               <p>设备已完成计算，停止请求未能中断它。</p>
             )}
             {stage === 'completed' && !output && <p>程序正常退出，没有打印文字。</p>}
             {output && (
-              <div>
-                <div className="section-top">
-                  <h4>文字输出</h4>
-                  <button
-                    className="quiet"
-                    onClick={() =>
-                      run(async () => {
-                        await navigator.clipboard.writeText(output)
-                        notice('已复制')
-                      })
-                    }
-                  >
-                    复制输出
-                  </button>
+              <Output table={resultInfo.view?.table}>
+                <div>
+                  <div className="section-top">
+                    <h4>文字输出</h4>
+                    <button
+                      className="quiet"
+                      onClick={() =>
+                        run(async () => {
+                          await navigator.clipboard.writeText(output)
+                          notice('已复制')
+                        })
+                      }
+                    >
+                      复制输出
+                    </button>
+                  </div>
+                  <pre className="review-code" tabIndex={0}>
+                    {output}
+                  </pre>
                 </div>
-                <pre className="review-code" tabIndex={0}>
-                  {output}
-                </pre>
-              </div>
+              </Output>
+            )}
+            {resultInfo.error && (
+              <>
+                <Problem text={resultInfo.error} />
+                <button className="quiet" onClick={resultInfo.refresh}>
+                  重新读取结果
+                </button>
+              </>
             )}
             <details>
               <summary>查看代码和时间</summary>
@@ -430,15 +458,23 @@ export function RunView({ id, previous }: { id?: string; previous: boolean }) {
             </details>
           </>
         )}
-        <Problem text={error} />
         {offline && <p className="hint">暂时离线，以上是最后确认的状态。</p>}
       </div>
+      {error && (
+        <div className="run-alert">
+          <Problem text={error} />
+        </div>
+      )}
       {stage === 'waiting' ? (
         <footer className="panel-foot run-actions">
           <button className="subtle" disabled={busy || offline} onClick={() => decide('skip')}>
             跳过
           </button>
-          <button className="primary" disabled={busy || offline} onClick={() => decide('allow')}>
+          <button
+            className="primary"
+            disabled={busy || offline || !input.ready}
+            onClick={() => decide('allow')}
+          >
             {busy ? <Busy /> : '仅允许这次'}
           </button>
         </footer>
@@ -449,6 +485,8 @@ export function RunView({ id, previous }: { id?: string; previous: boolean }) {
             停止本次运行
           </button>
         </footer>
+      ) : resultInfo.view ? (
+        <SaveResult key={id} item={selected} view={resultInfo.view} load={resultInfo.refresh} />
       ) : null}
     </>
   )
@@ -473,6 +511,7 @@ export function ManualRun({ message, code }: { message: string; code: string }) 
   const [target, select] = useState<RunTarget>()
   const [request, renew] = useState(newRequest)
   const { run, busy, error } = useAction()
+  const input = useExecutionInput(code, busy)
   const approve = () =>
     run(async () => {
       if (!target) return
@@ -498,6 +537,7 @@ export function ManualRun({ message, code }: { message: string; code: string }) 
         id: pending.ticket.id,
         fingerprint: pending.fingerprint,
         decision: 'allow',
+        ...input.selection,
       })
       await refresh()
       notice(stages[result.stage])
@@ -516,13 +556,18 @@ export function ManualRun({ message, code }: { message: string; code: string }) 
             }
           }}
         />
-        <Script code={code} />
         {target && <p className="hint">{confirmText(target)}</p>}
-        <Problem text={error} />
+        {input.selector}
+        <Script code={code} />
       </div>
+      {error && (
+        <div className="run-alert">
+          <Problem text={error} />
+        </div>
+      )}
       {target && (
         <footer className="panel-foot">
-          <button className="primary" disabled={busy || offline} onClick={approve}>
+          <button className="primary" disabled={busy || offline || !input.ready} onClick={approve}>
             {busy ? <Busy /> : '仅允许这次'}
           </button>
         </footer>

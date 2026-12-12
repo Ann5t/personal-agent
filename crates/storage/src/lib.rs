@@ -7,6 +7,8 @@ pub use inbox::FollowUp;
 mod drafts;
 mod reading;
 mod receipts;
+mod results;
+pub use results::ResultPreview;
 mod runs;
 mod settings;
 mod spaces;
@@ -43,6 +45,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("002_runs.sql"),
     include_str!("003_inbox.sql"),
     include_str!("004_goals.sql"),
+    include_str!("005_results.sql"),
 ];
 
 impl Store {
@@ -155,6 +158,7 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
         Ok(Overview {
             continuous: true,
+            data_runs: true,
             inbox: inbox::badge(&db, agent_protocol::now_ms())?,
             version: VERSION.into(),
             protocol: PROTOCOL,

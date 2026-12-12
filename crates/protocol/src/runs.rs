@@ -4,6 +4,26 @@ use serde::{Deserialize, Serialize};
 
 pub const SCRIPT_LIMIT: usize = 32 * 1024;
 pub const OUTPUT_LIMIT: usize = 48 * 1024;
+pub const INPUT_LIMIT: usize = 1024 * 1024;
+
+/// The workspace keeps the bytes. Only the authorized executor can fetch
+/// this immutable revision through the work protocol.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Input {
+    pub id: String,
+    pub version: i64,
+    pub name: String,
+    pub size: i64,
+    pub digest: String,
+}
+
+/// Original decimal strings keep significant digits intact in the readout.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Table {
+    pub headers: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +46,8 @@ pub struct Proposal {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ticket {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Input>,
     pub id: String,
     pub message: String,
     pub proposal: Proposal,

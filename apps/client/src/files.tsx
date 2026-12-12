@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { useSession } from './workspace'
 import { api, describe, download, uploads } from './api'
+import { Measurements } from './measurements'
 import { Busy, Empty, Header, Icon, Problem, Row, SearchField, useAction } from './primitives'
 import { bytes, date, type Content, type Doc, type Hit, type Revision } from './schema'
 import { Markup } from './markup'
@@ -348,7 +349,21 @@ export function FileView({
               <span>{bytes(doc.size)}</span>
               {old && <span>第 {doc.version} 版</span>}
             </div>
-            {doc.mime === 'application/pdf' ? (
+            {value.origin && (
+              <button className="quiet" onClick={() => go(doc.space, value.origin![0])}>
+                回到计算所在的回答
+                <ExternalLink />
+              </button>
+            )}
+            {value.table && value.table.rows.length >= 2 ? (
+              <>
+                <Measurements key={doc.digest} table={value.table} />
+                <details>
+                  <summary>查看原表</summary>
+                  <Preview value={value} />
+                </details>
+              </>
+            ) : doc.mime === 'application/pdf' ? (
               <Suspense fallback={<Busy />}>
                 <Pdf key={doc.digest} value={value} initial={initial} onPage={setPage} />
               </Suspense>

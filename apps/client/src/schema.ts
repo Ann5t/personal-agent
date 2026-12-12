@@ -97,8 +97,16 @@ export type Revision = {
   size: number
   digest: string
 }
-export type Content = { document: Doc; text: string; data: string | null }
+export type NumericTable = { headers: string[]; rows: string[][] }
+export type Content = {
+  document: Doc
+  text: string
+  data: string | null
+  table?: NumericTable | null
+  origin?: [string, string] | null
+}
 export type Overview = {
+  data_runs?: boolean
   continuous?: boolean
   inbox?: {
     enabled: boolean
@@ -169,8 +177,10 @@ export type RunStage =
   | 'expired'
   | 'failed'
   | 'uncertain'
+export type InputFile = Pick<Doc, 'id' | 'name' | 'version' | 'digest' | 'size'>
 export type DeviceRun = {
   ticket: {
+    input?: InputFile
     id: string
     message: string
     expires: number

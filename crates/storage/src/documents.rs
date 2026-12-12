@@ -24,16 +24,23 @@ const INFO:&str="SELECT d.id,d.space,d.name,r.mime,length(r.content),d.shared,r.
     FROM documents d JOIN revisions r ON d.id=r.document";
 
 fn row(r: &Row<'_>) -> rusqlite::Result<Document> {
+    let name: String = r.get(2)?;
+    let text: String = r.get(8)?;
+    let brief = if name.to_ascii_lowercase().ends_with(".csv") {
+        rules::tables::summary(&text)
+    } else {
+        None
+    };
     Ok(Document {
         id: r.get(0)?,
         space: r.get(1)?,
-        name: r.get(2)?,
+        name,
         mime: r.get(3)?,
         size: r.get(4)?,
         shared: r.get(5)?,
         version: r.get(6)?,
         updated: r.get(7)?,
-        summary: rules::summary(&r.get::<_, String>(8)?, 100),
+        summary: brief.unwrap_or_else(|| rules::summary(&text, 100)),
         digest: r.get(9)?,
         source: r.get(10)?,
     })
@@ -54,6 +61,27 @@ pub(crate) fn current(db: &Connection, space: Option<&str>) -> Result<Vec<Docume
     Ok(stmt
         .query_map([space], row)?
         .collect::<rusqlite::Result<_>>()?)
+}
+
+/// For generated files, avoid changing sharing or attribution of a different
+/// document with identical bytes. Run within the writer's transaction.
+pub(crate) fn available_name(db: &Connection, space: &str, name: &str) -> Result<String> {
+    let mut list = db.prepare("SELECT name FROM documents WHERE space=?1")?;
+    let names = list
+        .query_map([space], |r| r.get::<_, String>(0))?
+        .map(|r| r.map(|name| name.to_lowercase()))
+        .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+    if !names.contains(&name.to_lowercase()) {
+        return Ok(name.to_owned());
+    }
+    let (stem, ext) = name.rsplit_once('.').ok_or(Invalid("请给资料指定格式。"))?;
+    for i in 2..=names.len() + 1 {
+        let candidate = format!("{stem} ({i}).{ext}");
+        if !names.contains(&candidate.to_lowercase()) {
+            return Ok(candidate);
+        }
+    }
+    bail!(Invalid("同名文件过多。"))
 }
 
 pub(crate) fn insert(
@@ -85,7 +113,7 @@ pub(crate) fn insert(
     doc(db, &id, None)
 }
 
-fn write_revision(
+pub(crate) fn write_revision(
     db: &Connection,
     id: &str,
     version: i64,
@@ -195,22 +223,7 @@ impl Store {
         file: &PreparedFile,
         reason: &str,
     ) -> Result<Document> {
-        self.write(|db| {
-            let current = doc(db, id, None)?;
-            if current.version != base {
-                bail!(Invalid("资料有了新版本，本次修改没有覆盖它。"));
-            }
-            if current.digest == file.digest {
-                return Ok(current);
-            }
-            let now = now_ms();
-            write_revision(db, id, base + 1, file, reason, now)?;
-            db.execute(
-                "UPDATE documents SET version=version+1,updated=?1 WHERE id=?2",
-                params![now, id],
-            )?;
-            doc(db, id, None)
-        })
+        self.write(|db| append(db, id, base, file, reason))
     }
 
     pub fn restore(&self, id: &str, base: i64, version: i64) -> Result<Document> {
@@ -227,4 +240,27 @@ impl Store {
             doc(db,id,None)
         })
     }
+}
+
+pub(crate) fn append(
+    db: &Connection,
+    id: &str,
+    base: i64,
+    file: &PreparedFile,
+    reason: &str,
+) -> Result<Document> {
+    let current = doc(db, id, None)?;
+    if current.version != base {
+        bail!(Invalid("资料有了新版本，本次修改没有覆盖它。"));
+    }
+    if current.digest == file.digest {
+        return Ok(current);
+    }
+    let now = now_ms();
+    write_revision(db, id, base + 1, file, reason, now)?;
+    db.execute(
+        "UPDATE documents SET version=version+1,updated=?1 WHERE id=?2",
+        params![now, id],
+    )?;
+    doc(db, id, None)
 }

@@ -5,7 +5,7 @@
 }
 .run-view h3,
 .run-view p,
-.result-entry pre {
+.result-peek span {
   margin: 0;
 }
 .run-view h3,
@@ -54,7 +54,7 @@
   color: #a36919;
 }
 .run-view .review-code,
-.result-entry pre {
+.result-peek span {
   box-sizing: border-box;
   padding: 14px 16px;
   background: var(--soft);
@@ -103,7 +103,15 @@
   color: var(--muted);
   width: 17px;
 }
-.result-entry pre {
+.result-peek {
+  display: block;
+  width: 100%;
+  padding: 0;
+  text-align: start;
+  border: none;
+}
+.result-peek span {
+  display: block;
   border-radius: 0;
   border-top: 1px solid var(--line);
   max-height: 180px;

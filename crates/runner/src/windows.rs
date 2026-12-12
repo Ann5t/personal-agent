@@ -74,11 +74,10 @@ pub(super) fn limit(child: &Child) -> io::Result<OwnedHandle> {
 pub fn helper() -> Result<i32> {
     let mut bytes = Vec::new();
     io::stdin()
-        .take((super::MAX_SCRIPT + 64) as u64)
+        .take((super::MAX_ENVELOPE + 1) as u64)
         .read_to_end(&mut bytes)?;
     ensure!(
-        bytes.starts_with(super::HEADER.as_bytes())
-            && bytes.len() <= super::MAX_SCRIPT + super::HEADER.len() + 1,
+        bytes.starts_with(super::HEADER.as_bytes()) && bytes.len() <= super::MAX_ENVELOPE,
         "输入无效。"
     );
     let runtime = runtime()?;

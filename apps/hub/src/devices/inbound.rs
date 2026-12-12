@@ -175,6 +175,8 @@ pub(super) fn allowed(cmd: &Command) -> bool {
             | Targets
             | ProposeRun { .. }
             | Decide { .. }
+            | PreviewResult { .. }
+            | KeepResult { .. }
             | Create { .. }
             | Edit { .. }
             | Thread { .. }
@@ -202,7 +204,11 @@ async fn work(
         return DENIED.into_response();
     };
     let secret = key(&headers);
-    server::result(app.worker_message(Some(secret), &input).await)
+    let accepts_data = headers
+        .get("x-pa-run-input")
+        .and_then(|value| value.to_str().ok())
+        == Some("1");
+    server::result(app.worker_message(Some(secret), &input, accepts_data).await)
 }
 async fn command(
     State(owner): State<Owner>,

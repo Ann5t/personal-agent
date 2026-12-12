@@ -4,6 +4,7 @@ The model protocol is simulated on loopback. The execution and persistence are r
 from __future__ import annotations
 
 import argparse
+from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 from pathlib import Path
@@ -51,7 +52,10 @@ def exercise(base, provider):
                 thread = service.api("thread", id=space)
                 if thread["messages"][-1]["phase"] == "failed":
                     raise RuntimeError(thread["messages"][-1]["details"]["error"])
-                return next((r for r in thread["runs"] if r["ticket"]["message"] == sent["answer"]), None)
+                run = next((r for r in thread["runs"] if r["ticket"]["message"] == sent["answer"]), None)
+                if not run and thread["messages"][-1]["phase"] == "complete":
+                    raise RuntimeError(f"answer completed without an execution proposal for {text!r}")
+                return run
             run = wait(find)
             assert run["stage"] == "waiting" and not run["granted"]
             return {"id": run["ticket"]["id"], "fingerprint": run["fingerprint"]}
@@ -89,10 +93,43 @@ def exercise(base, provider):
         wait(persisted)
         service.start()
         wait(lambda: latest()["stage"] == "completed")
+        assert client.api("targets") == [target], "reporting worker missing until next poll"
         assert latest()["output"].splitlines()[-1] == "77"
         with contextlib.closing(sqlite3.connect(worker.home / "assistant.sqlite3")) as db:
             assert db.execute("SELECT count(*) FROM receipts").fetchone()[0] == 3
         print("PASS: loss of hub, retained output, reconnect and no duplicate work", flush=True)
+        # The unused third column is much larger than the model excerpt. An
+        # exact final row shows that the executor received actual file bytes.
+        def upload(data):
+            return {"name": "仪器读数.csv", "mime": "text/plain", "shared": True,
+                    "data": b64encode(data.encode("utf-8")).decode("ascii")}
+
+        text = "秒,读数,备注\n0,23.70,起始\n" + "".join(
+            f"{i},{i*3}," + ("a" * 16122) + "\n" for i in range(1, 65)
+        ) + "65,16.25,结束\n"
+        assert 1_000_000 < len(text.encode()) < 1048576
+        doc = client.api("upload", space=space, files=[upload(text)])[0]
+        grant = {k: doc[k] for k in ["id", "version", "name", "size", "digest"]}
+        suggestion = next_run("plot readings")
+        claimed = client.api("decide", **suggestion, decision="allow", input=grant)
+        assert claimed["ticket"]["input"] == grant and claimed["fingerprint"] != suggestion["fingerprint"]
+        wait(lambda: latest()["stage"] == "running")
+        service.api("revise", id=doc["id"], base=1, file=upload("秒,读数\n1,10\n2,11"))
+        service.api("restore", id=doc["id"], base=2, version=1)
+        wait(lambda: latest()["stage"] == "completed")
+        result = client.api("preview_result", id=suggestion["id"])
+        assert not result["may_revise"] and result["saved"] is None
+        assert result["table"]["rows"][0] == ["0","23.70","47.4"]
+        assert result["table"]["rows"][-1] == ["65","16.25","32.5"]
+        params = {"id": suggestion["id"], "fingerprint": claimed["fingerprint"], "revise": False}
+        with ThreadPoolExecutor(2) as pool:
+            copies = list(pool.map(lambda who: who.api("keep_result", **params), [client,service]))
+        saved = client.api("content", id=copies[0]["id"])
+        assert copies[0] == copies[1] and saved["table"] == result["table"]
+        assert saved["origin"] == [claimed["ticket"]["message"], suggestion["id"]]
+        assert service.api("content", id=doc["id"])["document"]["version"] == 3
+        assert len(client.api("files",space=space)) == 2
+        print("PASS: scoped 1 MB transfer, actual CSV computation, restore in flight, concurrent save", flush=True)
         worker.manage("switch", remote=False)
         assert not worker.manage("status")["executor"]["enabled"]
         wait(lambda: not client.api("targets"))

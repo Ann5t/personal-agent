@@ -94,7 +94,7 @@ impl Worker {
                 .send("/v1/work", &work, Some(&link.target.secret))
                 .await?
         } else {
-            self.app.worker_message(None, &work).await?
+            self.app.worker_message(None, &work, true).await?
         };
         Ok(serde_json::from_value(reply)?)
     }
@@ -122,6 +122,10 @@ impl Worker {
         );
         let hash = fingerprint(&ticket)?;
         ensure!(
+            ticket.input.is_some() == agent_domain::runs::uses_input(&ticket.proposal.code),
+            Invalid("本次计算缺少已核对的文件。")
+        );
+        ensure!(
             db.remember_ticket(&self.owner, &ticket)?,
             Invalid("这个操作不能重复启动。")
         );
@@ -134,6 +138,27 @@ impl Worker {
         {
             return Ok(());
         }
+        let data = if let Some(selected) = &ticket.input {
+            let encoded: String = self
+                .send(Operation::Input {
+                    id: ticket.id.clone(),
+                    hash: hash.clone(),
+                })
+                .await?;
+            ensure!(
+                encoded.len() <= agent_protocol::runs::INPUT_LIMIT.div_ceil(3) * 4,
+                Invalid("数据过大。")
+            );
+            let bytes = B64.decode(encoded)?;
+            ensure!(
+                bytes.len() as i64 == selected.size
+                    && agent_domain::digest(&bytes) == selected.digest,
+                Invalid("文件校验未通过。")
+            );
+            Some(bytes)
+        } else {
+            None
+        };
         // Bound launch permission by elapsed time, independent of clock skew between machines.
         let start = Instant::now();
         let granted = timeout(
@@ -155,12 +180,19 @@ impl Worker {
             output: String::new(),
             note: String::new(),
         };
-        self.execute(ticket.proposal.code, start, &mut event).await;
+        self.execute(ticket.proposal.code, data, start, &mut event)
+            .await;
         db.retain_result(&self.owner, &event)?;
         Ok(())
     }
 
-    async fn execute(&self, script: String, start: Instant, event: &mut Event) {
+    async fn execute(
+        &self,
+        script: String,
+        data: Option<Vec<u8>>,
+        start: Instant,
+        event: &mut Event,
+    ) {
         use agent_runner::Outcome;
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = stop.clone();
@@ -170,7 +202,7 @@ impl Worker {
                 start.elapsed() < Duration::from_secs(3),
                 Invalid("许可传输超时。")
             );
-            agent_runner::run(&script, |text| {
+            agent_runner::run_with_data(&script, data.as_deref(), |text| {
                 output.send_if_modified(|old| {
                     if old != text {
                         *old = bounded(text);

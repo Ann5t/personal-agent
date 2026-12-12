@@ -208,22 +208,30 @@ export const test = base.extend<{ host: Host; peer: Host; provider: Mock }>({
           return
         }
         if (question.includes('慢回答')) await new Promise((r) => setTimeout(r, 1300))
-        const answer = question.includes('只要代码')
-          ? '试试下面的代码。\n\n```python\nprint(6 * 7)\n```'
-          : question.includes('七点')
-            ? '读书会在 **七点** 开始。'
-            : '已收到。请看[原文](https://example.org/info)。'
+        const plot =
+          'import csv, io\nrows = csv.reader(io.StringIO(input_data.decode("utf-8-sig")))\nnext(rows)\nprint("时间 (s),读数 (mV),两倍读数")\nfor t, value in rows:\n    print(t, value, float(value)*2, sep=",")'
+        const answer = question.includes('返回绘图代码')
+          ? '请选一份读数。\n\n```python\n' + plot + '\n```'
+          : question.includes('只要代码')
+            ? '试试下面的代码。\n\n```python\nprint(6 * 7)\n```'
+            : question.includes('七点')
+              ? '读书会在 **七点** 开始。'
+              : '已收到。请看[原文](https://example.org/info)。'
         res.writeHead(200, { 'Content-Type': 'text/event-stream' })
         const write = (msg: unknown) => res.write('data: ' + JSON.stringify(msg) + '\n\n')
         if (
-          question.includes('算平均流量') &&
+          (question.includes('算平均流量') || question.includes('画变化曲线')) &&
           JSON.stringify(body.tools || []).includes('propose_python')
         ) {
-          const args = JSON.stringify({
-            device: 'device_1',
-            title: '计算平均流量',
-            code: 'from statistics import mean\nimport time\nprint("已读取 4 天")\ntime.sleep(1.5)\nprint(mean([62, 71, 85, 90]))',
-          })
+          const args = JSON.stringify(
+            question.includes('画变化曲线')
+              ? { device: 'device_1', title: '按时间整理读数', code: plot }
+              : {
+                  device: 'device_1',
+                  title: '计算平均流量',
+                  code: 'from statistics import mean\nimport time\nprint("已读取 4 天")\ntime.sleep(1.5)\nprint(mean([62, 71, 85, 90]))',
+                },
+          )
           if (body.input) {
             write({
               type: 'response.completed',

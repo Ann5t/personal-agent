@@ -74,11 +74,21 @@ class Fixture(BaseHTTPRequestHandler):
             segments = text.rsplit("这项工作的记录（含补充要求、待核对材料和回执）\n", 1)
             if len(segments) == 2:
                 work = json.loads(segments[1])
-        if payload.get("tools") and "device mean" in text.lower() and not (work and work["设备回执"]):
+        if payload.get("tools") and ("device mean" in text.lower() or "plot readings" in text.lower()) and not (work and work["设备回执"]):
             delay = 8 if "slow" in text.lower() else 1.5
             code = ("import statistics, time\nprint('reading')\n"
                     f"time.sleep({delay})\nprint(statistics.mean([62,71,85,90]))")
-            args = json.dumps({"device": "device_1", "title": "计算四天流量的平均值", "code": code}, ensure_ascii=False)
+            title = "计算四天流量的平均值"
+            if "plot readings" in text.lower():
+                title = "整理读数并计算变化"
+                code = ("import io, csv, time\n"
+                        "rows = csv.reader(io.StringIO(input_data.decode('utf-8-sig')))\n"
+                        "next(rows)\n"
+                        "print('秒,读数 (mV),两倍读数')\n"
+                        "for row in rows:\n"
+                        "    print(row[0], row[1], 2 * float(row[1]), sep=',')\n"
+                        "time.sleep(1.4)")
+            args = json.dumps({"device": "device_1", "title": title, "code": code}, ensure_ascii=False)
             if "input" in payload:
                 emit({"type": "response.completed", "response": {"output": [
                     {"type": "function_call", "status": "completed", "name": "propose_python", "arguments": args}

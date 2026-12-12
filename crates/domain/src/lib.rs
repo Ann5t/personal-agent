@@ -4,6 +4,7 @@ pub mod inbox;
 mod reading;
 mod retrieval;
 pub mod runs;
+pub mod tables;
 pub mod web;
 use agent_protocol::{
     Api, Choice, MAX_SOURCE_BYTES, MAX_TURN_BYTES, Model, Service, Upload, WebMode,

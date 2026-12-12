@@ -14,7 +14,7 @@ const MISMATCH: Invalid = Invalid("本次运行的设备或内容已经变化，
 const TTL: i64 = 5 * 60 * 1000;
 const WAIT_RESULT: i64 = 45_000;
 
-fn find(db: &Connection, id: &str) -> Result<Run> {
+pub(crate) fn find(db: &Connection, id: &str) -> Result<Run> {
     Ok(db
         .query_row("SELECT data FROM runs WHERE id=?1", [id], |r| {
             decode(r.get(0)?)
@@ -91,6 +91,7 @@ pub(crate) fn propose(
         "SELECT json_extract(details,'$.progress.deadline') FROM messages WHERE id=?1 AND phase='running'",
         [message],|r|r.get(0)).optional()?.flatten();
     let ticket = Ticket {
+        input: None,
         id: new_id(),
         message: message.to_owned(),
         proposal: input.clone(),
@@ -230,6 +231,16 @@ impl Store {
         decision: Decision,
         recipient: Option<&str>,
     ) -> Result<Run> {
+        self.review_execution(id, hash, decision, recipient, None)
+    }
+    pub fn review_execution(
+        &self,
+        id: &str,
+        hash: &str,
+        decision: Decision,
+        recipient: Option<&str>,
+        input: Option<agent_protocol::runs::Input>,
+    ) -> Result<Run> {
         self.write(|db| {
             let time = now_ms();
             let mut run = current(db, id, time)?;
@@ -245,6 +256,7 @@ impl Store {
                             Invalid("需要先核对结果会发给哪家模型。请使用新版客户端打开执行详情。")
                         );
                     }
+                    crate::results::bind(db, &mut run, input)?;
                     run.stage = Stage::Approved;
                     run.approved = Some(time);
                 }
@@ -297,11 +309,19 @@ impl Store {
     }
 
     pub fn next_job(&self, target: &agent_protocol::runs::Target) -> Result<Option<Ticket>> {
+        self.next_supported_job(target, true)
+    }
+    pub fn next_supported_job(
+        &self,
+        target: &agent_protocol::runs::Target,
+        accepts_data: bool,
+    ) -> Result<Option<Ticket>> {
         let db = self.lock()?;
         let mut stmt=db.prepare("SELECT data FROM runs WHERE target=?1 AND active=1 AND waiting=0 AND due>?2 ORDER BY rowid")?;
         for row in stmt.query_map(params![target.id, now_ms()], |r| decode::<Run>(r.get(0)?))? {
             let run = row?;
             if run.ticket.proposal.target == *target
+                && (accepts_data || run.ticket.input.is_none())
                 && matches!(run.stage, Stage::Approved | Stage::Received)
             {
                 return Ok(Some(run.ticket));
@@ -322,6 +342,25 @@ impl Store {
             }
             Ok(run.stage == Stage::Received)
         })
+    }
+
+    /// The same bytes may be fetched again after a lost response. A grant,
+    /// withdrawal or expiry permanently closes the input channel.
+    pub fn execution_input(&self, device: &str, id: &str, hash: &str) -> Result<Vec<u8>> {
+        let db = self.lock()?;
+        let run = find(&db, id)?;
+        check(&run, device, hash)?;
+        ensure!(
+            run.stage == Stage::Received && run.ticket.expires > now_ms(),
+            MISMATCH
+        );
+        let selected = run.ticket.input.ok_or(MISMATCH)?;
+        let item = crate::documents::fetch(&db, &selected.id, Some(selected.version))?;
+        ensure!(
+            item.document.digest == selected.digest && item.document.size == selected.size,
+            MISMATCH
+        );
+        Ok(item.data)
     }
 
     /// A lost response is never reissued. Reconciliation may still receive evidence later.

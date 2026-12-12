@@ -1,0 +1,69 @@
+.run-input,
+.run-save {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 9px;
+}
+.run-input input,
+.run-input select,
+.run-save select {
+  max-width: 100%;
+  margin: 6px 0 0;
+  text-overflow: ellipsis;
+}
+.run-input .hint,
+.run-save .hint {
+  margin: 0;
+  line-height: 1.65;
+}
+.run-save .actions {
+  margin: 0;
+  gap: 12px;
+  align-items: center;
+}
+.run-save .actions button.primary {
+  flex: 1;
+}
+.run-save .error {
+  margin: 0;
+}
+.panel-foot.run-save {
+  max-height: 52%;
+  align-items: stretch;
+  justify-content: flex-start;
+  overflow: auto;
+}
+.run-alert {
+  padding: 12px 20px;
+  flex: none;
+  max-height: 25%;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+}
+.run-alert .error {
+  margin: 0;
+  line-height: 1.55;
+}
+.run-save label {
+  font-size: 14px;
+  color: var(--muted);
+}
+.run-save .actions .primary {
+  max-width: none;
+}
+.run-view .review-code {
+  max-height: clamp(185px, 32svh, 360px);
+  overflow: auto;
+}
+.run-view:has(.run-input) {
+  gap: 13px;
+}
+.run-view:has(.run-input) .hint {
+  font-size: 14px;
+}
+.run-view .run-data-source {
+  font-size: 14px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}

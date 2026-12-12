@@ -1,0 +1,81 @@
+.measurements {
+  margin: 0;
+  user-select: none;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.measurements figcaption,
+.data-readout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.measurements figcaption small {
+  color: var(--muted);
+  white-space: nowrap;
+  font-size: 14px;
+  flex: none;
+}
+.measurements figcaption select {
+  min-height: 42px;
+  width: auto;
+  max-width: 67%;
+  padding: 5px 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.measurements svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 352 / 192;
+  stroke-width: 1;
+  touch-action: pan-y;
+  cursor: crosshair;
+  margin: 12px auto;
+  max-width: 470px;
+  overflow: visible;
+}
+.measurements text {
+  font-size: 15px;
+  fill: var(--muted);
+}
+.measurements svg:focus:not(:focus-visible) {
+  outline: none;
+}
+.measurements svg:focus-visible {
+  outline-offset: 3px;
+  outline: 2px solid #91c9be;
+  border-radius: 8px;
+}
+.measurements .grid {
+  stroke: var(--line);
+}
+.measurements .curve {
+  stroke: #147c6f;
+  fill: none;
+  stroke-width: 2.6;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.measurements .selected {
+  fill: var(--accent);
+  stroke: white;
+  stroke-width: 2;
+}
+.data-readout {
+  background: var(--soft);
+  border-radius: 12px;
+  padding: 11px 13px;
+  font-size: 14px;
+  flex-wrap: wrap;
+  color: var(--muted);
+  gap: 4px 12px;
+  user-select: text;
+}
+.data-readout b {
+  font-weight: 600;
+  color: #172924;
+  margin-left: 4px;
+}

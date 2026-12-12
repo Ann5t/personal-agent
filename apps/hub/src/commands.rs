@@ -59,6 +59,15 @@ pub enum Command {
         fingerprint: String,
         decision: agent_protocol::runs::Decision,
         recipient: Option<String>,
+        input: Option<agent_protocol::runs::Input>,
+    },
+    PreviewResult {
+        id: String,
+    },
+    KeepResult {
+        id: String,
+        fingerprint: String,
+        revise: bool,
     },
     Reading {
         key: String,
@@ -157,6 +166,16 @@ impl App {
     pub async fn execute(&self, command: Command) -> Result<Value> {
         use Command::*;
         let db = self.db.clone();
+        if let Decide {
+            id,
+            decision: agent_protocol::runs::Decision::Allow,
+            input: Some(_),
+            ..
+        } = &command
+            && !self.supports_files(&db.run_target(id)?).await
+        {
+            return Err(Invalid("这台电脑暂时不能接收文件。请检查连接并更新执行端。").into());
+        }
         match command {
             AdjustGoal {
                 message,
@@ -318,7 +337,16 @@ fn local(db: &Store, command: Command) -> Result<Value> {
             } else {
                 None
             };
-            return Ok(json!({"document":content.document,"text":content.text,"data":data}));
+            let table = if !download && content.document.name.to_ascii_lowercase().ends_with(".csv")
+            {
+                rules::tables::parse(&content.text)
+            } else {
+                None
+            };
+            let origin = db.result_origin(&id, content.document.version)?;
+            return Ok(
+                json!({"document":content.document,"text":content.text,"data":data,"table":table,"origin":origin}),
+            );
         }
         Upload { space, files } => to_value(db.upload(&space, &rules::prepare(&files)?)?),
         Share { id, shared } => to_value(db.share_file(&id, shared)?),
@@ -337,9 +365,20 @@ fn local(db: &Store, command: Command) -> Result<Value> {
             fingerprint,
             decision,
             recipient,
-        } => {
-            to_value(db.decide_with_recipient(&id, &fingerprint, decision, recipient.as_deref())?)
-        }
+            input,
+        } => to_value(db.review_execution(
+            &id,
+            &fingerprint,
+            decision,
+            recipient.as_deref(),
+            input,
+        )?),
+        PreviewResult { id } => to_value(db.preview_result(&id)?),
+        KeepResult {
+            id,
+            fingerprint,
+            revise,
+        } => to_value(db.keep_result(&id, &fingerprint, revise)?),
         Mark { id, known } => to_value(db.mark(&id, known)?),
         Discover { .. } | Send { .. } | RetrySearch { .. } | Targets | ProposeRun { .. } => {
             unreachable!("network commands are handled separately")
