@@ -193,6 +193,7 @@ export function Sheet({
         tabIndex={-1}
         className="sheet"
         role="dialog"
+        aria-modal={area === 'drawer' || area === 'center' ? true : undefined}
         style={{ '--drag': drag + 'px' } as CSSProperties}
         onTouchStart={(e) => {
           const p = e.touches[0]

@@ -20,6 +20,7 @@ import { Evidence } from './evidence'
 import { Markup } from './markup'
 import { RunCard } from './runs'
 import { GoalLine } from './goals'
+import { excerpt, NoteActions, QuoteSnippet } from './notes'
 
 function Welcome() {
   const { space, info, panel, go, thread } = useSession()
@@ -113,6 +114,7 @@ function MessageBody({ message: m }: { message: Message }) {
     update({
       text: source.body,
       quote: source.details.quote,
+      quote_from: source.details.quote_from,
       reference: source.details.files[0] || null,
       choice: m.details.choice,
     })
@@ -126,7 +128,11 @@ function MessageBody({ message: m }: { message: Message }) {
       aria-label={user ? '我的消息' : '助手回复'}
     >
       <div className="message-contents">
-        {m.details.quote && <blockquote>{m.details.quote}</blockquote>}
+        {m.details.quote && (
+          <blockquote>
+            <QuoteSnippet text={m.details.quote} from={m.details.quote_from} />
+          </blockquote>
+        )}
         {progress?.latest_guidance && (
           <button
             className="quiet latest-guidance"
@@ -328,13 +334,16 @@ export function Detail({ message, previous }: { message: Message; previous: bool
             <Row
               icon={<CornerDownLeft />}
               onClick={() => {
-                update({ quote: m.body.slice(0, 2000) })
+                const quote = excerpt(m.body)
+                update({ quote, quote_from: undefined })
+                if (quote !== m.body) notice('已引用前 2000 字，点引用可核对。')
                 close()
                 focus()
               }}
             >
               引用回答
             </Row>
+            {m.phase === 'complete' && <NoteActions message={m} />}
             {m.phase === 'complete' && (
               <Row
                 icon={known ? <CheckCheck /> : <Check />}

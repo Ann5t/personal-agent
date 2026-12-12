@@ -6,6 +6,7 @@ import {
   FileText,
   FolderOpen,
   History,
+  NotebookPen,
   Image as Picture,
   CornerUpLeft,
   FileSpreadsheet,
@@ -355,6 +356,11 @@ export function FileView({
                 <ExternalLink />
               </button>
             )}
+            {doc.note_from && (
+              <button className="quiet" onClick={() => go(doc.space, doc.note_from)}>
+                回到原回答 <ExternalLink />
+              </button>
+            )}
             {value.table && value.table.rows.length >= 2 ? (
               <>
                 <Measurements key={doc.digest} table={value.table} />
@@ -397,6 +403,22 @@ export function FileView({
               ))}
             {!old && (
               <div className="revision-controls">
+                {writable && doc.note_from && (
+                  <Row
+                    icon={<NotebookPen />}
+                    onClick={() =>
+                      panel({
+                        view: 'note',
+                        message: doc.note_from!,
+                        space: doc.space,
+                        text: value.text,
+                        original: doc,
+                      })
+                    }
+                  >
+                    修改笔记
+                  </Row>
+                )}
                 <Row
                   icon={<History />}
                   onClick={() => panel({ view: 'history', doc })}
@@ -404,7 +426,7 @@ export function FileView({
                 >
                   来源与历史版本
                 </Row>
-                {writable && (
+                {writable && !doc.note_from && (
                   <button className="quiet" onClick={() => show(!expanded)}>
                     {expanded ? '收起' : '管理资料'}
                   </button>

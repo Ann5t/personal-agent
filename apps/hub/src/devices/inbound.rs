@@ -184,6 +184,7 @@ pub(super) fn allowed(cmd: &Command) -> bool {
             | Files { .. }
             | Content { .. }
             | Upload { .. }
+            | WriteNote { .. }
             | Share { .. }
             | Versions { .. }
             | Revise { .. }

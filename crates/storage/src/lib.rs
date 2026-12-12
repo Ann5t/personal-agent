@@ -5,6 +5,7 @@ mod goals;
 mod inbox;
 pub use inbox::FollowUp;
 mod drafts;
+mod notes;
 mod reading;
 mod receipts;
 mod results;
@@ -30,6 +31,7 @@ use std::{
 
 pub use documents::{Content, Revision};
 pub use goals::{Follow, Inputs as GoalInputs, Reply, Snapshot as GoalSnapshot};
+pub use notes::NewerNote;
 pub use spaces::EditSpace;
 pub use turns::{Dispatch, Turn};
 
@@ -46,6 +48,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("003_inbox.sql"),
     include_str!("004_goals.sql"),
     include_str!("005_results.sql"),
+    include_str!("006_notes.sql"),
 ];
 
 impl Store {
@@ -157,6 +160,7 @@ impl Store {
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(Overview {
+            project_notes: true,
             continuous: true,
             data_runs: true,
             inbox: inbox::badge(&db, agent_protocol::now_ms())?,

@@ -166,6 +166,13 @@ pub struct SearchCheck {
     pub retry_until: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuoteOrigin {
+    pub space: String,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Details {
@@ -178,6 +185,8 @@ pub struct Details {
     pub files: Vec<Citation>,
     pub citations: Vec<Citation>,
     pub quote: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quote_from: Option<QuoteOrigin>,
     pub reply_to: Option<String>,
     pub error: String,
     pub known: bool,
@@ -197,6 +206,8 @@ pub struct Message {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Document {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_from: Option<String>,
     pub id: String,
     pub space: String,
     pub name: String,
@@ -250,6 +261,8 @@ pub struct Send {
     pub uploads: Vec<Upload>,
     #[serde(default)]
     pub quote: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote_from: Option<QuoteOrigin>,
     #[serde(default)]
     pub reference: Option<Citation>,
     #[serde(default)]
@@ -265,6 +278,8 @@ pub struct Sent {
 
 #[derive(Serialize, Deserialize)]
 pub struct Overview {
+    #[serde(default)]
+    pub project_notes: bool,
     #[serde(default)]
     pub data_runs: bool,
     #[serde(default)]
@@ -337,6 +352,8 @@ pub struct Draft {
     pub request: String,
     pub text: String,
     pub quote: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quote_from: Option<QuoteOrigin>,
     pub reference: Option<Citation>,
     pub choice: Option<Choice>,
 }

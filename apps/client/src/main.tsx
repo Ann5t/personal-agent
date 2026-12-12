@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Context, useWorkspace, type Picker } from './workspace'
-import type { Panel } from './schema'
+import type { Panel, Message } from './schema'
+import { NoteEditor, Excerpt, excerpt } from './notes'
 import { Connect, ModelPicker, Settings } from './models'
 import { Navigation, TopBar, SpaceMenu, Move, SearchPanel, ArchiveList } from './navigation'
 import { WebSource } from './web-sources'
@@ -22,6 +23,10 @@ import { RunView, ManualRun, Executor } from './runs'
 
 function View({ page, previous, visible }: { page: Panel; previous: boolean; visible: boolean }) {
   switch (page.view) {
+    case 'note':
+      return <NoteEditor {...page} previous={previous} />
+    case 'quote':
+      return <Excerpt {...page} previous={previous} />
     case 'inbox':
       return (
         <Inbox
@@ -113,6 +118,7 @@ function App() {
     timer.current = setTimeout(() => say(''), 2100)
   }, [])
   const data = useWorkspace(current, notice)
+  const pendingQuote = useRef<{ project: string; answer: Message } | null>(null)
   const { info, offline, problem, refresh } = data
   const input = useRef<HTMLTextAreaElement>(null)
   const focus = () => requestAnimationFrame(() => input.current?.focus({ preventScroll: true }))
@@ -151,12 +157,36 @@ function App() {
     })
   }
   const go = (id = '', message = '') => {
+    pendingQuote.current = null
     select(id)
     setTarget(message)
     close()
     if (current === id) void refresh().catch(() => notice('请检查本机连接。'))
     if (!id && info?.platform !== 'android') focus()
   }
+  function quoteTo(project: string, answer: Message) {
+    go(project)
+    pendingQuote.current = { project, answer }
+  }
+  useEffect(() => {
+    const pending = pendingQuote.current
+    if (!pending || !data.ready || !info || current !== pending.project) return
+    pendingQuote.current = null
+    const answer = pending.answer
+    const source = info.spaces.find((s) => s.id === answer.space)
+    if (data.space?.archived || source?.archived || source?.parent !== current) {
+      notice('对话已移出或已归档，草稿没变。')
+      return
+    }
+    if (data.draft.quote) {
+      notice('项目已有引用，请先发送或取消原引用。')
+      return
+    }
+    const quote = excerpt(answer.body)
+    data.update({ quote, quote_from: { space: source.id, message: answer.id } })
+    if (quote !== answer.body) notice('已引用前 2000 字，点引用可核对。')
+    if (info.platform !== 'android') focus()
+  }, [current, info, data.ready, data.space, data.draft.quote, data.update, notice])
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && back()) {
@@ -220,6 +250,7 @@ function App() {
         ...data,
         info,
         go,
+        quoteTo,
         focus,
         target,
         reached: () => setTarget(''),
@@ -239,11 +270,12 @@ function App() {
         onKeyDownCapture={toast ? () => say('') : undefined}
       >
         {!collapsed && (
-          <div className="rail">
+          <div className="rail" inert={drawer}>
             <Navigation hide={() => collapse(true)} />
           </div>
         )}
         <main
+          inert={drawer}
           onTouchStart={(e) => {
             const p = e.touches[0]
             edge.current = { x: p.clientX, y: p.clientY }

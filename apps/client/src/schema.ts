@@ -54,6 +54,7 @@ export type SearchCheck = {
   attempt: number
   retry_until: number
 }
+export type QuoteOrigin = { space: string; message: string }
 export type Details = {
   progress?: Progress
   public_query?: string
@@ -63,6 +64,7 @@ export type Details = {
   files: Citation[]
   citations: Citation[]
   quote: string
+  quote_from?: QuoteOrigin
   reply_to: string | null
   error: string
   known: boolean
@@ -78,6 +80,7 @@ export type Message = {
   details: Details
 }
 export type Doc = {
+  note_from?: string
   id: string
   space: string
   name: string
@@ -106,6 +109,7 @@ export type Content = {
   origin?: [string, string] | null
 }
 export type Overview = {
+  project_notes?: boolean
   data_runs?: boolean
   continuous?: boolean
   inbox?: {
@@ -147,6 +151,7 @@ export type Hit = {
 export type Upload = { name: string; mime: string; data: string; shared: boolean; pages?: string[] }
 export type Reading = { page: number; anchor: string; offset: number; bottom: boolean }
 export type Draft = {
+  quote_from?: QuoteOrigin
   goal?: Limits | null
   request: string
   text: string
@@ -199,6 +204,8 @@ export type DeviceRun = {
   stop_requested: number | null
 }
 export type Panel =
+  | { view: 'quote'; text: string; from?: QuoteOrigin; draft: boolean }
+  | { view: 'note'; message: string; space: string; text: string; original?: Doc }
   | { view: 'goal'; id: string }
   | { view: 'ongoing'; purpose?: 'status' | 'pause' }
   | { view: 'inbox'; focus?: string; archived?: boolean; before?: [number, string] }

@@ -20,8 +20,8 @@ pub struct Content {
     pub text: String,
 }
 
-const INFO:&str="SELECT d.id,d.space,d.name,r.mime,length(r.content),d.shared,r.version,r.created,substr(r.extracted,1,180),r.digest,r.source
-    FROM documents d JOIN revisions r ON d.id=r.document";
+const INFO:&str="SELECT d.id,d.space,d.name,r.mime,length(r.content),d.shared,r.version,r.created,substr(r.extracted,1,180),r.digest,r.source,n.message
+    FROM documents d JOIN revisions r ON d.id=r.document LEFT JOIN project_notes n ON n.document=d.id";
 
 fn row(r: &Row<'_>) -> rusqlite::Result<Document> {
     let name: String = r.get(2)?;
@@ -43,6 +43,7 @@ fn row(r: &Row<'_>) -> rusqlite::Result<Document> {
         summary: brief.unwrap_or_else(|| rules::summary(&text, 100)),
         digest: r.get(9)?,
         source: r.get(10)?,
+        note_from: r.get(11)?,
     })
 }
 
@@ -188,6 +189,9 @@ impl Store {
     pub fn share_file(&self, id: &str, shared: bool) -> Result<Document> {
         self.write(|db| {
             let file = doc(db, id, None)?;
+            if file.note_from.is_some() && !shared {
+                bail!(Invalid("项目笔记没有单独的原始附件。"));
+            }
             let current = spaces::get(db, &file.space)?;
             if current.kind != SpaceKind::Project || current.archived {
                 bail!(Invalid("当前不在可编辑的项目中。"));
@@ -223,12 +227,19 @@ impl Store {
         file: &PreparedFile,
         reason: &str,
     ) -> Result<Document> {
-        self.write(|db| append(db, id, base, file, reason))
+        self.write(|db| {
+            let current = doc(db, id, None)?;
+            if current.name != file.name || current.note_from.is_some() {
+                bail!(Invalid("请上传同名资料。项目笔记请从修改笔记进入。"));
+            }
+            append(db, id, base, file, reason)
+        })
     }
 
     pub fn restore(&self, id: &str, base: i64, version: i64) -> Result<Document> {
         self.write(|db|{
             let current=doc(db,id,None)?;
+            if spaces::get(db,&current.space)?.archived{bail!(Invalid("请先恢复已归档的项目。"));}
             if current.version!=base{bail!(Invalid("当前版本已变化，请重新查看再恢复。"));}
             if version<1||version>=base{bail!(Invalid("请选择要恢复的历史版本。"));}
             let now=now_ms();
@@ -250,6 +261,9 @@ pub(crate) fn append(
     reason: &str,
 ) -> Result<Document> {
     let current = doc(db, id, None)?;
+    if spaces::get(db, &current.space)?.archived {
+        bail!(Invalid("请先恢复已归档的项目。"));
+    }
     if current.version != base {
         bail!(Invalid("资料有了新版本，本次修改没有覆盖它。"));
     }

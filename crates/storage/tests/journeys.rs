@@ -7,6 +7,9 @@ use std::{
 };
 use tempfile::tempdir;
 
+#[path = "journeys/project_notes.rs"]
+mod project_notes;
+
 fn model(db: &Store, name: &str) -> Choice {
     let service = db
         .configure(ServiceInput {
@@ -41,6 +44,7 @@ fn request(db: &Store, space: Option<String>) -> Send {
         choice: db.overview().unwrap().defaults,
         uploads: vec![],
         quote: String::new(),
+        quote_from: None,
         reference: None,
         allow_service: false,
     }

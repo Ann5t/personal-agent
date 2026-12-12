@@ -121,6 +121,13 @@ pub enum Command {
         space: String,
         files: Vec<Upload>,
     },
+    WriteNote {
+        space: String,
+        message: String,
+        title: String,
+        text: String,
+        base: Option<i64>,
+    },
     Share {
         id: String,
         shared: bool,
@@ -349,6 +356,20 @@ fn local(db: &Store, command: Command) -> Result<Value> {
             );
         }
         Upload { space, files } => to_value(db.upload(&space, &rules::prepare(&files)?)?),
+        WriteNote {
+            space,
+            message,
+            title,
+            text,
+            base,
+        } => match db.write_note(&space, &message, &title, &text, base) {
+            Ok(document) => to_value(json!({"saved":document})),
+            Err(error) => {
+                let conflict = error.downcast::<agent_storage::NewerNote>()?;
+                let other = db.content(&conflict.id, Some(conflict.version))?;
+                to_value(json!({"newer":{"document":other.document,"text":other.text}}))
+            }
+        },
         Share { id, shared } => to_value(db.share_file(&id, shared)?),
         Versions { id } => to_value(db.versions(&id)?),
         Revise { id, base, file } => {

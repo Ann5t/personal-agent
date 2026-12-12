@@ -1,0 +1,89 @@
+.note-comparison {
+  color: var(--ink);
+  padding: 10px 13px;
+  border-left: 3px solid #84b4a8;
+  background: var(--soft);
+  border-radius: 2px 13px 13px 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 28dvh;
+  overflow: auto;
+  margin-top: 6px;
+  user-select: text;
+}
+.newer-note:focus {
+  outline: none;
+}
+.newer-note + label textarea {
+  height: clamp(124px, 20dvh, 224px);
+}
+.project-note {
+  display: flex;
+  flex-direction: column;
+  flex: auto;
+  min-height: 0;
+}
+.project-note textarea {
+  font: inherit;
+  line-height: 1.65;
+  width: 100%;
+  padding: 12px;
+  border: 1px solid #cddfd8;
+  border-radius: 13px;
+  min-height: 140px;
+  height: clamp(144px, 32dvh, 360px);
+  resize: none;
+}
+.project-note .panel-scroll label,
+.project-note input,
+.project-note textarea {
+  font-size: 16px;
+}
+.project-note .note-save {
+  flex-direction: column;
+  align-items: stretch;
+}
+.project-note .note-save button {
+  max-width: none;
+}
+.note-title {
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.to-project .row-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.quote-snippet {
+  flex: 1;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  color: inherit;
+  text-align: start;
+  background: none;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.composer .reference .quote-snippet {
+  min-height: 40px;
+}
+.quote-snippet strong {
+  color: var(--accent);
+  font-weight: 550;
+}
+.user blockquote:has(.quote-snippet) {
+  display: block;
+}
+.user .quote-snippet span {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.quote-full {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}

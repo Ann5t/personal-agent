@@ -25,6 +25,7 @@ export type Session = {
   showPicker: (which: Picker | null) => void
   setDrawer: (open: boolean) => void
   go: (id?: string, target?: string) => void
+  quoteTo: (project: string, answer: Message) => void
   notice: Notice
   refresh: () => Promise<void>
   saveAll: () => Promise<void>
@@ -72,6 +73,7 @@ export function useDraft(space: string, notice: Notice) {
               request,
               text,
               quote,
+              ...(current.quote_from ? { quote_from: current.quote_from } : {}),
               reference,
               choice,
               ...(current.goal ? { goal: current.goal } : {}),

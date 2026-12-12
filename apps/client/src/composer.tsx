@@ -1,6 +1,7 @@
 import { ongoing, controlIntent } from './goal-state'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { ArrowUp, Bookmark, BookmarkCheck, FileText, RotateCcw, X } from 'lucide-react'
+import { QuoteSnippet } from './notes'
 import { useSession } from './workspace'
 import { lookup, type Sent } from './schema'
 import { api, checkFiles, describe, uploads } from './api'
@@ -215,6 +216,7 @@ export function Composer({
           uploads: files,
           reference,
           quote,
+          ...(draft.quote_from ? { quote_from: draft.quote_from } : {}),
           allow_service: allow && base.service !== choice.service,
           ...(draft.goal ? { goal: draft.goal } : {}),
           ...(publicQuery ? { public_query: publicQuery } : {}),
@@ -258,8 +260,8 @@ export function Composer({
         {drop && <div className="drop-zone">松开以添加附件</div>}
         {quote && (
           <div className="reference">
-            <span>{quote}</span>
-            <Icon label="取消引用回答" onClick={() => update({ quote: '' })}>
+            <QuoteSnippet text={quote} from={draft.quote_from} draft />
+            <Icon label="取消引用回答" onClick={() => update({ quote: '', quote_from: undefined })}>
               <X />
             </Icon>
           </div>
