@@ -1,8 +1,8 @@
 use crate::App;
 use agent_domain::{self as rules, Invalid};
-use agent_protocol::{Choice, Draft, Send as UserSend, ServiceInput, SpaceKind, Upload, WebMode};
+use agent_protocol::{Choice, Draft, Send as UserSend, ServiceInput, SpaceKind, Upload};
 use agent_storage::{Dispatch, EditSpace, Store};
-use anyhow::{Result, bail};
+use anyhow::Result;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json, to_value};
@@ -12,6 +12,11 @@ use serde_json::{Value, json, to_value};
 pub enum Command {
     Overview,
     Targets,
+    RetrySearch {
+        message: String,
+        source: String,
+        attempt: u32,
+    },
     ProposeRun {
         message: String,
         target: String,
@@ -168,10 +173,19 @@ impl App {
                 };
                 Ok(to_value(self.http.discover(&input.service, &key).await?)?)
             }
+            RetrySearch {
+                message,
+                source,
+                attempt,
+            } => {
+                let (service, query, claim) = db.start_retry(&message, &source, attempt)?;
+                self.changed();
+                let result = self.lookup_web(&service, &query).await;
+                db.complete_retry(&message, &service, claim, result)?;
+                self.changed();
+                Ok(Value::Null)
+            }
             Send { input } => {
-                if input.choice.web == WebMode::Multiple {
-                    bail!(Invalid("这个版本尚未启用多源搜索。请选择其他联网方式。"))
-                }
                 let dispatch = tokio::task::spawn_blocking(move || db.begin(&input)).await??;
                 match dispatch {
                     Dispatch::Existing(sent) => Ok(to_value(sent)?),
@@ -263,7 +277,7 @@ fn local(db: &Store, command: Command) -> Result<Value> {
             decision,
         } => to_value(db.decide(&id, &fingerprint, decision)?),
         Mark { id, known } => to_value(db.mark(&id, known)?),
-        Discover { .. } | Send { .. } | Targets | ProposeRun { .. } => {
+        Discover { .. } | Send { .. } | RetrySearch { .. } | Targets | ProposeRun { .. } => {
             unreachable!("network commands are handled separately")
         }
     };

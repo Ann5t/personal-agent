@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { WebSource, WebSettings, WebChoice, searchable } from './web-sources'
 import { Devices } from './devices'
 import {
   Check,
@@ -16,7 +17,6 @@ import { api } from './api'
 import {
   intensity,
   lookup,
-  modeLabels,
   preset,
   type Api,
   type Choice,
@@ -386,7 +386,7 @@ function ModelFields({
             />
             可读取图片
           </label>
-          {protocol === 'responses' && (
+          {(protocol === 'responses' || protocol === 'deepseek') && (
             <label className="check">
               <input
                 type="checkbox"
@@ -430,6 +430,7 @@ export function ModelPicker({ which }: { which: Picker }) {
   )
   const { service, model } = lookup(info, value)
   const [list, setList] = useState(!model)
+  const [addSource, showSource] = useState(false)
   const [query, setQuery] = useState('')
   const { run, busy, error } = useAction()
   const close = () => showPicker(null)
@@ -448,6 +449,22 @@ export function ModelPicker({ which }: { which: Picker }) {
     if (which === 'message')
       update({ choice: JSON.stringify(next) === JSON.stringify(base) ? null : next })
   }
+  if (addSource)
+    return (
+      <Sheet area="popup" close={() => showSource(false)}>
+        <WebSource
+          previous
+          inside={(s) => {
+            if (s) {
+              const keep = value.sources.filter((id) => info.services.some((row) => row.id === id))
+              if (keep.length < 6) choose({ ...value, web: 'multiple', sources: [...keep, s.id] })
+              else notice('已保存。一次最多选六家，请先取消一个来源。')
+            }
+            showSource(false)
+          }}
+        />
+      </Sheet>
+    )
   return (
     <Sheet area="popup" close={() => (list && model ? setList(false) : close())}>
       <header className="panel-head">
@@ -554,22 +571,12 @@ export function ModelPicker({ which }: { which: Picker }) {
                 </div>
               </section>
             )}
-            {model?.native_search && (
-              <section className="rule stack">
-                <span>联网搜索</span>
-                <div className="segments">
-                  {(['off', 'model'] as const).map((web) => (
-                    <button
-                      key={web}
-                      aria-pressed={value.web === web}
-                      onClick={() => choose({ ...value, web, sources: [] })}
-                    >
-                      {modeLabels[web]}
-                    </button>
-                  ))}
-                </div>
-              </section>
-            )}
+            <WebChoice
+              add={() => showSource(true)}
+              value={value}
+              choose={choose}
+              native={!!model?.native_search}
+            />
             {changingService && (
               <p className="hint" role="note">
                 保存后，新消息、近期对话、附件和相关资料节选将发给 {service?.name}（
@@ -635,7 +642,9 @@ export function ModelButton() {
         {model?.name || (choice.model ? '切换模型' : '选择模型')}
         {choice.effort ? ' · ' + (intensity[choice.effort] || choice.effort) : ''}
       </span>
-      {model?.native_search && <Globe className={choice.web === 'off' ? '' : 'enabled'} />}
+      {(model?.native_search || info.services.some(searchable)) && (
+        <Globe className={choice.web === 'off' ? '' : 'enabled'} />
+      )}
       <ChevronDown />
     </button>
   )
@@ -643,7 +652,9 @@ export function ModelButton() {
 
 export function Settings({ previous }: { previous: boolean }) {
   const { info, showPicker, panel } = useSession()
-  const [tab, setTab] = useState<'models' | 'about' | 'devices'>(info.linked ? 'devices' : 'models')
+  const [tab, setTab] = useState<'models' | 'about' | 'devices' | 'web'>(
+    info.linked ? 'devices' : 'models',
+  )
   const [loc, setLoc] = useState('')
   const { model, service } = lookup(info, info.defaults)
   const { run, error } = useAction()
@@ -655,6 +666,9 @@ export function Settings({ previous }: { previous: boolean }) {
           <button aria-pressed={tab === 'models'} onClick={() => setTab('models')}>
             模型
           </button>
+          <button aria-pressed={tab === 'web'} onClick={() => setTab('web')}>
+            搜索
+          </button>
           <button aria-pressed={tab === 'devices'} onClick={() => setTab('devices')}>
             我的设备
           </button>
@@ -663,7 +677,9 @@ export function Settings({ previous }: { previous: boolean }) {
           </button>
         </nav>
         <div className="panel-scroll stack">
-          {tab === 'devices' ? (
+          {tab === 'web' ? (
+            <WebSettings />
+          ) : tab === 'devices' ? (
             <Devices />
           ) : tab === 'models' && info.linked ? (
             <>
@@ -682,7 +698,7 @@ export function Settings({ previous }: { previous: boolean }) {
             </>
           ) : tab === 'models' ? (
             <>
-              {info.services.length > 0 && (
+              {info.services.some((s) => s.models.length > 0) && (
                 <section>
                   <h4>新对话和项目的默认选择</h4>
                   <Row tail={<ChevronRight />} onClick={() => showPicker('default')}>
@@ -692,7 +708,7 @@ export function Settings({ previous }: { previous: boolean }) {
                 </section>
               )}
               <div>
-                {info.services.length > 0 && <h4>模型服务</h4>}
+                {info.services.some((s) => s.models.length > 0) && <h4>模型服务</h4>}
                 {info.services
                   .filter((s) => s.models.length)
                   .map((s) => (

@@ -1,0 +1,329 @@
+import { useState } from 'react'
+import { ChevronRight, ChevronLeft, Globe, Plus, Trash2, X } from 'lucide-react'
+import { api } from './api'
+import { Busy, Header, Icon, Problem, Row, useAction } from './primitives'
+import { modeLabels, type Api, type Choice, type Service } from './schema'
+import { useSession } from './workspace'
+
+const providers = [
+  { api: 'deepseek_search', name: 'DeepSeek', endpoint: 'https://api.deepseek.com' },
+  { api: 'brave', name: 'Brave Search', endpoint: 'https://api.search.brave.com/res/v1' },
+  { api: 'tavily', name: 'Tavily', endpoint: 'https://api.tavily.com' },
+  { api: 'searxng', name: 'SearXNG', endpoint: '' },
+] as const
+export const searchable = (s: Service) =>
+  s.api === 'deepseek' || providers.some((p) => p.api === s.api)
+
+export function WebSettings() {
+  const { info, panel } = useSession()
+  const services = info.services.filter(searchable)
+  return (
+    <>
+      <section>
+        <h4>独立搜索</h4>
+        {services.map((s) =>
+          info.linked ? (
+            <p key={s.id}>{s.name}</p>
+          ) : (
+            <Row
+              key={s.id}
+              icon={<Globe />}
+              tail={<ChevronRight />}
+              onClick={() =>
+                panel(
+                  s.api === 'deepseek'
+                    ? { view: 'connect', service: s }
+                    : { view: 'webSource', service: s },
+                )
+              }
+            >
+              {s.name}
+              <small>{s.api === 'deepseek' ? '沿用模型密钥' : new URL(s.endpoint).hostname}</small>
+            </Row>
+          ),
+        )}
+        {!info.linked && (
+          <Row icon={<Plus />} onClick={() => panel({ view: 'webSource' })}>
+            接入搜索来源
+          </Row>
+        )}
+      </section>
+      <p className="hint">
+        {info.linked ? '请在' + info.linked.name + '上管理搜索服务。' : ''}
+        点输入框旁的模型名，选择联网范围。独立搜索只接收你核对过的检索词。
+      </p>
+    </>
+  )
+}
+
+export function WebSource({
+  service,
+  previous,
+  inside,
+}: {
+  service?: Service
+  previous: boolean
+  inside?: (added?: Service) => void
+}) {
+  const { info, back, refresh, notice, showPicker } = useSession()
+  const [kind, pick] = useState<Api>(
+    service?.api || (info.services.some((s) => s.api === 'deepseek') ? 'brave' : 'deepseek_search'),
+  )
+  const template = providers.find((t) => t.api === kind)!
+  const [address, changeAddress] = useState(service?.endpoint || '')
+  const [secret, changeSecret] = useState('')
+  const [label, name] = useState(service?.name || '')
+  const [confirm, remove] = useState(false)
+  const { busy, error, run, setError } = useAction()
+  const custom = kind === 'searxng'
+  const same =
+    !service &&
+    !custom &&
+    info.services.find(
+      (s) =>
+        (s.api === kind || (kind === 'deepseek_search' && s.api === 'deepseek')) &&
+        s.endpoint.replace(/\/v1$/, '') === template.endpoint.replace(/\/v1$/, ''),
+    )
+  function save() {
+    void run(async () => {
+      const endpoint =
+        service?.endpoint ||
+        (custom ? address.trim().replace(/\/search\/?$/, '') : template.endpoint)
+      if (!endpoint) throw Error('请填写 SearXNG 实例的地址。')
+      if (!custom && !secret.trim() && !service?.has_key) throw Error('请粘贴搜索服务的 API 密钥。')
+      const display = label.trim() || (custom ? new URL(endpoint).hostname : template.name)
+      const input = {
+        service: { id: service?.id || '', name: display, endpoint, api: kind, models: [] },
+        key: service && !secret ? null : secret.trim(),
+      }
+      const saved = await api<Service>({ op: 'configure', input })
+      await refresh()
+      if (inside) inside(saved)
+      else back()
+    })
+  }
+  return (
+    <>
+      {inside ? (
+        <header className="panel-head">
+          <Icon label="返回" data-menu-cancel onClick={() => inside()}>
+            <ChevronLeft />
+          </Icon>
+          <h2>接入搜索来源</h2>
+          <Icon label="关闭" onClick={() => showPicker(null)}>
+            <X />
+          </Icon>
+        </header>
+      ) : (
+        <Header title={service ? '管理搜索来源' : '接入搜索来源'} previous={previous} />
+      )}
+      <div className="panel-scroll form-pane">
+        {!service ? (
+          <label>
+            搜索服务
+            <select
+              aria-label="搜索服务"
+              value={kind}
+              disabled={busy}
+              onChange={(e) => {
+                pick(e.target.value as Api)
+                changeSecret('')
+                changeAddress('')
+                name('')
+                setError('')
+              }}
+            >
+              {providers.map((p) => (
+                <option key={p.api} value={p.api}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <p>{template.name}</p>
+        )}
+        {same ? (
+          <p>已经接入 {same.name}。在模型选择里点“多源搜索”即可使用。</p>
+        ) : (
+          <>
+            {(service || custom) && (
+              <label>
+                显示名称
+                <input
+                  placeholder="留空使用站点名称"
+                  value={label}
+                  onChange={(e) => name(e.target.value)}
+                />
+              </label>
+            )}
+            {custom && !service && (
+              <label>
+                服务地址
+                <input
+                  type="url"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  autoComplete="off"
+                  value={address}
+                  onChange={(e) => changeAddress(e.target.value)}
+                  placeholder="https://search.example.org"
+                />
+                <small>实例需要允许 JSON 格式的结果。</small>
+              </label>
+            )}
+            <label>
+              API 密钥
+              <input
+                type="password"
+                autoComplete="off"
+                autoCapitalize="none"
+                readOnly={busy}
+                aria-label="搜索 API 密钥"
+                placeholder={
+                  service?.has_key
+                    ? '留空保留原密钥'
+                    : custom
+                      ? '无需密钥时可留空'
+                      : '粘贴服务商提供的密钥'
+                }
+                value={secret}
+                onChange={(e) => changeSecret(e.target.value)}
+              />
+              {(!custom || service) && <small>{service?.endpoint || template.endpoint}</small>}
+            </label>
+            {service &&
+              (confirm ? (
+                <div className="stack">
+                  <p>移除后保留过去的回答。原来选了这个来源的项目需要重新选择联网范围。</p>
+                  <div className="actions">
+                    <button className="quiet" onClick={() => remove(false)}>
+                      取消
+                    </button>
+                    <button
+                      className="danger"
+                      disabled={busy}
+                      onClick={() =>
+                        run(async () => {
+                          await api({ op: 'remove_service', id: service.id })
+                          await refresh()
+                          back()
+                          notice('已移除搜索来源')
+                        })
+                      }
+                    >
+                      确认移除
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <Row icon={<Trash2 />} onClick={() => remove(true)}>
+                  移除来源
+                </Row>
+              ))}
+            <Problem text={error} />
+          </>
+        )}
+      </div>
+      {!confirm && !same && (
+        <footer className="panel-foot">
+          <button className="primary" disabled={busy} onClick={save}>
+            {busy ? <Busy /> : '保存'}
+          </button>
+        </footer>
+      )}
+    </>
+  )
+}
+
+export function WebChoice({
+  value,
+  choose,
+  native,
+  add,
+}: {
+  value: Choice
+  choose: (value: Choice) => void
+  native: boolean
+  add: () => void
+}) {
+  const { info, notice } = useSession()
+  const sources = info.services.filter((s) => searchable(s) && (!native || s.id !== value.service))
+  const selected = sources.filter((s) => value.sources.includes(s.id)).map((s) => s.id)
+  const unlisted = selected.length !== value.sources.length
+  function move(web: Choice['web']) {
+    if (web === 'multiple' && !sources.length) {
+      if (info.linked) {
+        notice('请先在' + info.linked.name + '上接入独立搜索来源。')
+        return
+      }
+      add()
+      return
+    }
+    choose({
+      ...value,
+      web,
+      sources:
+        web === 'multiple'
+          ? selected.length
+            ? selected
+            : sources.slice(0, 6).map((s) => s.id)
+          : [],
+    })
+  }
+  function toggle(id: string) {
+    if (selected.includes(id)) {
+      const next = selected.filter((x) => x !== id)
+      if (!next.length) move('off')
+      else choose({ ...value, sources: next })
+    } else if (selected.length < 6) choose({ ...value, sources: [...selected, id] })
+    else notice('一次最多选六家。')
+  }
+  return (
+    <section className="rule stack">
+      <span>联网搜索</span>
+      <div className="segments web-segments">
+        {(['off', 'model', 'multiple'] as const).map((web) => (
+          <button
+            key={web}
+            aria-pressed={value.web === web}
+            disabled={web === 'model' && !native}
+            onClick={() => move(web)}
+          >
+            {modeLabels[web]}
+          </button>
+        ))}
+      </div>
+      {value.web === 'multiple' && (
+        <div className="web-options">
+          <small>{native ? '模型联网和以下来源' : '独立搜索来源'}</small>
+          {unlisted && (
+            <p role="alert" className="hint">
+              有来源已移除。请重新选择联网范围。
+            </p>
+          )}
+          {sources.map((s) => (
+            <label key={s.id} className="check">
+              <input
+                type="checkbox"
+                checked={selected.includes(s.id)}
+                onChange={() => toggle(s.id)}
+              />
+              <span>{s.name}</span>
+            </label>
+          ))}
+          {!info.linked && (
+            <Row
+              icon={<Plus />}
+              onClick={() => {
+                add()
+              }}
+            >
+              接入搜索来源
+            </Row>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}

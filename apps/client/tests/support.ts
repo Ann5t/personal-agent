@@ -20,7 +20,11 @@ type Host = {
   start: () => Promise<void>
   stop: () => Promise<void>
 }
-type Mock = { url: string; calls: Record<string, unknown>[] }
+type Mock = {
+  lookups: { source: string; q: string | null }[]
+  url: string
+  calls: Record<string, unknown>[]
+}
 
 async function launchHost(use: (h: Host) => Promise<void>, testInfo: TestInfo) {
   const data = await mkdtemp(join(process.env.PA_LAB || tmpdir(), 'pa-ui-'))
@@ -74,7 +78,42 @@ export const test = base.extend<{ host: Host; peer: Host; provider: Mock }>({
   peer: async ({}, use, testInfo) => launchHost(use, testInfo),
   provider: async ({}, use) => {
     const calls: Record<string, unknown>[] = []
+    const lookups: Mock['lookups'] = []
     const mock = createServer(async (req, res) => {
+      if (req.url?.startsWith('/v1/engine') && req.url.endsWith('/search')) {
+        const source = req.url.split('/')[2]
+        let form = ''
+        for await (const data of req) form += data
+        const args = new URLSearchParams(form)
+        if (req.method !== 'POST' || args.get('format') !== 'json' || args.size !== 2) {
+          res.writeHead(400).end()
+          return
+        }
+        lookups.push({ source, q: args.get('q') })
+        if (source === 'engineB' && lookups.filter((s) => s.source === source).length === 1) {
+          res.writeHead(504).end('private-server-error')
+          return
+        }
+        const a = {
+          title: '开放公告',
+          url: 'https://library.example.org/a?utm_source=' + source,
+          content: '七点到九点开放',
+        }
+        const b = {
+          title: '开放日历',
+          url: 'https://library.example.org/b',
+          content: '周六下午开放',
+        }
+        const c = { title: '闭馆安排', url: 'https://library.example.org/c', content: '周一休息' }
+        res
+          .writeHead(200, { 'Content-Type': 'application/json' })
+          .end(
+            JSON.stringify({
+              results: source === 'engineA' ? [a, b] : source === 'engineB' ? [a, c] : [b, c],
+            }),
+          )
+        return
+      }
       if (req.url === '/v1/models') {
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end(
@@ -164,7 +203,37 @@ export const test = base.extend<{ host: Host; peer: Host; provider: Mock }>({
         }
         if (body.input) {
           write({ type: 'response.output_text.delta', delta: answer })
-          write({ type: 'response.completed' })
+          if (
+            question.includes('查原文') &&
+            body.tools?.some((t: { type: string }) => t.type === 'web_search')
+          ) {
+            write({
+              type: 'response.completed',
+              response: {
+                output: [
+                  { type: 'web_search_call', status: 'completed' },
+                  {
+                    type: 'message',
+                    content: [
+                      {
+                        type: 'output_text',
+                        text: '图书馆七点开放。',
+                        annotations: [
+                          {
+                            type: 'url_citation',
+                            title: '开放公告',
+                            url: 'https://library.example.org/a',
+                            start_index: 0,
+                            end_index: 7,
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            })
+          } else write({ type: 'response.completed' })
         } else {
           write({ choices: [{ delta: { content: answer } }] })
           res.write('data: [DONE]\n\n')
@@ -180,7 +249,7 @@ export const test = base.extend<{ host: Host; peer: Host; provider: Mock }>({
     const address = mock.address()
     if (!address || typeof address === 'string') throw Error('Local test port')
     try {
-      await use({ url: 'http://127.0.0.1:' + address.port + '/v1', calls })
+      await use({ url: 'http://127.0.0.1:' + address.port + '/v1', calls, lookups })
     } finally {
       mock.closeAllConnections()
       mock.close()

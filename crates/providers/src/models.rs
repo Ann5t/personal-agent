@@ -40,8 +40,13 @@ pub fn catalog(raw: &Value, api: Api) -> Vec<Model> {
                 .and_then(|n| agent_domain::label(n).ok())
                 .unwrap_or_else(|| id.to_owned()),
             images: strings(&row["input_modalities"]).any(|s| s == "image"),
-            native_search: api == Api::Responses
-                && strings(&row["tools"]).any(|s| s == "web_search"),
+            native_search: (api == Api::Responses
+                && strings(&row["tools"]).any(|s| s == "web_search"))
+                || (api == Api::Deepseek
+                    && (strings(&row["tools"]).any(|s| s == "deepseek_web_search")
+                        || (row["tools"].is_null()
+                            && id == "deepseek-flash"
+                            && row["owned_by"] == "deepseek"))),
             effort,
         };
         // The standard OpenAI model catalog can be ID-only. Only fill verified profiles.

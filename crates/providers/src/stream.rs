@@ -4,6 +4,8 @@ use serde_json::Value;
 
 #[derive(Default)]
 pub struct Output {
+    pub searched: bool,
+    pub search_failed: bool,
     pub proposals: Vec<agent_protocol::runs::Proposal>,
     pub text: String,
     pub citations: Vec<Citation>,
@@ -104,36 +106,51 @@ impl Decoder {
         } else {
             item
         };
-        let Some(url) = item["url"].as_str().filter(|u| u.len() <= 4096) else {
+        let Some(mut link) = agent_domain::web::citation(
+            item["url"].as_str().unwrap_or_default(),
+            item["title"].as_str().unwrap_or_default(),
+            item["snippet"].as_str().unwrap_or_default(),
+        ) else {
             return;
         };
-        let Ok(link) = url::Url::parse(url) else {
-            return;
-        };
-        if !matches!(link.scheme(), "http" | "https")
-            || link.host_str().is_none()
-            || !link.username().is_empty()
-            || link.password().is_some()
+        if let Some(at) = item["end_index"]
+            .as_u64()
+            .filter(|n| *n > 0 && *n <= MAX_RESPONSE as u64)
         {
+            link.anchors.push(at as usize);
+        }
+        agent_domain::web::merge(&mut self.output.citations, link);
+    }
+    fn native_call(&mut self, item: &Value) {
+        if !matches!(
+            item["type"].as_str(),
+            Some("web_search_call" | "deepseek_web_search" | "deepseek_read_url")
+        ) {
             return;
         }
-        if self.output.citations.iter().any(|c| c.url == url) {
+        if item["status"] == "failed" {
+            self.output.search_failed = true;
             return;
         }
-        let title = item["title"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| link.host_str().unwrap_or("原文"));
-        self.output.citations.push(Citation {
-            url: url.to_owned(),
-            title: agent_domain::summary(title, 180),
-            ..Default::default()
-        });
+        if item["status"] != "completed" {
+            return;
+        }
+        self.output.searched = true;
+        self.cite(&item["page"]);
+        for row in item["sources"]
+            .as_array()
+            .or_else(|| item["action"]["sources"].as_array())
+            .into_iter()
+            .flatten()
+        {
+            self.cite(row);
+        }
     }
     fn output_items(&mut self, response: &Value) {
         let mut full = String::new();
         self.calls.responses(response);
         for item in response["output"].as_array().into_iter().flatten() {
+            self.native_call(item);
             if item["type"] != "message" {
                 continue;
             }
@@ -200,6 +217,15 @@ impl Decoder {
             for cite in message["annotations"].as_array().into_iter().flatten() {
                 self.cite(cite);
             }
+            for step in message["server_tool_calls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                for call in step["calls"].as_array().into_iter().flatten() {
+                    self.native_call(call);
+                }
+            }
             self.calls.chat(message, choice["finish_reason"].as_str())?;
             match choice["finish_reason"].as_str() {
                 Some("stop" | "tool_calls") => self.stopped = true,
@@ -220,6 +246,21 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn combines_native_annotations_and_reports_only_completed_searches() {
+        let row = serde_json::json!({"choices":[{"finish_reason":"stop","message":{
+            "content":"请核对",
+            "annotations":[{"type":"url_citation","url_citation":{"url":"https://example.org/x","title":"公告","start_index":0,"end_index":3}}],
+            "server_tool_calls":[{"calls":[{"type":"deepseek_web_search","status":"completed","sources":[{"url":"https://example.org/x#2","snippet":"早上八点"}]}]}]
+        }}]});
+        let result = Decoder::default()
+            .single(Api::Deepseek, &serde_json::to_vec(&row).unwrap())
+            .unwrap();
+        assert!(result.searched);
+        assert_eq!(result.citations.len(), 1);
+        assert_eq!(result.citations[0].anchors, [3]);
+        assert_eq!(result.citations[0].excerpt, "早上八点");
+    }
     #[test]
     fn response_text_done_does_not_imply_completion() {
         let mut decoder = Decoder::default();

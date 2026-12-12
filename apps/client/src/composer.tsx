@@ -165,7 +165,7 @@ export function Composer({
     return () => window.removeEventListener('resize', grow)
   }, [input, text, ready])
   const enabled = !!(text.trim() || attachments.length) && !busy && !offline && ready
-  function send(allow = false) {
+  function send(allow = false, publicQuery = '') {
     if (!ready || !enabled || scope !== current.current) return
     if (!lookup(info, choice).model) {
       if (info.linked && !info.services.some((s) => s.models.length)) {
@@ -175,8 +175,11 @@ export function Composer({
       panel({ view: info.services.some((s) => s.models.length) ? 'settings' : 'connect' })
       return
     }
-    if (!allow && base.service && base.service !== choice.service) {
-      panel({ view: 'permission', choice, proceed: () => send(true) })
+    if (
+      !allow &&
+      ((base.service && base.service !== choice.service) || choice.web === 'multiple')
+    ) {
+      panel({ view: 'permission', choice, proceed: (terms) => send(true, terms) })
       return
     }
     void run(async () => {
@@ -191,7 +194,8 @@ export function Composer({
           uploads: files,
           reference,
           quote,
-          allow_service: allow,
+          allow_service: allow && base.service !== choice.service,
+          ...(publicQuery ? { public_query: publicQuery } : {}),
         },
       })
       clear(scope)

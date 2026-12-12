@@ -32,6 +32,7 @@ fn model(db: &Store, name: &str) -> Choice {
 }
 fn request(db: &Store, space: Option<String>) -> Send {
     Send {
+        public_query: String::new(),
         request: new_id(),
         space,
         text: "读书会要准备什么？".into(),
@@ -236,4 +237,74 @@ fn move_and_archive_do_not_drop_messages_or_change_permissions() {
     assert!(db.begin(&request(&db, Some(id.clone()))).is_err());
     assert_eq!(db.thread(id, None).unwrap().messages.len(), 2);
     assert!(db.claim(&sent.sent.answer).unwrap());
+}
+#[test]
+fn retry_is_scoped_to_a_failed_search_and_does_not_rewrite_the_answer() {
+    let home = tempdir().unwrap();
+    let store = Store::open(home.path()).unwrap();
+    model(&store, "对话");
+    let source = store
+        .configure(ServiceInput {
+            service: Service {
+                id: String::new(),
+                name: "搜索甲".into(),
+                endpoint: "https://a.invalid".into(),
+                api: Api::Searxng,
+                models: vec![],
+                has_key: false,
+            },
+            key: None,
+        })
+        .unwrap();
+    let mut send = request(&store, None);
+    send.choice.web = WebMode::Multiple;
+    send.choice.sources = vec![source.id.clone()];
+    assert!(store.begin(&send).is_err());
+    send.public_query = "图书馆 暑期".into();
+    let Dispatch::Start(mut turn) = store.begin(&send).unwrap() else {
+        panic!()
+    };
+    let id = &turn.sent.answer;
+    assert_eq!(turn.searches, std::slice::from_ref(&source));
+    assert!(store.claim(id).unwrap());
+    agent_domain::web::record(&mut turn.details, &source, false, Err("timeout".into()));
+    store.attach_search(id, &turn.details).unwrap();
+    assert!(store.start_retry(id, &source.id, 0).is_err());
+    store.finish(id, "已存回答", &turn.details).unwrap();
+    let (srv, query, claim) = store.start_retry(id, &source.id, 0).unwrap();
+    assert_eq!(query, send.public_query);
+    assert!(store.start_retry(id, &source.id, 0).is_err());
+    assert!(store.start_retry(id, &source.id, claim).is_err());
+    store.mark(id, true).unwrap();
+    store
+        .complete_retry(
+            id,
+            &srv,
+            claim,
+            Ok(vec![
+                agent_domain::web::citation("https://example.org", "公告", "初八").unwrap(),
+            ]),
+        )
+        .unwrap();
+    assert!(
+        store
+            .complete_retry(id, &srv, claim, Err("late".into()))
+            .is_err()
+    );
+    drop(store);
+    let store = Store::open(home.path()).unwrap();
+    let answer = store
+        .thread(&turn.sent.space, None)
+        .unwrap()
+        .messages
+        .pop()
+        .unwrap();
+    assert_eq!(answer.body, "已存回答");
+    assert!(answer.details.known);
+    assert_eq!(answer.details.citations[0].title, "公告");
+    assert!(
+        store
+            .start_retry(id, &source.id, answer.details.checks[0].attempt)
+            .is_err()
+    );
 }

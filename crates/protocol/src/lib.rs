@@ -51,12 +51,17 @@ pub enum Api {
     Chat,
     Responses,
     Deepseek,
+    DeepseekSearch,
     Brave,
     Searxng,
     Tavily,
 }
 
 impl Api {
+    /// A DeepSeek connection can call its standalone endpoint without a chat request.
+    pub fn independent_search(self) -> bool {
+        !self.is_model() || self == Self::Deepseek
+    }
     pub fn is_model(self) -> bool {
         matches!(self, Self::Chat | Self::Responses | Self::Deepseek)
     }
@@ -140,11 +145,30 @@ pub struct Citation {
     pub page: Option<usize>,
     pub url: String,
     pub via: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub excerpt: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub anchors: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchCheck {
+    pub source: String,
+    pub name: String,
+    pub native: bool,
+    pub checked: i64,
+    pub count: usize,
+    pub error: String,
+    pub attempt: u32,
+    pub retry_until: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Details {
+    pub public_query: String,
+    pub checks: Vec<SearchCheck>,
     pub choice: Choice,
     pub service_name: String,
     pub files: Vec<Citation>,
@@ -208,6 +232,8 @@ pub struct Upload {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Send {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub public_query: String,
     pub request: String,
     pub space: Option<String>,
     pub text: String,
@@ -276,6 +302,8 @@ pub struct Reading {
 /// Only this bounded, prepared context goes into the model adapter.
 #[derive(Default)]
 pub struct Prompt {
+    pub native_search: bool,
+    pub external_notes: String,
     pub targets: Vec<runs::Target>,
     pub history: Vec<(Role, String)>,
     pub question: String,

@@ -2,6 +2,7 @@
 mod reading;
 mod retrieval;
 pub mod runs;
+pub mod web;
 use agent_protocol::{
     Api, Choice, MAX_SOURCE_BYTES, MAX_TURN_BYTES, Model, Service, Upload, WebMode,
 };
@@ -94,7 +95,7 @@ pub fn service(input: &mut Service) -> Result<()> {
         {
             return Err(Invalid("请选择接口支持的思考强度。"));
         }
-        if model.native_search && input.api != Api::Responses {
+        if model.native_search && !matches!(input.api, Api::Responses | Api::Deepseek) {
             return Err(Invalid("当前接口没有提供可调用的内置搜索。"));
         }
     }
@@ -125,12 +126,16 @@ pub fn check_choice<'a>(
         if ids.is_empty()
             || ids.len() != choice.sources.len()
             || ids.len() > 6
-            || ids
-                .iter()
-                .any(|id| !services.iter().any(|s| !s.api.is_model() && &s.id == *id))
+            || ids.iter().any(|id| {
+                !services
+                    .iter()
+                    .any(|s| s.api.independent_search() && &s.id == *id)
+            })
         {
             return Err(Invalid("请选择 1 至 6 个已接入的独立搜索来源。"));
         }
+    } else if !choice.sources.is_empty() {
+        return Err(Invalid("只在多源搜索时可以指定搜索来源。"));
     }
     Ok((service, model))
 }

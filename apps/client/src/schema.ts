@@ -1,5 +1,6 @@
 export type Mode = 'off' | 'model' | 'multiple'
-export type Api = 'chat' | 'responses' | 'deepseek' | 'brave' | 'searxng' | 'tavily'
+export type Api =
+  'chat' | 'responses' | 'deepseek' | 'brave' | 'searxng' | 'tavily' | 'deepseek_search'
 export type Model = {
   id: string
   name: string
@@ -38,9 +39,23 @@ export type Citation = {
   version: number
   url: string
   via: string[]
+  excerpt?: string
+  anchors?: number[]
   page?: number | null
 }
+export type SearchCheck = {
+  source: string
+  name: string
+  native: boolean
+  count: number
+  checked: number
+  error: string
+  attempt: number
+  retry_until: number
+}
 export type Details = {
+  public_query?: string
+  checks?: SearchCheck[]
   choice: Choice
   service_name: string
   files: Citation[]
@@ -170,11 +185,12 @@ export type Panel =
   | { view: 'settings' }
   | { view: 'devices' }
   | { view: 'connect'; service?: Service }
+  | { view: 'webSource'; service?: Service }
   | { view: 'files' | 'search'; global: boolean }
   | { view: 'file'; id: string; version?: number; page?: number | null }
   | { view: 'history'; doc: Doc }
   | { view: 'message'; message: Message }
-  | { view: 'permission'; choice: Choice; proceed: () => void }
+  | { view: 'permission'; choice: Choice; proceed: (terms: string) => void }
 
 export const emptyChoice: Choice = { service: '', model: '', effort: '', web: 'off', sources: [] }
 export const preset = (s: Service, m: Model): Choice => ({

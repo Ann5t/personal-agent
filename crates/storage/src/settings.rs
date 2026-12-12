@@ -83,8 +83,18 @@ impl Store {
                 bail!(Invalid("服务已移除。"));
             }
             let defaults = defaults(db)?;
-            if defaults.service == id || defaults.sources.iter().any(|src| src == id) {
+            if defaults.service == id {
                 set_pref(db, "defaults", &Choice::default())?;
+            } else if defaults.sources.iter().any(|src| src == id) {
+                set_pref(
+                    db,
+                    "defaults",
+                    &Choice {
+                        web: agent_protocol::WebMode::Off,
+                        sources: vec![],
+                        ..defaults
+                    },
+                )?;
             }
             Ok(())
         })

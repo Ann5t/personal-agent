@@ -9,6 +9,7 @@ mod settings;
 mod spaces;
 mod turns;
 mod vault;
+mod web;
 
 use agent_domain::Invalid;
 use agent_protocol::{Overview, PROTOCOL, VERSION};

@@ -4,13 +4,16 @@ import { Context, useWorkspace, type Picker } from './workspace'
 import type { Panel } from './schema'
 import { Connect, ModelPicker, Settings } from './models'
 import { Navigation, TopBar, SpaceMenu, Move, SearchPanel, ArchiveList } from './navigation'
-import { Discussion, Detail, Permission } from './messages'
+import { WebSource } from './web-sources'
+import { Permission } from './evidence'
+import { Discussion, Detail } from './messages'
 import { Composer } from './composer'
 import { FileView, Files, HistoryView } from './files'
 import { Busy, Sheet } from './primitives'
 import { Devices, ReturnLocal } from './devices'
 import './styles.css'
 import './panels.css'
+import './web.css'
 import { RunView, ManualRun, Executor } from './runs'
 
 function View({ page, previous, visible }: { page: Panel; previous: boolean; visible: boolean }) {
@@ -25,6 +28,8 @@ function View({ page, previous, visible }: { page: Panel; previous: boolean; vis
       return <Settings previous={previous} />
     case 'devices':
       return <Devices standalone />
+    case 'webSource':
+      return <WebSource service={page.service} previous={previous} />
     case 'connect':
       return <Connect service={page.service} previous={previous} />
     case 'title':
@@ -62,6 +67,7 @@ function area(page: Panel) {
     case 'executor':
     case 'settings':
     case 'connect':
+    case 'webSource':
     case 'devices':
     case 'permission':
     case 'create':
@@ -199,6 +205,8 @@ function App() {
       <div
         className={'shell' + (collapsed ? ' collapsed' : '') + (side ? ' split' : '')}
         data-platform={info.platform}
+        onPointerDownCapture={toast ? () => say('') : undefined}
+        onKeyDownCapture={toast ? () => say('') : undefined}
       >
         {!collapsed && (
           <div className="rail">

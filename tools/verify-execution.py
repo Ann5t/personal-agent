@@ -6,85 +6,23 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
-import json
-import os
 from pathlib import Path
 import runpy
 import sqlite3
-import subprocess
 import tempfile
 import threading
-import time
-import urllib.error
-import urllib.request
 import uuid
+
+from test_device import Device, wait
 
 parser = argparse.ArgumentParser()
 parser.add_argument("executable", type=Path)
 parser.add_argument("--api", choices=["chat", "responses", "deepseek"], default="chat")
 args = parser.parse_args()
-opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-
-def wait(check, timeout=20):
-    start = time.monotonic()
-    while time.monotonic() - start < timeout:
-        value = check()
-        if value:
-            return value
-        time.sleep(.10)
-    raise RuntimeError("timed out: " + check.__name__)
-
-
-class Device:
-    def __init__(self, directory: Path):
-        self.home = directory
-        self.process = None
-        self.workspace = ""
-
-    def start(self):
-        self.home.mkdir(exist_ok=True)
-        ready = self.home / str(uuid.uuid4())
-        self.process = subprocess.Popen([str(args.executable.resolve()), "--headless",
-                                         "--data-dir", str(self.home), "--ready-file", str(ready)],
-                                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-        wait(lambda: ready.exists() and ready.stat().st_size > 50)
-        self.url, self.token = ready.read_text().split("#")
-        return self
-
-    def stop(self):
-        if self.process and self.process.poll() is None:
-            self.process.terminate()
-            self.process.wait(timeout=15)
-
-    def request(self, url, body):
-        req = urllib.request.Request(self.url + url, json.dumps(body).encode(), {
-            "Content-Type": "application/json", "Authorization": "Bearer " + self.token,
-            "x-workspace": self.workspace,
-        })
-        try:
-            with opener.open(req, timeout=40) as resp:
-                return json.load(resp)
-        except urllib.error.HTTPError as e:
-            raise RuntimeError((body["op"], e.code, e.read(500).decode())) from None
-
-    def api(self, op, **data):
-        return self.request("api", dict(op=op, **data))
-
-    def manage(self, op, **data):
-        return self.request("api/devices", dict(op=op, **data))
-
-    def pair(self, host, name):
-        code = host.manage("invite")["code"]
-        mine = self.manage("join", code=code, name=name)["waiting"]
-        other = host.manage("status")["host"]["pending"]
-        assert other["digits"] == mine["digits"]
-        host.manage("approve", id=other["device"]["id"], allow=True)
-        self.workspace = self.manage("poll")["active"]["id"]
 
 
 def exercise(base, provider):
-    service, client, worker = [Device(base / name) for name in ["host", "client", "worker"]]
+    service, client, worker = [Device(base / name, args.executable) for name in ["host", "client", "worker"]]
     with contextlib.ExitStack() as stack:
         for machine in [service, client, worker]:
             stack.callback(machine.stop)

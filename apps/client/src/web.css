@@ -1,0 +1,116 @@
+.web-options .check {
+  touch-action: manipulation;
+  display: flex;
+  flex-direction: row;
+  gap: 12px;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+  padding: 4px;
+}
+.web-options .check span,
+.terms,
+.proof {
+  overflow-wrap: anywhere;
+}
+.web-options .check input {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+}
+.web-options > small {
+  margin-bottom: 6px;
+  display: block;
+}
+.web-segments button {
+  padding-inline: 5px;
+  min-height: 41px;
+  white-space: nowrap;
+}
+.source-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 0;
+  font-size: 15px;
+}
+.source-row > div {
+  min-width: 0;
+}
+.source-row small {
+  display: block;
+  margin-top: 2px;
+}
+.source-row > small {
+  white-space: nowrap;
+  font-size: 12px;
+}
+.source-row button {
+  color: var(--accent);
+  flex-shrink: 0;
+  min-height: 42px;
+  padding: 4px 11px;
+}
+.proof > .hint {
+  margin: 6px 0;
+}
+.source-links a {
+  display: grid;
+  gap: 4px;
+  text-decoration: none;
+  align-items: start;
+  border-top: 1px solid var(--line);
+  padding: 15px 0;
+}
+.source-links a > span:first-child {
+  color: var(--accent);
+  font-weight: 550;
+  font-size: 15px;
+}
+.source-links svg {
+  vertical-align: middle;
+  margin-left: 7px;
+}
+.web-abstract {
+  font-size: 14px;
+  line-height: 1.6;
+  color: #354542;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.markup a.inline-source {
+  background: var(--wash);
+  color: var(--accent);
+  text-decoration: none;
+  padding: 3px 7px;
+  margin: 0 3px;
+  border-radius: 6px;
+  font-weight: 550;
+  font-size: 0.85em;
+}
+@media (max-width: 767px) {
+  .settings-nav {
+    padding-inline: 12px;
+    gap: 3px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+  .settings-nav button {
+    padding: 8px 10px;
+    flex: auto;
+    justify-content: center;
+    white-space: nowrap;
+  }
+}
+@media (max-width: 355px) {
+  .settings-nav {
+    padding-inline: 8px;
+  }
+  .settings-nav button {
+    padding-inline: 6px;
+    font-size: 13px;
+  }
+}

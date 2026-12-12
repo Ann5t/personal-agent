@@ -3,7 +3,7 @@ import argparse
 import json
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -32,7 +32,25 @@ class Fixture(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length", "0"))
         if not 0 < n <= 40 * 1024 * 1024:
             return self.data({}, 400)
-        payload = json.loads(self.rfile.read(n))
+        raw = self.rfile.read(n)
+        if self.path.endswith("/search"):
+            if self.path.startswith("/index/"):
+                query = parse_qs(raw.decode()).get("q", [""])[0]
+                if not query:
+                    return self.data({}, 400)
+                rows = {
+                    "a": ("开放公告", "阅览室周五晚上七点开放"),
+                    "b": ("图书馆日历", "周六下午两点可预约"),
+                    "c": ("闭馆安排", "周一闭馆维护"),
+                }
+                which = self.path.split("/")[2]
+                keys = {"1": "ab", "2": "ac", "3": "bc"}.get(which, "ab")
+                return self.data({"results": [
+                    {"url": f"https://library.example.org/{k}?utm_source={which}", "title": rows[k][0],
+                     "content": rows[k][1]} for k in keys
+                ]})
+            return self.data({}, 404)
+        payload = json.loads(raw)
         messages = payload.get("messages") or payload.get("input") or []
         if not messages:
             return self.data({}, 400)
@@ -70,6 +88,8 @@ class Fixture(BaseHTTPRequestHandler):
         parts = ["**接口测试**\n\n", "收到了", "本次", "问题"]
         if "七点" in text:
             parts += ["。资料中写的是", "晚上七点"]
+        if "开放公告" in text:
+            parts = ["阅览室在周五晚上七点开放。", "[开放公告](https://library.example.org/a)"]
         if images:
             parts += ["，以及 ", str(images), " 张图片"]
         parts += ["。"]

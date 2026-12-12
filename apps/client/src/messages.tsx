@@ -7,18 +7,17 @@ import {
   Copy,
   CornerDownLeft,
   Ellipsis,
-  ExternalLink,
   FileText,
   Folder,
   Plus,
   Square,
-  X,
 } from 'lucide-react'
-import { active, date, intensity, modeLabels, type Choice, type Message } from './schema'
+import { active, date, intensity, modeLabels, type Message } from './schema'
 import { api, describe } from './api'
 import { useSession } from './workspace'
 import { Busy, Empty, Header, Icon, Problem, Row, useAction } from './primitives'
-import { Markup, isWeb } from './markup'
+import { Evidence } from './evidence'
+import { Markup } from './markup'
 import { RunCard } from './runs'
 
 function Welcome() {
@@ -89,7 +88,8 @@ function MessageBody({ message: m }: { message: Message }) {
   const { panel, thread, update, focus, refresh, notice } = useSession()
   const user = m.role === 'user'
   const waiting = active(m)
-  const hasProof = m.details.citations.length > 0
+  const hasProof = m.details.citations.length > 0 || !!m.details.checks?.length
+  const partial = m.details.checks?.some((c) => !!c.error)
   const detail = () => panel({ view: 'message', message: m })
   const stop = async () => {
     try {
@@ -124,7 +124,11 @@ function MessageBody({ message: m }: { message: Message }) {
           (user ? (
             <div className="literal">{m.body}</div>
           ) : (
-            <Markup text={m.body} message={m.phase === 'complete' ? m.id : undefined} />
+            <Markup
+              text={m.body}
+              links={m.details.citations}
+              message={m.phase === 'complete' ? m.id : undefined}
+            />
           ))}
         {!user &&
           thread?.runs
@@ -133,7 +137,9 @@ function MessageBody({ message: m }: { message: Message }) {
         {waiting && !m.body && (
           <span className="working">
             <Busy />
-            正在回答
+            {m.details.choice.web === 'multiple' && !m.details.checks?.length
+              ? '正在搜索'
+              : '正在回答'}
           </span>
         )}
         {m.details.files.map((c) => (
@@ -166,7 +172,7 @@ function MessageBody({ message: m }: { message: Message }) {
             {hasProof && (
               <button className="quiet" onClick={detail}>
                 <BookOpen />
-                查看依据
+                {partial ? '查看依据 · 有来源未查到' : '查看依据'}
               </button>
             )}
             {m.details.known && <CheckCheck aria-label="已理解" />}
@@ -253,24 +259,21 @@ export function Discussion({ scope }: { scope: string }) {
 export function Detail({ message, previous }: { message: Message; previous: boolean }) {
   const { panel, update, close, focus, refresh, thread, notice } = useSession()
   const m = thread?.messages.find((t) => t.id === message.id) || message
-  const { known, citations, choice } = m.details
+  const { known, choice } = m.details
+  const citations = m.details.citations.filter((c) => c.id && !c.url)
   const { run, busy, error } = useAction()
   return (
     <>
-      <Header title={citations.length ? '回答依据' : '回答选项'} previous={previous} />
+      <Header
+        title={m.details.citations.length || m.details.checks?.length ? '回答依据' : '回答选项'}
+        previous={previous}
+      />
       <div className="panel-scroll stack">
+        <Evidence message={m} />
         {citations.length > 0 && (
           <section>
             {citations.map((c, i) =>
-              isWeb(c.url) ? (
-                <a className="row" key={i} href={c.url} target="_blank" rel="noopener noreferrer">
-                  <ExternalLink />
-                  <span className="row-label">
-                    {c.title}
-                    <small>{new URL(c.url).hostname}</small>
-                  </span>
-                </a>
-              ) : c.id ? (
+              c.id ? (
                 <Row
                   key={i}
                   icon={<FileText />}
@@ -337,46 +340,6 @@ export function Detail({ message, previous }: { message: Message; previous: bool
           </p>
         </section>
       </div>
-    </>
-  )
-}
-
-export function Permission({ choice, proceed }: { choice: Choice; proceed: () => void }) {
-  const { info, back, base } = useSession()
-  const to = info.services.find((s) => s.id === choice.service)
-  const from = info.services.find((s) => s.id === base.service)
-  return (
-    <>
-      <header className="panel-head">
-        <h2>确认这次发送</h2>
-        <Icon label="取消" onClick={back}>
-          <X />
-        </Icon>
-      </header>
-      <div className="panel-scroll stack">
-        <h3>
-          {from?.name || '原服务'} → {to?.name}
-        </h3>
-        <p>
-          这条消息、近期对话、所附内容和相关资料的节选会发送给 {to?.name}
-          。只允许本次，默认选择不变。
-        </p>
-        <span className="hint">{to?.endpoint}</span>
-      </div>
-      <footer className="panel-foot">
-        <button className="subtle" onClick={back}>
-          取消
-        </button>
-        <button
-          className="primary"
-          onClick={() => {
-            back()
-            proceed()
-          }}
-        >
-          允许这一次
-        </button>
-      </footer>
     </>
   )
 }

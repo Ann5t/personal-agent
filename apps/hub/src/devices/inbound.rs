@@ -178,6 +178,7 @@ pub(super) fn allowed(cmd: &Command) -> bool {
             | Revise { .. }
             | Restore { .. }
             | IndexPdf { .. }
+            | RetrySearch { .. }
             | Send { .. }
             | Stop { .. }
             | Mark { .. }

@@ -1,0 +1,131 @@
+//! Standalone adapters accept a reviewed query, never a conversation.
+use super::{Fault, Result, Transport, auth, checked, limited};
+use agent_domain::web::{self, MAX_HITS};
+use agent_protocol::{Api, Citation, Service};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+fn results(api: Api, value: &Value) -> Result<Vec<Citation>> {
+    if !value["error"].is_null()
+        || !value["errors"].is_null()
+            && value["errors"]
+                .as_array()
+                .is_none_or(|rows| !rows.is_empty())
+    {
+        return Err(Fault::Rejected);
+    }
+    let raw = if api == Api::Brave {
+        if value["web"].is_null() && value["query"].is_object() && value["type"] == "search" {
+            return Ok(vec![]);
+        }
+        &value["web"]["results"]
+    } else {
+        &value["results"]
+    };
+    let rows = raw.as_array().ok_or(Fault::Format)?;
+    if rows.is_empty()
+        && api == Api::Searxng
+        && value["unresponsive_engines"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+    {
+        return Err(Fault::Unavailable);
+    }
+    let mut out = vec![];
+    let field = match api {
+        Api::Brave => "description",
+        Api::Deepseek | Api::DeepseekSearch => "snippet",
+        Api::Searxng | Api::Tavily => "content",
+        _ => return Err(Fault::Format),
+    };
+    for row in rows.iter().take(80) {
+        if let Some(link) = web::citation(
+            row["url"].as_str().unwrap_or_default(),
+            row["title"].as_str().unwrap_or_default(),
+            row[field].as_str().unwrap_or_default(),
+        ) {
+            web::merge(&mut out, link);
+        }
+        if out.len() >= MAX_HITS {
+            break;
+        }
+    }
+    if out.is_empty() && !rows.is_empty() {
+        return Err(Fault::Format);
+    }
+    Ok(out)
+}
+
+impl Transport {
+    pub async fn search(&self, service: &Service, key: &str, terms: &str) -> Result<Vec<Citation>> {
+        let base = agent_domain::endpoint(&service.endpoint).map_err(|_| Fault::Connect)?;
+        let query = web::public_terms(terms).map_err(|_| Fault::Rejected)?;
+        let request=match service.api {
+            Api::Brave=>self.0.post(format!("{base}/web/search"))
+                .header("X-Subscription-Token",key)
+                .json(&json!({"q":query,"count":MAX_HITS,"text_decorations":false})),
+            Api::Searxng=>auth(self.0.post(format!("{base}/search"))
+                .form(&[("q",query.as_str()),("format","json")]),key),
+            Api::Tavily=>auth(self.0.post(format!("{base}/search"))
+                .json(&json!({"query":query,"max_results":MAX_HITS,"search_depth":"basic","include_answer":false})),key),
+            Api::Deepseek | Api::DeepseekSearch=>{
+                let root=base.strip_suffix("/v1").unwrap_or(&base);
+                auth(self.0.post(format!("{root}/v1/tools/search"))
+                    .json(&json!({"query":query,"count":MAX_HITS,"need_content":false})),key)
+            }
+            _=>return Err(Fault::Format)
+        };
+        let response = checked(
+            request
+                .header("Accept", "application/json")
+                .timeout(Duration::from_secs(9)),
+        )
+        .await?;
+        let data = limited(response, 2 * 1024 * 1024).await?;
+        results(
+            service.api,
+            &serde_json::from_slice(&data).map_err(|_| Fault::Format)?,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn errors_are_not_empty_results() {
+        assert!(
+            results(
+                Api::Searxng,
+                &json!({"results":[],"unresponsive_engines":[["a","timeout"]]})
+            )
+            .is_err()
+        );
+        assert!(results(Api::Brave, &json!({"message":"unavailable"})).is_err());
+        assert!(results(Api::Tavily, &json!({"results":[{"url":"file:///hidden"}]})).is_err());
+        assert!(
+            results(Api::Deepseek, &json!({"results":[]}))
+                .unwrap()
+                .is_empty()
+        );
+    }
+    #[test]
+    fn each_adapter_retains_links_and_bounded_excerpts() {
+        for (api, field) in [
+            (Api::Deepseek, "snippet"),
+            (Api::DeepseekSearch, "snippet"),
+            (Api::Brave, "description"),
+            (Api::Tavily, "content"),
+            (Api::Searxng, "content"),
+        ] {
+            let mut rows = json!({"results":[{"url":"https://example.org/a","title":"早班",(field):"7 点"},{"url":"https://example.org/a#same"},{"url":"https://example.org/b",(field):"字".repeat(800)}]});
+            if api == Api::Brave {
+                rows = json!({"web":rows});
+            }
+            let citations = results(api, &rows).unwrap();
+            assert_eq!(citations.len(), 2);
+            assert_eq!(citations[0].excerpt, "7 点");
+            assert_eq!(citations[1].excerpt.chars().count(), 361);
+        }
+    }
+}

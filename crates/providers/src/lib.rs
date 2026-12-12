@@ -1,6 +1,7 @@
 //! Explicit service transports. No storage, desktop access, logging of bodies or retries.
 mod models;
 mod request;
+mod search;
 mod stream;
 mod tools;
 
