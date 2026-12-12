@@ -27,6 +27,24 @@ fn collect(base: &Path, dir: &Path, output: &mut String) {
     }
 }
 fn main() {
+    #[cfg(windows)]
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rerun-if-changed=mark.ico");
+        let mut resource = winresource::WindowsResource::new();
+        resource
+            .set_icon("mark.ico")
+            .set("ProductName", "个人助手")
+            .set("FileDescription", "个人助手")
+            .set("OriginalFilename", "personal-agent.exe");
+        if env::var("TARGET").as_deref() == Ok("aarch64-pc-windows-gnullvm") {
+            resource
+                .set_windres_path("aarch64-w64-mingw32-windres.exe")
+                .set_ar_path("llvm-ar.exe");
+        }
+        resource
+            .compile_for("personal-agent")
+            .expect("build Windows resources");
+    }
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../client/dist");
     println!("cargo:rerun-if-changed={}", base.display());
     let mut code = String::from("fn asset(path:&str)->Option<&'static [u8]>{ match path {\n");

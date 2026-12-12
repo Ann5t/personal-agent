@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -30,6 +32,8 @@ fn write_ready(path: &Path, url: &str) -> Result<()> {
 pub fn run() -> Result<()> {
     let mut data: Option<PathBuf> = None;
     let mut headless = false;
+    #[cfg(target_os = "linux")]
+    let mut stop = false;
     let mut port = 0;
     let mut ready_file = None;
     let mut args = env::args_os().skip(1);
@@ -41,6 +45,8 @@ pub fn run() -> Result<()> {
                 data = Some(PathBuf::from(args.next().context("请指定数据目录")?))
             }
             Some("--headless") => headless = true,
+            #[cfg(target_os = "linux")]
+            Some("--stop") => stop = true,
             #[cfg(windows)]
             Some("--check-ui") => check = true,
             Some("--port") => {
@@ -66,6 +72,8 @@ pub fn run() -> Result<()> {
                 println!(
                     "personal-agent [--data-dir PATH] [--port PORT] [--headless] [--ready-file PATH]\n默认在本机打开窗口。启动文件包含本次会话的私密本机地址，请妥善保管。"
                 );
+                #[cfg(target_os = "linux")]
+                println!("再次打开会在浏览器恢复界面。加 --stop 退出桌面服务。");
                 return Ok(());
             }
             _ => bail!("未知启动参数。请用 --help 查看。"),
@@ -74,25 +82,27 @@ pub fn run() -> Result<()> {
     let data = data
         .or_else(|| dirs::data_local_dir().map(|d| d.join("PersonalAgent")))
         .context("请用 --data-dir 指定数据目录")?;
+    #[cfg(target_os = "linux")]
+    {
+        if stop {
+            if !linux::request(&data, true)? {
+                bail!("这个数据目录没有正在运行的桌面服务。");
+            }
+            return Ok(());
+        }
+        headless |= env::var_os("DISPLAY").is_none() && env::var_os("WAYLAND_DISPLAY").is_none();
+        if !headless && ready_file.is_none() && linux::request(&data, false)? {
+            return Ok(());
+        }
+    }
     let runtime = runtime()?;
     let running = runtime.block_on(App::open(&data, None)?.start(port))?;
     if let Some(file) = &ready_file {
         write_ready(file, &running.url)?;
     }
+    #[cfg(windows)]
     if !headless {
-        #[cfg(windows)]
         return windows::window(&data, &running.url, check);
-        #[cfg(not(windows))]
-        {
-            if env::var_os("DISPLAY").is_some() || env::var_os("WAYLAND_DISPLAY").is_some() {
-                std::process::Command::new("xdg-open")
-                    .arg(&running.url)
-                    .spawn()
-                    .context("无法启动浏览器。请用 --headless 在本机打开。")?;
-            } else {
-                headless = true;
-            }
-        }
     }
     if headless && ready_file.is_none() {
         use std::io::IsTerminal;
@@ -106,8 +116,16 @@ pub fn run() -> Result<()> {
         }
     }
     runtime.block_on(async {
+        let desktop = async {
+            #[cfg(target_os = "linux")]
+            if !headless {
+                return linux::serve(&data, &running.url).await;
+            }
+            std::future::pending::<Result<()>>().await
+        };
         tokio::select! {
             result=running.server=>result??,
+            outcome=desktop=>outcome?,
             stop=tokio::signal::ctrl_c()=>stop?,
         }
         Ok(())

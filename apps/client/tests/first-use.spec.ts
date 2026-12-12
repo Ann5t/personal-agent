@@ -11,6 +11,26 @@ import {
   nav,
 } from './support'
 
+test('只想检查版本的人能在设置找到本机的升级办法，不会自动联网', async ({ page, host }) => {
+  const external: string[] = []
+  page.on('request', (r) => {
+    if (r.url().startsWith('https://')) external.push(r.url())
+  })
+  await page.setViewportSize({ width: 360, height: 740 })
+  await page.goto(host.url)
+  await nav(page)
+  await button(page, '设置').click()
+  await button(page, '本机与版本').click()
+  await expect(page.getByRole('link', { name: '查看新版和安装包' })).toHaveAttribute(
+    'href',
+    'https://github.com/Ann5t/personal-agent/releases',
+  )
+  await expect(page.getByText(/运行 .*安装包即可升级|解压后运行/)).toBeVisible()
+  expect(external).toEqual([])
+  await noClipping(page)
+  await snap(page, 'update-help')
+})
+
 test('没有模型账号的人先放资料，读正文，再从本机拿回原件', async ({ page, host }) => {
   await page.setViewportSize({ width: 390, height: 810 })
   await page.goto(host.url)

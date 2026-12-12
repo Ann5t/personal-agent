@@ -2,16 +2,16 @@
 
 在自己的电脑和手机上看同一份项目、接着提问和读资料。可以只用一台设备，也能让一台电脑作为主服务。**个人预览版**。名称和图标暂用占位，应用身份和数据位置不随显示名称改变。
 
-[下载 0.1.0](https://github.com/Ann5t/personal-agent/releases/tag/v0.1.0) · [本版验收](docs/releases/0.1.0.md) · [产品定稿](docs/产品与交互.md) · [开发与验证](docs/开发与验证.md) · [迭代规则](docs/交付规则.md)
+[下载 0.1.1](https://github.com/Ann5t/personal-agent/releases/tag/v0.1.1) · [本版验收](docs/releases/0.1.1.md) · [产品定稿](docs/产品与交互.md) · [开发与验证](docs/开发与验证.md) · [迭代规则](docs/交付规则.md)
 
 ## 开始使用
 
 | 设备 | 下载后怎么打开 |
 | --- | --- |
 | 安卓手机 | 打开以 `android.apk` 结尾的安装包。支持 ARM64 和 x86_64。需要能运行现代网页的系统 WebView |
-| Windows x64 | 双击 `windows-x64.exe`。无需管理员安装 |
-| Windows ARM64 | 把 `windows-arm64.zip` 解压到一个目录，保留旁边的 DLL，打开 `personal-agent.exe`。仅已构建 |
-| Linux x64 或 ARM64 | 解压对应的 tar.gz，在目录运行 `./personal-agent`。在本机浏览器打开。主程序静态链接，不要求安装指定版本的 glibc。终端按 Ctrl+C 结束服务 |
+| Windows x64 | 双击以 `windows-x64-setup.exe` 结尾的安装包。只装给当前用户，之后从开始菜单打开。另有免安装 EXE |
+| Windows ARM64 | 双击以 `windows-arm64-setup.exe` 结尾的安装包。另有免安装 ZIP。只做了构建和架构检查 |
+| Linux x64 或 ARM64 | 解压对应的 tar.gz，运行 `./install.sh`，从应用菜单打开。免安装可直接运行 `./personal-agent`。无桌面用 `./personal-agent --headless` |
 
 Windows 需要 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)。桌面包没有商业代码签名。使用前对照同一私有发布中的 SHA256SUMS.txt 核对文件。
 
@@ -36,4 +36,8 @@ Windows 需要 [Microsoft Edge WebView2 运行时](https://developer.microsoft.c
 
 默认只监听本机。配对后文件和对话存在主服务的应用目录，未发送的草稿和阅读位置各自保留，正文没有全库加密。模型密钥单独加密保存。发送问题会把问题、近期历史和相关资料节选交给你选的服务。不要把本机会话网址、数据目录或签名密钥分享给别人。
 
-更新时，安卓直接安装同一签名的新包，不要卸载。电脑先退出再换新版程序，保留原数据目录。Windows 使用同一系统用户。更新前关闭程序并备份整个数据目录，可在设置中的“本机与版本”查看位置。
+从“设置 → 本机与版本”打开下载页，需要有权限的 GitHub 账号。升级前退出程序，备份设置中显示的整个数据目录。
+
+- 安卓直接安装同一签名的新包，请勿卸载。
+- Windows 退出后用同一 Windows 用户运行新版安装包。仅想删除程序，可从系统的“已安装的应用”卸载，个人数据保留。
+- Linux 关闭浏览器后仍可重新打开。升级前在应用菜单选“退出桌面服务”，或运行 `personal-agent --stop`。从终端启动的服务按 Ctrl+C。解压新包后运行 `./install.sh`。用 `./install.sh --uninstall` 卸载，保留数据。

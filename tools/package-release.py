@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -87,14 +88,22 @@ for arch, relative, machine in [
     assert head[:4] == b"\x7fELF" and struct.unpack_from("<H", head, 18)[0] == machine
     package = out / f"{name}-linux-{arch}.tar.gz"
     with tarfile.open(package, "w:gz") as archive:
+        contents = []
         for path, entry, mode in [(exe, "personal-agent", 0o755),
+                                  (ROOT / "tools/linux/install.sh", "install.sh", 0o755),
+                                  (ROOT / "apps/client/public/mark.svg", "mark.svg", 0o644),
                                   (args.notices, "THIRD-PARTY.txt", 0o644)]:
             if path:
+                contents.append(f"{digest(path)}  {entry}\n")
                 meta = archive.gettarinfo(str(path), entry)
                 meta.mode, meta.uid, meta.gid = mode, 0, 0
                 meta.uname = meta.gname = ""
                 with path.open("rb") as stream:
                     archive.addfile(meta, stream)
+        manifest = "".join(contents).encode()
+        meta = tarfile.TarInfo("CONTENTS.sha256")
+        meta.size, meta.mode = len(manifest), 0o644
+        archive.addfile(meta, io.BytesIO(manifest))
     assets.append(package)
 if args.notices:
     copy(args.notices, "THIRD-PARTY.txt")

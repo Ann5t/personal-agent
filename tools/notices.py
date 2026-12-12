@@ -18,7 +18,7 @@ parser.add_argument("--webview-sdk", type=Path, required=True)
 parser.add_argument("--output", type=Path, required=True)
 args = parser.parse_args()
 
-references = []
+references = ["NSIS 3.13 (Windows setup, zlib compression)  |  https://nsis.sourceforge.io/License"]
 texts: dict[str, list[str]] = {}
 missing = []
 

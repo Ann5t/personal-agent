@@ -7,7 +7,8 @@ use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoop},
-    window::WindowBuilder,
+    platform::windows::{IconExtWindows, WindowBuilderExtWindows},
+    window::{Icon, WindowBuilder},
 };
 use windows_sys::Win32::UI::{
     Shell::ShellExecuteW,
@@ -60,6 +61,8 @@ pub fn window(dir: &Path, url: &str, check: bool) -> Result<()> {
     let proxy = events.create_proxy();
     let window = WindowBuilder::new()
         .with_title("个人助手")
+        .with_window_icon(Icon::from_resource(1, Some((32, 32).into())).ok())
+        .with_taskbar_icon(Icon::from_resource(1, Some((48, 48).into())).ok())
         .with_inner_size(LogicalSize::new(1180., 800.))
         .with_min_inner_size(LogicalSize::new(380., 480.))
         .with_visible(!check)
