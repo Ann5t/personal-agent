@@ -20,6 +20,7 @@ import { useSession } from './workspace'
 import type { Hit, Space } from './schema'
 import { api, describe } from './api'
 import { Busy, Empty, Header, Icon, Problem, Row, SearchField, useAction } from './primitives'
+import { ProgressButton } from './runs'
 
 function ListItem({ item }: { item: Space }) {
   const { space, info, go } = useSession()
@@ -29,7 +30,13 @@ function ListItem({ item }: { item: Space }) {
       aria-current={item.id === space?.id ? 'page' : undefined}
       onClick={() => go(item.id)}
       icon={item.kind === 'project' ? <Folder /> : undefined}
-      tail={info.busy.includes(item.id) ? <Busy /> : undefined}
+      tail={
+        info.attention?.includes(item.id) ? (
+          <i className="pending-dot" role="img" aria-label="等你确认" />
+        ) : info.busy.includes(item.id) ? (
+          <Busy />
+        ) : undefined
+      }
     >
       {item.title}
     </Row>
@@ -137,6 +144,7 @@ export function TopBar({ expand, collapsed }: { expand: () => void; collapsed: b
         <h1>新对话</h1>
       )}
       <div className="top-actions">
+        <ProgressButton />
         <Icon
           label={space?.kind === 'project' ? '在项目中搜索' : '搜索历史'}
           onClick={() => panel({ view: 'search', global: space?.kind !== 'project' })}

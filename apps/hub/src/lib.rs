@@ -86,6 +86,7 @@ impl App {
         let url = format!("http://127.0.0.1:{port}/#{token}");
         let owner = Arc::new(self);
         owner.resume_host().await;
+        owner.start_workers();
         let router = server::router(owner, port, &token);
         let server = tokio::spawn(async move { axum::serve(listener, router).await });
         Ok(Running { url, server })

@@ -7,6 +7,7 @@ use tokio::sync::MutexGuard;
 pub(crate) enum Action {
     Current,
     Status,
+    Executor { enabled: bool, workspace: String },
     Host { name: String, ip: Ipv4Addr },
     Invite,
     CancelInvite,
@@ -29,6 +30,9 @@ impl Links {
         peers.retain(|p| p.device.id != id);
         self.commit(&app.db, next)?;
         self.seen.remove(id);
+        self.workers.active.remove(id);
+        app.db.withdraw(id)?;
+        app.changed();
         app.clock.send_modify(|_| {});
         Ok(())
     }
@@ -56,6 +60,10 @@ impl App {
         match action {
             Current => return Ok(json!({"active":links.active()})),
             Status => {}
+            Executor { enabled, workspace } => {
+                drop(links);
+                return self.set_executor(enabled, &workspace).await;
+            }
             Host { name, ip } => {
                 if links.config.selected || links.waiting.is_some() {
                     bail!(BUSY)
@@ -80,6 +88,9 @@ impl App {
                     (tls::Identity::create()?, vec![], 0)
                 };
                 let listener = identity.listen(ip, port).await?;
+                if let Some(binding) = next.executor.as_mut() {
+                    binding.target.name = device.name.clone();
+                }
                 next.host = Some(super::Host {
                     device,
                     address: listener.address,
@@ -140,6 +151,7 @@ impl App {
                 links.commit(&self.db, next)?;
                 links.cancel_invite();
                 links.server.take();
+                links.workers.active.clear();
                 links.seen.clear();
                 links.host_problem = None;
             }

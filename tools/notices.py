@@ -18,7 +18,12 @@ parser.add_argument("--webview-sdk", type=Path, required=True)
 parser.add_argument("--output", type=Path, required=True)
 args = parser.parse_args()
 
-references = ["NSIS 3.13 (Windows setup, zlib compression)  |  https://nsis.sourceforge.io/License"]
+references = [
+    "NSIS 3.13 (Windows setup, zlib compression)  |  https://nsis.sourceforge.io/License",
+    "CPython 3.15.3 (Windows setup)  |  PSF License and bundled notices in runtime/LICENSE.txt"
+    "  |  https://www.python.org/downloads/release/python-3153/",
+    "Microsoft MXC 1.2.0  |  https://github.com/microsoft/mxc/blob/v1.2.0/docs/telemetry.md",
+]
 texts: dict[str, list[str]] = {}
 missing = []
 
@@ -43,6 +48,14 @@ def record(path: Path, name: str, license_id: str, source: str):
         upstream = (repo / "tools/notices/webview2-rs.LICENSE").read_text(encoding="utf-8").strip()
         if name.startswith("webview2-com"):
             texts.setdefault(upstream, []).append(name)
+        elif name == "mxc-sdk 1.2.0":
+            source_license = repo / "tools/notices/mxc-1.2.0.LICENSE"
+            texts.setdefault(source_license.read_text("utf-8").strip(), []).append(name)
+        elif name in {"tracelogging 1.2.4", "tracelogging_macros 1.2.3", "flatbuffers 25.12.19"}:
+            # Root LICENSE from the exact upstream git revision named by each crate.
+            key = "flatbuffers" if name.startswith("flatbuffers") else "tracelogging"
+            source_license = repo / f"tools/notices/{key}.LICENSE"
+            texts.setdefault(source_license.read_text("utf-8").strip(), []).append(name)
         elif name.startswith("jni-sys-macros "):
             license_text = next(cargo.glob("*/jni-sys-0.4.*/LICENSE-MIT")).read_text(encoding="utf-8").strip()
             texts.setdefault(license_text, []).append(name)

@@ -1,6 +1,7 @@
 //! Pure validation and workflows. No disk, transport or provider access.
 mod reading;
 mod retrieval;
+pub mod runs;
 use agent_protocol::{
     Api, Choice, MAX_SOURCE_BYTES, MAX_TURN_BYTES, Model, Service, Upload, WebMode,
 };

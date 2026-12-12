@@ -61,6 +61,7 @@ pub fn build(api: Api, choice: &Choice, prompt: &Prompt) -> Value {
             }
         }
     }
+    super::tools::attach(&mut body, responses, &prompt.targets);
     body
 }
 

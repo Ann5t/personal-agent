@@ -2,6 +2,7 @@
 mod models;
 mod request;
 mod stream;
+mod tools;
 
 use agent_protocol::{Api, Choice, Model, Prompt, Service};
 use reqwest::{Client, RequestBuilder, Response, redirect::Policy};
@@ -15,6 +16,8 @@ pub struct Transport(Client);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Fault {
+    #[error("模型返回的执行请求不完整或目标不匹配，未运行任何代码。可让它直接给出 Python 代码。")]
+    Tool,
     #[error("无法连接。请核对服务地址、网络和 HTTPS 证书。")]
     Connect,
     #[error("服务响应超时，请稍后重试。")]
@@ -143,7 +146,7 @@ impl Transport {
             .get("content-type")
             .and_then(|s| s.to_str().ok())
             .is_some_and(|s| s.contains("application/json"));
-        let mut decoder = stream::Decoder::default();
+        let mut decoder = stream::Decoder::for_targets(&prompt.targets);
         if is_json {
             return decoder.single(service.api, &limited(response, 8 * 1024 * 1024).await?);
         }

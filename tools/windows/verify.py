@@ -48,6 +48,9 @@ with tempfile.TemporaryDirectory(prefix="pa-setup-") as scratch:
         assert not (base / "previous").exists() and not (base / "incoming").exists()
         assert sha(exe) == sha(packages / f"personal-agent-{packages.name}-windows-x64.exe")
         assert sha(app / "THIRD-PARTY.txt") == sha(packages / "THIRD-PARTY.txt")
+        if packages == args.packages:
+            assert (app / "runtime/python.exe").is_file()
+            assert (app / "runtime/LICENSE.txt").stat().st_size > 100
 
     install(args.previous or args.packages)
     keep = base / "保留我的文件"
@@ -72,6 +75,7 @@ with tempfile.TemporaryDirectory(prefix="pa-setup-") as scratch:
     assert home in app.resolve().parents
     run(app / "uninstall.exe", f"_?={app}")
     assert not exe.exists() and not (app / "install.ini").exists()
+    assert not (app / "runtime").exists()
     assert keep.read_text() == "untouched" and sentinel.read_bytes() == b"not ours"
     assert (home / "data/assistant.sqlite3").exists()
     print("OK: silent install, busy refusal, upgrade, exact payload, uninstall and preservation")

@@ -3,6 +3,8 @@ mod devices;
 mod documents;
 mod drafts;
 mod reading;
+mod receipts;
+mod runs;
 mod settings;
 mod spaces;
 mod turns;
@@ -31,7 +33,7 @@ pub struct Store {
     location: PathBuf,
 }
 
-const MIGRATIONS: &[&str] = &[include_str!("001_init.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("001_init.sql"), include_str!("002_runs.sql")];
 
 impl Store {
     pub fn open(dir: &Path) -> Result<Self> {
@@ -75,6 +77,7 @@ impl Store {
         }
         // An in-flight model request may have been billed. Never replay it automatically.
         let tx = db.transaction()?;
+        receipts::recover(&tx)?;
         if tx.execute(
             "UPDATE messages SET phase='interrupted' WHERE phase IN ('pending','running')",
             [],
@@ -115,8 +118,14 @@ impl Store {
     }
     pub fn overview(&self) -> Result<Overview> {
         let db = self.lock()?;
-        let mut stmt =
-            db.prepare("SELECT DISTINCT space FROM messages WHERE phase IN ('pending','running')")?;
+        let mut stmt = db.prepare(
+            "SELECT space FROM messages WHERE phase IN ('pending','running')
+              UNION SELECT space FROM runs WHERE active=1 AND waiting=0",
+        )?;
+        let attention = db
+            .prepare("SELECT DISTINCT space FROM runs WHERE waiting=1")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         let busy = stmt
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
@@ -130,6 +139,7 @@ impl Store {
             spaces: spaces::all(&db)?,
             defaults: settings::defaults(&db)?,
             busy,
+            attention,
         })
     }
 }

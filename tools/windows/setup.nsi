@@ -5,6 +5,7 @@ SetCompressor zlib
 CRCCheck force
 !include "LogicLib.nsh"
 !include "x64.nsh"
+!include "${PAYLOAD}/runtime.nsh"
 
 !define BASE "$LOCALAPPDATA\Programs\PersonalAgent"
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\io.github.ann5t.personalagent"
@@ -87,6 +88,7 @@ Function .onInit
 FunctionEnd
 
 !macro RemoveKnown dir
+  !insertmacro RemoveRuntime "${dir}"
   Delete "${dir}\personal-agent.exe"
 !if "${ARCH}" == "arm64"
   Delete "${dir}\WebView2Loader.dll"
@@ -106,6 +108,9 @@ Section
   File "${PAYLOAD}/WebView2Loader.dll"
 !endif
   File "${PAYLOAD}/THIRD-PARTY.txt"
+  SetOutPath "$INSTDIR\incoming\runtime"
+  File "${PAYLOAD}/runtime/*"
+  SetOutPath "$INSTDIR\incoming"
   WriteUninstaller "$INSTDIR\incoming\uninstall.exe"
   WriteINIStr "$INSTDIR\incoming\install.ini" "Package" "Id" "${MARK}"
   WriteINIStr "$INSTDIR\incoming\install.ini" "Package" "Desktop" "$Integrate"

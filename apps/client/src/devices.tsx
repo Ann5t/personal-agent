@@ -5,6 +5,7 @@ import { Busy, Header, Problem, Row, useAction } from './primitives'
 import { useSession } from './workspace'
 import { Invitation, Join } from './invitation'
 import './devices.css'
+import { ExecutorEntry, type ExecutorStatus } from './runs'
 
 type Descriptor = {
   id: string
@@ -16,6 +17,7 @@ type Descriptor = {
 type Device = { device: Descriptor; online: boolean; since: number }
 type Approval = { device: Descriptor; digits: string; expires: number }
 type State = {
+  executor?: ExecutorStatus
   platform: string
   active: Descriptor | null
   remote: Descriptor | null
@@ -443,6 +445,14 @@ export function Devices({ standalone = false }: { standalone?: boolean }) {
       <div className={(standalone ? 'panel-scroll ' : '') + 'stack device-flow'}>
         {errorView}
         {content}
+        {data &&
+          view === 'home' &&
+          !standalone &&
+          !selected &&
+          !waiting &&
+          !pending &&
+          !invite &&
+          !ask && <ExecutorEntry state={data.executor} key={String(data.executor?.enabled)} />}
       </div>
     </>
   )

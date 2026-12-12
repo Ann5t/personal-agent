@@ -11,9 +11,16 @@ import { Busy, Sheet } from './primitives'
 import { Devices, ReturnLocal } from './devices'
 import './styles.css'
 import './panels.css'
+import { RunView, ManualRun, Executor } from './runs'
 
 function View({ page, previous, visible }: { page: Panel; previous: boolean; visible: boolean }) {
   switch (page.view) {
+    case 'progress':
+      return <RunView id={page.id} previous={previous} />
+    case 'runCode':
+      return <ManualRun code={page.code} message={page.message} />
+    case 'executor':
+      return <Executor />
     case 'settings':
       return <Settings previous={previous} />
     case 'devices':
@@ -52,6 +59,7 @@ function View({ page, previous, visible }: { page: Panel; previous: boolean; vis
 
 function area(page: Panel) {
   switch (page.view) {
+    case 'executor':
     case 'settings':
     case 'connect':
     case 'devices':

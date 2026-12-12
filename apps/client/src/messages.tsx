@@ -19,6 +19,7 @@ import { api, describe } from './api'
 import { useSession } from './workspace'
 import { Busy, Empty, Header, Icon, Problem, Row, useAction } from './primitives'
 import { Markup, isWeb } from './markup'
+import { RunCard } from './runs'
 
 function Welcome() {
   const { space, info, panel, go, thread } = useSession()
@@ -119,7 +120,16 @@ function MessageBody({ message: m }: { message: Message }) {
     >
       <div className="message-contents">
         {m.details.quote && <blockquote>{m.details.quote}</blockquote>}
-        {m.body && (user ? <div className="literal">{m.body}</div> : <Markup text={m.body} />)}
+        {m.body &&
+          (user ? (
+            <div className="literal">{m.body}</div>
+          ) : (
+            <Markup text={m.body} message={m.phase === 'complete' ? m.id : undefined} />
+          ))}
+        {!user &&
+          thread?.runs
+            ?.filter((r) => r.ticket.message === m.id)
+            .map((r) => <RunCard key={r.ticket.id} item={r} />)}
         {waiting && !m.body && (
           <span className="working">
             <Busy />
@@ -151,7 +161,7 @@ function MessageBody({ message: m }: { message: Message }) {
             </button>
           </div>
         )}
-        {!user && (
+        {!user && (waiting || m.body || hasProof || m.phase !== 'complete') && (
           <div className="message-tools">
             {hasProof && (
               <button className="quiet" onClick={detail}>

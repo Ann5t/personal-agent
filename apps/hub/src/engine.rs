@@ -9,6 +9,8 @@ impl App {
             return;
         }
         self.changed();
+        let mut proposals = vec![];
+        turn.prompt.targets = self.targets().await;
         let mut body = String::new();
         match self.db.credential(&turn.service) {
             Ok(key) => {
@@ -32,6 +34,7 @@ impl App {
                 match result {
                     Ok(output) => {
                         body = output.text;
+                        proposals = output.proposals;
                         turn.details.citations.extend(output.citations);
                     }
                     Err(e) => turn.details.error = e.to_string(),
@@ -39,7 +42,10 @@ impl App {
             }
             Err(_) => turn.details.error = "无法读取服务凭据，请核对接入设置。".into(),
         }
-        match self.db.finish(id, &body, &turn.details) {
+        match self
+            .db
+            .finish_with_runs(id, &body, &turn.details, &proposals)
+        {
             Ok(true) => self.changed(),
             Ok(false) => {} // A concurrent stop won the transaction.
             Err(_) => eprintln!("无法写入回答，请检查存储空间。"),

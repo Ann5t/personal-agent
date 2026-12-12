@@ -28,6 +28,10 @@ pub(super) fn router(app: &Arc<App>) -> Router {
     let trusted = Router::new()
         .route("/v1/command", post(command))
         .route("/v1/changes", post(changes))
+        .route(
+            "/v1/work",
+            post(work).layer(DefaultBodyLimit::max(512 * 1024)),
+        )
         .layer(DefaultBodyLimit::max(36 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(
             handle.clone(),
@@ -159,6 +163,9 @@ pub(super) fn allowed(cmd: &Command) -> bool {
     matches!(
         cmd,
         Overview
+            | Targets
+            | ProposeRun { .. }
+            | Decide { .. }
             | Create { .. }
             | Edit { .. }
             | Thread { .. }
@@ -175,6 +182,17 @@ pub(super) fn allowed(cmd: &Command) -> bool {
             | Stop { .. }
             | Mark { .. }
     )
+}
+async fn work(
+    State(owner): State<Owner>,
+    headers: HeaderMap,
+    Json(input): Json<super::jobs::Work>,
+) -> Response {
+    let Some(app) = owner.upgrade() else {
+        return DENIED.into_response();
+    };
+    let secret = key(&headers);
+    server::result(app.worker_message(Some(secret), &input).await)
 }
 async fn command(
     State(owner): State<Owner>,

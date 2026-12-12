@@ -11,6 +11,18 @@ use serde_json::{Value, json, to_value};
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Overview,
+    Targets,
+    ProposeRun {
+        message: String,
+        target: String,
+        code: String,
+        request: String,
+    },
+    Decide {
+        id: String,
+        fingerprint: String,
+        decision: agent_protocol::runs::Decision,
+    },
     Reading {
         key: String,
     },
@@ -109,6 +121,31 @@ impl App {
         use Command::*;
         let db = self.db.clone();
         match command {
+            Targets => Ok(to_value(self.targets().await)?),
+            ProposeRun {
+                message,
+                target,
+                code,
+                request,
+            } => {
+                let target = self
+                    .targets()
+                    .await
+                    .into_iter()
+                    .find(|t| t.id == target)
+                    .ok_or(Invalid("这台设备不在线或没有开放执行。请查看“我的设备”。"))?;
+                let run = db.propose_script(
+                    &message,
+                    &agent_protocol::runs::Proposal {
+                        target,
+                        title: "运行回答里的 Python 代码".into(),
+                        code,
+                    },
+                    &request,
+                )?;
+                self.changed();
+                Ok(to_value(run)?)
+            }
             Discover { mut input } => {
                 input.service.endpoint = rules::endpoint(&input.service.endpoint)?;
                 let key = match input.key {
@@ -220,8 +257,15 @@ fn local(db: &Store, command: Command) -> Result<Value> {
         RemoveService { id } => to_value(db.remove_service(&id)?),
         Defaults { choice } => to_value(db.set_defaults(&choice)?),
         Stop { id } => to_value(db.stop(&id)?),
+        Decide {
+            id,
+            fingerprint,
+            decision,
+        } => to_value(db.decide(&id, &fingerprint, decision)?),
         Mark { id, known } => to_value(db.mark(&id, known)?),
-        Discover { .. } | Send { .. } => unreachable!("network commands are handled separately"),
+        Discover { .. } | Send { .. } | Targets | ProposeRun { .. } => {
+            unreachable!("network commands are handled separately")
+        }
     };
     Ok(result?)
 }

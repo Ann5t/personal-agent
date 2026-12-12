@@ -4,6 +4,7 @@ use serde_json::Value;
 
 #[derive(Default)]
 pub struct Output {
+    pub proposals: Vec<agent_protocol::runs::Proposal>,
     pub text: String,
     pub citations: Vec<Citation>,
 }
@@ -11,6 +12,8 @@ const MAX_RESPONSE: usize = 4 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct Decoder {
+    calls: super::tools::Calls,
+    targets: Vec<agent_protocol::runs::Target>,
     pending: Vec<u8>,
     output: Output,
     done: bool,
@@ -23,6 +26,12 @@ fn decode(bytes: &[u8]) -> Result<Value> {
 }
 
 impl Decoder {
+    pub(super) fn for_targets(targets: &[agent_protocol::runs::Target]) -> Self {
+        Self {
+            targets: targets.to_vec(),
+            ..Self::default()
+        }
+    }
     /// Buffer whole SSE lines, not chunks. A TCP split can be in the middle of a code point.
     pub fn push(&mut self, api: Api, bytes: &[u8], mut emit: impl FnMut(&str)) -> Result<bool> {
         self.total += bytes.len();
@@ -70,11 +79,12 @@ impl Decoder {
         Ok(self.done)
     }
 
-    pub fn finish(self) -> Result<Output> {
+    pub fn finish(mut self) -> Result<Output> {
         if !self.done && !self.stopped {
             return Err(Fault::Incomplete);
         }
-        if self.output.text.trim().is_empty() {
+        self.output.proposals = self.calls.resolve(&self.targets)?;
+        if self.output.text.trim().is_empty() && self.output.proposals.is_empty() {
             return Err(Fault::Empty);
         }
         Ok(self.output)
@@ -122,6 +132,7 @@ impl Decoder {
     }
     fn output_items(&mut self, response: &Value) {
         let mut full = String::new();
+        self.calls.responses(response);
         for item in response["output"].as_array().into_iter().flatten() {
             if item["type"] != "message" {
                 continue;
@@ -189,10 +200,11 @@ impl Decoder {
             for cite in message["annotations"].as_array().into_iter().flatten() {
                 self.cite(cite);
             }
+            self.calls.chat(message, choice["finish_reason"].as_str())?;
             match choice["finish_reason"].as_str() {
-                Some("stop") => self.stopped = true,
+                Some("stop" | "tool_calls") => self.stopped = true,
                 Some("length" | "insufficient_system_resource") => return Err(Fault::Incomplete),
-                Some("content_filter" | "tool_calls" | "function_call") => {
+                Some("content_filter" | "function_call") => {
                     return Err(Fault::Rejected);
                 }
                 _ => {}

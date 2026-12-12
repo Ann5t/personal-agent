@@ -82,6 +82,7 @@ export type Revision = {
 }
 export type Content = { document: Doc; text: string; data: string | null }
 export type Overview = {
+  attention?: string[]
   linked?: { id: string; name: string; platform: string; architecture: string; version: string }
   version: string
   protocol: number
@@ -94,6 +95,7 @@ export type Overview = {
   busy: string[]
 }
 export type Thread = {
+  runs?: DeviceRun[]
   space: Space
   messages: Message[]
   files: Doc[]
@@ -121,7 +123,49 @@ export type Draft = {
 export type Compose = Draft & { attachments: Attachment[] }
 export type Attachment = { file: File; shared: boolean }
 export type Sent = { space: string; user: string; answer: string }
+export type RunTarget = {
+  id: string
+  name: string
+  platform: string
+  architecture: string
+  runtime: string
+}
+export type RunStage =
+  | 'waiting'
+  | 'approved'
+  | 'received'
+  | 'granted'
+  | 'running'
+  | 'stopping'
+  | 'stopped'
+  | 'completed'
+  | 'rejected'
+  | 'expired'
+  | 'failed'
+  | 'uncertain'
+export type DeviceRun = {
+  ticket: {
+    id: string
+    message: string
+    expires: number
+    proposal: { target: RunTarget; title: string; code: string }
+  }
+  fingerprint: string
+  stage: RunStage
+  created: number
+  updated: number
+  output: string
+  note: string
+  approved: number | null
+  received: number | null
+  granted: number | null
+  started: number | null
+  stop_requested: number | null
+}
 export type Panel =
+  | { view: 'progress'; id?: string }
+  | { view: 'runCode'; message: string; code: string }
+  | { view: 'executor' }
   | { view: 'title' | 'create' | 'move' | 'archive' }
   | { view: 'settings' }
   | { view: 'devices' }

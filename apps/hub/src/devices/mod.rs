@@ -2,8 +2,11 @@
 //! A paired client can access conversations, never manage the host's identity.
 mod control;
 mod inbound;
+mod jobs;
 mod proxy;
 mod tls;
+#[cfg(not(target_os = "android"))]
+mod worker;
 
 use crate::App;
 use agent_domain::Invalid;
@@ -125,6 +128,8 @@ struct Remote {
 }
 #[derive(Clone, Serialize, Deserialize, Default)]
 struct Config {
+    #[serde(default)]
+    executor: Option<jobs::Binding>,
     host: Option<Host>,
     remote: Option<Remote>,
     selected: bool,
@@ -148,6 +153,7 @@ struct Connection {
     channel: tls::Channel,
 }
 pub(super) struct Links {
+    workers: jobs::Workers,
     config: Config,
     server: Option<tls::Server>,
     invite: Option<Ticket>,
@@ -175,6 +181,7 @@ impl Links {
             .map(|r| r.contact.open())
             .transpose()?;
         Ok(Self {
+            workers: jobs::Workers::default(),
             config,
             server: None,
             invite: None,
@@ -186,8 +193,21 @@ impl Links {
             attempt: 0,
         })
     }
-    fn commit(&mut self, db: &Store, config: Config) -> Result<()> {
+    fn commit(&mut self, db: &Store, mut config: Config) -> Result<()> {
+        if config.selected != self.config.selected {
+            config.executor = None;
+        }
         db.save_device_settings(&config)?;
+        if let Some(old) = self
+            .config
+            .executor
+            .as_ref()
+            .filter(|old| config.executor.as_ref() != Some(old))
+        {
+            self.withdraw_worker(db, old);
+            self.workers.verified = None;
+            self.workers.problem = None;
+        }
         self.config = config;
         Ok(())
     }
@@ -234,6 +254,7 @@ impl Links {
         });
         let waiting=self.waiting.as_ref().map(|w|json!({"device":w.target.host,"digits":digits(&hash(&w.target.secret)),"expires":expiry(w.end)}));
         json!({"active":self.active(),"remote":self.config.remote.as_ref().map(|r|&r.host),
+              "executor":self.executor_status(),
               "host":host,"waiting":waiting,
               "addresses":tls::addresses(),"platform":std::env::consts::OS,"architecture":std::env::consts::ARCH,"version":VERSION})
     }

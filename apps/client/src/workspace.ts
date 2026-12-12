@@ -152,6 +152,11 @@ const mergePages = (a: Message[], b: Message[]) => {
   const ids = new Set(b.map((m) => m.id))
   return [...a.filter((m) => !ids.has(m.id)), ...b]
 }
+const mergeRuns = (a: Thread, b: Thread) => {
+  const all = new Map((a.runs || []).map((x) => [x.ticket.id, x]))
+  for (const x of b.runs || []) all.set(x.ticket.id, x)
+  return Array.from(all.values())
+}
 
 export function useWorkspace(current: string, notice: Notice) {
   const [info, setInfo] = useState<Overview>()
@@ -181,6 +186,7 @@ export function useWorkspace(current: string, notice: Notice) {
       return {
         ...active,
         messages: mergePages(old.messages, active.messages),
+        runs: mergeRuns(old, active),
         has_earlier: old.has_earlier,
       }
     })
@@ -226,6 +232,7 @@ export function useWorkspace(current: string, notice: Notice) {
         : {
             ...prev,
             messages: mergePages(page.messages, prev.messages),
+            runs: mergeRuns(page, prev),
             has_earlier: page.has_earlier,
           },
     )

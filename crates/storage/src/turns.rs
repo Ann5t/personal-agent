@@ -64,13 +64,21 @@ fn record(
 }
 
 fn recent(db: &Connection, id: &str) -> Result<Vec<(Role, String)>> {
-    let mut stmt=db.prepare("SELECT role,substr(body,1,6000) FROM messages WHERE space=?1 AND phase='complete' ORDER BY seq DESC LIMIT 24")?;
+    let mut stmt = db.prepare(
+        "SELECT role, substr(body,1,6000) || COALESCE((
+      SELECT group_concat(substr(summary,1,2200),char(10)) FROM runs
+      WHERE message=messages.id AND summary!=''), '') FROM messages
+      WHERE space=?1 AND phase='complete' ORDER BY seq DESC LIMIT 24",
+    )?;
     let mut result = Vec::new();
     let mut budget = 20_000;
     for item in stmt.query_map([id], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
     })? {
         let (role, body) = item?;
+        if body.trim().is_empty() {
+            continue;
+        }
         let text: String = body.chars().take(budget).collect();
         budget -= text.chars().count();
         result.push((
@@ -219,6 +227,7 @@ impl Store {
         messages.truncate(200);
         messages.reverse();
         Ok(Thread {
+            runs: crate::runs::page(&db, id, &messages)?,
             space,
             messages,
             files: documents::current(&db, Some(id))?,
@@ -366,6 +375,15 @@ impl Store {
         })
     }
     pub fn finish(&self, id: &str, body: &str, details: &Details) -> Result<bool> {
+        self.finish_with_runs(id, body, details, &[])
+    }
+    pub fn finish_with_runs(
+        &self,
+        id: &str,
+        body: &str,
+        details: &Details,
+        proposals: &[agent_protocol::runs::Proposal],
+    ) -> Result<bool> {
         let status = if details.error.is_empty() {
             "complete"
         } else {
@@ -375,6 +393,11 @@ impl Store {
             let n=db.execute("UPDATE messages SET body=?1,details=?2,phase=?3 WHERE id=?4 AND phase='running'",
                 params![body,encode(details)?,status,id])?;
             if n>0{db.execute("UPDATE spaces SET updated=?1 WHERE id=(SELECT space FROM messages WHERE id=?2)",params![now_ms(),id])?;}
+            if n>0 && details.error.is_empty(){
+                for proposal in proposals.iter().take(3) {
+                    crate::runs::propose(db,id,proposal,None)?;
+                }
+            }
             Ok(n==1)
         })
     }

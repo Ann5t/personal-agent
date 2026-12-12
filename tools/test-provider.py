@@ -48,6 +48,25 @@ class Fixture(BaseHTTPRequestHandler):
             self.wfile.write(("data: " + raw + "\n\n").encode())
             self.wfile.flush()
 
+        if payload.get("tools") and "device mean" in text.lower():
+            delay = 8 if "slow" in text.lower() else 1.5
+            code = ("import statistics, time\nprint('reading')\n"
+                    f"time.sleep({delay})\nprint(statistics.mean([62,71,85,90]))")
+            args = json.dumps({"device": "device_1", "title": "计算四天流量的平均值", "code": code}, ensure_ascii=False)
+            if "input" in payload:
+                emit({"type": "response.completed", "response": {"output": [
+                    {"type": "function_call", "status": "completed", "name": "propose_python", "arguments": args}
+                ]}})
+            else:
+                for index, value in enumerate([args[:27], args[27:]]):
+                    func = {"arguments": value}
+                    if not index:
+                        func["name"] = "propose_python"
+                    emit({"choices": [{"delta": {"tool_calls": [{"index": 0, "function": func}]}}]})
+                emit({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+                emit("[DONE]")
+            return
+
         parts = ["**接口测试**\n\n", "收到了", "本次", "问题"]
         if "七点" in text:
             parts += ["。资料中写的是", "晚上七点"]

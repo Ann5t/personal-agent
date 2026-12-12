@@ -1,4 +1,5 @@
 //! Stable records shared by the local UI, the hub and paired devices.
+pub mod runs;
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -239,12 +240,14 @@ pub struct Overview {
     pub defaults: Choice,
     pub services: Vec<Service>,
     pub busy: Vec<String>,
+    pub attention: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct Thread {
     pub space: Space,
     pub messages: Vec<Message>,
+    pub runs: Vec<runs::Run>,
     pub files: Vec<Document>,
     pub revision: i64,
     pub has_earlier: bool,
@@ -273,6 +276,7 @@ pub struct Reading {
 /// Only this bounded, prepared context goes into the model adapter.
 #[derive(Default)]
 pub struct Prompt {
+    pub targets: Vec<runs::Target>,
     pub history: Vec<(Role, String)>,
     pub question: String,
     pub references: Vec<(Citation, String)>,

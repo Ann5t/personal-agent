@@ -8,6 +8,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -82,6 +84,13 @@ with tempfile.TemporaryDirectory(prefix="pa-binary-") as folder:
             "models": [{"id": "test-only"}]}, "key": "inert-test-credential"})
         call("save_draft", space=project["id"], draft={"request": "version-upgrade-draft", "text": "接着写"},
              uploads=[file])
+    def schema(path):
+        with contextlib.closing(sqlite3.connect(path.as_uri()+"?mode=ro", uri=True)) as db:
+            assert db.execute("PRAGMA quick_check").fetchone() == ("ok",)
+            return db.execute("PRAGMA user_version").fetchone()[0]
+
+    current = directory / "assistant.sqlite3"
+    before = schema(current)
     with launch(args.executable, directory, 2) as call:
         info = call("overview")
         assert info["version"] == args.version
@@ -93,3 +102,21 @@ with tempfile.TemporaryDirectory(prefix="pa-binary-") as folder:
         assert restored["text"] == "接着写" and restored["uploads"][0]["data"] == original
         assert call("search", query="下午")[0]["target"] == result["id"]
         print(info["platform"], info["architecture"], first["version"], "->", info["version"], "PASS")
+    after = schema(current)
+    assert after >= before > 0
+    copies = list(directory.glob("before-schema-*.sqlite3"))
+    if before == after:
+        assert not copies
+    else:
+        assert args.previous and len(copies) == 1 and schema(copies[0]) == before
+        restored_dir = directory / "recovery"
+        restored_dir.mkdir(mode=0o700)
+        shutil.copy2(copies[0], restored_dir / current.name)
+        shutil.copy2(directory / "device.key", restored_dir / "device.key")
+        with launch(args.previous, restored_dir, 3) as call:
+            original_info = call("overview")
+            assert original_info["version"] == first["version"]
+            assert original_info["services"][0]["id"] == configured["id"]
+            assert call("content", id=result["id"], download=True)["data"] == original
+            assert call("draft", space=project["id"])["text"] == "接着写"
+        print("PASS: schema", before, "->", after, "and restore with the previous executable")
