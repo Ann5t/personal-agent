@@ -45,6 +45,11 @@ function Welcome() {
         <>
           <img alt="" src="/mark.svg" />
           <h2>{connected ? '今天想做什么？' : '从一个问题开始'}</h2>
+          {info.inbox && info.inbox.unread > 0 && connected && (
+            <button className="subtle inbox-welcome" onClick={() => panel({ view: 'inbox' })}>
+              助手有 {info.inbox.unread} 条新消息
+            </button>
+          )}
           {!connected && info.linked && (
             <p>请在{info.linked.name}上接入模型。这里可以先整理资料。</p>
           )}

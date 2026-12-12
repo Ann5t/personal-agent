@@ -97,6 +97,13 @@ export type Revision = {
 }
 export type Content = { document: Doc; text: string; data: string | null }
 export type Overview = {
+  inbox?: {
+    enabled: boolean
+    unread: number
+    latest: string | null
+    quiet: boolean
+    excluded: string[]
+  }
   attention?: string[]
   linked?: { id: string; name: string; platform: string; architecture: string; version: string }
   version: string
@@ -124,7 +131,7 @@ export type Hit = {
   space: string
   title: string
   excerpt: string
-  kind: 'file' | 'chat' | 'project'
+  kind: 'file' | 'chat' | 'project' | 'notice'
 }
 export type Upload = { name: string; mime: string; data: string; shared: boolean; pages?: string[] }
 export type Reading = { page: number; anchor: string; offset: number; bottom: boolean }
@@ -178,6 +185,8 @@ export type DeviceRun = {
   stop_requested: number | null
 }
 export type Panel =
+  | { view: 'inbox'; focus?: string; archived?: boolean; before?: [number, string] }
+  | { view: 'inboxSettings' }
   | { view: 'progress'; id?: string }
   | { view: 'runCode'; message: string; code: string }
   | { view: 'executor' }

@@ -7,6 +7,7 @@ import { Navigation, TopBar, SpaceMenu, Move, SearchPanel, ArchiveList } from '.
 import { WebSource } from './web-sources'
 import { Permission } from './evidence'
 import { Discussion, Detail } from './messages'
+import { Inbox, InboxSettings } from './inbox'
 import { Composer } from './composer'
 import { FileView, Files, HistoryView } from './files'
 import { Busy, Sheet } from './primitives'
@@ -14,10 +15,23 @@ import { Devices, ReturnLocal } from './devices'
 import './styles.css'
 import './panels.css'
 import './web.css'
+import './inbox.css'
 import { RunView, ManualRun, Executor } from './runs'
 
 function View({ page, previous, visible }: { page: Panel; previous: boolean; visible: boolean }) {
   switch (page.view) {
+    case 'inbox':
+      return (
+        <Inbox
+          focus={page.focus}
+          before={page.before}
+          archived={!!page.archived}
+          visible={visible}
+          previous={previous}
+        />
+      )
+    case 'inboxSettings':
+      return <InboxSettings previous={previous} />
     case 'progress':
       return <RunView id={page.id} previous={previous} />
     case 'runCode':
@@ -152,6 +166,16 @@ function App() {
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
   }, [back, notice])
+  useEffect(() => {
+    window.receiveInbox = (id) => {
+      showPicker(null)
+      setDrawer(false)
+      stack([{ view: 'inbox', focus: id || undefined }])
+    }
+    return () => {
+      delete window.receiveInbox
+    }
+  }, [])
   const started = useRef(false)
   useEffect(() => {
     const id = sessionStorage.getItem('just-connected')

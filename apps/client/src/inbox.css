@@ -1,0 +1,233 @@
+.inbox-count {
+  background: var(--accent);
+  color: white;
+  border-radius: 16px;
+  padding: 1px 6px;
+  min-width: 19px;
+  font-size: 12px;
+}
+.topbar .icon.mobile {
+  position: relative;
+}
+.topbar .inbox-dot {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  top: 6px;
+  right: 5px;
+  border: 1px solid white;
+}
+.letters {
+  scrollbar-width: thin;
+  overflow-anchor: auto;
+}
+.letters .empty p {
+  max-width: 28ch;
+  margin: 12px auto 22px;
+  color: var(--muted);
+  font-size: 15px;
+}
+.letter {
+  padding: 12px 2px 15px;
+  overflow-wrap: anywhere;
+  scroll-margin-block: 15px;
+}
+.letter:first-child {
+  padding-top: 0;
+}
+.letter + .letter {
+  border-top: 1px solid var(--line);
+}
+.letter-top,
+.letter-why,
+.letter-menu,
+.note-reply .actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.letter-why,
+.letter-top {
+  margin-right: -9px;
+}
+.letter-top time,
+.letter-why small,
+.news-check {
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.unseen time:before {
+  content: '';
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: 8px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.letter h3 {
+  font-weight: 600;
+  font-size: 17px;
+  margin: 4px 0 10px;
+  line-height: 1.5;
+}
+.letter p {
+  line-height: 1.65;
+  margin: 6px 0;
+  color: #344842;
+  white-space: pre-line;
+}
+.news-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  gap: 6px;
+  color: var(--accent);
+  font-size: 15px;
+}
+.news-link svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.news-check {
+  display: block;
+}
+.letter-why {
+  margin-top: 4px;
+}
+.letter-menu {
+  background: var(--soft);
+  border-radius: 12px;
+  padding: 3px;
+  display: block;
+  margin-bottom: 13px;
+}
+.letter-menu button,
+.related-discussions .row {
+  min-height: 44px;
+  font-size: 15px;
+}
+.related-discussions {
+  background: var(--soft);
+  border-radius: 14px;
+  padding: 2px;
+}
+.related-discussions .row {
+  color: var(--accent);
+}
+.note-reply {
+  margin-top: 10px;
+  scroll-margin: 14px;
+}
+.note-reply textarea {
+  display: block;
+  resize: none;
+  field-sizing: content;
+  width: 100%;
+  min-height: 80px;
+  max-height: 154px;
+  overflow: auto;
+  scrollbar-width: none;
+  border: 1px solid #bdd2cc;
+  border-radius: 14px;
+  line-height: 1.65;
+  padding: 10px 14px;
+}
+.note-reply > small {
+  display: block;
+  line-height: 1.55;
+  margin: 10px 2px;
+  color: var(--muted);
+}
+.note-reply .actions button {
+  flex: 1;
+}
+.letters .empty > button,
+.letter .icon {
+  min-width: 44px;
+  min-height: 44px;
+}
+.inbox-pref .hint,
+.inbox-schedule .hint,
+.inbox-limit .hint,
+.follow-now .hint {
+  font-size: 14px;
+  line-height: 1.6;
+  margin: 2px 0;
+}
+.inbox-pref label,
+.inbox-limit label,
+.inbox-schedule summary {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 11px;
+  font-size: 15px;
+  min-height: 43px;
+  cursor: pointer;
+}
+.inbox-pref input[type='checkbox'] {
+  width: 19px;
+  height: 19px;
+  flex: none;
+}
+.inbox-limit label,
+.inbox-schedule summary {
+  justify-content: space-between;
+}
+.inbox-schedule summary span {
+  color: var(--accent);
+}
+.inbox-schedule .hours,
+.access-confirm .actions {
+  display: flex;
+  gap: 14px;
+  margin: 8px 0;
+}
+.inbox-schedule label {
+  flex: 1;
+}
+.inbox-schedule summary:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.inbox-limit select {
+  width: auto;
+}
+.access-confirm,
+.follow-now {
+  padding: 14px;
+  border-radius: 14px;
+  background: var(--soft);
+  font-size: 14px;
+}
+.follow-now .subtle {
+  margin-top: 12px;
+  background: white;
+}
+.inbox-pref label {
+  font-weight: 550;
+}
+.panel-scroll.inbox-prefs {
+  gap: 12px;
+}
+@media (max-width: 700px) {
+  .letter h3 {
+    font-size: 18px;
+  }
+  .letter p {
+    font-size: 16px;
+  }
+  .news-check,
+  .letter-why small,
+  .letter-top time {
+    font-size: 14px;
+  }
+}

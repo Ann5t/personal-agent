@@ -288,15 +288,19 @@ impl Store {
             let services = settings::services(db)?;
             let (service, model) = rules::check_choice(&send.choice, &services)?;
             let searches = rules::web::select(&send.choice, &send.public_query, &services)?;
-            let space = match &send.space {
-                Some(id) => spaces::get(db, id)?,
-                None => {
-                    let title = if send.text.trim().is_empty() {
-                        rules::summary(&files[0].name, 32)
-                    } else {
-                        rules::summary(&send.text, 32)
-                    };
-                    spaces::create(db, SpaceKind::Chat, &title)?
+            let space = if let Some(id) = &send.notice {
+                crate::inbox::reply(db, send, id)?
+            } else {
+                match &send.space {
+                    Some(id) => spaces::get(db, id)?,
+                    None => {
+                        let title = if send.text.trim().is_empty() {
+                            rules::summary(&files[0].name, 32)
+                        } else {
+                            rules::summary(&send.text, 32)
+                        };
+                        spaces::create(db, SpaceKind::Chat, &title)?
+                    }
                 }
             };
             if space.archived {
@@ -357,6 +361,9 @@ impl Store {
                 Role::User,
             )?;
             record(db, &sent.answer, &space.id, "", &details, Role::Assistant)?;
+            if send.notice.is_none() {
+                crate::inbox::relate(db, &sent.user)?;
+            }
             db.execute(
                 "UPDATE spaces SET updated=?1 WHERE id=?2",
                 params![now_ms(), space.id],

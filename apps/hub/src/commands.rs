@@ -11,6 +11,29 @@ use serde_json::{Value, json, to_value};
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Overview,
+    Inbox {
+        #[serde(default)]
+        archived: bool,
+        focus: Option<String>,
+        before: Option<(i64, String)>,
+    },
+    SetInbox {
+        policy: agent_protocol::inbox::Policy,
+        generation: i64,
+    },
+    AllowInbox {
+        space: String,
+        allow: bool,
+    },
+    Notice {
+        id: String,
+        action: agent_protocol::inbox::NoticeAction,
+    },
+    ResumeTopic {
+        topic: String,
+    },
+    CheckInbox,
+    InboxSignal,
     Targets,
     RetrySearch {
         message: String,
@@ -173,6 +196,7 @@ impl App {
                 };
                 Ok(to_value(self.http.discover(&input.service, &key).await?)?)
             }
+            CheckInbox => Ok(to_value(self.check_inbox(true).await?)?),
             RetrySearch {
                 message,
                 source,
@@ -219,6 +243,17 @@ fn local(db: &Store, command: Command) -> Result<Value> {
     use Command::*;
     let result = match command {
         Overview => to_value(db.overview()?),
+        InboxSignal => Ok(json!({"latest":db.inbox_signal()?})),
+        Inbox {
+            archived,
+            focus,
+            before,
+        } => to_value(db.inbox_page(archived, focus.as_deref(), before)?),
+        SetInbox { policy, generation } => to_value(db.set_inbox(&policy, generation)?),
+        AllowInbox { space, allow } => to_value(db.allow_inbox(&space, allow)?),
+        Notice { id, action } => to_value(db.notice_action(&id, action)?),
+        ResumeTopic { topic } => to_value(db.resume_topic(&topic)?),
+        CheckInbox => unreachable!("scheduled outside the store"),
         Reading { key } => to_value(db.reading(&key)?),
         Bookmark { key, position } => to_value(db.bookmark(&key, &position)?),
         IndexPdf {

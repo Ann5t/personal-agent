@@ -6,6 +6,7 @@ mod commands;
 pub mod desktop;
 mod devices;
 mod engine;
+mod inbox;
 mod server;
 
 use agent_providers::Transport;
@@ -87,6 +88,7 @@ impl App {
         let owner = Arc::new(self);
         owner.resume_host().await;
         owner.start_workers();
+        inbox::launch(Arc::downgrade(&owner));
         let router = server::router(owner, port, &token);
         let server = tokio::spawn(async move { axum::serve(listener, router).await });
         Ok(Running { url, server })

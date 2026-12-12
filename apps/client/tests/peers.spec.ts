@@ -33,6 +33,59 @@ async function scan(owner: Page, mobile: Page) {
     (await mobile.getByLabel('核对数字').textContent())!,
   )
 }
+
+test('窄屏和缩放图片都能读取同一邀请，错误图片不会发起连接', async ({
+  page,
+  host,
+  peer,
+  browser,
+}) => {
+  test.setTimeout(44000)
+  const mobile = await browser.newPage({ viewport: { width: 343, height: 674 } })
+  try {
+    await page.goto(host.url)
+    await mobile.goto(peer.url)
+    const response = page.waitForResponse(
+      (res) => res.url().endsWith('/api/devices') && res.request().postDataJSON()?.op === 'invite',
+    )
+    await openInvite(page)
+    const expected = (await (await response).json()).code
+    const qr = page.locator('.qr svg')
+    const aligned = await qr.evaluate((el) => (el as SVGSVGElement).viewBox.baseVal.width * 3)
+    expect((await qr.boundingBox())!.width).toBe(aligned)
+    let submitted = 0
+    let match = true
+    await mobile.route('**/api/devices', async (route) => {
+      const body = route.request().postDataJSON()
+      if (body.op !== 'join') return route.continue()
+      submitted++
+      match = match && body.code === expected
+      // Intercept before TLS to reuse this same image for the entire size matrix.
+      await route.fulfill({ status: 422, json: { error: '停止在核对前 ' + submitted } })
+    })
+    await button(mobile, '连接我的电脑').click()
+    await mobile.getByLabel('本机名称').fill('外出手机')
+    const choose = async (buffer: Buffer) => {
+      const waiting = mobile.waitForEvent('filechooser')
+      await button(mobile, '从图片识别').click()
+      await (await waiting).setFiles({ name: '邀请.png', mimeType: 'image/png', buffer })
+    }
+    await choose(await page.locator('.panel-head').last().screenshot())
+    await expect(mobile.getByRole('alert')).toContainText('未识别到邀请')
+    expect(submitted).toBe(0)
+    let count = 0
+    for (const width of [315, 220, 262, 280, 298, 320, 362]) {
+      await qr.evaluate((el, width) => {
+        ;(el as SVGSVGElement).style.width = width + 'px'
+      }, width)
+      await choose(await qr.screenshot())
+      await expect(mobile.getByRole('alert')).toContainText('停止在核对前 ' + ++count)
+      expect(match).toBe(true)
+    }
+  } finally {
+    await mobile.close()
+  }
+})
 test('外出后用手机继续电脑上的项目，自动同步对话，保留各自的草稿，电脑可以移除手机', async ({
   page,
   host,

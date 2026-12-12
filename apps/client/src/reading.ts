@@ -96,6 +96,9 @@ export function useReading(scope: string) {
     const el = scroll.current
     if (!el || !ready || saved === undefined) return
     const last = prev.current
+    // A stream update can render between a touch scroll and its scroll event.
+    // Compare the live offset before following the last message again.
+    if (el.scrollTop + 1 < last.top) bottom.current = false
     let moved = false
     if (target) {
       const node = Array.from(el.querySelectorAll<HTMLElement>('[data-message]')).find(
@@ -148,7 +151,7 @@ export function useReading(scope: string) {
     const el = scroll.current
     if (!el) return
     const observer = new ResizeObserver(() => {
-      if (bottom.current) el.scrollTop = el.scrollHeight
+      if (bottom.current && el.scrollTop + 1 >= prev.current.top) el.scrollTop = el.scrollHeight
     })
     observer.observe(el)
     return () => observer.disconnect()

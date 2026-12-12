@@ -3,6 +3,7 @@ package io.github.ann5t.personalagent;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -54,9 +55,27 @@ public final class MainActivity extends Activity {
     private Uri capture;
     private String exportPath;
     private boolean loaded;
+    private String pendingNotice;
+    private static final int NOTIFICATIONS = 104;
+    static volatile boolean visible;
+
+    // The Activity and the system job share one application process and one
+    // keystore envelope, including on a cold start from the background.
+    static synchronized String startFor(Context context) throws Exception {
+        System.loadLibrary("agent_hub");
+        File directory = context.getNoBackupFilesDir();
+        byte[] secret = LocalKey.load(directory);
+        try {
+            return startLocal(directory.getAbsolutePath(), secret);
+        } finally {
+            Arrays.fill(secret, (byte) 0);
+        }
+    }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (state == null) readNotice(getIntent());
+        InboxJob.resume(this);
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.WHITE);
         setContentView(root);
@@ -89,15 +108,7 @@ public final class MainActivity extends Activity {
         root.addView(splash);
         IO.execute(() -> {
             try {
-                System.loadLibrary("agent_hub");
-                File directory = getNoBackupFilesDir();
-                byte[] secret = LocalKey.load(directory);
-                String local;
-                try {
-                    local = startLocal(directory.getAbsolutePath(), secret);
-                } finally {
-                    Arrays.fill(secret, (byte) 0);
-                }
+                String local = startFor(this);
                 runOnUiThread(() -> showClient(local));
                 CaptureProvider.prune(this);
             } catch (Exception | LinkageError failure) {
@@ -179,8 +190,56 @@ public final class MainActivity extends Activity {
         }, 25000);
     }
 
+    @Override protected void onStart() { super.onStart(); visible = true; }
+
+    @Override protected void onStop() { visible = false; super.onStop(); }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        readNotice(intent);
+    }
+
+    private void readNotice(Intent intent) {
+        if (intent == null || !InboxJob.OPEN.equals(intent.getAction())) return;
+        String id = intent.getStringExtra("notice");
+        if (id == null || !id.matches("[0-9a-f-]{36}")) return;
+        pendingNotice = id;
+        deliverNotice();
+    }
+
+    private void deliverNotice() {
+        if (pendingNotice != null && loaded && alive()) {
+            web.evaluateJavascript("window.receiveInbox?.('" + pendingNotice + "')", null);
+            pendingNotice = null;
+        }
+    }
+
+    private void watchInbox(boolean enable) {
+        if (!alive()) return;
+        if (enable && Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS);
+            return;
+        }
+        boolean enabled = InboxJob.set(this, enable);
+        if (enable) web.evaluateJavascript("window.notificationStatus?.(" + enabled + ")", null);
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code == NOTIFICATIONS && alive()) {
+            boolean allowed = results.length != 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            boolean enabled = InboxJob.set(this, allowed);
+            web.evaluateJavascript("window.notificationStatus?.(" + enabled + ")", null);
+        }
+    }
+
     private final class Bridge {
-        @JavascriptInterface public void ready() { runOnUiThread(() -> loaded = true); }
+        @JavascriptInterface public boolean watching() { return InboxJob.enabled(MainActivity.this); }
+        @JavascriptInterface public void watch(boolean allow) { runOnUiThread(() -> watchInbox(allow)); }
+
+        @JavascriptInterface public void ready() { runOnUiThread(() -> { loaded = true; deliverNotice(); }); }
 
         @JavascriptInterface public void save(String id, int version, String name, String type) {
             if (id == null || !id.matches("[a-f0-9-]{36}") || version < 1 || name == null ||

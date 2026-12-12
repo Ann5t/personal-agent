@@ -220,6 +220,9 @@ impl Links {
             channel: self.channel.clone()?,
         })
     }
+    pub(crate) fn has_remote(&self) -> bool {
+        self.config.selected
+    }
     fn active(&self) -> Option<&Device> {
         self.config
             .remote

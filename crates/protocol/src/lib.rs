@@ -1,4 +1,5 @@
 //! Stable records shared by the local UI, the hub and paired devices.
+pub mod inbox;
 pub mod runs;
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -232,6 +233,8 @@ pub struct Upload {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Send {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub public_query: String,
     pub request: String,
@@ -257,6 +260,8 @@ pub struct Sent {
 
 #[derive(Serialize, Deserialize)]
 pub struct Overview {
+    #[serde(default)]
+    pub inbox: inbox::Badge,
     pub version: String,
     pub protocol: u32,
     pub platform: String,

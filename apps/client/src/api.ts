@@ -3,7 +3,11 @@ import type { Attachment, Upload, Content } from './schema'
 declare global {
   interface Window {
     ipc?: { postMessage: (value: string) => void }
+    receiveInbox?: (entry: string) => void
+    notificationStatus?: (enabled: boolean) => void
     PersonalAgent?: {
+      watch: (allow: boolean) => void
+      watching: () => boolean
       save: (file: string, version: number, name: string, mime: string) => void
       exit: () => void
       ready: () => void

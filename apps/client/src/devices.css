@@ -15,9 +15,9 @@
   justify-content: center;
 }
 .qr svg {
-  width: min(100%, 300px);
+  max-width: 100%;
   height: auto;
-  border: 1px solid var(--line);
+  outline: 1px solid var(--line);
   border-radius: 12px;
 }
 .device-flow .hint > .busy {

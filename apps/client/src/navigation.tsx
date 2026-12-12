@@ -7,6 +7,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  Inbox as Mail,
   Menu,
   MessageCircle,
   PanelLeft,
@@ -20,6 +21,7 @@ import { useSession } from './workspace'
 import type { Hit, Space } from './schema'
 import { api, describe } from './api'
 import { Busy, Empty, Header, Icon, Problem, Row, SearchField, useAction } from './primitives'
+import { MemoryAccess } from './inbox'
 import { ProgressButton } from './runs'
 
 function ListItem({ item }: { item: Space }) {
@@ -64,6 +66,20 @@ export function Navigation({ hide }: { hide: () => void }) {
         </Icon>
       </header>
       <div className="nav-actions">
+        {info.inbox && (
+          <Row
+            icon={<Mail />}
+            aria-label="助手"
+            tail={
+              info.inbox.unread > 0 ? (
+                <span className="inbox-count">{info.inbox.unread}</span>
+              ) : undefined
+            }
+            onClick={() => panel({ view: 'inbox' })}
+          >
+            助手
+          </Row>
+        )}
         <Row icon={<Search />} onClick={() => panel({ view: 'search', global: true })}>
           搜索
         </Row>
@@ -128,6 +144,7 @@ export function TopBar({ expand, collapsed }: { expand: () => void; collapsed: b
     <header className="topbar">
       <Icon className="mobile" label="打开导航" onClick={() => setDrawer(true)}>
         <Menu />
+        {!!info.inbox?.unread && <i aria-hidden className="inbox-dot" />}
       </Icon>
       {collapsed && (
         <Icon className="desktop" label="展开导航" onClick={expand}>
@@ -223,6 +240,7 @@ export function SpaceMenu({ create = false }: { create?: boolean }) {
                   {project ? '项目默认模型与联网' : '对话默认模型与联网'}
                 </Row>
               )}
+              {space && !space.archived && info.inbox && <MemoryAccess item={space} />}
               {!project && (
                 <Row tail={<ChevronRight />} onClick={() => panel({ view: 'move' })}>
                   {space?.parent ? '移动对话' : '移入项目'}
@@ -419,13 +437,20 @@ export function SearchPanel({ global }: { global: boolean }) {
         {!busy && !!query.trim() && !rows.length && (
           <Empty icon={<Search />} title="没有找到匹配内容" />
         )}
-        {(['project', 'chat', 'file'] as const).map((key) => {
+        {(['project', 'chat', 'notice', 'file'] as const).map((key) => {
           const subset = rows.filter((r) => r.kind === key)
           if (!subset.length) return null
           return (
             <section key={key}>
               <h4>
-                {{ project: '项目', chat: global ? '独立对话' : '移入的对话', file: '资料' }[key]}
+                {
+                  {
+                    project: '项目',
+                    chat: global ? '独立对话' : '移入的对话',
+                    file: '资料',
+                    notice: '助手',
+                  }[key]
+                }
               </h4>
               {subset.map((hit) => {
                 const from = info.spaces.find((s) => s.id === hit.space)
@@ -434,7 +459,8 @@ export function SearchPanel({ global }: { global: boolean }) {
                     key={hit.target}
                     tail={<ArrowRight />}
                     onClick={() => {
-                      if (hit.kind === 'file')
+                      if (hit.kind === 'notice') panel({ view: 'inbox', focus: hit.target })
+                      else if (hit.kind === 'file')
                         panel({
                           view: 'file',
                           id: hit.target,

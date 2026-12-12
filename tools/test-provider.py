@@ -45,6 +45,9 @@ class Fixture(BaseHTTPRequestHandler):
                 }
                 which = self.path.split("/")[2]
                 keys = {"1": "ab", "2": "ac", "3": "bc"}.get(which, "ab")
+                if getattr(self.server, "changes", False) and query == "library timetable hours":
+                    rows["d"] = ("图书馆延时开放通知", "新馆周五晚上延长开放一小时")
+                    keys += "d"
                 return self.data({"results": [
                     {"url": f"https://library.example.org/{k}?utm_source={which}", "title": rows[k][0],
                      "content": rows[k][1]} for k in keys
@@ -111,5 +114,8 @@ class Fixture(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     args = argparse.ArgumentParser()
     args.add_argument("--port", type=int, default=18480)
-    address = ("127.0.0.1", args.parse_args().port)
-    ThreadingHTTPServer(address, Fixture).serve_forever()
+    args.add_argument("--changes", action="store_true")
+    config = args.parse_args()
+    server = ThreadingHTTPServer(("127.0.0.1", config.port), Fixture)
+    server.changes = config.changes
+    server.serve_forever()

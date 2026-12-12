@@ -94,6 +94,9 @@ impl App {
         }
         if body["op"] == "overview" {
             result["linked"] = json!(connection.target.host);
+            // The original invitation describes the host on pairing day. Use
+            // the live service version when its executable has been updated.
+            result["linked"]["version"] = result["version"].clone();
             result["version"] = json!(VERSION);
             result["platform"] = json!(std::env::consts::OS);
             result["architecture"] = json!(std::env::consts::ARCH);

@@ -1,6 +1,8 @@
 //! Short SQLite transactions. Network calls always happen after the transaction closes.
 mod devices;
 mod documents;
+mod inbox;
+pub use inbox::FollowUp;
 mod drafts;
 mod reading;
 mod receipts;
@@ -34,7 +36,11 @@ pub struct Store {
     location: PathBuf,
 }
 
-const MIGRATIONS: &[&str] = &[include_str!("001_init.sql"), include_str!("002_runs.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("001_init.sql"),
+    include_str!("002_runs.sql"),
+    include_str!("003_inbox.sql"),
+];
 
 impl Store {
     pub fn open(dir: &Path) -> Result<Self> {
@@ -79,6 +85,13 @@ impl Store {
         // An in-flight model request may have been billed. Never replay it automatically.
         let tx = db.transaction()?;
         receipts::recover(&tx)?;
+        if tx.execute(
+            "UPDATE inbox_calls SET state='failed' WHERE state='started'",
+            [],
+        )? > 0
+        {
+            bump(&tx)?;
+        }
         if tx.execute(
             "UPDATE messages SET phase='interrupted' WHERE phase IN ('pending','running')",
             [],
@@ -131,6 +144,7 @@ impl Store {
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(Overview {
+            inbox: inbox::badge(&db, agent_protocol::now_ms())?,
             version: VERSION.into(),
             protocol: PROTOCOL,
             platform: std::env::consts::OS.into(),

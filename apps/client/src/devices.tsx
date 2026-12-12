@@ -259,7 +259,12 @@ export function Devices({ standalone = false }: { standalone?: boolean }) {
   else if (data.remote)
     content = (
       <>
-        <DeviceName device={data.remote} />
+        <DeviceName device={active && info.linked ? info.linked : data.remote} />
+        {active && info.linked && info.linked.version !== info.version && (
+          <p className="hint">
+            主服务 {info.linked.version}，本机 {info.version}。若功能不一致，请先更新并重启主服务。
+          </p>
+        )}
         <p>
           {active
             ? '正在查看这台电脑上的记录，未发送的草稿保存在本机。'

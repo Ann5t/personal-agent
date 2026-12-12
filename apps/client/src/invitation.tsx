@@ -1,3 +1,4 @@
+import { readImage } from './invite-image'
 import { useRef, useState } from 'react'
 import { Camera, Copy, Image as ImageIcon } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
@@ -20,7 +21,12 @@ export function Invitation({ code, expires }: { code: string; expires: number })
         <QRCodeSVG
           value={code}
           marginSize={4}
-          size={300}
+          size={315}
+          ref={(el) => {
+            if (!el) return
+            // Use integer pixels per module on a regular desktop display.
+            el.style.width = 3 * el.viewBox.baseVal.width + 'px'
+          }}
           level="M"
           title="设备配对邀请"
           bgColor="#ffffff"
@@ -55,31 +61,6 @@ export function Invitation({ code, expires }: { code: string; expires: number })
   )
 }
 
-async function readImage(file: File) {
-  if (file.size > 20 * 1024 * 1024) throw new Error('请选择较小的二维码图片。')
-  const image = await createImageBitmap(file)
-  try {
-    const scale = Math.min(1, 1800 / Math.max(image.width, image.height))
-    const canvas = document.createElement('canvas')
-    canvas.width = Math.floor(image.width * scale)
-    canvas.height = Math.floor(image.height * scale)
-    const pen = canvas.getContext('2d', { willReadFrequently: true })
-    if (!pen) throw new Error('无法读取图片。请粘贴电脑上的邀请。')
-    pen.drawImage(image, 0, 0, canvas.width, canvas.height)
-    const { default: jsQR } = await import('jsqr')
-    const qr = jsQR(
-      pen.getImageData(0, 0, canvas.width, canvas.height).data,
-      canvas.width,
-      canvas.height,
-      { inversionAttempts: 'dontInvert' },
-    )
-    if (!qr?.data.startsWith('PA1|'))
-      throw new Error('未识别到邀请。请让二维码充满画面并保留白边，或粘贴邀请。')
-    return qr.data
-  } finally {
-    image.close()
-  }
-}
 export function Join({
   name,
   editName,

@@ -105,13 +105,27 @@ export const test = base.extend<{ host: Host; peer: Host; provider: Mock }>({
           content: '周六下午开放',
         }
         const c = { title: '闭馆安排', url: 'https://library.example.org/c', content: '周一休息' }
-        res
-          .writeHead(200, { 'Content-Type': 'application/json' })
-          .end(
-            JSON.stringify({
-              results: source === 'engineA' ? [a, b] : source === 'engineB' ? [a, c] : [b, c],
-            }),
-          )
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(
+          JSON.stringify({
+            results:
+              source === 'engineNews'
+                ? lookups.filter((x) => x.source === 'engineNews').length > 1
+                  ? [
+                      a,
+                      {
+                        title: '新馆周五延长开放',
+                        content: '新馆本周五开放到晚上九点。',
+                        url: 'https://library.example.org/latest',
+                      },
+                    ]
+                  : [a]
+                : source === 'engineA'
+                  ? [a, b]
+                  : source === 'engineB'
+                    ? [a, c]
+                    : [b, c],
+          }),
+        )
         return
       }
       if (req.url === '/v1/models') {

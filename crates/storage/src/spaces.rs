@@ -108,6 +108,8 @@ impl Store {
              UNION ALL SELECT d.id,d.space,d.name,r.extracted,'file',d.version,r.mime FROM documents d
                JOIN revisions r ON d.id=r.document AND r.version=d.version JOIN scope s ON s.id=d.space
                WHERE instr(lower(d.name),?2) OR instr(lower(r.extracted),?2)
+             UNION ALL SELECT id,scope,title,topic||' '||summary,'notice',NULL,NULL FROM visible_notices
+                WHERE ?1='' AND instr(lower(title||' '||summary||' '||topic||' '||url),?2)
              LIMIT 160")?;
         Ok(stmt
             .query_map(params![scope, query], |r| {
