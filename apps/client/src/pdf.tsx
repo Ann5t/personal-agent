@@ -4,7 +4,8 @@ import { ChevronLeft, ChevronRight, ZoomIn, Shrink, Expand, Minimize2 } from 'lu
 import { openBook, indexPages } from './pdf-load'
 import { api, binary } from './api'
 import { Icon, Busy } from './primitives'
-import type { Content, Reading } from './schema'
+import type { Content } from './schema'
+import { useCursor } from './cursor'
 import './pdf.css'
 
 export default function Pdf({
@@ -30,6 +31,7 @@ export default function Pdf({
   const wrap = useRef<HTMLDivElement>(null)
   const spot = 'pdf:' + file.id + ':' + file.version
   const anchor = useRef(0)
+  const cursor = useCursor(spot)
   useEffect(() => {
     let valid = true
     if (!data) {
@@ -43,7 +45,13 @@ export default function Pdf({
         void task.destroy()
       }
     }, 16000)
-    Promise.all([task.promise, api<Reading | null>({ op: 'reading', key: spot }).catch(() => null)])
+    Promise.all([
+      task.promise,
+      cursor.load().catch(() => {
+        if (valid) warn('暂时无法读取上次的页码。')
+        return null
+      }),
+    ])
       .then(([doc, saved]) => {
         if (!valid) return
         clearTimeout(watch)
@@ -81,7 +89,7 @@ export default function Pdf({
       clearTimeout(watch)
       void task.destroy().catch(() => {})
     }
-  }, [data, spot, initial])
+  }, [data, cursor, initial])
   useEffect(() => {
     const el = view.current
     if (!el || !book) return
@@ -97,12 +105,16 @@ export default function Pdf({
     if (!book) return
     setInput(String(number))
     onPage(number)
-    if (anchor.current === number && !initial) return
+    if (anchor.current === number) return
     anchor.current = number
-    void api({ op: 'bookmark', key: spot, position: { page: number } }).catch(() =>
-      warn('暂时无法保存阅读位置。'),
-    )
-  }, [book, number, spot, initial, onPage])
+    void cursor
+      .save({ page: number, anchor: '', offset: 0, bottom: false })
+      .then((accepted) => {
+        if (!accepted) warn('另一台设备也在阅读。再次翻页会保存这里的进度。')
+        else warn((message) => (message.startsWith('另一台设备') ? '' : message))
+      })
+      .catch(() => warn('暂时无法保存阅读位置。'))
+  }, [book, number, cursor, onPage])
   useEffect(() => {
     const target = wrap.current
     if (!book || !target || !width) return

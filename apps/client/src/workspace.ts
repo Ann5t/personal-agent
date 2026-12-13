@@ -13,6 +13,7 @@ export type Session = {
   thread?: Thread
   draft: Compose
   ready: boolean
+  followSent: { current: string }
   base: Choice
   choice: Choice
   offline: boolean
@@ -173,7 +174,10 @@ export function useWorkspace(current: string, notice: Notice) {
   const [problem, report] = useState('')
   const [offline, setOffline] = useState(false)
   const ticket = useRef(0)
+  const followSent = useRef('')
+
   const requested = useRef(current)
+  if (requested.current !== current) followSent.current = ''
   requested.current = current
   const revision = useRef(-1)
   const data = useDraft(current, notice)
@@ -265,6 +269,7 @@ export function useWorkspace(current: string, notice: Notice) {
     info,
     space,
     thread: active,
+    followSent,
     problem,
     offline,
     base,

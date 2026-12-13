@@ -1,4 +1,16 @@
-import { test, expect, button, field, dialog, setup, project, snap, nav } from './support'
+import {
+  test,
+  expect,
+  button,
+  field,
+  dialog,
+  setup,
+  project,
+  snap,
+  nav,
+  noClipping,
+} from './support'
+import { openInvite, scan } from './pairing'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
@@ -151,4 +163,153 @@ test('上传新版后能预览旧内容，取消不覆盖，确认后保留三�
   await button(page, '返回').click()
   await expect(dialog(page)).toContainText('上午听讲')
   await expect(dialog(page)).not.toContainText('下午实践')
+})
+
+async function connect(owner: Page, phone: Page) {
+  await openInvite(owner)
+  await scan(owner, phone)
+  await button(owner, '数字一致，允许').click()
+  await expect(dialog(phone)).toHaveCount(0, { timeout: 9000 })
+  await button(owner, '关闭').click()
+  await nav(phone)
+  await button(phone, '一起阅读').click()
+  await expect(field(phone)).toBeEditable()
+}
+
+function savedAt(p: Page, start: string) {
+  return p
+    .waitForResponse((response) => {
+      if (!response.url().endsWith('/api')) return false
+      const command = response.request().postDataJSON()
+      return command.op === 'save_cursor' && command.key.startsWith(start)
+    })
+    .then((response) => response.json())
+}
+
+test('电脑读到一半，手机打开同一段并发消息，电脑原地等待；主动发送才跟到新回复', async ({
+  page,
+  host,
+  peer,
+  browser,
+  provider,
+}) => {
+  test.setTimeout(50000)
+  const phone = await browser.newPage({ viewport: { width: 345, height: 695 }, locale: 'zh-CN' })
+  try {
+    await page.setViewportSize({ width: 1200, height: 715 })
+    await page.goto(host.url)
+    await phone.goto(peer.url)
+    await setup(page, provider.url)
+    await project(page, '一起阅读')
+    for (let i = 1; i <= 6; i++) {
+      await field(page).fill(
+        '第' +
+          i +
+          '节。' +
+          '从这里开始，先观察同一个街角清晨和傍晚的颜色，再比较不同季节的变化。'.repeat(9),
+      )
+      await button(page, '发送').click()
+      await expect(page.locator('main .assistant .markup')).toHaveCount(i)
+    }
+    const paragraph = page.locator('main .user').nth(1)
+    const saved = savedAt(page, 'chat:')
+    await paragraph.evaluate((node) => node.scrollIntoView({ block: 'start' }))
+    expect((await saved).accepted).toBe(true)
+    const old = (await paragraph.boundingBox())!.y
+    await field(page).fill('电脑专用草稿')
+    await connect(page, phone)
+    await expect(field(phone)).toHaveValue('')
+    const resumed = phone.locator('main .user').nth(1)
+    await expect(resumed).toBeInViewport()
+    const scrollTop = (await phone.getByRole('log').boundingBox())!.y
+    await expect
+      .poll(async () => Math.abs((await resumed.boundingBox())!.y - scrollTop))
+      .toBeLessThan(5)
+    await field(phone).fill('手机补充一张雨天照片可以吗？')
+    const latest = savedAt(phone, 'chat:')
+    await button(phone, '发送').click()
+    await expect(phone.locator('main .assistant .markup')).toHaveCount(7)
+    expect((await latest).accepted).toBe(true)
+    await expect(button(phone, '回到最新消息')).toHaveCount(0)
+    await expect(button(page, '回到最新消息')).toContainText('新消息')
+    await expect
+      .poll(async () => Math.abs((await paragraph.boundingBox())!.y - old))
+      .toBeLessThan(4)
+    await expect(field(page)).toHaveValue('电脑专用草稿')
+    await snap(page, 'read-waiting')
+    await noClipping(page)
+    await button(page, '回到最新消息').click()
+    await expect(page.locator('main .user').last()).toBeInViewport()
+    await expect(button(page, '回到最新消息')).toHaveCount(0)
+  } finally {
+    await phone.close()
+  }
+})
+
+test('手机接着看第二页，引用第一页后在电脑翻页，核对引用不能抹掉电脑的阅读进度', async ({
+  page,
+  host,
+  peer,
+  browser,
+  provider,
+}) => {
+  test.setTimeout(50000)
+  const phone = await browser.newPage({ viewport: { width: 320, height: 682 }, locale: 'zh-CN' })
+  const see = async (p: Page, n: number) =>
+    expect(dialog(p).getByRole('img', { name: '第 ' + n + ' 页' })).toBeVisible()
+  const open = async (p: Page) => {
+    await button(p, '项目资料').click()
+    await dialog(p).getByText('共读手册.pdf', { exact: true }).click()
+  }
+  const turn = async (p: Page, n: number) => {
+    const update = savedAt(p, 'pdf:')
+    await button(p, n === 1 ? '上一页' : '下一页').click()
+    await see(p, n)
+    expect((await update).accepted).toBe(true)
+  }
+  try {
+    await page.goto(host.url)
+    await phone.goto(peer.url)
+    await setup(page, provider.url)
+    await project(page, '一起阅读')
+    await button(page, '项目资料').click()
+    const choose = page.waitForEvent('filechooser')
+    await button(page, '上传资料').click()
+    await (await choose).setFiles(await book(page))
+    await dialog(page).getByText('共读手册.pdf', { exact: true }).click()
+    await see(page, 1)
+    await turn(page, 2)
+    await button(page, '关闭').click()
+    await connect(page, phone)
+    await field(phone).fill('带哪本书好？')
+    await open(phone)
+    await see(phone, 2)
+    await turn(phone, 1)
+    await button(phone, '引用到消息').click()
+    const chip = button(phone, '核对引用 共读手册.pdf 第 1 页')
+    await expect(chip).toContainText('第 1 页')
+    await expect(field(phone)).toHaveValue('带哪本书好？')
+    await snap(phone, 'read-citation')
+    await noClipping(phone)
+    await open(page)
+    await see(page, 1)
+    await turn(page, 2)
+    await button(page, '关闭').click()
+    await chip.click()
+    await see(phone, 1)
+    await button(phone, '关闭').click()
+    await open(phone)
+    await see(phone, 2)
+    await button(phone, '关闭').click()
+    await button(phone, '发送').click()
+    const file = phone.locator('main .user .file-link')
+    await expect(file).toContainText('第 1 页')
+    await file.click()
+    await see(phone, 1)
+    await button(phone, '关闭').click()
+    await open(phone)
+    await see(phone, 2)
+  } finally {
+    await phone.close()
+  }
 })

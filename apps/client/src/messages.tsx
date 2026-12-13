@@ -173,6 +173,7 @@ function MessageBody({ message: m }: { message: Message }) {
           >
             <FileText />
             <span>{c.title}</span>
+            {c.page && <small>第 {c.page} 页</small>}
           </button>
         ))}
         {m.details.note && <p className="hint">{m.details.note}</p>}
@@ -221,7 +222,7 @@ function MessageBody({ message: m }: { message: Message }) {
 
 export function Discussion({ scope }: { scope: string }) {
   const { thread, space, ready } = useSession()
-  const { scroll, read, away, more } = useReading(scope)
+  const { scroll, read, away, more, incoming, latest } = useReading(scope)
   const items = thread?.messages || []
   return (
     <div className="reader">
@@ -267,15 +268,9 @@ export function Discussion({ scope }: { scope: string }) {
         </div>
       </div>
       {away && !!space && (
-        <Icon
-          label="回到最新消息"
-          className="jump"
-          onClick={() => {
-            const el = scroll.current
-            if (el) el.scrollTop = el.scrollHeight
-          }}
-        >
+        <Icon label="回到最新消息" className={incoming ? 'jump incoming' : 'jump'} onClick={latest}>
           <ArrowDown />
+          {incoming && <span>新消息</span>}
         </Icon>
       )}
     </div>

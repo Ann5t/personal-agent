@@ -75,6 +75,14 @@ pub enum Command {
     Reading {
         key: String,
     },
+    Cursor {
+        key: String,
+    },
+    SaveCursor {
+        key: String,
+        base: i64,
+        position: agent_protocol::Reading,
+    },
     Bookmark {
         key: String,
         position: agent_protocol::Reading,
@@ -312,6 +320,12 @@ fn local(db: &Store, command: Command) -> Result<Value> {
         ResumeTopic { topic } => to_value(db.resume_topic(&topic)?),
         CheckInbox => unreachable!("scheduled outside the store"),
         Reading { key } => to_value(db.reading(&key)?),
+        Cursor { key } => to_value(db.cursor(&key)?),
+        SaveCursor {
+            key,
+            base,
+            position,
+        } => to_value(db.save_cursor(&key, base, position)?),
         Bookmark { key, position } => to_value(db.bookmark(&key, &position)?),
         IndexPdf {
             id,

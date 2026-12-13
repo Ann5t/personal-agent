@@ -110,6 +110,7 @@ export type Content = {
   origin?: [string, string] | null
 }
 export type Overview = {
+  shared_reading?: boolean
   page_preview?: boolean
   project_notes?: boolean
   data_runs?: boolean
@@ -151,7 +152,13 @@ export type Hit = {
   kind: 'file' | 'chat' | 'project' | 'notice'
 }
 export type Upload = { name: string; mime: string; data: string; shared: boolean; pages?: string[] }
-export type Reading = { page: number; anchor: string; offset: number; bottom: boolean }
+export type Reading = {
+  page: number
+  anchor: string
+  offset: number
+  bottom: boolean
+  paragraph?: { index: number; height: number; offset: number }
+}
 export type Draft = {
   quote_from?: QuoteOrigin
   goal?: Limits | null

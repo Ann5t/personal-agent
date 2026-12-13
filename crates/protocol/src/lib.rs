@@ -280,6 +280,8 @@ pub struct Sent {
 #[derive(Serialize, Deserialize)]
 pub struct Overview {
     #[serde(default)]
+    pub shared_reading: bool,
+    #[serde(default)]
     pub page_preview: bool,
     #[serde(default)]
     pub project_notes: bool,
@@ -329,6 +331,29 @@ pub struct Reading {
     pub offset: i32,
     pub page: usize,
     pub bottom: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paragraph: Option<Paragraph>,
+}
+
+/// Numbered within one message, never a document-wide pixel position.
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Paragraph {
+    pub index: usize,
+    pub height: i32,
+    pub offset: i32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Cursor {
+    pub revision: i64,
+    pub position: Option<Reading>,
+}
+
+#[derive(Serialize)]
+pub struct CursorUpdate {
+    pub revision: i64,
+    pub accepted: bool,
 }
 
 /// Only this bounded, prepared context goes into the model adapter.

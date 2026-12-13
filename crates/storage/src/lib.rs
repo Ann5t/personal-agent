@@ -161,6 +161,7 @@ impl Store {
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(Overview {
+            shared_reading: true,
             project_notes: true,
             page_preview: true,
             continuous: true,

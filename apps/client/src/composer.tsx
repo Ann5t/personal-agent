@@ -68,6 +68,7 @@ export function Composer({
     thread,
     update,
     clear,
+    followSent,
     base,
     choice,
     panel,
@@ -225,7 +226,10 @@ export function Composer({
       clear(scope)
       if (scope !== current.current) return
       if (!scope) go(sent.space)
-      else await refresh()
+      else {
+        followSent.current = sent.answer
+        await refresh()
+      }
       if (info.platform !== 'android') focus()
     })
   }
@@ -270,8 +274,27 @@ export function Composer({
           <div className="attachments">
             {reference && (
               <div className="attachment">
-                <FileText />
-                <span>{reference.title}</span>
+                <button
+                  type="button"
+                  className="check-file"
+                  aria-label={
+                    '核对引用 ' +
+                    reference.title +
+                    (reference.page ? ' 第 ' + reference.page + ' 页' : '')
+                  }
+                  onClick={() =>
+                    panel({
+                      view: 'file',
+                      id: reference.id,
+                      version: reference.version,
+                      page: reference.page,
+                    })
+                  }
+                >
+                  <FileText />
+                  <span>{reference.title}</span>
+                  {reference.page && <small>第 {reference.page} 页</small>}
+                </button>
                 <Icon label="取消引用资料" onClick={() => update({ reference: null })}>
                   <X />
                 </Icon>
