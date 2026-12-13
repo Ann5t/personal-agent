@@ -1,12 +1,16 @@
 import type { Attachment, Upload, Content } from './schema'
 
+export type IncomingShare = { id: string; text: string; count: number }
+
 declare global {
   interface Window {
     ipc?: { postMessage: (value: string) => void }
+    receiveShare?: (entry: IncomingShare) => void
     receiveInbox?: (entry: string) => void
     installationStatus?: (status: string) => void
     notificationStatus?: (enabled: boolean) => void
     PersonalAgent?: {
+      finishShare?: (id: string) => void
       watch: (allow: boolean) => void
       watching: () => boolean
       saveBackup: (id: string, name: string) => void

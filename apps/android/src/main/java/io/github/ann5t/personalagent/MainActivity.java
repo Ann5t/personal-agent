@@ -59,6 +59,7 @@ public final class MainActivity extends Activity {
     });
     private boolean loaded;
     private String pendingNotice;
+    private MobileShare incoming;
     private static final int NOTIFICATIONS = 104;
     static volatile boolean visible;
 
@@ -77,7 +78,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        if (state == null) readNotice(getIntent());
+        if (state == null) receive(getIntent());
         InboxJob.resume(this);
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.WHITE);
@@ -199,7 +200,31 @@ public final class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        readNotice(intent);
+        receive(intent);
+    }
+
+    private void receive(Intent intent) {
+        if (!MobileShare.handles(intent)) {
+            readNotice(intent);
+            return;
+        }
+        if (incoming != null) {
+            toast("请先处理上一份分享，再重新分享。");
+            return;
+        }
+        try {
+            incoming = MobileShare.read(this, intent);
+            deliverShare();
+        } catch (SecurityException denied) {
+            toast("无法读取分享的文件，请从原应用重新分享。");
+        } catch (RuntimeException malformed) {
+            toast("未能接收分享。一次最多 12 个附件或两万字。");
+        }
+    }
+
+    private void deliverShare() {
+        if (incoming != null && loaded && alive())
+            web.evaluateJavascript("window.receiveShare?.(" + incoming.preview() + ")", null);
     }
 
     private void readNotice(Intent intent) {
@@ -242,7 +267,15 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public boolean watching() { return InboxJob.enabled(MainActivity.this); }
         @JavascriptInterface public void watch(boolean allow) { runOnUiThread(() -> watchInbox(allow)); }
 
-        @JavascriptInterface public void ready() { runOnUiThread(() -> { loaded = true; deliverNotice(); }); }
+        @JavascriptInterface public void ready() {
+            runOnUiThread(() -> { loaded = true; deliverNotice(); deliverShare(); });
+        }
+
+        @JavascriptInterface public void finishShare(String id) {
+            runOnUiThread(() -> {
+                if (incoming != null && incoming.id.equals(id)) incoming = null;
+            });
+        }
 
         @JavascriptInterface public void androidUpdate(String owner, String version, String digest, int size) {
             runOnUiThread(() -> {
@@ -284,6 +317,19 @@ public final class MainActivity extends Activity {
     }
 
     private void choose(ValueCallback<Uri[]> cb, WebChromeClient.FileChooserParams params) {
+        // Reuse the normal attachment pipeline without giving JavaScript URI access.
+        for (String type : params.getAcceptTypes()) {
+            if (type == null || !type.startsWith(MobileShare.MIME_PREFIX)) continue;
+            Uri[] files = null;
+            try {
+                if (incoming != null) files = incoming.accepted(this, type);
+            } catch (RuntimeException denied) {
+                // The source may have revoked its temporary read grant.
+            }
+            cb.onReceiveValue(files);
+            if (files == null) toast("文件已不可用，请重新分享。");
+            return;
+        }
         finishChoice(null);
         choice = cb;
         try {

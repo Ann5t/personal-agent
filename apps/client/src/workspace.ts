@@ -5,7 +5,7 @@ import type { Choice, Compose, Draft, Overview, Panel, Space, Thread, Message } 
 import { emptyChoice, newRequest } from './schema'
 import { api, changed, describe, ExpiredError, AccessLost } from './api'
 
-export type Picker = 'message' | 'default' | 'space'
+export type Picker = 'message' | 'default' | 'space' | 'photo'
 export type Notice = (text: string) => void
 export type Session = {
   info: Overview
@@ -20,6 +20,8 @@ export type Session = {
   picker: Picker | null
   update: (change: Partial<Compose>) => void
   clear: (key: string) => void
+  appendShared: (key: string, text: string, files: File[]) => Promise<void>
+  sending: Set<string>
   panel: (page: Panel) => void
   back: () => void
   close: () => void
@@ -47,49 +49,44 @@ const initial = (): Compose => ({
   choice: null,
   attachments: [],
 })
+async function readDraft(space: string): Promise<Compose> {
+  const { uploads: files, ...draft } = await api<Draft & { uploads: Upload[] }>({
+    op: 'draft',
+    space: space || null,
+  })
+  return draft.request ? { ...draft, attachments: restoreAttachments(files || []) } : initial()
+}
+
 export function useDraft(space: string, notice: Notice) {
+  const sending = useRef(new Set<string>()).current
   const slots = useRef(new Map<string, Compose>())
   const stored = useRef(new Map<string, Attachment[]>())
   const queued = useRef(new Map<string, ReturnType<typeof setTimeout>>())
   const [, render] = useState(0)
   const chain = useRef(Promise.resolve())
   const failed = useRef(new Set<string>())
+  const persist = useCallback(async (key: string, current: Compose) => {
+    const { attachments, ...draft } = current
+    const files =
+      stored.current.get(key) === attachments ? undefined : await uploads(attachments, false)
+    await api<void>({ op: 'save_draft', space: key || null, draft, uploads: files })
+    stored.current.set(key, attachments)
+    failed.current.delete(key)
+  }, [])
   const flush = useCallback(
     (key: string) => {
       clearTimeout(queued.current.get(key))
       queued.current.delete(key)
       const current = slots.current.get(key)
       if (!current) return
-      const { request, text, quote, choice, reference } = current
       chain.current = chain.current
-        .then(async () => {
-          const files =
-            stored.current.get(key) === current.attachments
-              ? undefined
-              : await uploads(current.attachments, false)
-          await api<void>({
-            op: 'save_draft',
-            space: key || null,
-            draft: {
-              request,
-              text,
-              quote,
-              ...(current.quote_from ? { quote_from: current.quote_from } : {}),
-              reference,
-              choice,
-              ...(current.goal ? { goal: current.goal } : {}),
-            },
-            uploads: files,
-          })
-          stored.current.set(key, current.attachments)
-          failed.current.delete(key)
-        })
+        .then(() => persist(key, current))
         .catch(() => {
           failed.current.add(key)
           notice('草稿暂未保存，请保持窗口打开。')
         })
     },
-    [notice],
+    [notice, persist],
   )
   useEffect(() => {
     const all = () => {
@@ -106,13 +103,9 @@ export function useDraft(space: string, notice: Notice) {
   useEffect(() => {
     let valid = true
     if (!slots.current.has(space)) {
-      api<Draft & { uploads: Upload[] }>({ op: 'draft', space: space || null })
-        .then((d) => {
+      readDraft(space)
+        .then((comp) => {
           if (!valid || slots.current.has(space)) return
-          const { uploads: files, ...draft } = d
-          const comp = d.request
-            ? { ...draft, attachments: restoreAttachments(files || []) }
-            : initial()
           slots.current.set(space, comp)
           stored.current.set(space, comp.attachments)
           render((x) => x + 1)
@@ -155,7 +148,48 @@ export function useDraft(space: string, notice: Notice) {
     await chain.current
     if (failed.current.size) throw new Error('有草稿尚未保存，请稍后再切换设备。')
   }, [flush])
-  return { draft: draft || initial(), ready: !!draft, update, clear, saveAll }
+  // The draft may belong to a different project, including one not opened since launch.
+  // Commit text and attachments together. A failed read or write must leave the old slot alone.
+  const appendShared = useCallback(
+    async (key: string, text: string, files: File[]) => {
+      if (queued.current.has(key)) flush(key)
+      const save = chain.current.then(async () => {
+        if (!slots.current.has(key)) {
+          const previous = await readDraft(key)
+          if (!slots.current.has(key)) {
+            slots.current.set(key, previous)
+            stored.current.set(key, previous.attachments)
+          }
+        }
+        const prev = slots.current.get(key)!
+        if (sending.has(key)) throw new Error('这个对话正在发送，请稍后再试。')
+        const merged = [prev.text, text].filter(Boolean).join('\n')
+        if (merged.length > 20000) throw new Error('加上原草稿超过两万字，请换个对话。')
+        const attachments = files.length
+          ? [...prev.attachments, ...files.map((file) => ({ file, shared: false }))]
+          : prev.attachments
+        if (files.length) await uploads(attachments, false)
+        if (sending.has(key) || slots.current.get(key) !== prev)
+          throw new Error('草稿有变动，请重新确认。')
+        const next = { ...prev, text: merged, attachments }
+        await persist(key, next)
+        slots.current.set(key, next)
+        render((n) => n + 1)
+      })
+      chain.current = save.catch(() => {})
+      await save
+    },
+    [persist, flush, sending],
+  )
+  return {
+    draft: draft || initial(),
+    ready: !!draft,
+    update,
+    clear,
+    saveAll,
+    appendShared,
+    sending,
+  }
 }
 
 const mergePages = (a: Message[], b: Message[]) => {

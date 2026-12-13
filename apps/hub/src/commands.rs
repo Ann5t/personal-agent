@@ -122,6 +122,10 @@ pub enum Command {
     Files {
         space: Option<String>,
     },
+    Thumbnail {
+        id: String,
+        version: i64,
+    },
     Content {
         id: String,
         version: Option<i64>,
@@ -195,6 +199,10 @@ impl App {
             return Err(Invalid("这台电脑暂时不能接收文件。请检查连接并更新执行端。").into());
         }
         match command {
+            Thumbnail { id, version } => {
+                let bytes = crate::thumbnail::read(db, id, version).await?;
+                Ok(json!(bytes.map(|preview| STANDARD.encode(preview))))
+            }
             Preview { input } => self.preview(None, input).await,
             AdjustGoal {
                 message,
@@ -305,12 +313,13 @@ fn local(db: &Store, command: Command) -> Result<Value> {
     use Command::*;
     let result = match command {
         Overview => to_value(db.overview()?).map(|mut view| {
+            view["thumbnails"] = json!(true);
             if let Some(offer) = crate::mobile_update::offer() {
                 view["android_update"] = json!(offer);
             }
             view
         }),
-        Preview { .. } => unreachable!("preview is handled outside the store"),
+        Preview { .. } | Thumbnail { .. } => unreachable!("preview is handled outside the store"),
         Goal { message } => to_value(db.goal(&message)?),
         AdjustGoal { .. } => unreachable!("control is handled by the scheduler"),
         InboxSignal => Ok(json!({"latest":db.inbox_signal()?})),

@@ -11,18 +11,22 @@ import { FileSelect } from './file-select'
 import { ModelButton } from './models'
 
 function Thumb({ file }: { file: File }) {
-  const [img, set] = useState('')
+  const [img, set] = useState<{ source: File; url: string }>()
   const [shown, open] = useState(false)
+  const supported = /^image\/(jpeg|png|webp|gif)$/.test(file.type)
   useEffect(() => {
-    if (!/^image\/(jpeg|png|webp|gif)$/.test(file.type)) {
-      set('')
-      return
-    }
+    if (!supported) return
     const url = URL.createObjectURL(file)
-    set(url)
+    set({ source: file, url })
     return () => URL.revokeObjectURL(url)
-  }, [file])
-  if (!img) return <FileText />
+  }, [file, supported])
+  if (!supported) return <FileText />
+  if (img?.source !== file || !img.url)
+    return (
+      <span className="thumbnail" aria-hidden>
+        <FileText />
+      </span>
+    )
   return (
     <>
       <button
@@ -31,7 +35,7 @@ function Thumb({ file }: { file: File }) {
         onClick={() => open(true)}
         className="thumbnail"
       >
-        <img src={img} alt="" onError={() => set('')} />
+        <img src={img.url} alt="" onError={() => set({ source: file, url: '' })} />
       </button>
       {shown &&
         createPortal(
@@ -43,7 +47,7 @@ function Thumb({ file }: { file: File }) {
               </Icon>
             </header>
             <div className="panel-scroll">
-              <img className="preview" src={img} alt={file.name} />
+              <img className="preview" src={img.url} alt={file.name} />
             </div>
           </Sheet>,
           document.body,
@@ -68,9 +72,11 @@ export function Composer({
     thread,
     update,
     clear,
+    sending,
     followSent,
     base,
     choice,
+    showPicker,
     panel,
     go,
     offline,
@@ -80,6 +86,18 @@ export function Composer({
   } = useSession()
   const { busy, run, error, setError } = useAction()
   const { attachments, reference, quote, text } = draft
+  const hasPhoto =
+    attachments.some((a) => a.file.type.startsWith('image/')) ||
+    (reference && thread?.files.some((f) => f.id === reference.id && f.mime.startsWith('image/')))
+  const photoHint = hasPhoto && lookup(info, choice).model?.images === false
+  const strip = useRef<HTMLDivElement>(null)
+  const previousFiles = useRef({ scope, count: 0 })
+  useLayoutEffect(() => {
+    const before = previousFiles.current
+    if (strip.current && (before.scope !== scope || before.count < attachments.length))
+      strip.current.scrollLeft = strip.current.scrollWidth
+    previousFiles.current = { scope, count: attachments.length }
+  }, [scope, attachments.length])
   const current = useRef(scope)
   current.current = scope
   const composing = useRef(false)
@@ -206,31 +224,36 @@ export function Composer({
       return
     }
     void run(async () => {
-      const files = await uploads(attachments)
-      const sent = await api<Sent>({
-        op: 'send',
-        input: {
-          request: draft.request,
-          space: scope || null,
-          text,
-          choice,
-          uploads: files,
-          reference,
-          quote,
-          ...(draft.quote_from ? { quote_from: draft.quote_from } : {}),
-          allow_service: allow && base.service !== choice.service,
-          ...(draft.goal ? { goal: draft.goal } : {}),
-          ...(publicQuery ? { public_query: publicQuery } : {}),
-        },
-      })
-      clear(scope)
-      if (scope !== current.current) return
-      if (!scope) go(sent.space)
-      else {
-        followSent.current = sent.answer
-        await refresh()
+      sending.add(scope)
+      try {
+        const files = await uploads(attachments)
+        const sent = await api<Sent>({
+          op: 'send',
+          input: {
+            request: draft.request,
+            space: scope || null,
+            text,
+            choice,
+            uploads: files,
+            reference,
+            quote,
+            ...(draft.quote_from ? { quote_from: draft.quote_from } : {}),
+            allow_service: allow && base.service !== choice.service,
+            ...(draft.goal ? { goal: draft.goal } : {}),
+            ...(publicQuery ? { public_query: publicQuery } : {}),
+          },
+        })
+        clear(scope)
+        if (scope !== current.current) return
+        if (!scope) go(sent.space)
+        else {
+          followSent.current = sent.answer
+          await refresh()
+        }
+        if (info.platform !== 'android') focus()
+      } finally {
+        sending.delete(scope)
       }
-      if (info.platform !== 'android') focus()
     })
   }
   if (space?.archived)
@@ -271,7 +294,7 @@ export function Composer({
           </div>
         )}
         {(reference || !!attachments.length) && (
-          <div className="attachments">
+          <div className="attachments" ref={strip}>
             {reference && (
               <div className="attachment">
                 <button
@@ -328,6 +351,16 @@ export function Composer({
                 </Icon>
               </div>
             ))}
+          </div>
+        )}
+        {photoHint && (
+          <div className="photo-hint" role="status">
+            当前模型看不到图片
+            {info.services.some((s) => s.models.some((m) => m.images)) && (
+              <button type="button" onClick={() => showPicker('photo')}>
+                换模型
+              </button>
+            )}
           </div>
         )}
         <Problem text={error} />

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { useSession } from './workspace'
 import { PreviewButton } from './preview'
+import { Photo } from './photos'
 import { api, describe, download, uploads } from './api'
 import { Measurements } from './measurements'
 import { Busy, Empty, Header, Icon, Problem, Row, SearchField, useAction } from './primitives'
@@ -25,6 +26,9 @@ import { FileSelect } from './file-select'
 const Pdf = lazy(() => import('./pdf'))
 
 function DocIcon({ doc }: { doc: Doc }) {
+  const { info } = useSession()
+  if (info.thumbnails && doc.mime.startsWith('image/'))
+    return <Photo id={doc.id} version={doc.version} />
   if (doc.mime.startsWith('image/')) return <Picture />
   if (/\.(csv|tsv)$/i.test(doc.name)) return <FileSpreadsheet />
   return doc.mime.startsWith('text') || doc.mime === 'application/pdf' ? <FileText /> : <File />
@@ -171,6 +175,9 @@ export function Files({ global, previous }: { global: boolean; previous: boolean
           <button className="feature" onClick={() => open(featured)}>
             <small>{featured.id === linked ? '最近引用' : '最近的内容'}</small>
             <strong>{featured.name}</strong>
+            {info.thumbnails && featured.mime.startsWith('image/') && (
+              <Photo id={featured.id} version={featured.version} />
+            )}
             <span>{featured.summary}</span>
           </button>
         )}

@@ -12,6 +12,8 @@ import { Discussion, Detail } from './messages'
 import { Inbox, InboxSettings } from './inbox'
 import { GoalView, Ongoing } from './goals'
 import { Composer } from './composer'
+import { ShareSheet } from './sharing'
+import type { IncomingShare } from './api'
 import { FileView, Files, HistoryView } from './files'
 import { AllowPreview, PagePreview } from './preview'
 import { Busy, Sheet } from './primitives'
@@ -115,6 +117,8 @@ function area(page: Panel) {
 }
 function App() {
   const [current, select] = useState('')
+  const [share, acceptShare] = useState<IncomingShare | null>(null)
+  const cancelShare = useRef<HTMLButtonElement | null>(null)
   const [target, setTarget] = useState('')
   const [drawer, setDrawer] = useState(false)
   const [collapsed, collapse] = useState(false)
@@ -138,6 +142,10 @@ function App() {
     setDrawer(false)
   }, [])
   const back = useCallback(() => {
+    if (share) {
+      cancelShare.current?.click()
+      return true
+    }
     const menu = document.querySelector<HTMLButtonElement>('[data-menu-cancel]')
     if (menu) {
       menu.click()
@@ -156,7 +164,7 @@ function App() {
       return true
     }
     return false
-  }, [picker, pages, drawer])
+  }, [picker, pages, drawer, share])
   const panel = (page: Panel) => {
     showPicker(null)
     setDrawer(false)
@@ -202,7 +210,7 @@ function App() {
       if (e.key === 'Escape' && back()) {
         e.preventDefault()
         e.stopPropagation()
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      } else if (!cancelShare.current && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         panel({ view: 'search', global: true })
       }
@@ -213,12 +221,14 @@ function App() {
     return () => window.removeEventListener('keydown', key)
   }, [back, notice])
   useEffect(() => {
+    window.receiveShare = acceptShare
     window.receiveInbox = (id) => {
       showPicker(null)
       setDrawer(false)
       stack([{ view: 'inbox', focus: id || undefined }])
     }
     return () => {
+      delete window.receiveShare
       delete window.receiveInbox
     }
   }, [])
@@ -276,6 +286,7 @@ function App() {
       <div
         className={'shell' + (collapsed ? ' collapsed' : '') + (side ? ' split' : '')}
         data-platform={info.platform}
+        inert={!!share}
         onPointerDownCapture={toast ? () => say('') : undefined}
         onKeyDownCapture={toast ? () => say('') : undefined}
       >
@@ -312,7 +323,9 @@ function App() {
           )}
           <Discussion key={current} scope={current} />
           <Composer scope={current} input={input} />
-          {picker === 'message' && <ModelPicker which={picker} />}
+          {(picker === 'message' || picker === 'photo') && (
+            <ModelPicker which="message" imagesOnly={picker === 'photo'} />
+          )}
         </main>
         {drawer && (
           <Sheet area="drawer" close={back}>
@@ -324,7 +337,7 @@ function App() {
             <View page={page} previous={i > 0} visible={i === pages.length - 1} />
           </Sheet>
         ))}
-        {picker && picker !== 'message' && (
+        {picker && picker !== 'message' && picker !== 'photo' && (
           <div className="settings-popup">
             <ModelPicker which={picker} />
           </div>
@@ -335,6 +348,17 @@ function App() {
           </div>
         )}
       </div>
+      {share && (
+        <ShareSheet
+          key={share.id}
+          item={share}
+          cancelRef={cancelShare}
+          finish={() => {
+            window.PersonalAgent?.finishShare?.(share.id)
+            acceptShare(null)
+          }}
+        />
+      )}
     </Context.Provider>
   )
 }

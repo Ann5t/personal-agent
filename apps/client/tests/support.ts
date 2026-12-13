@@ -139,7 +139,11 @@ export const test = base.extend<{ host: Host; peer: Host; provider: Mock }>({
                 tools: ['web_search'],
                 effort: { supported_levels: ['low', 'medium', 'high'] },
               },
-              { id: 'alternate', name: '长名称用于检测窄屏时会不会挤掉发送和附件按钮的模型' },
+              {
+                id: 'alternate',
+                name: '长名称用于检测窄屏时会不会挤掉发送和附件按钮的模型',
+                input_modalities: ['text', 'image'],
+              },
             ],
           }),
         )
@@ -367,18 +371,27 @@ export async function snap(page: Page, name: string) {
     })
 }
 export async function noClipping(page: Page) {
-  const failures = await page.locator('button:visible').evaluateAll((nodes) =>
-    nodes
-      .filter((node) => {
-        const r = node.getBoundingClientRect()
-        return (
-          r.width < 1 ||
-          r.x < -1 ||
-          r.right > innerWidth + 1 ||
-          node.scrollWidth > node.clientWidth + 2
-        )
-      })
-      .map((node) => node.getAttribute('aria-label') || node.textContent),
-  )
-  expect(failures).toEqual([])
+  const failures = () =>
+    page.locator('button:visible').evaluateAll((nodes) =>
+      nodes
+        .filter((node) => {
+          const r = node.getBoundingClientRect()
+          return (
+            r.width < 1 ||
+            r.x < -1 ||
+            r.right > innerWidth + 1 ||
+            node.scrollWidth > node.clientWidth + 2
+          )
+        })
+        .map((node) => ({
+          label: node.getAttribute('aria-label') || node.textContent,
+          x: node.getBoundingClientRect().x,
+          right: node.getBoundingClientRect().right,
+          width: node.clientWidth,
+          scroll: node.scrollWidth,
+          window: innerWidth,
+        })),
+    )
+  // Check settled geometry. A newly mounted sheet can still be animating when its text appears.
+  await expect.poll(failures, { timeout: 1500 }).toEqual([])
 }

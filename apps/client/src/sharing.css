@@ -1,0 +1,28 @@
+.incoming-share > .layer.center {
+  z-index: 30;
+}
+.incoming-share .panel-foot {
+  border: 0;
+  padding-top: 0;
+}
+.incoming-share .panel-scroll {
+  padding-bottom: 16px;
+}
+.incoming-share .hint {
+  margin: 9px 0 0;
+}
+.share-snippet {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--soft);
+  border-radius: 13px;
+  padding: 12px 14px;
+  max-height: 23svh;
+  overflow: auto;
+  margin-bottom: 18px;
+}
+.share-snippet strong {
+  display: block;
+  color: var(--accent);
+  font-size: 14px;
+}

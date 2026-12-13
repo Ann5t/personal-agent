@@ -110,6 +110,7 @@ export type Content = {
   origin?: [string, string] | null
 }
 export type Overview = {
+  thumbnails?: boolean
   android_update?: { version: string; digest: string; size: number }
   shared_reading?: boolean
   page_preview?: boolean

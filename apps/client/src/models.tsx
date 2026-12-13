@@ -424,14 +424,20 @@ function ModelFields({
   )
 }
 
-export function ModelPicker({ which }: { which: Picker }) {
+export function ModelPicker({
+  which,
+  imagesOnly = false,
+}: {
+  which: Exclude<Picker, 'photo'>
+  imagesOnly?: boolean
+}) {
   const { info, choice, base, update, showPicker, panel, edit, refresh, notice, space } =
     useSession()
   const [value, setValue] = useState(
     which === 'default' ? info.defaults : which === 'message' ? choice : base,
   )
   const { service, model } = lookup(info, value)
-  const [list, setList] = useState(!model)
+  const [list, setList] = useState(imagesOnly || !model)
   const [addSource, showSource] = useState(false)
   const [query, setQuery] = useState('')
   const { run, busy, error } = useAction()
@@ -468,14 +474,14 @@ export function ModelPicker({ which }: { which: Picker }) {
       </Sheet>
     )
   return (
-    <Sheet area="popup" close={() => (list && model ? setList(false) : close())}>
+    <Sheet area="popup" close={() => (list && model && !imagesOnly ? setList(false) : close())}>
       <header className="panel-head">
-        {list && model && (
+        {list && model && !imagesOnly && (
           <Icon label="返回" onClick={() => setList(false)}>
             <ArrowLeft />
           </Icon>
         )}
-        <h2>{list ? '选择模型' : title}</h2>
+        <h2>{list ? (imagesOnly ? '能看图的模型' : '选择模型') : title}</h2>
         <Icon label="关闭选择" onClick={close}>
           <span className="cross">×</span>
         </Icon>
@@ -487,10 +493,12 @@ export function ModelPicker({ which }: { which: Picker }) {
               <SearchField label="搜索模型或服务" value={query} onChange={setQuery} />
             )}
             {info.services.map((s) => {
-              const options = s.models.filter((m) =>
-                (m.name + ' ' + m.id + ' ' + s.name)
-                  .toLowerCase()
-                  .includes(query.trim().toLowerCase()),
+              const options = s.models.filter(
+                (m) =>
+                  (!imagesOnly || m.images) &&
+                  (m.name + ' ' + m.id + ' ' + s.name)
+                    .toLowerCase()
+                    .includes(query.trim().toLowerCase()),
               )
               if (!options.length) return null
               return (
@@ -503,7 +511,8 @@ export function ModelPicker({ which }: { which: Picker }) {
                         key={m.id}
                         onClick={() => {
                           if (!same) choose(preset(s, m))
-                          setList(false)
+                          if (imagesOnly) close()
+                          else setList(false)
                         }}
                         aria-pressed={same}
                         tail={same ? <Check /> : undefined}

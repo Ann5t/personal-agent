@@ -188,6 +188,7 @@ pub(super) fn allowed(cmd: &Command) -> bool {
             | Search { .. }
             | Files { .. }
             | Content { .. }
+            | Thumbnail { .. }
             | Upload { .. }
             | WriteNote { .. }
             | Share { .. }

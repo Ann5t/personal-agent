@@ -19,6 +19,7 @@ serde_json.workspace = true
 url.workspace = true
 dirs = "7"
 mime_guess = "2"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 subtle = "2"
 zeroize.workspace = true
 reqwest.workspace = true

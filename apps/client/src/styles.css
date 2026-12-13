@@ -25,6 +25,9 @@
   -webkit-tap-highlight-color: transparent;
 }
 .thumbnail {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 38px;
   height: 38px;
   overflow: hidden;

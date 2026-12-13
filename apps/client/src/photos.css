@@ -1,0 +1,77 @@
+.photo-hint {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font-size: 14px;
+  color: var(--muted);
+  padding: 0 10px 3px;
+}
+.photo-hint button {
+  min-height: 42px;
+  color: var(--accent);
+  font-size: 14px;
+  padding: 0 3px;
+}
+.photo {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: 100%;
+  color: var(--muted);
+  background: #e4ecea;
+  overflow: hidden;
+  border-radius: inherit;
+}
+.photo img {
+  height: 100%;
+  width: 100%;
+  object-fit: cover;
+}
+.photo span {
+  max-width: 90%;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.message-photos {
+  width: min(314px, 60vw);
+  max-width: 100%;
+  display: grid;
+  gap: 6px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.message-photos.solo {
+  width: min(246px, 54vw);
+  grid-template-columns: 1fr;
+}
+.message-photos:not(:first-child) {
+  margin-top: 8px;
+}
+.photo-open {
+  border-radius: 12px;
+  aspect-ratio: 1.28;
+  width: 100%;
+  overflow: hidden;
+}
+.photo-open img {
+  object-fit: contain;
+}
+.row > .photo {
+  width: 46px;
+  height: 46px;
+  flex: none;
+  border-radius: 9px;
+}
+.feature > .photo {
+  height: 110px;
+  width: 100%;
+  display: flex;
+  border-radius: 10px;
+  margin: 3px 0;
+}
+.feature > .photo img {
+  object-fit: contain;
+}

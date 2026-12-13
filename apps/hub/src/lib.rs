@@ -11,6 +11,7 @@ mod goals;
 mod inbox;
 mod mobile_update;
 mod server;
+mod thumbnail;
 
 use agent_providers::Transport;
 use agent_storage::Store;

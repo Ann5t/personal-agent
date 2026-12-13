@@ -1,4 +1,5 @@
 import { useReading } from './reading'
+import { MessageFiles } from './photos'
 import {
   ArrowDown,
   BookOpen,
@@ -165,17 +166,7 @@ function MessageBody({ message: m }: { message: Message }) {
               : '正在回答'}
           </span>
         )}
-        {m.details.files.map((c) => (
-          <button
-            key={c.id}
-            className="file-link"
-            onClick={() => panel({ view: 'file', id: c.id, version: c.version, page: c.page })}
-          >
-            <FileText />
-            <span>{c.title}</span>
-            {c.page && <small>第 {c.page} 页</small>}
-          </button>
-        ))}
+        {!!m.details.files.length && <MessageFiles links={m.details.files} />}
         {m.details.note && <p className="hint">{m.details.note}</p>}
         {!progress &&
           (m.phase === 'failed' || m.phase === 'interrupted' || m.phase === 'stopped') && (
