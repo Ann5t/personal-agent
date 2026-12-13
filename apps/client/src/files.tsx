@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Bookmark,
   ChevronRight,
@@ -33,8 +33,7 @@ import {
 import { bytes, date, type Content, type Doc, type Hit, type Revision } from './schema'
 import { Markup } from './markup'
 import { FileSelect } from './file-select'
-
-const Pdf = lazy(() => import('./pdf'))
+import { Pdf } from './pdf-view'
 
 function DocIcon({ doc }: { doc: Doc }) {
   if (doc.mime.startsWith('image/')) return <Photo id={doc.id} version={doc.version} />
@@ -487,9 +486,7 @@ export function FileView({
                 </details>
               </>
             ) : doc.mime === 'application/pdf' ? (
-              <Suspense fallback={<Busy />}>
-                <Pdf key={doc.digest} value={value} initial={initial} onPage={setPage} />
-              </Suspense>
+              <Pdf key={doc.digest} value={value} initial={initial} onPage={setPage} />
             ) : (
               <Preview value={value} />
             )}

@@ -30,7 +30,7 @@
   box-shadow: var(--shade);
   padding: 3px 6px 7px;
 }
-.layer.center .sheet:has(.settings-body) {
+.layer.center[data-view='settings'] > .sheet {
   width: min(740px, 92vw);
   height: min(680px, 86%);
 }
@@ -88,8 +88,8 @@ main .layer.popup {
   align-items: center;
   flex: none;
 }
-.panel-head:has(> .icon:first-child) {
-  padding-left: 6px;
+.panel-head > .icon:first-child {
+  margin-left: -14px;
 }
 .panel-head h2 {
   flex: 1;
@@ -450,7 +450,7 @@ img.preview {
 }
 @media (max-width: 899px) {
   .layer.drawer > .sheet,
-  .layer .panel-scroll:not(:has(.scanner)),
+  .layer .panel-scroll,
   main .discussion {
     overscroll-behavior-x: contain;
   }
@@ -589,7 +589,7 @@ img.preview {
   .layer.side > .sheet,
   .layer.center > .sheet,
   .layer.popup > .sheet,
-  .layer.center .sheet:has(.settings-body) {
+  .layer.center[data-view='settings'] > .sheet {
     width: min(100%, 620px);
     height: auto;
     max-height: calc(100% - 55px);
@@ -602,11 +602,8 @@ img.preview {
     animation: sheet-in 0.15s ease-out;
   }
   .layer.side > .sheet,
-  .layer.center .sheet:has(.settings-body) {
+  .layer.center[data-view='settings'] > .sheet {
     height: 87%;
-  }
-  .layer.side > .sheet:has(.message-details) {
-    height: auto;
   }
   .layer.drawer > .sheet {
     animation: drawer-in 0.14s ease-out;
@@ -632,8 +629,8 @@ img.preview {
     padding-left: 20px;
     touch-action: none;
   }
-  .panel-head:has(> .icon:first-child) {
-    padding-left: 5px;
+  .panel-head > .icon:first-child {
+    margin-left: -15px;
   }
   .panel-scroll {
     padding: 11px 20px 22px;

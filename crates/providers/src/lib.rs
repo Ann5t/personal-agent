@@ -155,6 +155,11 @@ impl Transport {
             choice,
             prompt,
         ));
+        let req = if service.api == Api::Chatgpt {
+            req.header("originator", agent_domain::CHATGPT_ORIGINATOR)
+        } else {
+            req
+        };
         let mut response = checked(auth(req, key))
             .await
             .map_err(|e| match (service.api, e) {

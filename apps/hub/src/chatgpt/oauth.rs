@@ -1,5 +1,9 @@
-use super::{AUTH, identity, now};
-use agent_domain::{CHATGPT_API, Invalid};
+use super::{
+    AUTH,
+    errors::{self, Stage},
+    identity, now,
+};
+use agent_domain::{CHATGPT_API, CHATGPT_ORIGINATOR, Invalid};
 use agent_protocol::Model;
 use anyhow::{Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
@@ -12,9 +16,11 @@ use std::{collections::HashSet, time::Duration};
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
 
-const NETWORK: Invalid = Invalid("主服务无法连接 OpenAI，请检查主服务的网络、代理和系统时间。");
-const PERMISSION: Invalid =
-    Invalid("此账号未授予 ChatGPT 订阅用量权限。请在浏览器核对套餐和所选工作区。");
+pub(super) const PERMISSION: Invalid =
+    Invalid("身份已验证，尚未授权使用 ChatGPT 套餐。请在浏览器中允许使用套餐额度。");
+const MISSING_SCOPE: Invalid =
+    Invalid("授权响应中没有权限列表，无法确认能否使用 ChatGPT 套餐。请重新登录。");
+const BAD_CATALOG: Invalid = Invalid("未能识别 ChatGPT 返回的模型列表。请稍后重新读取。");
 const EXPIRED: Invalid = Invalid("ChatGPT 登录已失效。请在模型设置中重新登录。");
 const FORMAT: Invalid = Invalid("ChatGPT 返回的登录信息不完整，请重新登录。");
 pub(super) const NEW: &str = "dynamic_agent_client";
@@ -61,12 +67,13 @@ impl Attempt {
             redirect: format!("http://127.0.0.1:{port}/auth/callback"),
         })
     }
-    pub fn authorize(&self, host: &str) -> Result<String> {
+    pub fn authorize(&self, host: &str, consent: bool) -> Result<String> {
         let mut url = Url::parse("https://auth.openai.com/api/accounts/authorize")?;
         {
             let mut q = url.query_pairs_mut();
             q.append_pair("response_type", "code")
                 .append_pair("client_id", self.client.as_deref().unwrap_or(NEW))
+                .append_pair("originator", CHATGPT_ORIGINATOR)
                 .append_pair("redirect_uri", &self.redirect)
                 .append_pair("resource", CHATGPT_API)
                 .append_pair("scope", SCOPE)
@@ -81,7 +88,9 @@ impl Attempt {
             // No token or login hint crosses the device boundary. The browser
             // lets a returning user select the registered account.
             if self.client.is_none() {
-                q.append_pair("agent_name_hint", "个人助手");
+                q.append_pair("agent_name_hint", "Personal Agent");
+            } else if consent {
+                q.append_pair("prompt", "consent");
             }
         }
         Ok(url.into())
@@ -121,7 +130,10 @@ impl Grant {
         self.expires = 0;
     }
     pub fn active(&self) -> bool {
-        !self.access.is_empty() && !self.refresh.is_empty()
+        !self.needs_consent() && !self.access.is_empty() && !self.refresh.is_empty()
+    }
+    pub fn needs_consent(&self) -> bool {
+        !valid_scope(&self.scope)
     }
     pub fn renew(&self) -> bool {
         self.expires <= now() || (self.expires <= now() + 120 && now() >= self.earliest)
@@ -129,18 +141,21 @@ impl Grant {
 }
 #[derive(Deserialize)]
 struct Tokens {
+    #[serde(default)]
     token_type: String,
+    #[serde(default)]
     access_token: String,
     refresh_token: Option<String>,
     id_token: Option<String>,
+    #[serde(default)]
     expires_in: i64,
     scope: Option<String>,
     earliest_refresh_at: Option<Value>,
 }
 fn valid_scope(s: &str) -> bool {
-    ["chatgpt.tokens.use.direct", "resource.invoke"]
-        .iter()
-        .all(|need| s.split_ascii_whitespace().any(|s| s == *need))
+    // Check the granted plan scope, never the scopes echoed by the browser.
+    s.split_ascii_whitespace()
+        .any(|s| s == "chatgpt.tokens.use.direct")
 }
 fn check_token(value: &str) -> Result<()> {
     ensure!(
@@ -179,13 +194,34 @@ pub(super) struct OpenAI {
     issuer: String,
     api: String,
 }
-async fn content(mut response: reqwest::Response, limit: usize) -> Result<Zeroizing<Vec<u8>>> {
+async fn content(
+    mut response: reqwest::Response,
+    limit: usize,
+    stage: Stage,
+) -> Result<Zeroizing<Vec<u8>>> {
     let mut raw = Zeroizing::new(Vec::new());
-    while let Some(chunk) = response.chunk().await.map_err(|_| NETWORK)? {
-        ensure!(raw.len() + chunk.len() <= limit, FORMAT);
+    while let Some(chunk) = response.chunk().await.map_err(|_| stage.offline())? {
+        ensure!(
+            raw.len() + chunk.len() <= limit,
+            if matches!(stage, Stage::Models) {
+                BAD_CATALOG
+            } else {
+                FORMAT
+            }
+        );
         raw.extend_from_slice(&chunk);
     }
     Ok(raw)
+}
+
+async fn request(req: RequestBuilder, stage: Stage, limit: usize) -> Result<Zeroizing<Vec<u8>>> {
+    let res = req.send().await.map_err(|_| stage.offline())?;
+    let status = res.status();
+    if status != StatusCode::OK {
+        let body = content(res, 32 * 1024, stage).await.unwrap_or_default();
+        bail!(stage.response(status.as_u16(), &body));
+    }
+    content(res, limit, stage).await
 }
 impl OpenAI {
     pub fn new() -> Result<Self> {
@@ -195,7 +231,8 @@ impl OpenAI {
                 .retry(reqwest::retry::never())
                 .user_agent(concat!("PersonalAgent/", env!("CARGO_PKG_VERSION")))
                 .connect_timeout(Duration::from_secs(8))
-                .timeout(Duration::from_secs(18))
+                // Exchange + key verification + catalog must fit the paired RPC.
+                .timeout(Duration::from_secs(12))
                 .build()?,
             issuer: AUTH.into(),
             api: CHATGPT_API.into(),
@@ -216,62 +253,112 @@ impl OpenAI {
     fn token(&self) -> RequestBuilder {
         self.http
             .post(format!("{}/api/accounts/oauth/token", self.issuer))
+            .header("originator", CHATGPT_ORIGINATOR)
+    }
+    fn public_keys(&self) -> RequestBuilder {
+        self.http
+            .get(format!("{}/.well-known/jwks.json", self.issuer))
+    }
+    fn catalog_request(&self) -> RequestBuilder {
+        self.http
+            .get(format!("{}/models", self.api))
+            .header("originator", CHATGPT_ORIGINATOR)
+    }
+    // Opt-in transport check from the selected host. No account, token,
+    // URL from the client, inference request or untrusted body is involved.
+    pub async fn check(&self) -> Value {
+        let probe = |req: RequestBuilder, keys: bool| async move {
+            let req = req.timeout(Duration::from_secs(7));
+            let Ok(response) = req.send().await else {
+                return "连接失败，请检查主服务的网络和系统时间".to_string();
+            };
+            let status = response.status();
+            if status == StatusCode::FORBIDDEN {
+                return "访问被拒绝（HTTP 403）".into();
+            }
+            if status != StatusCode::OK && (keys || status != StatusCode::UNAUTHORIZED) {
+                return format!("收到意外响应（HTTP {}）", status.as_u16());
+            }
+            let data = content(response, 256 * 1024, Stage::Keys)
+                .await
+                .ok()
+                .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+                .unwrap_or_default();
+            if keys && data["keys"].as_array().is_some_and(|v| !v.is_empty()) {
+                "已读取签名公钥".into()
+            } else if !keys && status == StatusCode::UNAUTHORIZED && data["error"].is_object() {
+                "接口可达（未带账号，HTTP 401 符合预期）".into()
+            } else if !keys && (data["models"].is_array() || data["data"].is_array()) {
+                "接口可达".into()
+            } else {
+                "响应内容异常，请检查网络中间页".into()
+            }
+        };
+        let (auth, models) = tokio::join!(
+            probe(self.public_keys(), true),
+            probe(self.catalog_request(), false)
+        );
+        serde_json::json!({"auth":auth,"models":models})
     }
     async fn keys(&self) -> Result<Value> {
-        let res = self
-            .http
-            .get(format!("{}/.well-known/jwks.json", self.issuer))
-            .send()
-            .await
-            .map_err(|_| NETWORK)?;
-        ensure!(res.status() == StatusCode::OK, NETWORK);
-        Ok(serde_json::from_slice(&content(res, 256 * 1024).await?)
-            .map_err(|_| identity::INVALID)?)
+        let raw = request(self.public_keys(), Stage::Keys, 256 * 1024).await?;
+        let value: Value = serde_json::from_slice(&raw).map_err(|_| identity::INVALID)?;
+        ensure!(
+            value["keys"]
+                .as_array()
+                .is_some_and(|keys| !keys.is_empty()),
+            identity::INVALID
+        );
+        Ok(value)
     }
     pub async fn exchange(&self, attempt: &Attempt, client: String, code: &str) -> Result<Grant> {
         ensure!(
             !code.is_empty() && code.len() <= 8192 && !code.chars().any(char::is_control),
             FORMAT
         );
-        let res = self
-            .token()
-            .form(&[
-                ("grant_type", "authorization_code"),
-                ("client_id", client.as_str()),
-                ("code", code),
-                ("code_verifier", attempt.verifier.as_str()),
-                ("redirect_uri", &attempt.redirect),
-                ("resource", CHATGPT_API),
-            ])
-            .send()
-            .await
-            .map_err(|_| NETWORK)?;
-        match res.status().as_u16() {
-            200 => {}
-            400 | 401 => bail!(Invalid("登录链接已用过或已过期，请重新登录。")),
-            403 => bail!(PERMISSION),
-            _ => bail!(NETWORK),
+        let req = self.token().form(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", client.as_str()),
+            ("code", code),
+            ("code_verifier", attempt.verifier.as_str()),
+            ("redirect_uri", &attempt.redirect),
+            ("resource", CHATGPT_API),
+        ]);
+        let raw = request(req, Stage::Exchange, 120 * 1024).await?;
+        let mut tokens: Tokens = serde_json::from_slice(&raw).map_err(|_| FORMAT)?;
+        let jwt = tokens.id_token.take().ok_or(FORMAT)?;
+        let scope = tokens
+            .scope
+            .take()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or(MISSING_SCOPE)?;
+        let allowed = valid_scope(&scope);
+        if allowed {
+            tokens.validate()?;
+            ensure!(tokens.refresh_token.is_some(), FORMAT);
+        } else {
+            // Keep only a verified registration for a later user-initiated
+            // consent. Do not retain an unusable credential or call /models.
+            tokens.access_token.zeroize();
+            tokens.refresh_token.zeroize();
+            tokens.expires_in = 0;
         }
-        let tokens: Tokens =
-            serde_json::from_slice(&content(res, 120 * 1024).await?).map_err(|_| FORMAT)?;
-        tokens.validate()?;
         let earliest = tokens.earliest();
-        let jwt = tokens.id_token.ok_or(FORMAT)?;
         let claims = identity::validate(&jwt, &self.keys().await?, &client, Some(&attempt.nonce))?;
         Ok(Grant {
             client,
             sub: claims.sub,
             email: claims.email,
             access: tokens.access_token,
-            refresh: tokens.refresh_token.ok_or(FORMAT)?,
+            refresh: tokens.refresh_token.unwrap_or_default(),
             id_token: jwt,
-            scope: tokens.scope.ok_or(PERMISSION)?,
+            scope,
             expires: now() + tokens.expires_in,
             earliest,
         })
     }
     pub async fn refresh(&self, grant: &mut Grant) -> Result<()> {
-        ensure!(grant.active() && valid_scope(&grant.scope), EXPIRED);
+        ensure!(grant.active(), EXPIRED);
         let res = self
             .token()
             .form(&[
@@ -282,14 +369,16 @@ impl OpenAI {
             ])
             .send()
             .await
-            .map_err(|_| NETWORK)?;
+            .map_err(|_| Stage::Refresh.offline())?;
         let status = res.status();
-        let body = content(res, 120 * 1024).await?;
         if status != StatusCode::OK {
+            let body = content(res, 32 * 1024, Stage::Refresh)
+                .await
+                .unwrap_or_default();
             if matches!(status.as_u16(), 400 | 401) {
                 let error: Value = serde_json::from_slice(&body).unwrap_or_default();
                 if matches!(
-                    error["error"].as_str().or(error["error"]["code"].as_str()),
+                    errors::code(&error),
                     Some(
                         "invalid_grant"
                             | "invalid_refresh_token"
@@ -303,11 +392,9 @@ impl OpenAI {
                     bail!(EXPIRED);
                 }
             }
-            if status == StatusCode::FORBIDDEN {
-                bail!(PERMISSION)
-            }
-            bail!(NETWORK)
+            bail!(Stage::Refresh.response(status.as_u16(), &body))
         }
+        let body = content(res, 120 * 1024, Stage::Refresh).await?;
         let tokens: Tokens = serde_json::from_slice(&body).map_err(|_| FORMAT)?;
         if let Err(e) = tokens.validate() {
             grant.clear();
@@ -368,23 +455,10 @@ impl OpenAI {
         false
     }
     pub async fn models(&self, grant: &Grant) -> Result<Vec<Model>> {
-        ensure!(grant.active() && valid_scope(&grant.scope), EXPIRED);
-        let res = self
-            .http
-            .get(format!("{}/models", self.api))
-            .bearer_auth(&grant.access)
-            .send()
-            .await
-            .map_err(|_| NETWORK)?;
-        match res.status().as_u16() {
-            200 => {}
-            401 => bail!(EXPIRED),
-            403 => bail!(PERMISSION),
-            429 => bail!(agent_providers::Fault::PlanLimit),
-            _ => bail!(NETWORK),
-        }
-        let value: Value =
-            serde_json::from_slice(&content(res, 4 * 1024 * 1024).await?).map_err(|_| FORMAT)?;
+        ensure!(grant.active(), EXPIRED);
+        let req = self.catalog_request().bearer_auth(&grant.access);
+        let raw = request(req, Stage::Models, 4 * 1024 * 1024).await?;
+        let value: Value = serde_json::from_slice(&raw).map_err(|_| BAD_CATALOG)?;
         catalog(&value)
     }
 }
@@ -392,7 +466,7 @@ impl OpenAI {
 fn catalog(value: &Value) -> Result<Vec<Model>> {
     let mut seen = HashSet::new();
     let mut out = vec![];
-    for row in value["models"].as_array().ok_or(FORMAT)? {
+    for row in value["models"].as_array().ok_or(BAD_CATALOG)? {
         if row["visibility"] != "list" {
             continue;
         }
@@ -449,7 +523,7 @@ fn catalog(value: &Value) -> Result<Vec<Model>> {
     }
     ensure!(
         !out.is_empty(),
-        Invalid("此 ChatGPT 账号未返回可用的订阅模型。请核对套餐或工作区。")
+        Invalid("ChatGPT 返回了空的可用模型列表。请核对所选工作区或稍后重试。")
     );
     Ok(out)
 }

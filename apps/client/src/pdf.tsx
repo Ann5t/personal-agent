@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { TextLayer, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs'
+import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { ChevronLeft, ChevronRight, ZoomIn, Shrink, Expand, Minimize2 } from 'lucide-react'
-import { openBook, indexPages } from './pdf-load'
+import { openBook, indexPages, TextLayer } from './pdf-load'
 import { api, binary } from './api'
 import { Icon, Busy } from './primitives'
 import type { Content } from './schema'
@@ -42,7 +42,13 @@ export default function Pdf({
       fail(true)
       return
     }
-    const task = openBook(binary(data))
+    let task: ReturnType<typeof openBook>
+    try {
+      task = openBook(binary(data))
+    } catch {
+      fail(true)
+      return
+    }
     const watch = setTimeout(() => {
       if (valid) {
         fail(true)
@@ -155,7 +161,8 @@ export default function Pdf({
       text.style.setProperty('--total-scale-factor', String(viewport.scale * viewport.userUnit))
       el.style.width = canvas.style.width
       el.style.height = canvas.style.height
-      el.replaceChildren(canvas, text)
+      el.textContent = ''
+      el.append(canvas, text)
       render = page.render({
         canvas,
         viewport,

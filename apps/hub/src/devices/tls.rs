@@ -307,7 +307,9 @@ impl Channel {
             bail!(REVOKED)
         }
         if status == reqwest::StatusCode::FORBIDDEN {
-            bail!(Invalid("该设置只能在主服务所在的电脑上更改。"))
+            bail!(Invalid(
+                "主服务拒绝了这次操作（HTTP 403）。请在“我的设备”核对主服务版本和设置。"
+            ))
         }
         if status == reqwest::StatusCode::GONE {
             bail!(Invalid(

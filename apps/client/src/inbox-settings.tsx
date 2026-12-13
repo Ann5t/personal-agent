@@ -362,12 +362,9 @@ export function Preferences({ data, previous }: { data: Mailbox; previous: boole
         {info.linked && (
           <p className="hint">发现设置保存在{info.linked.name}，主服务运行时才会检查。</p>
         )}
-        {!advanced &&
-          !info.linked &&
-          p.web &&
-          !info.services.some((s) => !s.models.length || s.api === 'deepseek') && (
-            <Row onClick={() => panel({ view: 'webSource' })}>接入搜索来源</Row>
-          )}
+        {!advanced && !info.linked && p.web && !info.services.some(searchable) && (
+          <Row onClick={() => panel({ view: 'webSource' })}>接入搜索来源</Row>
+        )}
         <Problem text={error} />
       </div>
       {dirty && (

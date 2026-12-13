@@ -38,6 +38,9 @@ pub(super) fn router(app: Arc<App>, port: u16, token: &str) -> Router {
     Router::new()
         .route("/api", post(handle))
         .route("/auth/callback", get(crate::chatgpt::callback))
+        .route("/auth/received", get(crate::chatgpt::received))
+        .route("/auth/declined", get(crate::chatgpt::declined))
+        .route("/auth/incomplete", get(crate::chatgpt::incomplete))
         .route(
             "/api/devices",
             post(manage).layer(DefaultBodyLimit::max(8192)),
@@ -157,7 +160,7 @@ async fn handle(
         Some("chatgpt")
             if !matches!(
                 command["input"]["action"].as_str(),
-                Some("logout" | "models")
+                Some("logout" | "models" | "check")
             ) =>
         {
             StatusCode::FORBIDDEN.into_response()

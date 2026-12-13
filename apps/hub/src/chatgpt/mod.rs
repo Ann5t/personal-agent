@@ -3,6 +3,7 @@
 //! code goes over the paired channel. The selected host owns PKCE, exchange,
 //! encrypted storage, renewal, and inference. Never return grants to a client.
 mod browser;
+mod errors;
 mod identity;
 mod oauth;
 #[cfg(test)]
@@ -12,7 +13,7 @@ use crate::App;
 use agent_domain::{CHATGPT_API, Invalid};
 use agent_protocol::{Api, Service, now_ms};
 use anyhow::{Result, ensure};
-pub(crate) use browser::callback;
+pub(crate) use browser::{callback, declined, incomplete, received};
 use oauth::{Attempt, Grant, OpenAI};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -49,6 +50,7 @@ impl Plan {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", tag = "action", deny_unknown_fields)]
 pub enum Action {
+    Check,
     Begin {
         port: u16,
         id: Option<String>,
@@ -96,6 +98,7 @@ impl App {
         Ok(saved)
     }
     async fn fresh(&self, service: &Service, grant: &mut Grant) -> Result<()> {
+        ensure!(!grant.needs_consent(), oauth::PERMISSION);
         if grant.renew() {
             let result = self.plan.api.refresh(grant).await;
             if result.is_ok() || !grant.active() {
@@ -135,11 +138,17 @@ impl App {
     pub(crate) async fn plan_action(&self, actor: Option<String>, action: Action) -> Result<Value> {
         self.still_paired(&actor).await?;
         match action {
+            Action::Check => Ok(self.plan.api.check().await),
             Action::Begin { port, id } => {
-                let client = id
+                let registration = id
                     .as_deref()
-                    .map(|id| self.account(id).map(|(_, g)| g.client.clone()))
+                    .map(|id| {
+                        self.account(id)
+                            .map(|(_, g)| (g.client.clone(), g.needs_consent()))
+                    })
                     .transpose()?;
+                let consent = registration.as_ref().is_some_and(|(_, needs)| *needs);
+                let client = registration.map(|(client, _)| client);
                 let a = Attempt::new(port, actor, id, client)?;
                 let mut all = self.plan.registrations.lock().await;
                 all.retain(|_, r| r.expires > now());
@@ -147,9 +156,9 @@ impl App {
                     all.len() < 10,
                     Invalid("等待登录的窗口过多，请先关闭旧窗口。")
                 );
-                let url = a.authorize(&self.db.chatgpt_host()?)?;
+                let url = a.authorize(&self.db.chatgpt_host()?, consent)?;
                 self.changed();
-                let ret = json!({"url":url,"attempt":a.state});
+                let ret = json!({"url":url,"attempt":a.state,"needs_consent":consent});
                 all.insert(a.state.clone(), a);
                 Ok(ret)
             }
@@ -197,8 +206,6 @@ impl App {
                             })
                         })
                 };
-                let models = self.plan.api.models(&grant).await?;
-                self.still_paired(&actor).await?;
                 let mut service = existing.unwrap_or_else(|| {
                     let alias = agent_domain::digest(grant.client.as_bytes());
                     Service {
@@ -210,9 +217,32 @@ impl App {
                         has_key: true,
                     }
                 });
-                service.models = models;
+                // A valid registration outlives a temporary catalog failure. Only
+                // publish models after receiving plan permission and a catalog.
+                let pending = if grant.needs_consent() {
+                    // A new incomplete attempt must not replace a working setup.
+                    ensure!(
+                        service.models.is_empty(),
+                        Invalid("本次未授权使用 ChatGPT 套餐，原来的设置已保留。")
+                    );
+                    Some(("needs_consent", oauth::PERMISSION.to_string()))
+                } else {
+                    match self.plan.api.models(&grant).await {
+                        Ok(models) => {
+                            service.models = models;
+                            None
+                        }
+                        Err(e) => Some(("needs_models", public_error(&e))),
+                    }
+                };
+                self.still_paired(&actor).await?;
                 let saved = self.save_account(service, &grant)?;
-                Ok(json!({"id":saved.id}))
+                Ok(match pending {
+                    Some((status, message)) => {
+                        json!({"id":saved.id, "status":status, "message":message})
+                    }
+                    None => json!({"id":saved.id, "status":"success"}),
+                })
             }
             Action::Models { id } => {
                 let _lock = self.plan.update.lock().await;

@@ -53,6 +53,7 @@
   max-width: none;
 }
 .run-view .review-code {
+  max-height: clamp(185px, 32vh, 360px);
   max-height: clamp(185px, 32svh, 360px);
   overflow: auto;
 }

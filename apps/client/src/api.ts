@@ -19,6 +19,7 @@ declare global {
       save: (file: string, version: number, name: string, mime: string) => void
       exit: () => void
       ready: () => void
+      renderFailed?: () => void
     }
     agentBack?: () => boolean
     savedFile?: (message: string) => void

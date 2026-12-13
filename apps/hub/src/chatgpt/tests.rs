@@ -4,7 +4,8 @@ use super::*;
 use axum::{
     Json, Router,
     extract::State,
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use base64::{
@@ -29,6 +30,8 @@ struct Mock {
     jwks: Value,
     begin: Lock<Fields>,
     calls: Lock<Vec<String>>,
+    release: tokio::sync::Notify,
+    fail_catalog: Lock<bool>,
 }
 impl Mock {
     fn new() -> Self {
@@ -48,6 +51,8 @@ impl Mock {
             jwks: json!({"keys":[public]}),
             begin: Lock::default(),
             calls: Lock::default(),
+            release: Default::default(),
+            fail_catalog: Lock::default(),
         }
     }
     fn sign(&self, payload: Value) -> String {
@@ -94,7 +99,8 @@ fn identity_checks_signature_nonce_audience_and_time() {
     }
 }
 
-async fn tokens(State(mock): State<Arc<Mock>>, body: String) -> Json<Value> {
+async fn tokens(State(mock): State<Arc<Mock>>, headers: HeaderMap, body: String) -> Response {
+    assert_eq!(headers["originator"], "personal_agent");
     let v: Fields = url::form_urlencoded::parse(body.as_bytes())
         .into_owned()
         .collect();
@@ -107,7 +113,17 @@ async fn tokens(State(mock): State<Arc<Mock>>, body: String) -> Json<Value> {
         assert!(!v.contains_key("scope"));
         return Json(
             json!({"access_token":"new-access","refresh_token":"rotation-two","token_type":"Bearer","expires_in":3600}),
-        );
+        ).into_response();
+    }
+    if v["code"] == "token-denied" {
+        return (
+            StatusCode::FORBIDDEN,
+            "<html>do-not-forward-user-data</html>",
+        )
+            .into_response();
+    }
+    if v["code"] == "wrong-scope" {
+        mock.release.notified().await;
     }
     let begin = mock.begin.lock().unwrap();
     assert_eq!(begin["redirect_uri"], v["redirect_uri"]);
@@ -119,24 +135,45 @@ async fn tokens(State(mock): State<Arc<Mock>>, body: String) -> Json<Value> {
     if v["code"] == "wrong-account" {
         c["sub"] = json!("other-person")
     }
-    let grant = if v["code"] == "wrong-scope" {
-        "openid email"
+    if v["code"] == "wrong-scope" {
+        return Json(json!({"id_token":mock.sign(c),"scope":"openid email"})).into_response();
+    }
+    let catalog_error = v["code"] == "catalog-denied";
+    *mock.fail_catalog.lock().unwrap() = catalog_error;
+    let grant = if catalog_error {
+        "openid email offline_access chatgpt.tokens.use.direct"
     } else {
         &begin["scope"]
     };
     Json(
         json!({"access_token":"initial-access","refresh_token":"rotation-one","token_type":"bearer",
-        "id_token":mock.sign(c),"expires_in":30,"scope":grant}),
+        "id_token":mock.sign(c),"expires_in":if catalog_error {3600} else {30},"scope":grant}),
     )
+    .into_response()
 }
 
-async fn list(headers: HeaderMap) -> Json<Value> {
+async fn list(State(mock): State<Arc<Mock>>, headers: HeaderMap) -> Response {
+    assert_eq!(headers["originator"], "personal_agent");
+    if !headers.contains_key("authorization") {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":{"message":"do-not-forward-user-data"}})),
+        )
+            .into_response();
+    }
     assert_eq!(headers["authorization"], "Bearer initial-access");
+    if std::mem::take(&mut *mock.fail_catalog.lock().unwrap()) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":{"code":"unrecognized","message":"do-not-forward-user-data"}})),
+        )
+            .into_response();
+    }
     Json(json!({"models":[
         {"visibility":"hidden","slug":"invisible","display_name":"Hidden"},
         {"visibility":"list","slug":"second","display_name":"Model B","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}],"input_modalities":["text","image"]},
         {"visibility":"list","slug":"first","display_name":"Model A","supports_web_search":false}
-    ]}))
+    ]})).into_response()
 }
 
 async fn revoke(State(mock): State<Arc<Mock>>, body: String) {
@@ -183,7 +220,12 @@ async fn full_loopback_pair_exchange_refresh_logout() -> Result<()> {
         .route("/v1/models", get(list))
         .route(
             "/.well-known/jwks.json",
-            get(|State(m): State<Arc<Mock>>| async move { Json(m.jwks.clone()) }),
+            get(
+                |State(m): State<Arc<Mock>>, headers: HeaderMap| async move {
+                    assert!(!headers.contains_key("authorization"));
+                    Json(m.jwks.clone())
+                },
+            ),
         )
         .with_state(mock.clone());
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
@@ -208,6 +250,15 @@ async fn full_loopback_pair_exchange_refresh_logout() -> Result<()> {
             .json(&input)
     };
     let login = |id: Option<&str>| call(json!({"op":"chatgpt_login","id":id})).send();
+    let check: Value = call(json!({"op":"chatgpt","input":{"action":"check"}}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(check["auth"].as_str().unwrap().contains("签名公钥"));
+    assert!(check["models"].as_str().unwrap().contains("401"));
+    assert!(!check.to_string().contains("do-not-forward"));
     let stale: Value = login(None).await?.error_for_status()?.json().await?;
     phone_ref
         .devices(serde_json::from_value(
@@ -231,7 +282,13 @@ async fn full_loopback_pair_exchange_refresh_logout() -> Result<()> {
         )?)
         .await?;
     let mut chosen = None::<String>;
-    for code in ["wrong-scope", "success", "wrong-account"] {
+    for code in [
+        "token-denied",
+        "wrong-scope",
+        "catalog-denied",
+        "success",
+        "wrong-account",
+    ] {
         let start: Value = login(chosen.as_deref())
             .await?
             .error_for_status()?
@@ -243,6 +300,17 @@ async fn full_loopback_pair_exchange_refresh_logout() -> Result<()> {
         assert_eq!(q["ext_agent_host_id"], owner.db.chatgpt_host()?);
         assert_ne!(q["ext_agent_host_id"], phone.db.chatgpt_host()?);
         assert_eq!(q["code_challenge_method"], "S256");
+        assert_eq!(q["originator"], "personal_agent");
+        assert_eq!(
+            q.get("prompt").map(String::as_str),
+            (code == "catalog-denied").then_some("consent")
+        );
+        assert_eq!(start["needs_consent"], code == "catalog-denied");
+        assert!(
+            q["scope"]
+                .split_ascii_whitespace()
+                .any(|s| s == "chatgpt.tokens.use.direct")
+        );
         let mut callback = Url::parse(&q["redirect_uri"])?;
         callback
             .query_pairs_mut()
@@ -253,6 +321,7 @@ async fn full_loopback_pair_exchange_refresh_logout() -> Result<()> {
             assert_eq!(q["client_id"], "oaiapp_test");
         } else {
             assert_eq!(q["client_id"], oauth::NEW);
+            assert_eq!(q["agent_name_hint"], "Personal Agent");
             callback
                 .query_pairs_mut()
                 .append_pair("client_id", "oaiapp_test");
@@ -263,16 +332,38 @@ async fn full_loopback_pair_exchange_refresh_logout() -> Result<()> {
             .send()
             .await?;
         assert!(bad.text().await?.contains("没有完成"));
-        let reply = http.get(callback.clone()).send().await?;
-        assert_eq!(reply.headers()["cache-control"], "no-store");
-        let html = reply.text().await?;
-        let status: Value = call(json!({"op":"chatgpt_status","attempt":start["attempt"]}))
+        let reply = http
+            .get(callback.clone())
+            .timeout(std::time::Duration::from_secs(4))
             .send()
-            .await?
-            .json()
             .await?;
+        assert_eq!(reply.headers()["cache-control"], "no-store");
+        assert_eq!(reply.headers()["referrer-policy"], "no-referrer");
+        assert_eq!(reply.url().path(), "/auth/received");
+        assert!(reply.url().query().is_none());
+        let refresh = http.get(reply.url().clone()).send().await?;
+        assert!(refresh.text().await?.contains("已收到登录结果"));
+        let html = reply.text().await?;
+        assert!(html.contains("已收到登录结果"));
+        assert!(!html.contains(code) && !html.contains("oaiapp_test"));
+        let poll = || call(json!({"op":"chatgpt_status","attempt":start["attempt"]})).send();
+        if code == "wrong-scope" {
+            assert_eq!(poll().await?.json::<Value>().await?["status"], "verifying");
+            mock.release.notify_one();
+        }
+        let status: Value = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            loop {
+                let state: Value = poll().await?.error_for_status()?.json().await?;
+                if state["status"] != "verifying" {
+                    return Ok::<_, anyhow::Error>(state);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            }
+        })
+        .await??;
+        assert!(!status.to_string().contains("do-not-forward"));
+        assert!(!status.to_string().contains("initial-access"));
         if code == "success" {
-            assert!(html.contains("已连接"), "{status}");
             assert_eq!(status["status"], "success");
             let info: Value = call(json!({"op":"overview"})).send().await?.json().await?;
             for raw in ["initial-access", "rotation-one", "hidden@", "invisible"] {
@@ -287,9 +378,51 @@ async fn full_loopback_pair_exchange_refresh_logout() -> Result<()> {
             assert_eq!(info["services"][0]["models"][1]["native_search"], false);
             assert!(phone.db.overview()?.services.is_empty());
             chosen = info["services"][0]["id"].as_str().map(String::from);
+        } else if code == "wrong-scope" {
+            assert_eq!(status["status"], "needs_consent", "{status}");
+            chosen = status["id"].as_str().map(String::from);
+            let info = owner.db.overview()?;
+            assert!(info.services[0].models.is_empty());
+            assert!(info.defaults.service.is_empty());
+            assert!(
+                owner
+                    .model_key(&info.services[0])
+                    .await
+                    .unwrap_err()
+                    .contains("尚未授权")
+            );
+            assert!(!owner.account(chosen.as_ref().unwrap())?.1.active());
+        } else if code == "catalog-denied" {
+            assert_eq!(status["status"], "needs_models", "{status}");
+            assert_eq!(status["id"], chosen.as_deref().unwrap());
+            assert!(
+                status["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("读取模型被拒绝（HTTP 403）")
+            );
+            assert!(owner.db.overview()?.services[0].models.is_empty());
+            assert!(owner.account(chosen.as_ref().unwrap())?.1.active());
+            let before = mock.calls.lock().unwrap().len();
+            call(json!({"op":"chatgpt","input":{"action":"models","id":chosen}}))
+                .send()
+                .await?
+                .error_for_status()?;
+            assert_eq!(mock.calls.lock().unwrap().len(), before);
+            let info = owner.db.overview()?;
+            assert_eq!(info.services[0].models.len(), 2);
+            assert_eq!(info.defaults.model, "second");
         } else {
             assert_eq!(status["status"], "error");
-            assert!(html.contains("没有完成"));
+            if code == "token-denied" {
+                assert!(
+                    status["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("交换授权被拒绝（HTTP 403）")
+                );
+                assert!(owner.db.overview()?.services.is_empty());
+            }
         }
         assert!(
             http.get(callback)
@@ -336,6 +469,8 @@ async fn full_loopback_pair_exchange_refresh_logout() -> Result<()> {
     assert_eq!(
         *mock.calls.lock().unwrap(),
         [
+            "authorization_code",
+            "authorization_code",
             "authorization_code",
             "authorization_code",
             "authorization_code",

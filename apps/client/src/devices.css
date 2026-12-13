@@ -113,6 +113,7 @@
 }
 .scanner {
   margin: 0 auto;
+  width: min(100%, 46vh, 420px);
   width: min(100%, 46dvh, 420px);
   aspect-ratio: 1;
   overflow: hidden;

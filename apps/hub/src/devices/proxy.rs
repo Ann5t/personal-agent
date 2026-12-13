@@ -104,6 +104,9 @@ impl App {
         }
         Ok(state.connection())
     }
+    pub(crate) async fn ensure_workspace(&self, headers: &HeaderMap) -> Result<()> {
+        self.route(headers).await.map(|_| ())
+    }
     pub(crate) async fn client_action(
         &self,
         headers: &HeaderMap,

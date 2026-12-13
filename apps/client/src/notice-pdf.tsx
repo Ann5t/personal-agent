@@ -1,10 +1,10 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api, describe } from './api'
 import { Busy, Header, Problem } from './primitives'
 import { isWeb } from './markup'
 import type { Panel } from './schema'
+import { Pdf } from './pdf-view'
 
-const Pdf = lazy(() => import('./pdf'))
 export function NoticePdf({
   previous,
   file,
@@ -30,13 +30,11 @@ export function NoticePdf({
         <Problem text={error} />
         {!error &&
           (data ? (
-            <Suspense fallback={<Busy />}>
-              <Pdf
-                standalone
-                value={{ data, document: { ...file, version: 1 }, text: '' }}
-                initial={1}
-              />
-            </Suspense>
+            <Pdf
+              standalone
+              value={{ data, document: { ...file, version: 1 }, text: '' }}
+              initial={1}
+            />
           ) : (
             <Busy />
           ))}

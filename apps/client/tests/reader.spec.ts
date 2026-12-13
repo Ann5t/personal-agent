@@ -34,6 +34,12 @@ test('手机上打开两页中英手册，看完第 2 页返回，草稿和阅�
 }) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
+  await page.addInitScript(() => {
+    Reflect.deleteProperty(Promise, 'withResolvers')
+    Reflect.deleteProperty(Element.prototype, 'replaceChildren')
+    Reflect.deleteProperty(ArrayBuffer.prototype, 'transferToFixedLength')
+    Reflect.deleteProperty(window, 'Worker')
+  })
   await page.setViewportSize({ width: 390, height: 810 })
   await visitWorkspace(page, host.url)
   await setup(page, provider.url)
@@ -48,6 +54,17 @@ test('手机上打开两页中英手册，看完第 2 页返回，草稿和阅�
   await expect(dialog(page)).toContainText('六月共读计划')
   await button(page, '下一页').click()
   await expect(dialog(page)).toContainText('活动在晚上七点开始')
+  const ink = await dialog(page)
+    .locator('canvas')
+    .evaluate((canvas: HTMLCanvasElement) => {
+      const data = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data
+      // Text selection alone can succeed even if the page is completely white.
+      let pixels = 0
+      for (let i = 0; i < data.length; i += 4)
+        if (data[i] < 180 && data[i + 3] === 255 && ++pixels > 100) return true
+      return false
+    })
+  expect(ink).toBeTruthy()
   await snap(page, 'pdf-page')
   await button(page, '放大页面').click()
   await button(page, '适合宽度').click()
@@ -99,6 +116,26 @@ test('错误 PDF 也能保留原件、下载，不能显示虚构页数或正文
   await expect(dialog(page)).toContainText('无法预览')
   await expect(button(page, '下载原件')).toBeEnabled()
   await expect(button(page, '下一页')).toHaveCount(0)
+})
+
+test('阅读器脚本加载失败时可以下载原件、返回资料并继续聊天', async ({ page, host }) => {
+  await visitWorkspace(page, host.url)
+  await project(page, '资料查阅')
+  await field(page).fill('还没发出的消息')
+  await button(page, '项目资料').click()
+  const chooser = page.waitForEvent('filechooser')
+  await button(page, '上传资料').click()
+  await (await chooser).setFiles(await book(page))
+  const file = dialog(page).getByText('共读手册.pdf', { exact: true })
+  await expect(file).toBeVisible()
+  await page.route('**/assets/pdf-*.js', (route) => route.abort())
+  await file.click()
+  await expect(dialog(page)).toContainText('阅读器未加载')
+  await expect(button(page, '下载原件')).toBeEnabled()
+  await button(page, '返回').click()
+  await expect(file).toBeVisible()
+  await button(page, '关闭').click()
+  await expect(field(page)).toHaveValue('还没发出的消息')
 })
 
 test('临时切走并重启，读到一半的对话能回到原消息，不会跳到末尾', async ({

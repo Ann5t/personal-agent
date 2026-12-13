@@ -17,6 +17,7 @@
   background: var(--soft);
   border-radius: 13px;
   padding: 12px 14px;
+  max-height: 23vh;
   max-height: 23svh;
   overflow: auto;
   margin-bottom: 18px;

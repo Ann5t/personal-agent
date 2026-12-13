@@ -812,7 +812,9 @@ export function Settings({
                 </section>
               )}
               <div>
-                {info.services.some((s) => s.models.length > 0) && <h4>模型服务</h4>}
+                {info.services.some((s) => s.models.length || s.api === 'chatgpt') && (
+                  <h4>模型服务</h4>
+                )}
                 {info.services.filter(deepseekSource).map((s) => (
                   <Row
                     key={s.id}
@@ -825,7 +827,7 @@ export function Settings({
                   </Row>
                 ))}
                 {info.services
-                  .filter((s) => s.models.length)
+                  .filter((s) => s.models.length || s.api === 'chatgpt')
                   .map((s) => (
                     <Row
                       key={s.id}
@@ -834,7 +836,9 @@ export function Settings({
                       onClick={() => panel({ view: 'connect', service: s })}
                     >
                       {s.name}
-                      <small>{s.models.map((m) => m.name).join('、')}</small>
+                      <small>
+                        {s.models.map((m) => m.name).join('、') || '尚未完成，点此继续'}
+                      </small>
                     </Row>
                   ))}
                 <Row className="accent" icon={<Plus />} onClick={() => panel({ view: 'connect' })}>

@@ -1,9 +1,14 @@
+import './pdf-runtime'
+import 'core-js/modules/es.array.find-last.js'
+import 'core-js/modules/web.structured-clone.js'
 import {
   getDocument,
   GlobalWorkerOptions,
   type PDFDocumentProxy,
 } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import worker from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
+import worker from './pdf-worker.ts?worker&url'
+
+export { TextLayer } from 'pdfjs-dist/legacy/build/pdf.mjs'
 
 GlobalWorkerOptions.workerSrc = worker
 const base = location.origin + '/pdf/'

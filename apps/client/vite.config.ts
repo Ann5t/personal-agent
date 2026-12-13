@@ -18,6 +18,18 @@ export default defineConfig({
       },
     },
   ],
-  build: { target: 'chrome95', assetsInlineLimit: 2048, sourcemap: false },
+  // Android can ship an older WebView independently of the OS version.
+  // Transform both the application and its dependencies.
+  build: { target: 'chrome79', cssTarget: 'chrome79', assetsInlineLimit: 2048, sourcemap: false },
+  worker: {
+    format: 'es',
+    // PDF.js imports the same script when module workers aren't available.
+    plugins: () => [
+      {
+        name: 'pdf-worker-exports',
+        options: (options) => ({ ...options, preserveEntrySignatures: 'strict' }),
+      },
+    ],
+  },
   server: { strictPort: true },
 })

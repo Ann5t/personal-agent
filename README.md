@@ -2,7 +2,7 @@
 
 一套自己搭建的个人 AI 助手。选一台电脑或服务器保存对话、项目和资料，手机和其他电脑用连接码加入。出门后可以在手机上追问、看结果，也可以把一次计算交给指定的电脑。
 
-[下载 0.15.1 预览版](https://github.com/Ann5t/personal-agent/releases/tag/v0.15.1) · [更新和卸载](#更新和卸载) · [本版验收](docs/releases/0.15.1.md) · [能做哪些事](#现在可以用到哪一步)
+[下载 0.15.2 预览版](https://github.com/Ann5t/personal-agent/releases/tag/v0.15.2) · [更新和卸载](#更新和卸载) · [本版验收](docs/releases/0.15.2.md) · [能做哪些事](#现在可以用到哪一步)
 
 ## 从哪一步开始
 
@@ -13,9 +13,9 @@
 
 | 设备 | 安装包 | 步骤 |
 | --- | --- | --- |
-| 安卓 8.0 及以上 | [通用 APK](https://github.com/Ann5t/personal-agent/releases/download/v0.15.1/personal-agent-0.15.1-android.apk) | [安卓](#安卓) |
-| Windows | [x64 安装程序](https://github.com/Ann5t/personal-agent/releases/download/v0.15.1/personal-agent-0.15.1-windows-x64-setup.exe) · [ARM64 安装程序](https://github.com/Ann5t/personal-agent/releases/download/v0.15.1/personal-agent-0.15.1-windows-arm64-setup.exe) | [Windows](#windows) |
-| Linux 服务器或桌面 | [x64 单文件安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.15.1/personal-agent-0.15.1-linux-x64.run) · [ARM64 单文件安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.15.1/personal-agent-0.15.1-linux-arm64.run) | [Linux](#linux) |
+| 安卓 8.0 及以上 | [通用 APK](https://github.com/Ann5t/personal-agent/releases/download/v0.15.2/personal-agent-0.15.2-android.apk) | [安卓](#安卓) |
+| Windows | [x64 安装程序](https://github.com/Ann5t/personal-agent/releases/download/v0.15.2/personal-agent-0.15.2-windows-x64-setup.exe) · [ARM64 安装程序](https://github.com/Ann5t/personal-agent/releases/download/v0.15.2/personal-agent-0.15.2-windows-arm64-setup.exe) | [Windows](#windows) |
+| Linux 服务器或桌面 | [x64 单文件安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.15.2/personal-agent-0.15.2-linux-x64.run) · [ARM64 单文件安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.15.2/personal-agent-0.15.2-linux-arm64.run) | [Linux](#linux) |
 
 安装包公开下载，不需要 GitHub 账号或开发工具。名称和图标暂用占位。Windows ARM64 版已交叉构建，尚未在真机上运行。
 
@@ -24,6 +24,8 @@
 1. ARM64 手机和 x86_64 模拟器都下载表中的通用 APK。在“文件 → 下载”点开安装包。
 2. 若系统询问，只对打开这个文件的应用临时允许[安装未知应用](https://support.google.com/android/answer/9457058?hl=zh-Hans)。装好后可以关掉这项权限。
 3. 手机未连接时会看到[连接你的设备](docs/screens/android-start.png)。点[连接电脑或服务器](#用连接码加入)，或先看模型、搜索来源和本机与版本。升级或恢复留下的项目可以导出备份，但不会直接打开聊天。要在手机上用这些项目，请在空白主服务上恢复备份，再连接手机。
+
+手机系统的版本和内置网页组件 WebView 的版本可能不同。旧手机启动时如果看到“界面加载失败”，先点“重试”。仍无法打开时，覆盖安装新版并检查系统的 WebView 更新。**无需清空应用数据或卸载**。
 
 ### Windows
 
@@ -34,17 +36,17 @@
 <details>
 <summary>怎么核对下载文件？Windows 免安装版怎么用？</summary>
 
-Windows 安装包没有商业代码签名。核对发布页的 [SHA256SUMS.txt](https://github.com/Ann5t/personal-agent/releases/download/v0.15.1/SHA256SUMS.txt) 与文件的 SHA-256。下例使用 x64，ARM64 请换对应文件名。结果不一致请停止安装。
+Windows 安装包没有商业代码签名。核对发布页的 [SHA256SUMS.txt](https://github.com/Ann5t/personal-agent/releases/download/v0.15.2/SHA256SUMS.txt) 与文件的 SHA-256。下例使用 x64，ARM64 请换对应文件名。结果不一致请停止安装。
 
 ```powershell
-Get-FileHash .\personal-agent-0.15.1-windows-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\personal-agent-0.15.2-windows-x64-setup.exe -Algorithm SHA256
 ```
 
 ```sh
-sha256sum personal-agent-0.15.1-linux-x64.run
+sha256sum personal-agent-0.15.2-linux-x64.run
 ```
 
-[发布页](https://github.com/Ann5t/personal-agent/releases/tag/v0.15.1)另有 Windows 免安装版。x64 可以运行单个 EXE。ARM64 请完整解压 ZIP，再打开里面的程序。要在这台电脑上使用内置隔离计算和网页预览，推荐安装版。
+[发布页](https://github.com/Ann5t/personal-agent/releases/tag/v0.15.2)另有 Windows 免安装版。x64 可以运行单个 EXE。ARM64 请完整解压 ZIP，再打开里面的程序。要在这台电脑上使用内置隔离计算和网页预览，推荐安装版。
 
 </details>
 
@@ -57,20 +59,20 @@ sha256sum personal-agent-0.15.1-linux-x64.run
 x64
 
 ```sh
-curl -fL -o personal-agent-0.15.1-linux-x64.run \
-  https://github.com/Ann5t/personal-agent/releases/download/v0.15.1/personal-agent-0.15.1-linux-x64.run &&
-sh personal-agent-0.15.1-linux-x64.run
+curl -fL -o personal-agent-0.15.2-linux-x64.run \
+  https://github.com/Ann5t/personal-agent/releases/download/v0.15.2/personal-agent-0.15.2-linux-x64.run &&
+sh personal-agent-0.15.2-linux-x64.run
 ```
 
 ARM64
 
 ```sh
-curl -fL -o personal-agent-0.15.1-linux-arm64.run \
-  https://github.com/Ann5t/personal-agent/releases/download/v0.15.1/personal-agent-0.15.1-linux-arm64.run &&
-sh personal-agent-0.15.1-linux-arm64.run
+curl -fL -o personal-agent-0.15.2-linux-arm64.run \
+  https://github.com/Ann5t/personal-agent/releases/download/v0.15.2/personal-agent-0.15.2-linux-arm64.run &&
+sh personal-agent-0.15.2-linux-arm64.run
 ```
 
-服务器下载慢时，可在电脑上先下载上表的文件。以 x64 为例，在 Windows 下载文件夹打开 PowerShell，替换用户名和 IP 后运行 `scp .\personal-agent-0.15.1-linux-x64.run user@服务器公网IP:~/`。再登录服务器运行上面的 `sh` 那一行。
+服务器下载慢时，可在电脑上先下载上表的文件。以 x64 为例，在 Windows 下载文件夹打开 PowerShell，替换用户名和 IP 后运行 `scp .\personal-agent-0.15.2-linux-x64.run user@服务器公网IP:~/`。再登录服务器运行上面的 `sh` 那一行。
 
 **按用途选择**。如果已安装过，选“更新或修复当前安装”即可，数据和配置保留。
 
@@ -119,11 +121,11 @@ sh personal-agent-0.15.1-linux-arm64.run
 <details>
 <summary>没有用户 systemd 或要从另一台电脑打开本机管理界面</summary>
 
-可在[发布页](https://github.com/Ann5t/personal-agent/releases/tag/v0.15.1)下载同架构的 `.tar.gz`，解压后在终端前台运行。x64 示例
+可在[发布页](https://github.com/Ann5t/personal-agent/releases/tag/v0.15.2)下载同架构的 `.tar.gz`，解压后在终端前台运行。x64 示例
 
 ```sh
 dir=$(mktemp -d "$HOME/personal-agent.XXXXXXXX") &&
-tar -xzf personal-agent-0.15.1-linux-x64.tar.gz -C "$dir" &&
+tar -xzf personal-agent-0.15.2-linux-x64.tar.gz -C "$dir" &&
 "$dir/personal-agent" --headless --port 18741
 ```
 
@@ -181,6 +183,20 @@ ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:18741:127.0.0.1:18741 user@服务�
 试着发送“2 加 3 等于几？”。在手机或电脑上，点输入框旁的模型名就能在同一处切换模型、可用的思考强度和联网范围，调整只影响本条消息。点项目名称进入“项目默认模型与联网”，修改这个项目的默认值。全局默认值在“设置 → 模型 → 新对话和项目的默认选择”。
 
 [使用 ChatGPT 套餐](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt)需要符合条件的账号及额外授权，可用模型和权限以账号为准。可在 [ChatGPT 用量](https://chatgpt.com/settings/usage)核对。不导入 ChatGPT 的聊天记录。接入其他服务可能另外收费。
+
+#### ChatGPT 登录后没有回到应用
+
+1. 先更新主服务，再更新发起登录的设备。如果之前看到 `Missing originator` 或 `missing field state`，请关闭旧授权页，从应用里生成新链接。在同一台设备的系统浏览器里完成授权。
+2. 看到“已收到登录结果”后，在安卓上点“返回个人助手”。浏览器不支持跳转时，手动切回应用即可。看到“已连接 ChatGPT”才表示模型列表也已就绪。
+3. 若应用还在等待，先看浏览器是否已确认授权。页面提示链接不完整或已用过时，回到应用核对状态，仍在等待就点“重新生成登录链接”。请勿转发登录网址、授权码或验证码。
+
+如果已经登录，按应用提示处理即可。
+
+| 应用提示 | 下一步 |
+| --- | --- |
+| 身份已验证，尚未授权使用套餐 | 点“授权使用 ChatGPT 套餐”，在浏览器核对账号、工作区和授权范围 |
+| 授权已保存，暂未更新模型列表 | 点“重新读取模型”，无需从头登录 |
+| 请求被拒绝或连接超时 | 点“检测主服务网络”。检测只检查能否访问相关服务，不发送账号凭据，不消耗模型额度。能连通也可能受账号或服务限制 |
 
 ### 配置搜索
 

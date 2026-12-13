@@ -81,6 +81,7 @@ pub fn same_credentials(old: &Service, new: &Service) -> bool {
 }
 
 pub const CHATGPT_API: &str = "https://api.openai.com/v1";
+pub const CHATGPT_ORIGINATOR: &str = "personal_agent";
 pub const USE_CHATGPT: Invalid =
     Invalid("OpenAI 请使用 ChatGPT 登录。其他厂商和自建接口可在“其他服务”中添加。");
 pub fn openai_endpoint(endpoint: &str) -> bool {
@@ -109,7 +110,9 @@ pub fn service(input: &mut Service) -> Result<()> {
     input.name = label(&input.name)?;
     input.endpoint = endpoint(&input.endpoint)?;
     check_provider(input.api, &input.endpoint)?;
-    if input.api.is_model() && input.models.is_empty() {
+    // A verified ChatGPT registration may still need consent or a catalog retry.
+    // It cannot be configured via the general provider command.
+    if input.api.is_model() && input.api != Api::Chatgpt && input.models.is_empty() {
         return Err(Invalid("请选择或输入一个模型。"));
     }
     if !input.api.is_model() && !input.models.is_empty() {

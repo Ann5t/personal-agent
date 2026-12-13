@@ -1,3 +1,7 @@
+// Compilation handles syntax, but the app and react-markdown also use
+// these two built-ins before an older Android WebView can render a page.
+import 'core-js/modules/es.array.at.js'
+import 'core-js/modules/es.object.has-own.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Context, useWorkspace, type Picker } from './workspace'
@@ -392,7 +396,13 @@ function App() {
           </Sheet>
         )}
         {pages.map((page, i) => (
-          <Sheet key={page.view + i} close={back} area={area(page)} hidden={i !== pages.length - 1}>
+          <Sheet
+            key={page.view + i}
+            view={page.view}
+            close={back}
+            area={area(page)}
+            hidden={i !== pages.length - 1}
+          >
             <View
               page={page}
               previous={i > 0 || drawer || !connected}
@@ -425,4 +435,21 @@ function App() {
     </Context.Provider>
   )
 }
-createRoot(document.getElementById('root')!).render(<App />)
+// Older WebViews accept gap on grid but ignore it on flex containers.
+function checkFlexGap() {
+  const probe = document.createElement('div')
+  probe.style.cssText = 'position:absolute;display:flex;flex-direction:column;row-gap:1px'
+  probe.append(document.createElement('div'), document.createElement('div'))
+  document.body.append(probe)
+  document.documentElement.classList.toggle('no-flex-gap', probe.scrollHeight !== 1)
+  probe.remove()
+}
+checkFlexGap()
+const root = document.getElementById('root')!
+const mobile = window.PersonalAgent
+const app = createRoot(
+  root,
+  mobile?.renderFailed ? { onUncaughtError: () => mobile.renderFailed?.() } : {},
+)
+root.dataset.started = 'true'
+app.render(<App />)

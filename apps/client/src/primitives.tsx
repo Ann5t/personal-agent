@@ -10,6 +10,7 @@ import { LoaderCircle, ChevronLeft, X, Search, ChevronRight } from 'lucide-react
 import { describe } from './api'
 import { useSession } from './workspace'
 import { useSwipe } from './gestures'
+import type { Panel } from './schema'
 
 type Button = ButtonHTMLAttributes<HTMLButtonElement>
 export function Icon({ label, children, className = '', ...rest }: Button & { label: string }) {
@@ -166,11 +167,13 @@ export function BackStep({ onBack }: { onBack: () => void }) {
 
 export function Sheet({
   children,
+  view,
   area = 'side',
   hidden = false,
   close,
 }: {
   children: ReactNode
+  view?: Panel['view']
   area?: 'side' | 'popup' | 'center' | 'drawer'
   hidden?: boolean
   close: () => void
@@ -191,6 +194,7 @@ export function Sheet({
   return (
     <div
       className={'layer ' + area}
+      data-view={view}
       hidden={hidden}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) close()

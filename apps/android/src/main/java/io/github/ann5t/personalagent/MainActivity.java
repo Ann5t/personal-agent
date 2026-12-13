@@ -51,6 +51,8 @@ public final class MainActivity extends Activity {
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static native String startLocal(String directory, byte[] secret);
     private FrameLayout root;
+    private TextView splash;
+    private boolean failureShown;
     private WebView web;
     private String origin;
     private String session;
@@ -58,7 +60,7 @@ public final class MainActivity extends Activity {
     private Uri capture;
     private String exportPath;
     private final MobileUpdate update = new MobileUpdate(this, IO, state -> {
-        if (alive() && web != null) web.evaluateJavascript("window.installationStatus?.('" + state + "')", null);
+        emit("installationStatus", org.json.JSONObject.quote(state));
     });
     private boolean loaded;
     private String pendingNotice;
@@ -107,7 +109,9 @@ public final class MainActivity extends Activity {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
         }
-        TextView splash = new TextView(this);
+        splash = new TextView(this);
+        splash.setBackgroundColor(Color.WHITE);
+        splash.setClickable(true);
         splash.setText("个人助手");
         splash.setTextSize(20);
         splash.setTextColor(Color.rgb(9,107,94));
@@ -126,12 +130,28 @@ public final class MainActivity extends Activity {
 
     private boolean alive() { return !isFinishing() && !isDestroyed(); }
 
+    // These snippets run outside the JS bundler. Only fixed, app-owned
+    // callbacks and JSON-encoded arguments are passed to the WebView.
+    private void emit(String callback, String value) {
+        if (alive() && web != null) {
+            web.evaluateJavascript("window." + callback + " && window." + callback + "(" + value + ")", null);
+        }
+    }
+
     private void failure(String reason) {
-        if (!alive()) return;
+        if (!alive() || failureShown) return;
+        failureShown = true;
         new AlertDialog.Builder(this).setTitle("个人助手暂时无法启动")
             .setMessage(reason)
+            .setCancelable(false)
             .setPositiveButton("重试", (dialog, which) -> recreate())
             .setNegativeButton("关闭", (dialog, which) -> finish()).show();
+    }
+
+    private void renderFailure() {
+        android.content.pm.PackageInfo engine = WebView.getCurrentWebViewPackage();
+        String version = engine == null ? "" : "（WebView " + engine.versionName + "）";
+        failure("界面加载失败" + version + "。请先重试。若仍无法打开，请更新个人助手或系统 WebView，无需清除数据。");
     }
 
     private void showClient(String local) {
@@ -178,6 +198,23 @@ public final class MainActivity extends Activity {
             @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
                 if (r.isForMainFrame()) failure("未能连接本机服务。请重新打开应用。");
             }
+            @Override public void onPageFinished(WebView v, String url) {
+                if (!alive() || url == null || !url.startsWith(origin)) return;
+                // A module parse error can leave a successful HTTP 200 with an
+                // empty root. Check after deferred module execution, not at DOM creation.
+                v.evaluateJavascript("!!document.querySelector('#root[data-started]')",
+                    result -> { if (alive() && web == v && "false".equals(result)) renderFailure(); });
+            }
+            @Override public boolean onRenderProcessGone(WebView v, android.webkit.RenderProcessGoneDetail detail) {
+                if (web == v) {
+                    root.removeView(v);
+                    web = null;
+                    loaded = false;
+                    v.destroy();
+                    renderFailure();
+                }
+                return true;
+            }
         });
         web.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams params) {
@@ -199,12 +236,11 @@ public final class MainActivity extends Activity {
             }
         });
         web.addJavascriptInterface(new Bridge(), "PersonalAgent");
-        root.removeAllViews();
-        root.addView(web);
+        root.addView(web, 0);
         root.requestApplyInsets();
         web.loadUrl(local);
         root.postDelayed(() -> {
-            if (!loaded && alive()) failure("界面没有正常加载。请更新 Android System WebView 后重试。");
+            if (!loaded && alive()) failure("启动等待超时。请检查与主服务的连接后重试，无需清除数据。");
         }, 25000);
     }
 
@@ -237,6 +273,9 @@ public final class MainActivity extends Activity {
     }
 
     private void receive(Intent intent) {
+        // The browser return link only brings the activity to the foreground.
+        // Credentials can only be received on the loopback server.
+        if (intent != null && Intent.ACTION_VIEW.equals(intent.getAction())) return;
         if (!MobileShare.handles(intent)) {
             readNotice(intent);
             return;
@@ -257,7 +296,7 @@ public final class MainActivity extends Activity {
 
     private void deliverShare() {
         if (incoming != null && loaded && alive())
-            web.evaluateJavascript("window.receiveShare?.(" + incoming.preview() + ")", null);
+            emit("receiveShare", incoming.preview());
     }
 
     private void readNotice(Intent intent) {
@@ -270,7 +309,7 @@ public final class MainActivity extends Activity {
 
     private void deliverNotice() {
         if (pendingNotice != null && loaded && alive()) {
-            web.evaluateJavascript("window.receiveInbox?.('" + pendingNotice + "')", null);
+            emit("receiveInbox", org.json.JSONObject.quote(pendingNotice));
             pendingNotice = null;
         }
     }
@@ -284,7 +323,7 @@ public final class MainActivity extends Activity {
             return;
         }
         boolean enabled = InboxJob.set(this, enable);
-        if (enable) web.evaluateJavascript("window.notificationStatus?.(" + enabled + ")", null);
+        if (enable) emit("notificationStatus", Boolean.toString(enabled));
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
@@ -303,7 +342,7 @@ public final class MainActivity extends Activity {
         if (code == NOTIFICATIONS && alive()) {
             boolean allowed = results.length != 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
             boolean enabled = InboxJob.set(this, allowed);
-            web.evaluateJavascript("window.notificationStatus?.(" + enabled + ")", null);
+            emit("notificationStatus", Boolean.toString(enabled));
         }
     }
 
@@ -313,8 +352,19 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void watch(boolean allow) { runOnUiThread(() -> watchInbox(allow)); }
 
         @JavascriptInterface public void ready() {
-            runOnUiThread(() -> { loaded = true; deliverNotice(); deliverShare(); });
+            runOnUiThread(() -> {
+                if (!alive() || web == null) return;
+                loaded = true;
+                if (splash != null) {
+                    root.removeView(splash);
+                    splash = null;
+                }
+                deliverNotice();
+                deliverShare();
+            });
         }
+
+        @JavascriptInterface public void renderFailed() { runOnUiThread(MainActivity.this::renderFailure); }
 
         @JavascriptInterface public void finishShare(String id) {
             runOnUiThread(() -> {

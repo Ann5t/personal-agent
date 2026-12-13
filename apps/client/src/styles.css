@@ -903,6 +903,32 @@ th {
 .compact-model > svg:last-child {
   width: 13px;
 }
+/* Android WebView before flex gap. Preserve separation without changing hit targets. */
+.no-flex-gap .stack > * + *,
+.no-flex-gap .form-pane > * + * {
+  margin-top: 17px;
+}
+.no-flex-gap .thread > .message-slot + .message-slot {
+  margin-top: 20px;
+}
+.no-flex-gap .row > * + *,
+.no-flex-gap .plan-login-link > svg {
+  margin-left: 10px;
+}
+.no-flex-gap .compact-model > * + * {
+  margin-left: 6px;
+}
+.no-flex-gap .page-count input {
+  margin-right: 6px;
+}
+.no-flex-gap .compact-model .net-label svg {
+  margin-right: 4px;
+}
+.no-flex-gap button.primary > svg:first-child,
+.no-flex-gap button.subtle > svg:first-child,
+.no-flex-gap .quiet > svg:first-child {
+  margin-right: 8px;
+}
 .send {
   border-radius: 50%;
   margin-left: auto;

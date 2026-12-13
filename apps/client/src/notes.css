@@ -6,6 +6,7 @@
   border-radius: 2px 13px 13px 2px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  max-height: 28vh;
   max-height: 28dvh;
   overflow: auto;
   margin-top: 6px;
@@ -15,6 +16,7 @@
   outline: none;
 }
 .newer-note + label textarea {
+  height: clamp(124px, 20vh, 224px);
   height: clamp(124px, 20dvh, 224px);
 }
 .project-note {
@@ -31,6 +33,7 @@
   border: 1px solid #cddfd8;
   border-radius: 13px;
   min-height: 140px;
+  height: clamp(144px, 32vh, 360px);
   height: clamp(144px, 32dvh, 360px);
   resize: none;
 }
