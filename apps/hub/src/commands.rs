@@ -122,6 +122,24 @@ pub enum Command {
     Files {
         space: Option<String>,
     },
+    Trash {
+        space: Option<String>,
+    },
+    DeleteFile {
+        space: String,
+        id: String,
+        base: i64,
+    },
+    RecoverFile {
+        space: String,
+        id: String,
+        removed: i64,
+    },
+    PurgeFile {
+        space: String,
+        id: String,
+        removed: i64,
+    },
     Thumbnail {
         id: String,
         version: i64,
@@ -364,6 +382,10 @@ fn local(db: &Store, command: Command) -> Result<Value> {
         Thread { id, before } => to_value(db.thread(&id, before.as_deref())?),
         Search { query, space } => to_value(db.search(&query, space.as_deref())?),
         Files { space } => to_value(db.files(space.as_deref())?),
+        Trash { space } => to_value(db.trash(space.as_deref())?),
+        DeleteFile { space, id, base } => to_value(db.delete_file(&space, &id, base)?),
+        RecoverFile { space, id, removed } => to_value(db.recover_file(&space, &id, removed)?),
+        PurgeFile { space, id, removed } => to_value(db.purge_file(&space, &id, removed)?),
         Content {
             id,
             version,

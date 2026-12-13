@@ -17,6 +17,7 @@ import { localConnection, type IncomingShare } from './api'
 import { CreateLocal, Start } from './start'
 import { useSwipe } from './gestures'
 import { FileView, Files, HistoryView } from './files'
+import { RecentlyDeleted } from './trash'
 import { AllowPreview, PagePreview } from './preview'
 import { Busy, Sheet } from './primitives'
 import { Devices, ReturnLocal } from './devices'
@@ -80,6 +81,8 @@ function View({ page, previous, visible }: { page: Panel; previous: boolean; vis
       return <Move />
     case 'files':
       return <Files global={page.global} previous={previous} />
+    case 'trash':
+      return <RecentlyDeleted space={page.space} />
     case 'file':
       return (
         <FileView

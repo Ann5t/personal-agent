@@ -30,6 +30,8 @@ struct File {
     name: String,
     shared: bool,
     latest: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    removed: Option<i64>,
     updated: i64,
 }
 #[derive(Serialize, Deserialize)]

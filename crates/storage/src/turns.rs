@@ -202,7 +202,7 @@ fn context(
                 ROW_NUMBER() OVER(PARTITION BY n.message IS NOT NULL ORDER BY d.updated DESC,d.rowid DESC) AS recent
               FROM documents d
               LEFT JOIN project_notes n ON n.document=d.id
-              WHERE d.space=?1 AND d.shared=1
+              WHERE d.space=?1 AND d.shared=1 AND d.removed IS NULL
              ) SELECT c.id,c.name,r.extracted,c.note FROM candidates c
                JOIN revisions r ON r.document=c.id AND r.version=c.version
                WHERE c.recent<=100 AND length(r.extracted)>0 ORDER BY c.updated DESC")?;

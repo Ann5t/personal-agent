@@ -3,6 +3,7 @@ import {
   Bookmark,
   ChevronRight,
   Download,
+  Trash2,
   FileText,
   FolderOpen,
   History,
@@ -18,7 +19,17 @@ import { PreviewButton } from './preview'
 import { Photo } from './photos'
 import { api, describe, download, uploads } from './api'
 import { Measurements } from './measurements'
-import { Busy, Empty, Header, Icon, Problem, Row, SearchField, useAction } from './primitives'
+import {
+  BackStep,
+  Busy,
+  Empty,
+  Header,
+  Icon,
+  Problem,
+  Row,
+  SearchField,
+  useAction,
+} from './primitives'
 import { bytes, date, type Content, type Doc, type Hit, type Revision } from './schema'
 import { Markup } from './markup'
 import { FileSelect } from './file-select'
@@ -46,6 +57,11 @@ export function Files({ global, previous }: { global: boolean; previous: boolean
   const id = global ? undefined : space?.id
   const project = !global && space?.kind === 'project'
   const writable = project && !space.archived
+  const removed = id
+    ? info.trash?.[id]
+    : global
+      ? Object.values(info.trash ?? {}).reduce((a, b) => a + b, 0)
+      : 0
   const title = global ? '全部资料' : project ? '项目资料' : '对话附件'
   useEffect(() => {
     if (!global) return
@@ -203,6 +219,15 @@ export function Files({ global, previous }: { global: boolean; previous: boolean
           </section>
         )}
         {!!all.length && !list.length && <p className="hint">没有找到匹配的资料。</p>}
+        {!!removed && (
+          <Row
+            icon={<Trash2 />}
+            tail={<ChevronRight />}
+            onClick={() => panel({ view: 'trash', space: id })}
+          >
+            最近删除（{removed}）
+          </Row>
+        )}
       </div>
     </>
   )
@@ -261,16 +286,18 @@ export function FileView({
   initial: number
   visible: boolean
 }) {
-  const { space, thread, info, panel, go, update, close, focus, refresh, notice, back } =
+  const { space, thread, info, panel, go, update, close, focus, refresh, notice, popPanel, draft } =
     useSession()
   const [value, setValue] = useState<Content>()
   const [page, setPage] = useState(initial)
   const [latest, setLatest] = useState<Doc>()
   const [status, report] = useState('')
-  const { busy, error, run } = useAction()
+  const { busy, error, run, setError } = useAction()
   const [expanded, show] = useState(false)
+  const [deleting, remove] = useState<Doc>()
   const [confirm, ask] = useState(false)
   const currentVersion = thread?.files.find((file) => file.id === id)?.version
+  const trashed = Object.values(info.trash ?? {}).reduce((n, total) => n + total, 0)
   useEffect(() => {
     if (!visible) return
     let valid = true
@@ -287,12 +314,16 @@ export function FileView({
       }
     }
     load().catch((e) => {
-      if (valid) report(describe(e))
+      if (valid) {
+        setValue(undefined)
+        setLatest(undefined)
+        report(describe(e))
+      }
     })
     return () => {
       valid = false
     }
-  }, [id, version, visible, currentVersion])
+  }, [id, version, visible, currentVersion, trashed])
   const doc = value?.document
   const scope = info.spaces.find((s) => s.id === doc?.space)
   const same = !!scope && scope.id === space?.id
@@ -315,7 +346,7 @@ export function FileView({
       await api({ op: 'restore', id, version: doc.version, base: latest.version })
       await refresh()
       notice('已恢复为新版本，原有版本仍可查看')
-      back()
+      popPanel()
     })
   const revise = (items: File[]) =>
     run(async () => {
@@ -328,16 +359,80 @@ export function FileView({
       await refresh()
       notice('已保存为第 ' + updated.version + ' 版')
     })
+  if (deleting) {
+    const cancel = () => {
+      if (!busy) {
+        remove(undefined)
+        setError('')
+      }
+    }
+    return (
+      <>
+        <Header title="删除项目资料" previous />
+        <BackStep onBack={cancel} />
+        <div className="panel-scroll stack">
+          <p className="file-warning">
+            将“{deleting.name}”{deleting.version > 1 ? '的全部版本' : ''}移到最近删除？
+          </p>
+          <p className="hint">
+            所有设备同步移除。之后搜索和新回答不再使用这份资料，原始文件和已发送的消息不变。
+          </p>
+          <Problem text={error} />
+          <div className="actions">
+            <button className="subtle" disabled={busy} onClick={cancel}>
+              取消
+            </button>
+            <button
+              className="danger"
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  await api({
+                    op: 'delete_file',
+                    space: deleting.space,
+                    id,
+                    base: deleting.version,
+                  })
+                  if (draft.reference?.id === id) update({ reference: null })
+                  await refresh()
+                  notice('已移到最近删除')
+                  popPanel()
+                })
+              }
+            >
+              确认删除
+            </button>
+          </div>
+        </div>
+      </>
+    )
+  }
   return (
     <>
+      {confirm && <BackStep onBack={() => ask(false)} />}
+      {expanded && <BackStep onBack={() => show(false)} />}
       <Header
         title={doc?.name || '资料'}
         previous={previous}
         actions={
           value && (
-            <Icon label="下载原件" disabled={busy} onClick={() => run(() => download(value))}>
-              <Download />
-            </Icon>
+            <>
+              <Icon label="下载原件" disabled={busy} onClick={() => run(() => download(value))}>
+                <Download />
+              </Icon>
+              {writable && !old && doc?.shared && info.trash && (
+                <Icon
+                  label="删除资料"
+                  disabled={busy}
+                  onClick={() => {
+                    setError('')
+                    remove(doc)
+                  }}
+                >
+                  <Trash2 />
+                </Icon>
+              )}
+            </>
           )
         }
       />

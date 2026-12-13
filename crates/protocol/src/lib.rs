@@ -222,6 +222,16 @@ pub struct Document {
     pub source: String,
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct RemovedFile {
+    pub id: String,
+    pub space: String,
+    pub name: String,
+    pub version: i64,
+    pub removed: i64,
+    pub can_purge: bool,
+}
+
 impl Document {
     pub fn citation(&self) -> Citation {
         Citation {
@@ -287,6 +297,8 @@ pub struct Overview {
     pub page_preview: bool,
     #[serde(default)]
     pub project_notes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trash: Option<std::collections::BTreeMap<String, i64>>,
     #[serde(default)]
     pub data_runs: bool,
     #[serde(default)]

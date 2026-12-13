@@ -116,6 +116,7 @@ export type Overview = {
   shared_reading?: boolean
   page_preview?: boolean
   project_notes?: boolean
+  trash?: Record<string, number>
   data_runs?: boolean
   continuous?: boolean
   inbox?: {
@@ -247,6 +248,7 @@ export type Panel =
   | { view: 'connect'; service?: Service }
   | { view: 'webSource'; service?: Service }
   | { view: 'files'; global: boolean }
+  | { view: 'trash'; space?: string }
   | { view: 'search'; global: boolean; query?: string }
   | { view: 'file'; id: string; version?: number; page?: number | null }
   | { view: 'history'; doc: Doc }

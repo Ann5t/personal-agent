@@ -793,3 +793,30 @@ img.preview {
     scroll-behavior: auto !important;
   }
 }
+.file-warning,
+.removed-file > div {
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+.removed-file {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding-block: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.removed-file > div {
+  min-width: 0;
+  flex: 1;
+}
+.removed-file small {
+  display: block;
+}
+.removed-file .quiet {
+  flex-shrink: 0;
+  gap: 4px;
+  font-size: 14px;
+}
+.removed-file .quiet svg {
+  width: 16px;
+}

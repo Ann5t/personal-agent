@@ -210,6 +210,9 @@ pub(super) fn allowed(cmd: &Command) -> bool {
             | Thread { .. }
             | Search { .. }
             | Files { .. }
+            | Trash { .. }
+            | DeleteFile { .. }
+            | RecoverFile { .. }
             | Content { .. }
             | Thumbnail { .. }
             | Upload { .. }
@@ -322,7 +325,9 @@ async fn command(
         };
         links.manager(&id)
     };
-    if !allowed(&cmd) && !(manager && service_setting(&cmd)) {
+    if !allowed(&cmd)
+        && !(manager && (service_setting(&cmd) || matches!(cmd, Command::PurgeFile { .. })))
+    {
         return StatusCode::FORBIDDEN.into_response();
     }
     let output = match cmd {

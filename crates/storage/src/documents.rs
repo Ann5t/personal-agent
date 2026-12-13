@@ -50,17 +50,30 @@ fn row(r: &Row<'_>) -> rusqlite::Result<Document> {
 }
 
 pub(crate) fn doc(db: &Connection, id: &str, v: Option<i64>) -> Result<Document> {
-    Ok(db
+    let found = db
         .query_row(
-            &format!("{INFO} WHERE d.id=?1 AND r.version=coalesce(?2,d.version)"),
+            &format!(
+                "{INFO} WHERE d.id=?1 AND d.removed IS NULL AND r.version=coalesce(?2,d.version)"
+            ),
             params![id, v],
             row,
         )
-        .optional()?
-        .ok_or_else(missing)?)
+        .optional()?;
+    if found.is_none()
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM documents WHERE id=?1 AND removed IS NOT NULL)",
+            [id],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        bail!(Invalid(
+            "这份资料已删除。如需使用，请先从项目资料的“最近删除”中恢复。"
+        ));
+    }
+    Ok(found.ok_or_else(missing)?)
 }
 pub(crate) fn current(db: &Connection, space: Option<&str>) -> Result<Vec<Document>> {
-    let mut stmt=db.prepare(&format!("{INFO} WHERE r.version=d.version AND (?1 IS NULL OR d.space=?1) ORDER BY d.updated DESC,d.rowid DESC"))?;
+    let mut stmt=db.prepare(&format!("{INFO} WHERE d.removed IS NULL AND r.version=d.version AND (?1 IS NULL OR d.space=?1) ORDER BY d.updated DESC,d.rowid DESC"))?;
     Ok(stmt
         .query_map([space], row)?
         .collect::<rusqlite::Result<_>>()?)
@@ -69,7 +82,7 @@ pub(crate) fn current(db: &Connection, space: Option<&str>) -> Result<Vec<Docume
 /// For generated files, avoid changing sharing or attribution of a different
 /// document with identical bytes. Run within the writer's transaction.
 pub(crate) fn available_name(db: &Connection, space: &str, name: &str) -> Result<String> {
-    let mut list = db.prepare("SELECT name FROM documents WHERE space=?1")?;
+    let mut list = db.prepare("SELECT name FROM documents WHERE space=?1 AND removed IS NULL")?;
     let names = list
         .query_map([space], |r| r.get::<_, String>(0))?
         .map(|r| r.map(|name| name.to_lowercase()))
@@ -95,7 +108,7 @@ pub(crate) fn insert(
 ) -> Result<Document> {
     let same:Option<String>=db.query_row(
         "SELECT d.id FROM documents d JOIN revisions r ON r.document=d.id AND d.version=r.version
-        WHERE d.space=?1 AND d.name=?2 AND r.digest=?3",
+        WHERE d.space=?1 AND d.name=?2 AND r.digest=?3 AND d.removed IS NULL",
         params![space,file.name,file.digest],|r|r.get(0)).optional()?;
     let now = now_ms();
     if let Some(id) = same {
@@ -255,6 +268,7 @@ impl Store {
 
     pub fn versions(&self, id: &str) -> Result<Vec<Revision>> {
         let db = self.lock()?;
+        doc(&db, id, None)?;
         let mut st=db.prepare("SELECT version,created,source,length(content),digest FROM revisions WHERE document=?1 ORDER BY version DESC")?;
         Ok(st
             .query_map([id], |r| {

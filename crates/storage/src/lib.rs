@@ -4,6 +4,7 @@ mod devices;
 mod documents;
 mod goals;
 mod inbox;
+mod trash;
 pub use inbox::FollowUp;
 mod drafts;
 mod notes;
@@ -50,6 +51,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("004_goals.sql"),
     include_str!("005_results.sql"),
     include_str!("006_notes.sql"),
+    include_str!("007_trash.sql"),
 ];
 
 impl Store {
@@ -163,6 +165,7 @@ impl Store {
         Ok(Overview {
             shared_reading: true,
             project_notes: true,
+            trash: Some(trash::counts(&db)?),
             page_preview: true,
             continuous: true,
             data_runs: true,

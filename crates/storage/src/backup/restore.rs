@@ -191,8 +191,12 @@ pub(super) fn apply(db: &Connection, mut data: &[u8]) -> Result<Summary> {
                 check_id(&f.id)?;
                 timestamp(f.updated)?;
                 ensure!((1..=MAX_ROWS as i64).contains(&f.latest), BROKEN);
-                db.execute("INSERT INTO documents(id,space,name,shared,version,updated) VALUES(?1,?2,?3,?4,?5,?6)",
-                    params![f.id,f.space,f.name,f.shared,f.latest,f.updated])?;
+                if let Some(when) = f.removed {
+                    timestamp(when)?;
+                    ensure!(f.shared, BROKEN);
+                }
+                db.execute("INSERT INTO documents(id,space,name,shared,version,updated,removed) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                    params![f.id,f.space,f.name,f.shared,f.latest,f.updated,f.removed])?;
                 counts.files += 1;
             }
             Entry::Revision(v) => {

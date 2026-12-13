@@ -100,7 +100,7 @@ pub(super) fn snapshot(db: &Connection) -> Result<Zeroizing<Vec<u8>>> {
     )?;
     out.rows(
         db,
-        "SELECT id,space,name,shared,version,updated FROM documents ORDER BY rowid",
+        "SELECT id,space,name,shared,version,updated,removed FROM documents ORDER BY rowid",
         |r| {
             Ok(Entry::File(File {
                 id: r.get(0)?,
@@ -109,6 +109,7 @@ pub(super) fn snapshot(db: &Connection) -> Result<Zeroizing<Vec<u8>>> {
                 shared: r.get(3)?,
                 latest: r.get(4)?,
                 updated: r.get(5)?,
+                removed: r.get(6)?,
             }))
         },
     )?;

@@ -9,6 +9,8 @@ use tempfile::tempdir;
 
 #[path = "journeys/project_notes.rs"]
 mod project_notes;
+#[path = "journeys/trash.rs"]
+mod trash;
 
 fn model(db: &Store, name: &str) -> Choice {
     let service = db
