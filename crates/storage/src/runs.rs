@@ -226,8 +226,7 @@ impl Store {
     pub fn decide(&self, id: &str, hash: &str, decision: Decision) -> Result<Run> {
         self.decide_with_recipient(id, hash, decision, None)
     }
-    /// Older clients do not display the recipient of an automatic follow-up.
-    /// They may stop or decline, but cannot consent to a background upload.
+    /// An automatic follow-up requires consent to its actual recipient.
     pub fn decide_with_recipient(
         &self,
         id: &str,
@@ -313,19 +312,11 @@ impl Store {
     }
 
     pub fn next_job(&self, target: &agent_protocol::runs::Target) -> Result<Option<Ticket>> {
-        self.next_supported_job(target, true)
-    }
-    pub fn next_supported_job(
-        &self,
-        target: &agent_protocol::runs::Target,
-        accepts_data: bool,
-    ) -> Result<Option<Ticket>> {
         let db = self.lock()?;
         let mut stmt=db.prepare("SELECT data FROM runs WHERE target=?1 AND active=1 AND waiting=0 AND due>?2 ORDER BY rowid")?;
         for row in stmt.query_map(params![target.id, now_ms()], |r| decode::<Run>(r.get(0)?))? {
             let run = row?;
             if run.ticket.proposal.target == *target
-                && (accepts_data || run.ticket.input.is_none())
                 && matches!(run.stage, Stage::Approved | Stage::Received)
             {
                 return Ok(Some(run.ticket));

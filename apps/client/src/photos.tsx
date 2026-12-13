@@ -75,16 +75,15 @@ export function Photo({ id, version, label }: { id: string; version: number; lab
 }
 
 export function MessageFiles({ links }: { links: Citation[] }) {
-  const { thread, info, panel } = useSession()
+  const { thread, panel } = useSession()
   const open = (c: Citation) => panel({ view: 'file', id: c.id, version: c.version, page: c.page })
   const groups: { photo: boolean; files: Citation[] }[] = []
   for (const file of links) {
     const doc = thread?.files.find((s) => s.id === file.id)
     const photo =
-      !!info.thumbnails &&
-      (doc?.version === file.version
+      doc?.version === file.version
         ? doc.mime.startsWith('image/')
-        : /\.(jpeg|png|jpg|gif|webp)$/i.test(file.title))
+        : /\.(jpeg|png|jpg|gif|webp)$/i.test(file.title)
     const tail = groups.at(-1)
     if (photo && tail?.photo) tail.files.push(file)
     else groups.push({ photo, files: [file] })

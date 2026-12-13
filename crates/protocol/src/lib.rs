@@ -305,23 +305,7 @@ pub struct Sent {
 
 #[derive(Serialize, Deserialize)]
 pub struct Overview {
-    #[serde(default)]
-    pub shared_reading: bool,
-    #[serde(default)]
-    pub page_preview: bool,
-    #[serde(default)]
-    pub project_notes: bool,
-    #[serde(default)]
-    pub extended_search: bool,
-    #[serde(default)]
-    pub chatgpt: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trash: Option<std::collections::BTreeMap<String, i64>>,
-    #[serde(default)]
-    pub data_runs: bool,
-    #[serde(default)]
-    pub continuous: bool,
-    #[serde(default)]
+    pub trash: std::collections::BTreeMap<String, i64>,
     pub inbox: inbox::Badge,
     pub version: String,
     pub protocol: u32,

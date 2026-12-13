@@ -5,11 +5,10 @@ import { BackStep, Busy, Problem, useAction } from './primitives'
 import type { Service } from './schema'
 import { useSession } from './workspace'
 
-export function legacyOpenAI(s: Pick<Service, 'api' | 'endpoint'>) {
-  if (s.api === 'chatgpt') return false
+export function isOpenAI(endpoint: string) {
   try {
     return ['api.openai.com', 'auth.openai.com', 'chatgpt.com'].includes(
-      new URL(s.endpoint).hostname.replace(/\.+$/, ''),
+      new URL(endpoint).hostname.replace(/\.+$/, ''),
     )
   } catch {
     return false
@@ -29,7 +28,6 @@ type Login = { url: string; attempt: string }
 type Status = { status: 'waiting' | 'verifying' | 'success' | 'error'; message?: string }
 export function ChatGPT({ service }: { service?: Service }) {
   const { info, popPanel, refresh, notice } = useSession()
-  const legacy = !!service && legacyOpenAI(service)
   const existing = service?.api === 'chatgpt'
   const [attempt, set] = useState<Login>()
   const [again, retry] = useState(0)
@@ -41,7 +39,7 @@ export function ChatGPT({ service }: { service?: Service }) {
   const { run, busy, error: operationError } = useAction()
   const latest = useRef({ refresh, notice, popPanel })
   latest.current = { refresh, notice, popPanel }
-  const enabled = !!info.chatgpt && !legacy && !disconnected
+  const enabled = !disconnected
   useEffect(() => {
     if (!enabled) return
     let live = true,
@@ -110,14 +108,12 @@ export function ChatGPT({ service }: { service?: Service }) {
   function signOut() {
     void run(async () => {
       if (!service) return
-      const revoked = legacy
-        ? (await api({ op: 'remove_service', id: service.id }), true)
-        : (
-            await api<{ revoked: boolean }>({
-              op: 'chatgpt',
-              input: { action: 'logout', id: service.id },
-            })
-          ).revoked
+      const revoked = (
+        await api<{ revoked: boolean }>({
+          op: 'chatgpt',
+          input: { action: 'logout', id: service.id },
+        })
+      ).revoked
       await refresh()
       if (!revoked) {
         ask(false)
@@ -125,10 +121,9 @@ export function ChatGPT({ service }: { service?: Service }) {
         return
       }
       popPanel()
-      notice(legacy ? '已移除旧配置' : '已退出 ChatGPT')
+      notice('已退出 ChatGPT')
     })
   }
-  if (!info.chatgpt) return <p className="hint">请先更新主服务，再使用 ChatGPT 登录。</p>
   if (disconnected)
     return (
       <section className="stack">
@@ -149,30 +144,16 @@ export function ChatGPT({ service }: { service?: Service }) {
             if (!busy) ask(false)
           }}
         />
-        <p>
-          {legacy
-            ? '确认移除旧的 OpenAI 密钥配置？'
-            : '所有连接到这里的设备将停止使用这个 ChatGPT 账号。'}
-          原有对话和文件保留。
-        </p>
+        <p>所有连接到这里的设备将停止使用这个 ChatGPT 账号。原有对话和文件保留。</p>
         <Problem text={operationError} />
         <div className="actions">
           <button className="subtle" disabled={busy} onClick={() => ask(false)}>
             取消
           </button>
           <button className="danger" disabled={busy} onClick={signOut}>
-            {legacy ? '确认移除' : '确认退出'}
+            确认退出
           </button>
         </div>
-      </section>
-    )
-  if (legacy)
-    return (
-      <section className="stack">
-        <p>旧的 OpenAI 密钥已停用。请在接入模型时选择 ChatGPT 登录。</p>
-        <button className="quiet danger" onClick={() => ask(true)}>
-          移除旧配置
-        </button>
       </section>
     )
   const here = info.linked?.name

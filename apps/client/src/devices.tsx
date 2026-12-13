@@ -372,7 +372,17 @@ export function Devices({
     content = (
       <>
         {!standalone && <h3>连接电脑或服务器</h3>}
-        <Join name={name} editName={edit} join={join} pending={busy} android={onMobile} />
+        <Join
+          name={name}
+          editName={edit}
+          join={join}
+          pending={busy}
+          android={onMobile}
+          clearIssue={() => {
+            setError('')
+            report('')
+          }}
+        />
         {!standalone && (
           <button className="quiet" onClick={() => show('home')}>
             返回

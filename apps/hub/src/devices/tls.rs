@@ -232,7 +232,6 @@ impl Channel {
             reqwest::StatusCode::FORBIDDEN => bail!(Invalid(
                 "这台设备还没有导出权限，请在主服务上使用新版管理连接码重新添加。"
             )),
-            reqwest::StatusCode::NOT_FOUND => bail!(Invalid("请先更新主服务，再导出备份。")),
             _ => 2048,
         };
         let size = response.content_length().unwrap_or_default();
@@ -296,12 +295,6 @@ impl Channel {
         secret: Option<&str>,
     ) -> Result<serde_json::Value> {
         let call: RequestBuilder = self.client.post(format!("{}{path}", self.base)).json(body);
-        // Keep the original poll and report bodies readable by older hosts.
-        let call = if path == "/v1/work" {
-            call.header("x-pa-run-input", "1")
-        } else {
-            call
-        };
         let request = if let Some(token) = secret {
             call.bearer_auth(token)
         } else {

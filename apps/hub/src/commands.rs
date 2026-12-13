@@ -82,19 +82,12 @@ pub enum Command {
         fingerprint: String,
         revise: bool,
     },
-    Reading {
-        key: String,
-    },
     Cursor {
         key: String,
     },
     SaveCursor {
         key: String,
         base: i64,
-        position: agent_protocol::Reading,
-    },
-    Bookmark {
-        key: String,
         position: agent_protocol::Reading,
     },
     IndexPdf {
@@ -227,9 +220,11 @@ impl App {
             input: Some(_),
             ..
         } = &command
-            && !self.supports_files(&db.run_target(id)?).await
+            && !self.targets().await.contains(&db.run_target(id)?)
         {
-            return Err(Invalid("这台电脑暂时不能接收文件。请检查连接并更新执行端。").into());
+            return Err(
+                Invalid("这台电脑暂时不能接收文件。请检查设备是否在线并已开启执行。").into(),
+            );
         }
         match command {
             CheckUpdate => Ok(json!(crate::releases::latest().await?)),
@@ -357,8 +352,6 @@ fn local(db: &Store, command: Command) -> Result<Value> {
     use Command::*;
     let result = match command {
         Overview => to_value(db.overview()?).map(|mut view| {
-            view["worker_models"] = json!(true);
-            view["thumbnails"] = json!(true);
             if let Some(offer) = crate::mobile_update::offer() {
                 view["android_update"] = json!(offer);
             }
@@ -384,14 +377,12 @@ fn local(db: &Store, command: Command) -> Result<Value> {
             let data = db.notice_pdf(&notice, &id)?;
             to_value(base64::engine::general_purpose::STANDARD.encode(data))
         }
-        Reading { key } => to_value(db.reading(&key)?),
         Cursor { key } => to_value(db.cursor(&key)?),
         SaveCursor {
             key,
             base,
             position,
         } => to_value(db.save_cursor(&key, base, position)?),
-        Bookmark { key, position } => to_value(db.bookmark(&key, &position)?),
         IndexPdf {
             id,
             version,

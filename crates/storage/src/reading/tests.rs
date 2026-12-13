@@ -26,11 +26,6 @@ fn chat() -> (TempDir, Store, String, Reading) {
 fn reopening_does_not_move_the_conversation_or_emit_a_change() {
     let (dir, db, key, mut pos) = chat();
     let initial = db.revision().unwrap();
-    let old = Reading {
-        offset: 5,
-        ..Reading::default()
-    };
-    db.bookmark(&key, &old).unwrap();
     assert!(db.cursor(&key).unwrap().position.is_none());
     assert!(db.save_cursor(&key, 0, pos.clone()).unwrap().accepted);
     pos.offset = -10;
@@ -40,7 +35,6 @@ fn reopening_does_not_move_the_conversation_or_emit_a_change() {
     drop(db);
     let reopened = Store::open(dir.path()).unwrap();
     assert_eq!(reopened.revision().unwrap(), initial);
-    assert_eq!(reopened.reading(&key).unwrap().unwrap().offset, 5);
     let active = reopened.cursor(&key).unwrap().position.unwrap();
     assert_eq!(active.offset, -72);
     assert_eq!(active.paragraph.unwrap().height, 340);

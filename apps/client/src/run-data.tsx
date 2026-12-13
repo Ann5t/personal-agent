@@ -12,16 +12,10 @@ const supported = (f: Doc) =>
   f.size > 0 &&
   f.size <= 1024 * 1024
 export function useExecutionInput(code: string, busy: boolean) {
-  const { thread, info } = useSession()
+  const { thread } = useSession()
   const [file, choose] = useState<InputFile>()
   const [word, filter] = useState('')
   if (!/\binput_data\b/.test(code)) return { ready: true, selector: null, selection: {} }
-  if (!info.data_runs)
-    return {
-      ready: false,
-      selector: <Problem text="请先更新主服务，才能把一份资料交给电脑计算。" />,
-      selection: {},
-    }
   const all = thread?.files.filter(supported) ?? []
   const selected = all.find(
     (f) => f.id === file?.id && f.digest === file.digest && f.version === file.version,
@@ -90,10 +84,8 @@ export function useExecutionInput(code: string, busy: boolean) {
 type Preview = { table: NumericTable | null; saved: Doc | null; may_revise: boolean }
 
 export function useResult(item?: DeviceRun) {
-  const { info } = useSession()
   const [data, set] = useState<{ id: string; view?: Preview; error?: string }>()
-  const id =
-    info.data_runs && item?.stage === 'completed' && item.output.trim() ? item.ticket.id : undefined
+  const id = item?.stage === 'completed' && item.output.trim() ? item.ticket.id : undefined
   const [token, reload] = useState(0)
   useEffect(() => {
     if (!id) return

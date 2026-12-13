@@ -124,18 +124,9 @@ export type Content = {
   origin?: [string, string] | null
 }
 export type Overview = {
-  worker_models?: boolean
-  thumbnails?: boolean
   android_update?: { version: string; digest: string; size: number }
   remote_backup?: boolean
-  shared_reading?: boolean
-  page_preview?: boolean
-  project_notes?: boolean
-  extended_search?: boolean
-  chatgpt?: boolean
-  trash?: Record<string, number>
-  data_runs?: boolean
-  continuous?: boolean
+  trash: Record<string, number>
   inbox?: {
     enabled: boolean
     unread: number

@@ -386,7 +386,6 @@ fn only_the_reviewed_version_crosses_the_receipt_channel_until_start() {
     let device = &run.ticket.proposal.target;
     let hash = &run.fingerprint;
     assert_ne!(hash, &l.fingerprint);
-    assert!(l.hub.next_supported_job(device, false).unwrap().is_none());
     assert_eq!(l.hub.next_job(device).unwrap().unwrap(), run.ticket);
     assert!(l.hub.execution_input(&device.id, id, hash).is_err());
     assert!(l.hub.received(&device.id, id, &l.fingerprint).is_err());

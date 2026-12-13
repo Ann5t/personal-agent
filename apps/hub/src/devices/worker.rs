@@ -94,7 +94,7 @@ impl Worker {
                 .send("/v1/work", &work, Some(&link.target.secret))
                 .await?
         } else {
-            self.app.worker_message(None, &work, true).await?
+            self.app.worker_message(None, &work).await?
         };
         Ok(serde_json::from_value(reply)?)
     }

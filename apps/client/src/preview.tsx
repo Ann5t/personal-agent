@@ -32,8 +32,7 @@ const preview = <T,>(input: object, signal?: AbortSignal) =>
   api<T>({ op: 'preview', input }, signal)
 
 export function PreviewButton({ source }: { source: PageSource }) {
-  const { info, panel } = useSession()
-  if (!info.page_preview) return null
+  const { panel } = useSession()
   const open = (
     <button
       className={source.type === 'answer' ? 'quiet' : 'subtle'}
@@ -55,7 +54,7 @@ export function PreviewButton({ source }: { source: PageSource }) {
 
 export function PreviewEntry({ state }: { state?: PreviewStatus }) {
   const { info, panel } = useSession()
-  if (!info.page_preview || info.platform === 'android') return null
+  if (info.platform === 'android') return null
   return (
     <Row
       icon={<AppWindow />}

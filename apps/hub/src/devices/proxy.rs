@@ -104,7 +104,7 @@ impl App {
                 self.route(headers).await?;
                 return Ok(result);
             }
-            "draft" | "save_draft" | "reading" | "bookmark" | "location" => {
+            "draft" | "save_draft" | "location" => {
                 let action = serde_json::from_value(body).map_err(|_| INVALID)?;
                 let db = self.db.clone();
                 let owner = server.clone();
@@ -128,13 +128,6 @@ impl App {
                                 &draft,
                                 uploads.as_deref(),
                             )?;
-                            Ok(Value::Null)
-                        }
-                        Reading { key } => Ok(serde_json::to_value(
-                            db.reading(&format!("{owner}:{key}"))?,
-                        )?),
-                        Bookmark { key, position } => {
-                            db.bookmark(&format!("{owner}:{key}"), &position)?;
                             Ok(Value::Null)
                         }
                         Location => Ok(json!(db.location().parent())),

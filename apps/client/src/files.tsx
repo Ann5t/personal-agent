@@ -37,9 +37,7 @@ import { FileSelect } from './file-select'
 const Pdf = lazy(() => import('./pdf'))
 
 function DocIcon({ doc }: { doc: Doc }) {
-  const { info } = useSession()
-  if (info.thumbnails && doc.mime.startsWith('image/'))
-    return <Photo id={doc.id} version={doc.version} />
+  if (doc.mime.startsWith('image/')) return <Photo id={doc.id} version={doc.version} />
   if (doc.mime.startsWith('image/')) return <Picture />
   if (/\.(csv|tsv)$/i.test(doc.name)) return <FileSpreadsheet />
   return doc.mime.startsWith('text') || doc.mime === 'application/pdf' ? <FileText /> : <File />
@@ -58,9 +56,9 @@ export function Files({ global, previous }: { global: boolean; previous: boolean
   const project = !global && space?.kind === 'project'
   const writable = project && !space.archived
   const removed = id
-    ? info.trash?.[id]
+    ? info.trash[id]
     : global
-      ? Object.values(info.trash ?? {}).reduce((a, b) => a + b, 0)
+      ? Object.values(info.trash).reduce((a, b) => a + b, 0)
       : 0
   const title = global ? '全部资料' : project ? '项目资料' : '对话附件'
   useEffect(() => {
@@ -191,7 +189,7 @@ export function Files({ global, previous }: { global: boolean; previous: boolean
           <button className="feature" onClick={() => open(featured)}>
             <small>{featured.id === linked ? '最近引用' : '最近的内容'}</small>
             <strong>{featured.name}</strong>
-            {info.thumbnails && featured.mime.startsWith('image/') && (
+            {featured.mime.startsWith('image/') && (
               <Photo id={featured.id} version={featured.version} />
             )}
             <span>{featured.summary}</span>
@@ -297,7 +295,7 @@ export function FileView({
   const [deleting, remove] = useState<Doc>()
   const [confirm, ask] = useState(false)
   const currentVersion = thread?.files.find((file) => file.id === id)?.version
-  const trashed = Object.values(info.trash ?? {}).reduce((n, total) => n + total, 0)
+  const trashed = Object.values(info.trash).reduce((n, total) => n + total, 0)
   useEffect(() => {
     if (!visible) return
     let valid = true
@@ -420,7 +418,7 @@ export function FileView({
               <Icon label="下载原件" disabled={busy} onClick={() => run(() => download(value))}>
                 <Download />
               </Icon>
-              {writable && !old && doc?.shared && info.trash && (
+              {writable && !old && doc?.shared && (
                 <Icon
                   label="删除资料"
                   disabled={busy}

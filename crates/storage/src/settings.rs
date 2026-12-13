@@ -7,15 +7,10 @@ use zeroize::Zeroizing;
 
 pub(crate) fn services(db: &Connection) -> Result<Vec<Service>> {
     let mut stmt = db.prepare("SELECT config FROM services ORDER BY created,rowid")?;
-    let rows = stmt.query_map([], |r| {
-        let mut s: Service = decode(r.get(0)?)?;
-        if s.api != Api::Chatgpt && rules::openai_endpoint(&s.endpoint) {
-            // Keep a removable record only. Never route a turn to an old API key.
-            s.models.clear();
-        }
-        Ok(s)
-    })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let rows = stmt.query_map([], |row| decode::<Service>(row.get(0)?))?;
+    let mut services = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    services.retain(|s| rules::check_provider(s.api, &s.endpoint).is_ok());
+    Ok(services)
 }
 
 pub(crate) fn defaults(db: &Connection) -> Result<Choice> {
@@ -99,15 +94,9 @@ impl Store {
                 params![id, encode(&service)?, sealed, now_ms()],
             )?;
             let global = defaults(db)?;
-            let replaces_key = plan
-                && service_at(db, &global.service)?.is_some_and(|(s, _)| {
-                    s.api != Api::Chatgpt && rules::openai_endpoint(&s.endpoint)
-                });
-            if let Some(model) = service
-                .models
-                .first()
-                .filter(|_| global.service.is_empty() || replaces_key)
-            {
+            let configured =
+                !global.service.is_empty() && services(db)?.iter().any(|s| s.id == global.service);
+            if !configured && let Some(model) = service.models.first() {
                 let choice = Choice {
                     service: id,
                     model: model.id.clone(),

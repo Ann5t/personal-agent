@@ -7,7 +7,7 @@ use rusqlite::params;
 #[cfg(test)]
 mod tests;
 
-fn key(value: &str) -> Result<String> {
+fn cursor_key(value: &str) -> Result<String> {
     if value.is_empty()
         || value.len() > 160
         || !value
@@ -16,23 +16,10 @@ fn key(value: &str) -> Result<String> {
     {
         bail!(Invalid("无法识别阅读位置。"))
     }
-    Ok(format!("reading:{value}"))
+    Ok(format!("cursor:{value}"))
 }
 
 impl Store {
-    pub fn reading(&self, id: &str) -> Result<Option<Reading>> {
-        let db = self.lock()?;
-        read_pref(&db, &key(id)?)
-    }
-
-    pub fn bookmark(&self, id: &str, value: &Reading) -> Result<()> {
-        let db = self.lock()?;
-        if value.page > 1_000_000 || value.anchor.len() > 128 {
-            bail!(Invalid("无效的阅读位置。"))
-        }
-        set_pref(&db, &key(id)?, value)
-    }
-
     pub fn index_pdf(
         &self,
         id: &str,
@@ -53,10 +40,6 @@ impl Store {
 
 // Shared reading has its own revision per conversation or PDF version. It must
 // never wake long polls, appear in project history or advance a draft.
-fn cursor_key(id: &str) -> Result<String> {
-    key(id)?;
-    Ok(format!("cursor:{id}"))
-}
 
 fn validate(db: &rusqlite::Connection, id: &str, pos: &Reading) -> Result<()> {
     const BAD: Invalid = Invalid("无法识别这条阅读记录，请重新打开。");

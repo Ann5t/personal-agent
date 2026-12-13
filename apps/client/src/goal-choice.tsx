@@ -5,7 +5,6 @@ import { lookup } from './schema'
 export function GoalChoice() {
   const { draft, update, info, choice } = useSession()
   const value = draft.goal
-  if (!info.continuous && !value) return null
   const { service, model } = lookup(info, choice)
   const options = service?.models.filter((m) => m.id !== model?.id) || []
   const valid =
@@ -55,7 +54,7 @@ export function GoalChoice() {
               </select>
             </label>
           </div>
-          {((info.worker_models && options.length > 0) || draft.worker) && (
+          {(options.length > 0 || draft.worker) && (
             <label className="goal-worker">
               分工时用
               <select
@@ -75,21 +74,18 @@ export function GoalChoice() {
                   </option>
                 )}
                 <option value="">当前模型</option>
-                {info.worker_models &&
-                  options.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name || m.id}
-                    </option>
-                  ))}
+                {options.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name || m.id}
+                  </option>
+                ))}
               </select>
             </label>
           )}
           <p className="hint">
-            {draft.worker && info.worker_models
+            {draft.worker
               ? '需要分头核对时，所选模型也会收到本次上下文。共用调用上限，只对本条生效。'
-              : info.continuous
-                ? '仅本条生效。所选模型可分头处理，提前完成就停。搜索另计，实际费用由服务商决定。'
-                : '主服务尚未支持。请先关闭此选项或升级主服务。'}
+              : '仅本条生效。所选模型可分头处理，提前完成就停。搜索另计，实际费用由服务商决定。'}
           </p>
         </>
       )}

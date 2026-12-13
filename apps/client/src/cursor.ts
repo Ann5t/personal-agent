@@ -1,7 +1,6 @@
 import { useMemo } from 'react'
 import { api } from './api'
 import type { Reading } from './schema'
-import { useSession } from './workspace'
 
 // A view may be reopened before the previous view's final write has returned.
 // Keep unrelated books and conversations independent.
@@ -20,31 +19,19 @@ type Cursor = { revision: number; position: Reading | null }
 type Result = { revision: number; accepted: boolean }
 
 export function useCursor(key: string) {
-  const { info } = useSession()
-  const shared = !!info.shared_reading
   return useMemo(() => {
     let base = 0
     let generation = 0
     return {
       load: () =>
         ordered(key, async () => {
-          if (shared) {
-            const state = await api<Cursor>({ op: 'cursor', key })
-            base = state.revision
-            if (state.position) return state.position
-          }
-          // Devices keep their own bookmarks from before the host was upgraded.
-          // Looking at one is not enough to publish it as a shared position.
-          return api<Reading | null>({ op: 'reading', key })
+          const state = await api<Cursor>({ op: 'cursor', key })
+          base = state.revision
+          return state.position
         }),
       save: (position: Reading) => {
         const initial = generation
         return ordered(key, async () => {
-          if (!shared) {
-            const { page, anchor, offset, bottom } = position
-            await api({ op: 'bookmark', key, position: { page, anchor, offset, bottom } })
-            return true
-          }
           if (initial !== generation) return false
           const update = await api<Result>({ op: 'save_cursor', key, base, position })
           base = update.revision
@@ -55,5 +42,5 @@ export function useCursor(key: string) {
         })
       },
     }
-  }, [key, shared])
+  }, [key])
 }

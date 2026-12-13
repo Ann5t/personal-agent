@@ -1,7 +1,7 @@
 import { TransferLink } from './backup'
 import { Installation } from './installation'
 import { GoalChoice } from './goal-choice'
-import { ChatGPT, Usage, legacyOpenAI } from './chatgpt'
+import { ChatGPT, Usage, isOpenAI } from './chatgpt'
 import { useState } from 'react'
 import { WebSource, WebSettings, WebChoice, deepseekSource } from './web-sources'
 import { Devices } from './devices'
@@ -77,7 +77,7 @@ export function Connect({ service, previous }: { service?: Service; previous: bo
   const [confirm, ask] = useState(false)
   const { busy, error, setError, run } = useAction()
   const shared =
-    entry.key === 'deepseek' && info.extended_search
+    entry.key === 'deepseek'
       ? service
         ? deepseekSource(service)
           ? service
@@ -153,8 +153,8 @@ export function Connect({ service, previous }: { service?: Service; previous: bo
   const filtered = catalog.filter((m) =>
     (m.id + ' ' + m.name).toLowerCase().includes(query.trim().toLowerCase()),
   )
-  const plan = entry.key === 'plan' || (!!service && legacyOpenAI(service))
-  const blocked = !plan && !builtin && legacyOpenAI({ api: protocol, endpoint })
+  const plan = entry.key === 'plan'
+  const blocked = !plan && !builtin && isOpenAI(endpoint)
   return (
     <>
       <Header title={service ? '管理模型服务' : '接入模型'} previous={previous} />
@@ -834,30 +834,19 @@ export function Settings({
               )}
               <div>
                 {info.services.some((s) => s.models.length > 0) && <h4>模型服务</h4>}
-                {info.services.filter(legacyOpenAI).map((s) => (
+                {info.services.filter(deepseekSource).map((s) => (
                   <Row
                     key={s.id}
                     icon={<Server />}
                     tail={<ChevronRight />}
                     onClick={() => panel({ view: 'connect', service: s })}
                   >
-                    OpenAI 旧配置<small>已停用，可移除</small>
+                    {s.name}
+                    <small>已沿用搜索密钥，选择模型</small>
                   </Row>
                 ))}
-                {info.extended_search &&
-                  info.services.filter(deepseekSource).map((s) => (
-                    <Row
-                      key={s.id}
-                      icon={<Server />}
-                      tail={<ChevronRight />}
-                      onClick={() => panel({ view: 'connect', service: s })}
-                    >
-                      {s.name}
-                      <small>已沿用搜索密钥，选择模型</small>
-                    </Row>
-                  ))}
                 {info.services
-                  .filter((s) => s.models.length && !legacyOpenAI(s))
+                  .filter((s) => s.models.length)
                   .map((s) => (
                     <Row
                       key={s.id}

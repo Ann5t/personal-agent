@@ -13,13 +13,7 @@ export function excerpt(body: string) {
 }
 export function NoteActions({ message }: { message: Message }) {
   const { info, space, thread, quoteTo, panel } = useSession()
-  if (
-    !info.project_notes ||
-    !space ||
-    space.archived ||
-    space.id !== message.space ||
-    message.role !== 'assistant'
-  )
+  if (!space || space.archived || space.id !== message.space || message.role !== 'assistant')
     return null
   if (space.kind === 'chat') {
     const parent = info.spaces.find((s) => s.id === space.parent && !s.archived)

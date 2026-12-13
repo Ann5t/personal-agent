@@ -73,7 +73,7 @@ fn deletion_survives_backup_without_breaking_historical_citations() -> anyhow::R
     let peer = Store::open(other.path())?;
     peer.restore_backup(peer.inspect_backup(Zeroizing::new(data), password)?)?;
     assert!(peer.files(None)?.is_empty());
-    assert_eq!(peer.overview()?.trash.unwrap().get(&project), Some(&1));
+    assert_eq!(peer.overview()?.trash.get(&project), Some(&1));
     peer.recover_file(&project, &doc.id, row.removed)?;
     assert_eq!(peer.content(&doc.id, None)?.text, "九点开门");
     Ok(())

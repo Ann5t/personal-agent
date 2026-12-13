@@ -204,19 +204,10 @@ export function Composer({
       update({ text: '' })
       return
     }
-    if (draft.goal && !info.continuous) {
-      notice('请先升级主服务，或在模型选择里关闭持续推进。')
-      return
-    }
     if (draft.goal && draft.worker) {
       const { service, model } = lookup(info, choice)
       const worker = service?.models.find((m) => m.id === draft.worker?.model)
-      if (
-        !info.worker_models ||
-        !worker ||
-        worker.id === model?.id ||
-        draft.worker.service !== service?.id
-      ) {
+      if (!worker || worker.id === model?.id || draft.worker.service !== service?.id) {
         showPicker('message')
         notice('请重新选择分工模型，或沿用当前模型。')
         return

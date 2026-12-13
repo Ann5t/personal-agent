@@ -307,11 +307,7 @@ async fn work(
         return DENIED.into_response();
     };
     let secret = key(&headers);
-    let accepts_data = headers
-        .get("x-pa-run-input")
-        .and_then(|value| value.to_str().ok())
-        == Some("1");
-    server::result(app.worker_message(Some(secret), &input, accepts_data).await)
+    server::result(app.worker_message(Some(secret), &input).await)
 }
 // Encrypted export only. No upload, restore, file name, ticket, model key or
 // pairing record can be requested through this route.

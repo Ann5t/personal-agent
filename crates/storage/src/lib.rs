@@ -165,14 +165,7 @@ impl Store {
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(Overview {
-            shared_reading: true,
-            project_notes: true,
-            extended_search: true,
-            chatgpt: true,
-            trash: Some(trash::counts(&db)?),
-            page_preview: true,
-            continuous: true,
-            data_runs: true,
+            trash: trash::counts(&db)?,
             inbox: inbox::badge(&db, agent_protocol::now_ms())?,
             version: VERSION.into(),
             protocol: PROTOCOL,

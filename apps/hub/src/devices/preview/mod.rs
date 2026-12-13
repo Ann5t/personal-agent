@@ -212,22 +212,7 @@ impl App {
             links.preview.attempt = links.preview.attempt.wrapping_add(1);
             let attempt = links.preview.attempt;
             if enabled {
-                let remote = links.connection();
                 drop(links);
-                if let Some(c) = remote {
-                    let result = c
-                        .channel
-                        .send(
-                            "/v1/command",
-                            &json!({"op":"overview"}),
-                            Some(&c.target.secret),
-                        )
-                        .await?;
-                    ensure!(
-                        result["page_preview"] == true,
-                        Invalid("请先更新主服务，再开启网页预览。")
-                    );
-                }
                 worker::probe().await?;
                 links = self.links.lock().await;
                 ensure!(

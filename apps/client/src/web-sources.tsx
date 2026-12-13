@@ -18,7 +18,6 @@ const providers = [
   { api: 'searxng', name: 'SearXNG', endpoint: '' },
   { api: 'custom_search', name: '自定义接入', endpoint: '' },
 ] as const
-const original = new Set(['deepseek_search', 'brave', 'tavily', 'searxng'])
 export const deepseekSource = (s: Service) =>
   s.api === 'deepseek_search' &&
   ['https://api.deepseek.com', 'https://api.deepseek.com/v1'].includes(s.endpoint)
@@ -181,13 +180,11 @@ export function WebSource({
                 setError('')
               }}
             >
-              {providers
-                .filter((p) => info.extended_search || original.has(p.api))
-                .map((p) => (
-                  <option key={p.api} value={p.api}>
-                    {p.name}
-                  </option>
-                ))}
+              {providers.map((p) => (
+                <option key={p.api} value={p.api}>
+                  {p.name}
+                </option>
+              ))}
             </select>
           </label>
         ) : (
@@ -204,7 +201,7 @@ export function WebSource({
           </>
         ) : (
           <>
-            {kind === 'deepseek_search' && !custom && info.extended_search && (
+            {kind === 'deepseek_search' && !custom && (
               <p className="hint">与 DeepSeek 模型共用密钥。接入后在模型设置里选择要用的模型。</p>
             )}
             {kind === 'custom_search' && !service && (

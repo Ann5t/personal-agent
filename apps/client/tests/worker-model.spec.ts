@@ -66,11 +66,7 @@ test('临时指定同一服务的另一个模型，重开草稿，实际只在�
   ])
 })
 
-test('关闭持续推进、改变主模型或连到旧服务不会暗中保留后台模型', async ({
-  page,
-  host,
-  provider,
-}) => {
+test('关闭持续推进或改变主模型不会暗中保留后台模型', async ({ page, host, provider }) => {
   await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await field(page).fill('还没发出')
@@ -89,18 +85,11 @@ test('关闭持续推进、改变主模型或连到旧服务不会暗中保留�
   await expect(page.getByLabel('分工时用')).toHaveValue('')
   await button(page, '恢复默认选择').click()
   await expect(field(page)).toHaveValue('还没发出')
-  await page.route('**/api', async (route) => {
-    if (route.request().postDataJSON().op !== 'overview') return route.continue()
-    const response = await route.fetch()
-    const json = await response.json()
-    delete json.worker_models
-    await route.fulfill({ response, json })
-  })
   await page.waitForTimeout(480)
   await page.reload()
   await expect(field(page)).toHaveValue('还没发出')
   await button(page, pick).click()
   await expect(mode).toBeChecked()
-  await expect(page.getByLabel('分工时用')).toHaveCount(0)
+  await expect(page.getByLabel('分工时用')).toHaveValue('')
   expect(provider.calls).toHaveLength(0)
 })

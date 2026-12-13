@@ -148,24 +148,11 @@ test('电脑发照片，手机只加载小图，选第二张才取原版，回�
     await phone.close()
   }
 })
-test('小图取不到时仍能点文件名打开原图，旧主服务不发起缩略图请求', async ({
-  page,
-  host,
-  provider,
-}) => {
-  let support = true,
-    thumbs = 0
+test('小图取不到时仍能点文件名打开原图', async ({ page, host, provider }) => {
   await page.route('**/api', async (route) => {
     const req = route.request().postDataJSON()
     if (req.op === 'thumbnail') {
-      thumbs++
       return route.fulfill({ status: 200, json: null })
-    }
-    if (req.op === 'overview' && !support) {
-      const response = await route.fetch()
-      const data = await response.json()
-      delete data.thumbnails
-      return route.fulfill({ response, json: data })
     }
     return route.continue()
   })
@@ -177,13 +164,6 @@ test('小图取不到时仍能点文件名打开原图，旧主服务不发起�
   await expect(page.locator('.photo').getByText('街景-2.png')).toBeVisible()
   await button(page, '街景-2.png').click()
   await expect(dialog(page).getByRole('img', { name: '街景-2.png' })).toBeVisible()
-  support = false
-  const n = thumbs
-  await page.reload()
-  await nav(page)
-  await button(page, '拍照').click()
-  await expect(page.locator('.file-link')).toHaveCount(2)
-  expect(thumbs).toBe(n)
 })
 
 test('主模型能读图，但分工模型不能时提醒改选，禁止发送并保留照片和文字', async ({

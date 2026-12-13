@@ -82,12 +82,14 @@ export function Join({
   name,
   editName,
   join,
+  clearIssue,
   pending,
   android,
 }: {
   name: string
   editName: (s: string) => void
   join: (code: string, confirmed?: string) => void
+  clearIssue: () => void
   pending: boolean
   android: boolean
 }) {
@@ -99,6 +101,7 @@ export function Join({
   function read(el: HTMLInputElement) {
     const file = el.files?.[0]
     if (!file) return
+    clearIssue()
     el.value = ''
     void run(async () => {
       const raw = await readImage(file)
@@ -138,7 +141,10 @@ export function Join({
         <input
           maxLength={40}
           value={name}
-          onChange={(e) => editName(e.target.value)}
+          onChange={(e) => {
+            clearIssue()
+            editName(e.target.value)
+          }}
           disabled={busy || pending}
         />
       </label>
@@ -156,6 +162,7 @@ export function Join({
           value={code}
           disabled={pending || busy}
           onChange={(e) => {
+            clearIssue()
             fill(e.target.value)
             setError('')
           }}
@@ -179,7 +186,15 @@ export function Join({
       </button>
       <div className="join-options">
         {android && (
-          <button className="quiet" disabled={disabled} onClick={() => scan(true)}>
+          <button
+            className="quiet"
+            disabled={disabled}
+            onClick={() => {
+              clearIssue()
+              setError('')
+              scan(true)
+            }}
+          >
             <Camera />
             扫描二维码
           </button>

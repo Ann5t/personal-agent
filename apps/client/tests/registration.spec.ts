@@ -179,6 +179,8 @@ test('连接码可取消、重发。粘贴不完整或已经作废的码不会�
     await input.fill(code)
     await button(mobile, '连接').click()
     await expect(mobile.getByRole('alert')).toContainText(/已使用|已过期/)
+    await input.fill('')
+    await expect(mobile.getByRole('alert')).toHaveCount(0)
     await expect(dialog(mobile)).toBeVisible()
   } finally {
     await mobile.close()

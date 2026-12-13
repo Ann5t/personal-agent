@@ -12,7 +12,7 @@ pub(super) struct Binding {
 }
 #[derive(Default)]
 pub(super) struct Workers {
-    pub active: HashMap<String, (Target, Instant, bool)>,
+    pub active: HashMap<String, (Target, Instant)>,
     pub verified: Option<Binding>,
     pub problem: Option<String>,
 }
@@ -92,21 +92,6 @@ impl Links {
 }
 
 impl App {
-    pub(crate) async fn supports_files(&self, target: &Target) -> bool {
-        let links = self.links.lock().await;
-        links
-            .workers
-            .verified
-            .as_ref()
-            .is_some_and(|binding| &binding.target == target)
-            || links
-                .workers
-                .active
-                .get(&target.id)
-                .is_some_and(|(known, seen, files)| {
-                    *files && known == target && seen.elapsed() < Duration::from_secs(25)
-                })
-    }
     pub(crate) async fn targets(&self) -> Vec<Target> {
         let mut links = self.links.lock().await;
         let mut list = Vec::new();
@@ -118,18 +103,13 @@ impl App {
         links
             .workers
             .active
-            .retain(|_, (_, seen, _)| seen.elapsed() < Duration::from_secs(25));
-        list.extend(links.workers.active.values().map(|(t, _, _)| t.clone()));
+            .retain(|_, (_, seen)| seen.elapsed() < Duration::from_secs(25));
+        list.extend(links.workers.active.values().map(|(t, _)| t.clone()));
         list.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
         list
     }
 
-    pub(super) async fn worker_message(
-        &self,
-        key: Option<&str>,
-        work: &Work,
-        accepts_data: bool,
-    ) -> Result<Value> {
+    pub(super) async fn worker_message(&self, key: Option<&str>, work: &Work) -> Result<Value> {
         let target = &work.target;
         let mut change = self.clock.subscribe();
         let mut links = self.links.lock().await;
@@ -139,21 +119,19 @@ impl App {
         let result = match &work.action {
             Poll => {
                 if key.is_some() {
-                    links.workers.active.insert(
-                        device.clone(),
-                        (target.clone(), Instant::now(), accepts_data),
-                    );
+                    links
+                        .workers
+                        .active
+                        .insert(device.clone(), (target.clone(), Instant::now()));
                 }
-                if let Some(ticket) = self.db.next_supported_job(target, accepts_data)? {
+                if let Some(ticket) = self.db.next_job(target)? {
                     return Ok(serde_json::to_value(ticket)?);
                 }
                 drop(links);
                 let _ = tokio::time::timeout(Duration::from_secs(7), change.changed()).await;
                 // The peer may have been revoked during the long poll.
                 self.links.lock().await.authorize_worker(key, target)?;
-                return Ok(serde_json::to_value(
-                    self.db.next_supported_job(target, accepts_data)?,
-                )?);
+                return Ok(serde_json::to_value(self.db.next_job(target)?)?);
             }
             Input { id, hash } => {
                 let bytes = self.db.execution_input(device, id, hash)?;
@@ -169,10 +147,10 @@ impl App {
                 // critical section so a follow-up can target it immediately.
                 let response = self.db.report(device, event)?;
                 if key.is_some() {
-                    links.workers.active.insert(
-                        device.clone(),
-                        (target.clone(), Instant::now(), accepts_data),
-                    );
+                    links
+                        .workers
+                        .active
+                        .insert(device.clone(), (target.clone(), Instant::now()));
                 }
                 json!(response)
             }
