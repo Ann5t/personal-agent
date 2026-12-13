@@ -2,20 +2,20 @@
 
 一套自己搭建的个人 AI 助手。选一台电脑或服务器保存对话、项目和资料，手机和其他电脑用连接码加入。出门后可以在手机上追问、看结果，也可以把一次计算交给指定的电脑。
 
-[下载 0.15.0 预览版](https://github.com/Ann5t/personal-agent/releases/tag/v0.15.0) · [更新和卸载](#更新和卸载) · [本版验收](docs/releases/0.15.0.md) · [能做哪些事](#现在可以用到哪一步)
+[下载 0.15.1 预览版](https://github.com/Ann5t/personal-agent/releases/tag/v0.15.1) · [更新和卸载](#更新和卸载) · [本版验收](docs/releases/0.15.1.md) · [能做哪些事](#现在可以用到哪一步)
 
 ## 从哪一步开始
 
 - **我有阿里云服务器，想用手机和电脑共用。** 先在 [Linux 上安装](#linux)，选 `1` 建立主服务，然后在[手机或电脑上加入](#用连接码加入)。
 - **我只有一台电脑。** 安装 Windows 或 Linux 桌面版，选“在本机创建主服务”。只在本机用时不用开放端口。
 - **我已经有连接码。** 装好客户端，直接点“连接电脑或服务器”。不用注册个人助手账号。
-- **我在更新原来的安装。** 先备份，主服务和客户端都升级到本版。直接覆盖安装，勿先卸载。
+- **我在更新原来的安装。** 先在主服务上核对已连接设备并备份，移除不用的设备。先更新主服务，再覆盖安装各客户端，已有配对可以继续用。
 
 | 设备 | 安装包 | 步骤 |
 | --- | --- | --- |
-| 安卓 8.0 及以上 | [通用 APK](https://github.com/Ann5t/personal-agent/releases/download/v0.15.0/personal-agent-0.15.0-android.apk) | [安卓](#安卓) |
-| Windows | [x64 安装程序](https://github.com/Ann5t/personal-agent/releases/download/v0.15.0/personal-agent-0.15.0-windows-x64-setup.exe) · [ARM64 安装程序](https://github.com/Ann5t/personal-agent/releases/download/v0.15.0/personal-agent-0.15.0-windows-arm64-setup.exe) | [Windows](#windows) |
-| Linux 服务器或桌面 | [x64 单文件安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.15.0/personal-agent-0.15.0-linux-x64.run) · [ARM64 单文件安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.15.0/personal-agent-0.15.0-linux-arm64.run) | [Linux](#linux) |
+| 安卓 8.0 及以上 | [通用 APK](https://github.com/Ann5t/personal-agent/releases/download/v0.15.1/personal-agent-0.15.1-android.apk) | [安卓](#安卓) |
+| Windows | [x64 安装程序](https://github.com/Ann5t/personal-agent/releases/download/v0.15.1/personal-agent-0.15.1-windows-x64-setup.exe) · [ARM64 安装程序](https://github.com/Ann5t/personal-agent/releases/download/v0.15.1/personal-agent-0.15.1-windows-arm64-setup.exe) | [Windows](#windows) |
+| Linux 服务器或桌面 | [x64 单文件安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.15.1/personal-agent-0.15.1-linux-x64.run) · [ARM64 单文件安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.15.1/personal-agent-0.15.1-linux-arm64.run) | [Linux](#linux) |
 
 安装包公开下载，不需要 GitHub 账号或开发工具。名称和图标暂用占位。Windows ARM64 版已交叉构建，尚未在真机上运行。
 
@@ -23,7 +23,7 @@
 
 1. ARM64 手机和 x86_64 模拟器都下载表中的通用 APK。在“文件 → 下载”点开安装包。
 2. 若系统询问，只对打开这个文件的应用临时允许[安装未知应用](https://support.google.com/android/answer/9457058?hl=zh-Hans)。装好后可以关掉这项权限。
-3. 初次打开会看到[连接你的设备](docs/screens/android-start.png)。点击[连接电脑或服务器](#用连接码加入)，或先查看模型、搜索来源和本机版本。新手机接入主服务后才能进入聊天。
+3. 手机未连接时会看到[连接你的设备](docs/screens/android-start.png)。点[连接电脑或服务器](#用连接码加入)，或先看模型、搜索来源和本机与版本。升级或恢复留下的项目可以导出备份，但不会直接打开聊天。要在手机上用这些项目，请在空白主服务上恢复备份，再连接手机。
 
 ### Windows
 
@@ -34,17 +34,17 @@
 <details>
 <summary>怎么核对下载文件？Windows 免安装版怎么用？</summary>
 
-Windows 安装包没有商业代码签名。核对发布页的 [SHA256SUMS.txt](https://github.com/Ann5t/personal-agent/releases/download/v0.15.0/SHA256SUMS.txt) 与文件的 SHA-256。下例使用 x64，ARM64 请换对应文件名。结果不一致请停止安装。
+Windows 安装包没有商业代码签名。核对发布页的 [SHA256SUMS.txt](https://github.com/Ann5t/personal-agent/releases/download/v0.15.1/SHA256SUMS.txt) 与文件的 SHA-256。下例使用 x64，ARM64 请换对应文件名。结果不一致请停止安装。
 
 ```powershell
-Get-FileHash .\personal-agent-0.15.0-windows-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\personal-agent-0.15.1-windows-x64-setup.exe -Algorithm SHA256
 ```
 
 ```sh
-sha256sum personal-agent-0.15.0-linux-x64.run
+sha256sum personal-agent-0.15.1-linux-x64.run
 ```
 
-[发布页](https://github.com/Ann5t/personal-agent/releases/tag/v0.15.0)另有 Windows 免安装版。x64 可以运行单个 EXE。ARM64 请完整解压 ZIP，再打开里面的程序。要在这台电脑上使用内置隔离计算和网页预览，推荐安装版。
+[发布页](https://github.com/Ann5t/personal-agent/releases/tag/v0.15.1)另有 Windows 免安装版。x64 可以运行单个 EXE。ARM64 请完整解压 ZIP，再打开里面的程序。要在这台电脑上使用内置隔离计算和网页预览，推荐安装版。
 
 </details>
 
@@ -57,27 +57,27 @@ sha256sum personal-agent-0.15.0-linux-x64.run
 x64
 
 ```sh
-curl -fL -o personal-agent-0.15.0-linux-x64.run \
-  https://github.com/Ann5t/personal-agent/releases/download/v0.15.0/personal-agent-0.15.0-linux-x64.run &&
-sh personal-agent-0.15.0-linux-x64.run
+curl -fL -o personal-agent-0.15.1-linux-x64.run \
+  https://github.com/Ann5t/personal-agent/releases/download/v0.15.1/personal-agent-0.15.1-linux-x64.run &&
+sh personal-agent-0.15.1-linux-x64.run
 ```
 
 ARM64
 
 ```sh
-curl -fL -o personal-agent-0.15.0-linux-arm64.run \
-  https://github.com/Ann5t/personal-agent/releases/download/v0.15.0/personal-agent-0.15.0-linux-arm64.run &&
-sh personal-agent-0.15.0-linux-arm64.run
+curl -fL -o personal-agent-0.15.1-linux-arm64.run \
+  https://github.com/Ann5t/personal-agent/releases/download/v0.15.1/personal-agent-0.15.1-linux-arm64.run &&
+sh personal-agent-0.15.1-linux-arm64.run
 ```
 
-服务器下载慢时，可在电脑上先下载上表的文件。以 x64 为例，在 Windows 下载文件夹打开 PowerShell，替换用户名和 IP 后运行 `scp .\personal-agent-0.15.0-linux-x64.run user@服务器公网IP:~/`。再登录服务器运行上面的 `sh` 那一行。
+服务器下载慢时，可在电脑上先下载上表的文件。以 x64 为例，在 Windows 下载文件夹打开 PowerShell，替换用户名和 IP 后运行 `scp .\personal-agent-0.15.1-linux-x64.run user@服务器公网IP:~/`。再登录服务器运行上面的 `sh` 那一行。
 
 **按用途选择**。如果已安装过，选“更新或修复当前安装”即可，数据和配置保留。
 
 | 菜单 | 怎么选 |
 | --- | --- |
 | 1 作为主服务 | 适合阿里云 ECS、家里的服务器。接着按[主服务设置](#主服务设置)操作 |
-| 2 加入已有主服务 | 适合有特定环境的执行电脑。填本机名称，粘贴主服务给的普通连接码，核对后确认 |
+| 2 加入已有主服务 | 适合有特定环境的执行电脑。填本机名称，粘贴主服务给的连接码，核对后确认 |
 | 3 使用桌面版 | 在系统应用菜单打开“个人助手”，通过本机浏览器[首次配置](#首次配置) |
 
 前两项需要当前账号可以使用 `systemctl --user`。如果提示退出 SSH 后服务不能常驻，在同一账号下运行 `loginctl enable-linger "$USER"`，[允许用户服务在退出登录后继续运行](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html)。若提示没有权限，请让服务器管理员为这个账号启用。执行 `systemctl --user is-active personal-agent`，看到 `active` 就说明服务已启动。
@@ -90,9 +90,9 @@ sh personal-agent-0.15.0-linux-arm64.run
 
 | 想做什么 | 后台版的菜单顺序 |
 | --- | --- |
-| 给自己的管理手机或电脑发码 | 1 → 1 |
-| 再加一台普通设备 | 1 → 2，每台设备单独发一次 |
-| 查看、移除设备 | 1 → 3 查看，1 → 4 移除 |
+| 给手机或电脑发码 | 1 → 1，每台设备单独发一次 |
+| 查看、移除设备 | 1 → 2 查看，1 → 3 移除 |
+| 允许已连接设备管理其他设备或导出备份 | 在主服务上选 1 → 4，分别开关 |
 | 查看当前地址、启动或暂停 | 2 → 1、2、3 |
 | 换地址或端口 | 2 → 4，先核对新地址。换好后用新码重连 |
 | 在执行电脑上启用或停用隔离计算 | 2 → 7 或 8 |
@@ -110,7 +110,7 @@ sh personal-agent-0.15.0-linux-arm64.run
 | 网卡编号 | 多张网卡时，选实例私网 IP 对应的网卡 |
 | 其他设备连接的 IP | 填 ECS 控制台显示的公网 IPv4。[普通模式的 EIP 可映射到私网网卡](https://help.aliyun.com/zh/eip/support/faq-about-associating-and-disassociating-eips)，网卡没有公网 IP 也可用 |
 | 设备 TCP 端口 | 默认 `18443`。若修改，安全组和系统防火墙用相同端口 |
-| 确认开启 | 核对后输入 `y`。复制完整的 `PA1` 开头的管理连接码，到[手机或电脑](#用连接码加入)粘贴 |
+| 确认开启 | 核对后输入 `y`。复制完整的 `PA1` 开头的连接码，到[手机或电脑](#用连接码加入)粘贴 |
 
 - **入方向**。在[安全组](https://help.aliyun.com/zh/ecs/user-guide/start-using-security-groups)和系统防火墙中，只允许自己的手机、电脑的出口地址或专网网段访问设备端口 `TCP 18443`。移动网络的出口地址可能变化。只在内网或个人专网使用时填各端能访问的内网地址即可，无需公网映射。
 - **出方向**。安全组会自动放行上述连接的响应流量。主动调用模型、搜索、授权或更新时，服务器还需能访问相应服务的 HTTPS 地址。使用自建服务或代理时按实际网络配置。
@@ -119,11 +119,11 @@ sh personal-agent-0.15.0-linux-arm64.run
 <details>
 <summary>没有用户 systemd 或要从另一台电脑打开本机管理界面</summary>
 
-可在[发布页](https://github.com/Ann5t/personal-agent/releases/tag/v0.15.0)下载同架构的 `.tar.gz`，解压后在终端前台运行。x64 示例
+可在[发布页](https://github.com/Ann5t/personal-agent/releases/tag/v0.15.1)下载同架构的 `.tar.gz`，解压后在终端前台运行。x64 示例
 
 ```sh
 dir=$(mktemp -d "$HOME/personal-agent.XXXXXXXX") &&
-tar -xzf personal-agent-0.15.0-linux-x64.tar.gz -C "$dir" &&
+tar -xzf personal-agent-0.15.1-linux-x64.tar.gz -C "$dir" &&
 "$dir/personal-agent" --headless --port 18741
 ```
 
@@ -139,25 +139,34 @@ ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:18741:127.0.0.1:18741 user@服务�
 
 ## 首次配置
 
-手机从左侧向右滑，或点左上角菜单打开侧栏。电脑直接看左侧。已接入主服务的设备在“设置”里选择模型、搜索、我的设备、本机与版本。安卓返回手势逐层退回，右上角的 × 收起整张浮窗。
+连上主服务后，手机从左侧向右滑，或点左上角菜单打开侧栏。电脑直接看左侧。已接入主服务的设备在“设置”里选择模型、搜索、我的设备、本机与版本。安卓返回手势逐层退回，右上角的 × 收起整张浮窗。
 
 ### 用连接码加入
 
 1. 第一次打开点“连接电脑或服务器”。已经进入对话时，从“设置 → 我的设备”进入。
 2. 填本机名称，粘贴主服务给的整行连接码。安卓也能直接扫描另一台设备显示的二维码，或从图片识别。核对地址后点“连接”。
-3. 管理设备可以[接入模型](#接入模型)。普通设备可以直接使用主服务上已经配置的模型、搜索和项目。重启后会自动重连。
-4. 再接入设备时，用 Linux 菜单 `1 → 2`，也可以在管理设备上点“设置 → 我的设备 → 添加设备 → 生成连接码”。每个码只能使用一次，五分钟过期。新码会让上一个未使用的邀请失效。
+3. 连接后，在任一台手机、Windows 或 Linux 桌面上都能[接入模型](#接入模型)、修改搜索来源和默认选项。改动会同步到同一主服务的其他设备。重启后会自动重连。
+4. 再加设备时，在 Linux 主服务上运行 `~/personal-agent`，选 `1 → 1`。用电脑作为主服务时，按[下方步骤](#用电脑作为主服务)发码。每个码只能用一次，五分钟过期。新码会让上一个未使用的邀请失效。
 
-**只给你自己的设备发码**。普通设备也可以读写项目、向模型发送内容、消耗额度和确认执行。管理设备还能修改模型和搜索、导出加密备份、管理普通设备。管理权限只能由主服务发放。原来配对的设备不会自动得到新增的备份权限。
+**只给自己的设备发码**。所有已接入的设备平等，都可以读写项目、使用模型额度、修改共享设置和确认执行。主服务保存记录并协调工作。客户端用于交互。执行端在本机开启后领取已确认的工作。同一台电脑可以承担多个角色。
+
+### 已连接设备的权限
+
+修改模型和搜索不需要开启下面两项。主服务上这两个开关默认关闭，分别对所有已连接设备生效。Linux 服务器运行 `~/personal-agent`，选 `1 → 4`。图形界面打开“设置 → 我的设备 → 已连接设备的权限”。
+
+- **管理设备**。所有客户端都能看到其他设备和在线状态。开启后可以通过“设置 → 我的设备 → 添加设备”生成连接码，也能移除其他客户端。关闭后，客户端发出但尚未使用的连接码会失效。
+- **导出加密备份**。允许其他设备把主服务的数据导出成一个加密文件。恢复仍要在空白本机上操作。
+
+切换主服务地址和关闭共享只能在主服务本机操作。要让某台电脑承担执行工作，仍需在那台电脑上开启。
 
 ### 用电脑作为主服务
 
 选“在本机创建主服务 → 创建主服务”。仅供本机使用时，到这里即可。需要接入手机时，点“设置 → 我的设备 → 添加设备”，选其他设备能访问的网络，再点“开启连接并生成邀请”。
 
-- **希望扫码即加入**。点“改用直接加入的连接码 → 生成连接码”。只在需要时勾选“允许这台设备管理主服务”。
+- **希望扫码即加入**。点“改用直接加入的连接码 → 生成连接码”。
 - **希望当面核对**。直接扫描当前邀请，在两端对照六位数字，由主服务确认。
 
-电脑需要保持运行。原先的本机项目不会自动合并到远端，回到“我的设备 → 返回本机”就能查看。
+电脑需要保持运行。电脑原先的本机项目不会自动合并到远端，回到“我的设备 → 返回本机”就能查看。手机在“我的设备”点“暂时断开”会保留配对，之后可点“重新连接”。若被主服务移除，点“忘记失效连接”，再用新码加入。
 
 ### 接入模型
 
@@ -202,7 +211,7 @@ DuckDuckGo 的 [Instant Answer 接口](https://github.com/duckduckgo/duckduckgo-
 
 - **阅读或下载**。点文件名打开正文，右上角可以下载原件。
 - **删除**。打开[项目资料的最新版](docs/screens/file-reading15.png)，点右上角的垃圾桶，再点“确认删除”。所有相连设备同步移除。后续资料搜索和新回答不会从资料库取用它。你上传前的源文件、已经发送的消息及其中的节选保留。
-- **找回**。在原项目资料底部点[最近删除](docs/screens/trash15.png) → 恢复，历史版本一起回来。需要彻底删除时，要有管理权限且资料没有仍在使用的引用。永久删除前会再次确认。
+- **找回**。在原项目资料底部点[最近删除](docs/screens/trash15.png) → 恢复，历史版本一起回来。有引用仍在使用时不能永久删除。永久删除前会再次确认。
 
 **想读 PDF**，打开资料，翻页、输入页数或放大。可以搜索有文字层的内容，也能引用正在看的页面。在同一个主服务上换设备，能接续上次读的消息和每一版 PDF 的页码。点开引用只核对该页，不会改变进度。读到一半时，点“新消息”或主动发出新问题才会跟到末尾。
 
@@ -282,7 +291,7 @@ Windows 请用安装版，包含独立运行环境。[微软 MXC](https://github
 
 只想换手机，直接给新手机发连接码即可。需要把项目移到另一台主服务时再迁移。
 
-1. 在主服务或已获导出权限的管理设备进入“设置 → 本机与版本 → 导出备份”。Linux 后台版运行 `~/personal-agent`，选 `3 → 1`。输入两遍密码，把一个 `.pabackup` 文件保存到你能找回的位置。密码丢失无法找回。
+1. 在主服务上，或[允许导出备份](#已连接设备的权限)后在任一已连接设备上，进入“设置 → 本机与版本 → 导出备份”。Linux 后台版运行 `~/personal-agent`，选 `3 → 1`。输入两遍密码，把一个 `.pabackup` 文件保存到你能找回的位置。密码丢失无法找回。
 2. 在新设备点“本机与版本 → 从备份恢复”，Linux 后台版选 `3 → 2`。选择自己的文件，输入密码，核对[时间和内容数量](docs/screens/android-transfer.png)。需要空设备。不能通过远端覆盖主服务。
 3. 确认恢复后，打开项目核对文件，重新配置模型和搜索并配对。两份副本不会自动合并，最终只留一台主服务继续接收新工作。
 
@@ -292,7 +301,9 @@ Windows 请用安装版，包含独立运行环境。[微软 MXC](https://github
 
 ## 更新和卸载
 
-**首次从 0.14.0 升级**，先备份并结束正在执行的工作。下载本页开头对应的包，先更新主服务，再覆盖安装各客户端。Linux 运行新的 `.run`，选“更新或修复当前安装”。本项目只维护当前一套协议。数据有必要时会升级格式，不建议混用不同版本。请不要在已升级的数据上直接运行旧程序。
+**从 0.15.0 升级**。升级后，以前用任一种码加入的设备都能修改共享模型和搜索。请先在主服务核对设备列表，移除不再使用的设备，备份并结束正在执行的工作。先更新主服务，再覆盖安装各客户端和执行端。地址没变时不用重新配对。管理其他设备、导出加密备份需要在主服务上[分别开启](#已连接设备的权限)。
+
+Linux 可以运行新版 `.run`，选“更新或修复当前安装”。本项目只维护当前一套协议，请把各端更新到同一版。不要在已升级的数据上直接运行旧程序。
 
 | 平台 | 以后怎样更新 | 怎么卸载 |
 | --- | --- | --- |
@@ -300,7 +311,7 @@ Windows 请用安装版，包含独立运行环境。[微软 MXC](https://github
 | Windows | 同样检查更新并确认安装。或退出程序后双击新版 `-setup.exe`。使用免安装版时手动更换文件 | 在系统“已安装的应用”中卸载。本机数据保留 |
 | Linux | `~/personal-agent` → `4 → 1` 在线更新，访问 GitHub 不便时选 `4 → 2`，粘贴本地 `.run` 的路径 | `5 → 1` 只移除程序并保留数据。`5 → 2` 输入 `RESET` 将数据移到旁边，重装后重新设置 |
 
-- **重装后提示已设置**。上次只卸载了程序，服务沿用原来的地址和项目。需要新连接码时，用 `~/personal-agent`，选 `1 → 1` 或 `1 → 2`。无需再删安装文件。终端找不到 `personal-agent` 命令时也用带 `~/` 的写法。
+- **重装后提示已设置**。上次只卸载了程序，服务沿用原来的地址和项目。需要新连接码时，用 `~/personal-agent`，选 `1 → 1`。无需再删安装文件。终端找不到 `personal-agent` 命令时也用带 `~/` 的写法。
 - **Linux 想彻底重新设置**。先核对备份。选择移走数据后，屏幕会显示保存旧数据的路径，里面包含旧密钥，请妥善保管。Linux 桌面版更新或卸载前，在管理菜单先选 `2` 退出桌面服务。
 - **安装包获取失败**。用能访问 [GitHub 发布页](https://github.com/Ann5t/personal-agent/releases)的另一台设备下载，核对文件再传过去。在线更新按需检查公开预览版。Windows 和安卓从 GitHub 下载时验证签名清单，Linux 在管理菜单核验安装包内嵌签名。安卓还会核对原应用签名。
 

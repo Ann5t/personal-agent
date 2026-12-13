@@ -8,6 +8,34 @@ use base64::engine::general_purpose::STANDARD;
 pub(super) const STALE: Invalid = Invalid("当前设备已切换。请重新打开应用。");
 const INVALID: Invalid = Invalid("请求无法读取，请检查版本和附件。");
 
+// Android has a local service for setup and backup, never a local workspace.
+fn phone_setup(command: &Command) -> bool {
+    use Command::*;
+    matches!(
+        command,
+        Overview
+            | Location
+            | CheckUpdate
+            | Configure { .. }
+            | Discover { .. }
+            | RemoveService { .. }
+            | Defaults { .. }
+            | Chatgpt { .. }
+    )
+}
+
+fn setup_overview(view: &mut Value) {
+    let has_data = view["spaces"].as_array().is_some_and(|s| !s.is_empty());
+    view["has_local_data"] = json!(has_data);
+    view["spaces"] = json!([]);
+    view["trash"] = json!({});
+    view["busy"] = json!([]);
+    if let Some(fields) = view.as_object_mut() {
+        fields.remove("inbox");
+        fields.remove("attention");
+    }
+}
+
 impl Connection {
     async fn send(&self, path: &'static str, value: &Value) -> Result<Value> {
         self.channel
@@ -31,9 +59,6 @@ impl App {
             let data = tokio::task::spawn_blocking(move || db.export_backup(&password)).await??;
             return Ok((None, data));
         };
-        if !connection.target.manager {
-            bail!(Invalid("只有获得备份权限的管理设备可以导出主服务数据。"));
-        }
         let data = connection
             .channel
             .backup(password, &connection.target.secret)
@@ -41,7 +66,7 @@ impl App {
         let Some(current) = self.route(headers).await? else {
             bail!(STALE)
         };
-        if current.target.secret != connection.target.secret || !current.target.manager {
+        if current.target.secret != connection.target.secret {
             bail!(STALE)
         }
         Ok((Some(current.target.host.id), data))
@@ -86,6 +111,16 @@ impl App {
     ) -> Result<Value> {
         let Some(connection) = self.route(headers).await? else {
             let input = serde_json::from_value(body).map_err(|_| INVALID)?;
+            if cfg!(target_os = "android") {
+                if !phone_setup(&input) {
+                    bail!(Invalid("请先连接电脑或服务器。"));
+                }
+                if matches!(input, Command::Overview) {
+                    let mut view = self.execute(input).await?;
+                    setup_overview(&mut view);
+                    return Ok(view);
+                }
+            }
             return self.execute(input).await;
         };
         let server = &connection.target.host.id;
@@ -96,9 +131,6 @@ impl App {
                     .await;
             }
             "members" => {
-                if !connection.target.manager {
-                    bail!(Invalid("请在管理设备上添加或移除其他设备。"))
-                }
                 body.as_object_mut().ok_or(INVALID)?.remove("op");
                 let result = connection.send("/v1/members", &body).await?;
                 self.route(headers).await?;
@@ -136,15 +168,6 @@ impl App {
                 })
                 .await?;
             }
-            // Ordinary devices must not transmit credentials, even to a host
-            // which requests them. The original local grant is authoritative.
-            "remove_service" | "configure" | "discover" | "defaults" | "chatgpt" | "purge_file"
-                if !connection.target.manager =>
-            {
-                bail!(Invalid(
-                    "模型服务和全局默认选择请在主服务所在的电脑上更改。"
-                ))
-            }
             _ => {}
         }
         let mut result = connection.send("/v1/command", &body).await?;
@@ -158,7 +181,6 @@ impl App {
         }
         if body["op"] == "overview" {
             result["linked"] = json!(connection.target.host);
-            result["linked"]["manager"] = json!(connection.target.manager);
             // The original invitation describes the host on pairing day. Use
             // the live service version when its executable has been updated.
             result["linked"]["version"] = result["version"].clone();
@@ -195,11 +217,45 @@ impl App {
             let value = result["data"].as_str().ok_or(INVALID)?;
             return Ok(STANDARD.decode(value)?);
         }
+        if cfg!(target_os = "android") {
+            bail!(Invalid("请先连接电脑或服务器。"))
+        }
         let db = self.db.clone();
         Ok(
             tokio::task::spawn_blocking(move || db.content(&id, Some(version)))
                 .await??
                 .data,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phone_setup_keeps_settings_but_does_not_expose_local_work() {
+        let mut view = json!({
+            "spaces":[{"title":"private project"}],
+            "trash":{"private file":1}, "busy":["private request"],
+            "inbox":{"latest":"private notification"},"attention":["private id"],
+            "services":[{"name":"本机模型"}], "platform":"android", "revision":4
+        });
+        setup_overview(&mut view);
+        assert_eq!(view["has_local_data"], true);
+        assert_eq!(view["services"][0]["name"], "本机模型");
+        assert_eq!(view["revision"], 4);
+        assert!(!view.to_string().contains("private"));
+        assert!(phone_setup(&Command::Overview));
+        assert!(phone_setup(&Command::Location));
+        assert!(phone_setup(&Command::CheckUpdate));
+        assert!(phone_setup(&Command::RemoveService { id: "mock".into() }));
+        assert!(!phone_setup(&Command::Targets));
+        assert!(!phone_setup(&Command::Draft { space: None }));
+        assert!(!phone_setup(&Command::InboxSignal));
+        assert!(!phone_setup(&Command::Create {
+            kind: agent_protocol::SpaceKind::Project,
+            title: "should not be saved".into(),
+        }));
     }
 }

@@ -52,7 +52,12 @@ fn path(s: &str) -> PathBuf {
 }
 
 impl Local {
-    async fn send_file_request(&self, action: &str, data: Vec<u8>) -> Result<Value> {
+    async fn send_file_request(
+        &self,
+        action: &str,
+        data: Vec<u8>,
+        workspace: &str,
+    ) -> Result<Value> {
         let response = self
             .client
             .post(format!(
@@ -60,6 +65,7 @@ impl Local {
                 self.port
             ))
             .bearer_auth(self.secret.as_str())
+            .header("x-workspace", workspace)
             .body(data)
             .send()
             .await
@@ -72,7 +78,14 @@ impl Local {
         Ok(value)
     }
 
-    pub(super) async fn backup(&self) -> Result<()> {
+    pub(super) async fn backup(&self, active: &Value) -> Result<()> {
+        let workspace = active["id"].as_str().unwrap_or_default();
+        if !workspace.is_empty() {
+            println!(
+                "备份来源为“{}”。密码经加密连接交给主服务，备份文件保存在本机。",
+                active["name"].as_str().context(REJECTED)?
+            );
+        }
         println!("保存一个加密文件，含项目、对话和资料，不含密钥与设备授权。请妥善保管密码。");
         let dest = path(&ask(
             "保存位置",
@@ -84,7 +97,9 @@ impl Local {
             first == password("再次输入密码")?,
             "两次密码不一致，未保存。"
         );
-        let result = self.send_file_request("export", first.to_vec()).await?;
+        let result = self
+            .send_file_request("export", first.to_vec(), workspace)
+            .await?;
         let id = result["id"].as_str().context(REJECTED)?;
         let response = self
             .client
@@ -129,7 +144,7 @@ impl Local {
         let count = file.take(MAX_BYTES as u64 + 1).read_to_end(&mut body)?;
         ensure!((1..=MAX_BYTES).contains(&count), "备份文件过大或内容为空。");
         let review = self
-            .send_file_request("inspect", std::mem::take(&mut body))
+            .send_file_request("inspect", std::mem::take(&mut body), "")
             .await?;
         let summary = &review["summary"];
         let id = review["id"].as_str().context(REJECTED)?;
@@ -138,12 +153,12 @@ impl Local {
             summary["projects"], summary["chats"], summary["files"]
         );
         if confirm("确认恢复到本机？")? {
-            self.send_file_request(&format!("{id}/restore"), vec![])
+            self.send_file_request(&format!("{id}/restore"), vec![], "")
                 .await?;
             println!("已恢复。模型密钥和其他设备需重新配置。");
         } else {
             let _ = self
-                .send_file_request(&format!("{id}/discard"), vec![])
+                .send_file_request(&format!("{id}/discard"), vec![], "")
                 .await;
             println!("已取消，未写入。");
         }

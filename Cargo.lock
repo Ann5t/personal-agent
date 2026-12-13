@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agent-domain"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "agent-protocol",
  "base64 0.22.1",
@@ -25,7 +25,7 @@ dependencies = [
 
 [[package]]
 name = "agent-hub"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "agent-domain",
  "agent-protocol",
@@ -45,6 +45,7 @@ dependencies = [
  "rcgen",
  "reqwest",
  "ring",
+ "roxmltree",
  "serde",
  "serde_json",
  "sha2",
@@ -62,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "agent-protocol"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "serde",
  "uuid",
@@ -70,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "agent-providers"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "agent-domain",
  "agent-protocol",
@@ -83,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "agent-runner"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "agent-protocol",
  "anyhow",
@@ -97,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "agent-storage"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "agent-domain",
  "agent-protocol",
@@ -2656,6 +2657,15 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

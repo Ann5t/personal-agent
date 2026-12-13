@@ -3,11 +3,22 @@ use std::net::Ipv4Addr;
 use tokio::sync::MutexGuard;
 
 #[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ClientPermission {
+    Devices,
+    Backup,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Action {
     Current,
     CreateLocal,
     Status,
+    SetClientAccess {
+        permission: ClientPermission,
+        enabled: bool,
+    },
     Executor {
         enabled: bool,
         workspace: String,
@@ -23,10 +34,7 @@ pub(crate) enum Action {
         replacing: Option<SocketAddrV4>,
     },
     Invite,
-    IssueCode {
-        #[serde(default)]
-        manager: bool,
-    },
+    IssueCode {},
     CancelCode {
         id: String,
     },
@@ -49,7 +57,9 @@ pub(crate) enum Action {
     Switch {
         remote: bool,
     },
-    Forget,
+    Forget {
+        pairing: String,
+    },
 }
 const BUSY: Invalid = Invalid("请先结束当前连接，再添加其他电脑。");
 const NOT_WAITING: Invalid = Invalid("本次申请已结束，请重新扫码或粘贴邀请。");
@@ -78,7 +88,11 @@ impl Links {
         self.pending = None;
     }
     pub(super) fn code_id(&self) -> Option<&str> {
-        if let Some(ticket) = self.invite.as_ref().filter(|t| t.grant != Grant::Review) {
+        if let Some(ticket) = self
+            .invite
+            .as_ref()
+            .filter(|t| t.admission == Admission::Direct)
+        {
             return Some(&ticket.id);
         }
         self.pending
@@ -86,7 +100,7 @@ impl Links {
             .filter(|p| p.preapproved)
             .map(|p| p.ticket.as_str())
     }
-    pub(super) fn issue(&mut self, grant: Grant, issuer: Option<String>) -> Result<Value> {
+    pub(super) fn issue(&mut self, admission: Admission, issuer: Option<String>) -> Result<Value> {
         let host = self
             .config
             .host
@@ -108,7 +122,7 @@ impl Links {
             issuer,
             digest: hash(&secret),
             end,
-            grant,
+            admission,
         });
         Ok(json!({"id":id,"code":code,"expires":expiry(end)}))
     }
@@ -146,7 +160,7 @@ impl App {
             Current => {
                 return Ok(json!({"active":links.active(),
                 "local":links.config.local_workspace || links.config.host.is_some(),
-                "paired":links.config.remote.is_some()}));
+                "pairing":links.config.remote.as_ref().map(|r| &r.me.id)}));
             }
             CreateLocal => {
                 if cfg!(target_os = "android") || links.has_remote() || links.waiting.is_some() {
@@ -158,6 +172,27 @@ impl App {
                 return Ok(json!(true));
             }
             Status => {}
+            SetClientAccess {
+                permission,
+                enabled,
+            } => {
+                if cfg!(target_os = "android") || links.config.selected || links.server.is_none() {
+                    bail!(Invalid("请在主服务上设置已连接设备的权限。"))
+                }
+                let mut next = links.config.clone();
+                match permission {
+                    ClientPermission::Devices => next.client_access.devices = enabled,
+                    ClientPermission::Backup => next.client_access.backup = enabled,
+                }
+                links.commit(&self.db, next)?;
+                if !links.config.client_access.devices
+                    && (links.invite.as_ref().is_some_and(|t| t.issuer.is_some())
+                        || links.pending.as_ref().is_some_and(|p| p.issuer.is_some()))
+                {
+                    links.cancel_invite();
+                }
+                self.changed();
+            }
             Preview { enabled, workspace } => {
                 drop(links);
                 return self.set_preview(enabled, &workspace).await;
@@ -172,6 +207,9 @@ impl App {
                 endpoint,
                 replacing,
             } => {
+                if cfg!(target_os = "android") {
+                    bail!(Invalid("手机只能连接电脑或服务器上的主服务。"))
+                }
                 if links.config.selected || links.waiting.is_some() {
                     bail!(BUSY)
                 }
@@ -235,10 +273,8 @@ impl App {
                 }
                 links.host_problem = None;
             }
-            Invite => return links.issue(Grant::Review, None),
-            IssueCode { manager } => {
-                return links.issue(if manager { Grant::Manage } else { Grant::Join }, None);
-            }
+            Invite => return links.issue(Admission::Review, None),
+            IssueCode {} => return links.issue(Admission::Direct, None),
             CancelCode { id } => {
                 if links.code_id() == Some(&id) {
                     links.cancel_invite()
@@ -292,7 +328,15 @@ impl App {
                 links.commit(&self.db, next)?;
                 self.clock.send_modify(|_| {});
             }
-            Forget => {
+            Forget { pairing } => {
+                if links
+                    .config
+                    .remote
+                    .as_ref()
+                    .is_none_or(|r| r.me.id != pairing)
+                {
+                    bail!(proxy::STALE)
+                }
                 links.cancel_request();
                 let mut next = links.config.clone();
                 let remote = next.remote.take();
@@ -357,7 +401,6 @@ impl App {
             contact,
             secret,
             me,
-            manager: response["manager"] == true,
         };
         let mut links = self.links.lock().await;
         if links.attempt != attempt || links.server.is_some() || links.config.remote.is_some() {

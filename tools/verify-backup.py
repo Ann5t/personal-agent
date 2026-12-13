@@ -198,28 +198,38 @@ def roundtrip(home):
         old.manage("host", name="测试主设备", ip="127.0.0.1")
         linked.pair(old, "测试手机")
         call(linked, "export", secret, expect=(422,))
-        assert linked.api("overview")["remote_backup"] is False
+        assert linked.api("overview")["linked"]["id"] == linked.workspace
         call(linked, "export", secret, workspace=linked.workspace, expect=(422,))
+        old.manage("set_client_access", permission="devices", enabled=True)
+        call(linked, "export", secret, workspace=linked.workspace, expect=(422,))
+        old.manage("set_client_access", permission="devices", enabled=False)
+        old.manage("set_client_access", permission="backup", enabled=True)
+        assert linked.api("overview")["client_access"] == {"devices": False, "backup": True}
+        assert export(linked).startswith(b"PABK")
         inspect(linked, data, expect=(422,))
-        manager = device("manager")
-        grant = old.manage("issue_code", manager=True)
-        assert manager.manage("join", code=grant["code"], name="备份手机")["waiting"]["preapproved"]
-        manager.workspace = manager.manage("poll")["active"]["id"]
-        assert manager.api("overview")["remote_backup"] is True
-        call(manager, "export", secret, expect=(422,))
-        call(manager, "export", secret, workspace="other", expect=(422,))
-        call(manager, "export", b"short", workspace=manager.workspace, expect=(422,))
-        remote = export(manager)
+        phone = device("phone")
+        grant = old.manage("issue_code")
+        assert phone.manage("join", code=grant["code"], name="备份手机")["waiting"]["preapproved"]
+        phone.workspace = phone.manage("poll")["active"]["id"]
+        assert phone.api("overview")["linked"]["id"] == linked.workspace
+        call(phone, "export", secret, expect=(422,))
+        call(phone, "export", secret, workspace="other", expect=(422,))
+        call(phone, "export", b"short", workspace=phone.workspace, expect=(422,))
+        remote = export(phone)
         dest = device("restored-from-phone")
         reviewed = inspect(dest, remote)
         call(dest, reviewed["id"] + "/restore")
         verify(dest, expected_local_draft="")
-        inspect(manager, data, expect=(422,))
-        stale = call(manager, "export", secret, workspace=manager.workspace)["id"]
-        manager.manage("switch", remote=False)
-        manager.workspace = ""
-        call(manager, stale + "/file", None, expect=(410,))
-        print("PASS: manager encrypted export to a fresh device, no remote restore or ordinary-device access")
+        inspect(phone, data, expect=(422,))
+        old.manage("set_client_access", permission="backup", enabled=False)
+        for peer in (linked, phone):
+            call(peer, "export", secret, workspace=peer.workspace, expect=(422,))
+        old.manage("set_client_access", permission="backup", enabled=True)
+        stale = call(phone, "export", secret, workspace=phone.workspace)["id"]
+        phone.manage("switch", remote=False)
+        phone.workspace = ""
+        call(phone, stale + "/file", None, expect=(410,))
+        print("PASS: peer encrypted export to a fresh device, no remote restore or stale access")
         empty = device("shared-destination")
         empty.manage("host", name="空设备", ip="127.0.0.1")
         pending = inspect(empty, data)

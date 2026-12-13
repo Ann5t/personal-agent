@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 import { ArrowUp, Bookmark, BookmarkCheck, FileText, RotateCcw, X } from 'lucide-react'
 import { QuoteSnippet } from './notes'
 import { useSession } from './workspace'
-import { canConfigure, lookup, type Sent } from './schema'
+import { lookup, type Sent } from './schema'
 import { api, checkFiles, describe, uploads } from './api'
 import { createPortal } from 'react-dom'
 import { Icon, Busy, Problem, useAction, Sheet } from './primitives'
@@ -219,10 +219,6 @@ export function Composer({
       }
     }
     if (!lookup(info, choice).model) {
-      if (!canConfigure(info) && !info.services.some((s) => s.models.length)) {
-        notice('请在主服务或管理设备上接入模型。')
-        return
-      }
       panel({ view: info.services.some((s) => s.models.length) ? 'settings' : 'connect' })
       return
     }

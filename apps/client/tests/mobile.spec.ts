@@ -77,6 +77,96 @@ test('未连接的安卓只显示接入与设置，拒绝相机权限仍可粘�
   await expect(dialog(page)).toHaveCount(0)
 })
 
+test('升级留下的本机项目和模型不代表手机已加入，接入前侧滑、通知、分享都不能打开工作区', async ({
+  page,
+  host,
+  request,
+  provider,
+}) => {
+  const [origin, token] = host.url.split('#')
+  const created = await request.post(origin + 'api', {
+    headers: { Authorization: 'Bearer ' + token },
+    data: { op: 'create', kind: 'project', title: '原来手机上的资料' },
+  })
+  expect(created.ok()).toBeTruthy()
+  await android(page)
+  await page.goto(host.url)
+  await expect(button(page, '连接电脑或服务器')).toBeVisible()
+  await expect(field(page)).toHaveCount(0)
+  await expect(button(page, '打开导航')).toHaveCount(0)
+  await button(page, '模型').click()
+  await setup(page, provider.url)
+  await expect(dialog(page)).toContainText('本机阅读')
+  await back(page)
+  await page.reload()
+  await expect(page.locator('.start-box')).toBeVisible()
+  await slide(page, 62, 410, 183, 5)
+  await expect(page.locator('.start-box')).toBeVisible()
+  await page.keyboard.press('Control+k')
+  await expect(page.locator('.start-box')).toBeVisible()
+  await page.evaluate(() => {
+    window.receiveInbox?.('local')
+    window.receiveShare?.({ id: 'test', count: 0, text: '稍后再处理' })
+  })
+  await expect(page.getByRole('status')).toContainText('请先连接主服务')
+  await expect(dialog(page)).toHaveCount(0)
+  await expect(page.locator('.drawer, .rail')).toHaveCount(0)
+  await button(page, '本机与版本').click()
+  await expect(button(page, '导出备份')).toBeEnabled()
+  await expect(button(page, '检查更新')).toBeVisible()
+  await back(page)
+  await button(page, '搜索来源').click()
+  await expect(button(page, '接入搜索来源')).toBeVisible()
+  await back(page)
+  await expect(page.locator('.start-box')).toBeVisible()
+  await expect(page.getByText('原来手机上的资料')).toHaveCount(0)
+})
+
+test('有过本地工作区的手机也必须先接入，返回本机、重连和忘记设备时入口跟着变化', async ({
+  page,
+  host,
+  peer,
+  request,
+}) => {
+  await visitWorkspace(page, peer.url)
+  const [origin, token] = host.url.split('#')
+  const local = async (data: Record<string, unknown>) => {
+    const answer = await request.post(origin + 'api/devices', {
+      data,
+      headers: { Authorization: 'Bearer ' + token },
+    })
+    expect(answer.ok()).toBeTruthy()
+    return answer.json()
+  }
+  await local({ op: 'host', name: '家里的主服务', ip: '127.0.0.1' })
+  const { code } = await local({ op: 'issue_code' })
+  await android(page)
+  await page.reload()
+  await expect(field(page)).toHaveCount(0)
+  await button(page, '连接电脑或服务器').click()
+  await page.getByLabel('本机名称').fill('出门的手机')
+  await page.getByLabel('连接码', { exact: true }).fill(code)
+  await button(page, '连接').click()
+  await expect(field(page)).toBeEditable()
+  await field(page).fill('只留在这次连接的草稿')
+  await button(page, '打开导航').click()
+  await button(page, '设置').click()
+  await button(page, '我的设备').click()
+  await button(page, '暂时断开').click()
+  await expect(page.getByRole('heading', { name: '回到你的主服务' })).toBeVisible()
+  await expect(field(page)).toHaveCount(0)
+  await button(page, '我的设备').click()
+  await button(page, '重新连接').click()
+  await expect(field(page)).toHaveValue('只留在这次连接的草稿')
+  await button(page, '打开导航').click()
+  await button(page, '设置').click()
+  await button(page, '我的设备').click()
+  await button(page, '忘记主服务').click()
+  await button(page, '确认断开').click()
+  await expect(page.getByRole('heading', { name: '连接你的设备' })).toBeVisible()
+  await expect(field(page)).toHaveCount(0)
+})
+
 test('真实触摸事件区分上下滚动和侧滑，设置、设备、连接、设备和侧栏按顺序返回', async ({
   page,
   host,

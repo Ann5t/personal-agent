@@ -182,9 +182,6 @@ impl Store {
         })
     }
     pub fn set_inbox(&self, policy: &Policy, generation: i64) -> Result<()> {
-        self.configure_inbox(policy, generation, true)
-    }
-    pub fn configure_inbox(&self, policy: &Policy, generation: i64, manager: bool) -> Result<()> {
         rules::validate(policy)?;
         self.write(|db| {
             let mut old = settings(db)?;
@@ -193,13 +190,6 @@ impl Store {
                 Invalid("助手设置已经变更，请重新打开后再试。")
             );
             let now = now_ms();
-            ensure!(
-                manager
-                    || (policy.discovery_source == old.policy.discovery_source
-                        && policy.discovery_history == old.policy.discovery_history
-                        && !(policy.offline_pdf && !old.policy.offline_pdf)),
-                Invalid("请在主服务或管理设备上设置主动搜索和 PDF 预取。")
-            );
             interests::configure(db, &mut old, policy, now)?;
             let start = if policy.history {
                 now - rules::WINDOW

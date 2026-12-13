@@ -53,7 +53,42 @@ async function inspect(p: Page, password = phrase) {
   await p.getByLabel('备份密码', { exact: true }).fill(password)
   await button(p, '查看备份内容').click()
 }
-test('用旧电脑导出笔记和对话，到新手机先核对再恢复。没有导入密钥、草稿或自动重发', async ({
+test('未绑定安卓恢复备份后只回接入页，可以再导出，不打开资料侧栏', async ({ page, host, peer }) => {
+  await visitWorkspace(page, host.url)
+  await project(page, '仅有备份的项目')
+  const file = await save(page)
+  await page.setViewportSize({ width: 360, height: 740 })
+  await page.route('**/api', async (r) => {
+    if (r.request().postDataJSON().op !== 'overview') return r.continue()
+    const response = await r.fetch()
+    const view = await response.json()
+    await r.fulfill({
+      response,
+      json: { ...view, platform: 'android', has_local_data: !!view.spaces.length, spaces: [] },
+    })
+  })
+  await page.goto(peer.url)
+  await button(page, '本机与版本').click()
+  await button(page, '从备份恢复').click()
+  const picker = page.waitForEvent('filechooser')
+  await button(page, '选择备份文件').click()
+  await (await picker).setFiles(file)
+  await inspect(page)
+  await expect(dialog(page)).toContainText('不会自动上传')
+  await button(page, '恢复到本机').click()
+  await expect(dialog(page)).toContainText('对话和资料已恢复')
+  await expect(button(page, '查看项目和对话')).toHaveCount(0)
+  await button(page, '返回接入页').click()
+  await expect(button(page, '连接电脑或服务器')).toBeVisible()
+  await expect(page.locator('.drawer, .rail')).toHaveCount(0)
+  await expect(field(page)).toHaveCount(0)
+  await page.reload()
+  await button(page, '本机与版本').click()
+  await expect(button(page, '导出备份')).toBeEnabled()
+  await expect(button(page, '从备份恢复')).toBeDisabled()
+})
+
+test('用旧电脑导出笔记和对话，在另一台小屏电脑核对再恢复。没有导入密钥、草稿或自动重发', async ({
   page,
   host,
   peer,

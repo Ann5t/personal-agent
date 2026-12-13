@@ -128,6 +128,7 @@ test('手机在设置按需取包，退出、失败和保存都保留聊天草�
   await field(page).fill('我还有个问题')
   await nav(page)
   await button(page, '设置').click()
+  await button(page, '我的设备').click()
   await button(page, '更新本机').click()
   const download = button(page, '下载并安装')
   const capture = () =>

@@ -184,7 +184,7 @@ pub(crate) fn result(response: anyhow::Result<serde_json::Value>) -> Response {
                 } else {
                     StatusCode::UNPROCESSABLE_ENTITY
                 },
-                Json(json!({"error":friendly})),
+                Json(json!({"error":friendly,"revoked":crate::devices::pairing_revoked(&err)})),
             )
                 .into_response()
         }

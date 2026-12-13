@@ -6,14 +6,18 @@ import './start.css'
 
 export function Start({ inactive }: { inactive: boolean }) {
   const { info, panel, offline } = useSession()
-  const paired = localConnection().paired
+  const paired = !!localConnection().pairing
   return (
     <main className="start" inert={inactive}>
       <div className="start-box">
         <img width="56" height="56" alt="" src="/mark.svg" />
         <h1>{paired ? '回到你的主服务' : '连接你的设备'}</h1>
         <p>
-          {paired ? '在设备设置里切回已连接的主服务。' : '连接后，项目、对话和资料会跟着你走。'}
+          {paired
+            ? '在设备设置里切回已连接的主服务。'
+            : info.platform === 'android'
+              ? '连接后即可使用对话、项目和助手。'
+              : '连接后，项目、对话和资料会跟着你走。'}
         </p>
         <button
           className="primary"

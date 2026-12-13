@@ -104,7 +104,7 @@ fn follow_a_public_competition_not_a_conversation() {
     p.discovery_source = source.clone();
     p.discovery_history = true;
     p.web = false;
-    assert!(db.configure_inbox(&p, 1, false).is_err());
+    assert!(db.set_inbox(&p, 0).is_err());
     p.discovery_source = choice.service.clone();
     assert!(db.set_inbox(&p, 1).is_err());
     p.discovery_source = source;

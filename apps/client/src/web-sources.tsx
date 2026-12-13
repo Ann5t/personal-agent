@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { ChevronRight, ChevronLeft, Globe, Plus, Trash2, X } from 'lucide-react'
 import { api } from './api'
 import { BackStep, Busy, Header, Icon, Problem, Row, useAction } from './primitives'
-import { canConfigure, modeLabels, type Api, type Choice, type Service } from './schema'
+import { modeLabels, type Api, type Choice, type Service } from './schema'
 import { useSession } from './workspace'
 
 const providers = [
@@ -31,44 +31,35 @@ export function WebSettings() {
     <>
       <section>
         <h4>独立搜索</h4>
-        {services.map((s) =>
-          !canConfigure(info) ? (
-            <p key={s.id}>{s.name}</p>
-          ) : (
-            <Row
-              key={s.id}
-              icon={<Globe />}
-              tail={<ChevronRight />}
-              onClick={() =>
-                panel(
-                  s.api === 'deepseek'
-                    ? { view: 'connect', service: s }
-                    : { view: 'webSource', service: s },
-                )
-              }
-            >
-              {s.name}
-              <small>
-                {s.api === 'deepseek'
-                  ? '与模型共用密钥'
-                  : deepseekSource(s)
-                    ? '已可用于接入模型'
-                    : new URL(s.endpoint).hostname}
-              </small>
-            </Row>
-          ),
-        )}
-        {canConfigure(info) && (
-          <Row icon={<Plus />} onClick={() => panel({ view: 'webSource' })}>
-            接入搜索来源
+        {services.map((s) => (
+          <Row
+            key={s.id}
+            icon={<Globe />}
+            tail={<ChevronRight />}
+            onClick={() =>
+              panel(
+                s.api === 'deepseek'
+                  ? { view: 'connect', service: s }
+                  : { view: 'webSource', service: s },
+              )
+            }
+          >
+            {s.name}
+            <small>
+              {s.api === 'deepseek'
+                ? '与模型共用密钥'
+                : deepseekSource(s)
+                  ? '已可用于接入模型'
+                  : new URL(s.endpoint).hostname}
+            </small>
           </Row>
-        )}
+        ))}
+        <Row icon={<Plus />} onClick={() => panel({ view: 'webSource' })}>
+          接入搜索来源
+        </Row>
       </section>
       <p className="hint">
-        {info.linked &&
-          (canConfigure(info)
-            ? '正在管理“' + info.linked.name + '”上的搜索来源。'
-            : '请在主服务或管理设备上更改搜索设置。')}
+        {info.linked && '正在管理“' + info.linked.name + '”上的搜索来源。'}
         点输入框旁的模型名，选择联网范围。助手自动查新可在助手设置中单独开启。
       </p>
     </>
@@ -347,10 +338,6 @@ export function WebChoice({
   const unlisted = selected.length !== value.sources.length
   function move(web: Choice['web']) {
     if (web === 'multiple' && !sources.length) {
-      if (!canConfigure(info)) {
-        notice('请先在主服务或管理设备上接入独立搜索来源。')
-        return
-      }
       add()
       return
     }
@@ -414,16 +401,9 @@ export function WebChoice({
               <span>{s.name}</span>
             </label>
           ))}
-          {canConfigure(info) && (
-            <Row
-              icon={<Plus />}
-              onClick={() => {
-                add()
-              }}
-            >
-              接入搜索来源
-            </Row>
-          )}
+          <Row icon={<Plus />} onClick={add}>
+            接入搜索来源
+          </Row>
         </div>
       )}
     </section>

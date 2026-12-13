@@ -1,6 +1,7 @@
 .start {
   width: 100%;
   overflow-y: auto;
+  touch-action: pan-y pinch-zoom;
   background: var(--paper);
   justify-content: safe center;
   padding: 26px 18px;
@@ -16,6 +17,7 @@
   margin: 18px 0 6px;
 }
 .start-box > p {
+  text-wrap: balance;
   color: var(--dim, #596b66);
   font-size: 15px;
   line-height: 1.65;

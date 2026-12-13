@@ -123,17 +123,17 @@ impl App {
         Ok(Zeroizing::new(std::mem::take(&mut grant.access)))
     }
 
-    async fn still_manager(&self, actor: &Option<String>) -> Result<()> {
+    async fn still_paired(&self, actor: &Option<String>) -> Result<()> {
         if let Some(id) = actor {
             ensure!(
-                self.links.lock().await.manager(id),
-                Invalid("只有已获管理权限的设备才能更改登录。")
+                self.links.lock().await.has_peer(id),
+                Invalid("设备已断开，无法更改登录。")
             );
         }
         Ok(())
     }
     pub(crate) async fn plan_action(&self, actor: Option<String>, action: Action) -> Result<Value> {
-        self.still_manager(&actor).await?;
+        self.still_paired(&actor).await?;
         match action {
             Action::Begin { port, id } => {
                 let client = id
@@ -198,7 +198,7 @@ impl App {
                         })
                 };
                 let models = self.plan.api.models(&grant).await?;
-                self.still_manager(&actor).await?;
+                self.still_paired(&actor).await?;
                 let mut service = existing.unwrap_or_else(|| {
                     let alias = agent_domain::digest(grant.client.as_bytes());
                     Service {
@@ -219,13 +219,13 @@ impl App {
                 let (mut latest, mut grant) = self.account(&id)?;
                 self.fresh(&latest, &mut grant).await?;
                 latest.models = self.plan.api.models(&grant).await?;
-                self.still_manager(&actor).await?;
+                self.still_paired(&actor).await?;
                 self.save_account(latest, &grant)?;
                 Ok(Value::Null)
             }
             Action::Logout { id } => {
                 let _lock = self.plan.update.lock().await;
-                self.still_manager(&actor).await?;
+                self.still_paired(&actor).await?;
                 let (_, grant) = self.account(&id)?;
                 self.plan
                     .registrations

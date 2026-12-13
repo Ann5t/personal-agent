@@ -32,7 +32,7 @@ test('无桌面主服务给首台手机发码。手机配置服务后给另一�
 }) => {
   test.setTimeout(60000)
   await local(request, host.url, { op: 'host', name: '我的服务器', ip: '127.0.0.1' })
-  const { code } = await local(request, host.url, { op: 'issue_code', manager: true })
+  const { code } = await local(request, host.url, { op: 'issue_code' })
   await page.setViewportSize({ width: 390, height: 810 })
   await page.goto(peer.url)
   await paste(page, code, '随身手机')
@@ -51,6 +51,9 @@ test('无桌面主服务给首台手机发码。手机配置服务后给另一�
   await button(page, '保存').click()
   await expect(dialog(page)).toContainText('资料检索')
   await button(page, '我的设备').click()
+  await expect(dialog(page)).toContainText('在主服务上开启“管理设备”')
+  await expect(button(page, '添加设备')).toHaveCount(0)
+  await local(request, host.url, { op: 'set_client_access', permission: 'devices', enabled: true })
   await button(page, '添加设备').click()
   const created = page.waitForResponse(
     (r) => r.url().endsWith('/api') && r.request().postDataJSON()?.action === 'issue',
@@ -67,6 +70,16 @@ test('无桌面主服务给首台手机发码。手机配置服务后给另一�
     await button(desktop, '多源搜索').click()
     await expect(desktop.getByText('资料检索')).toBeVisible()
     await button(desktop, '关闭选择').click()
+    await button(desktop, '设置').click()
+    await expect(button(desktop, '接入模型')).toBeVisible()
+    await dialog(desktop).getByRole('button', { name: '搜索', exact: true }).click()
+    await button(desktop, '接入搜索来源').click()
+    await desktop.getByRole('combobox', { name: '搜索服务' }).selectOption('searxng')
+    await desktop.getByLabel('显示名称').fill('电脑添加的来源')
+    await desktop.getByLabel('服务地址').fill(provider.url + '/engineB')
+    await button(desktop, '保存').click()
+    await expect(dialog(desktop)).toContainText('电脑添加的来源')
+    await button(desktop, '关闭').click()
     await field(desktop).fill('请核对开放时间')
     await button(desktop, '发送').click()
     await button(desktop, '搜索并发送').click()
@@ -74,6 +87,21 @@ test('无桌面主服务给首台手机发码。手机配置服务后给另一�
     await expect(button(page, '返回')).toBeVisible({ timeout: 6000 })
     await button(page, '返回').click()
     await expect(dialog(page)).toContainText('家里的电脑')
+    await expect(dialog(page)).toContainText('客户端 · 在线')
+    await local(request, host.url, {
+      op: 'set_client_access',
+      permission: 'devices',
+      enabled: false,
+    })
+    await expect(dialog(page)).toContainText('在主服务上开启“管理设备”')
+    await expect(dialog(page)).toContainText('家里的电脑')
+    await expect(button(page, '添加设备')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /家里的电脑.*移除/ })).toHaveCount(0)
+    await local(request, host.url, {
+      op: 'set_client_access',
+      permission: 'devices',
+      enabled: true,
+    })
     await noClipping(page)
     await page.getByRole('button', { name: /家里的电脑.*移除/ }).click()
     await button(page, '确认移除').click()
@@ -108,7 +136,7 @@ test('三种宽度可查看和取消服务器地址设置，普通连接不要�
   }
 })
 
-test('主服务明确授权后手机能导出一个加密文件，不能远程恢复', async ({
+test('主服务单独开启导出后，已绑定手机能保存加密备份，不能远程恢复', async ({
   page,
   host,
   peer,
@@ -118,9 +146,7 @@ test('主服务明确授权后手机能导出一个加密文件，不能远程�
   await visitWorkspace(page, host.url)
   await openInvite(page)
   await button(page, '改用直接加入的连接码').click()
-  const manager = page.getByRole('checkbox', { name: '允许这台设备管理主服务' })
-  await expect(manager).not.toBeChecked()
-  await manager.check()
+  await expect(dialog(page).getByRole('checkbox')).toHaveCount(0)
   await expect(dialog(page)).toContainText('导出加密备份')
   const created = page.waitForResponse(
     (r) => r.url().endsWith('/api/devices') && r.request().postDataJSON()?.op === 'issue_code',
@@ -135,6 +161,14 @@ test('主服务明确授权后手机能导出一个加密文件，不能远程�
     await nav(phone)
     await button(phone, '设置').click()
     await button(phone, '本机与版本').click()
+    await expect(button(phone, '导出备份')).toBeDisabled()
+    await expect(dialog(phone)).toContainText('允许已连接设备导出加密备份')
+    await button(page, '查看已连接设备').click()
+    await page.getByText('已连接设备的权限', { exact: true }).click()
+    await expect(page.getByLabel('管理设备（添加和移除）')).not.toBeChecked()
+    await page.getByLabel('导出加密备份').click()
+    await expect(page.getByLabel('导出加密备份')).toBeChecked()
+    await expect(page.getByLabel('管理设备（添加和移除）')).not.toBeChecked()
     await button(phone, '导出备份').click()
     await expect(dialog(phone)).toContainText('家里的电脑')
     await noClipping(phone)
@@ -145,6 +179,8 @@ test('主服务明确授权后手机能导出一个加密文件，不能远程�
     const got = await waiting
     expect(got.suggestedFilename()).toMatch(/\.pabackup$/)
     expect(await got.failure()).toBeNull()
+    await page.getByLabel('导出加密备份').click()
+    await expect(button(phone, '导出备份')).toBeDisabled()
     await button(phone, '从备份恢复').click()
     await expect(dialog(phone)).toContainText('不会写入主服务')
   } finally {

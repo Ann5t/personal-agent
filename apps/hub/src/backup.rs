@@ -1,5 +1,5 @@
 //! Restore and file tickets are restricted to the authenticated loopback UI.
-//! Explicitly authorized managers can request an already encrypted archive.
+//! Paired devices can request an encrypted archive, never a remote restore.
 use crate::{App, devices::Links, server::result};
 use agent_domain::Invalid;
 use agent_protocol::new_id;
@@ -120,7 +120,7 @@ fn destination(links: &Links) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn for_manager(app: &Arc<App>, body: Bytes) -> Result<Vec<u8>> {
+pub(crate) async fn for_peer(app: &Arc<App>, body: Bytes) -> Result<Vec<u8>> {
     let permit = app.transfers.clone();
     let db = app.db.clone();
     let password = Zeroizing::new(Vec::from(body));

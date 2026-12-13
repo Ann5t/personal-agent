@@ -5,6 +5,8 @@ use agent_domain::runs::valid_target;
 use agent_protocol::runs::{Event, Target};
 use anyhow::ensure;
 
+const WORKER_TTL: Duration = Duration::from_secs(25);
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Binding {
     pub owner: String,
@@ -37,6 +39,12 @@ pub(super) enum Operation {
 }
 
 impl Links {
+    pub(super) fn compute_available(&self, id: &str) -> bool {
+        self.workers
+            .active
+            .get(id)
+            .is_some_and(|(_, seen)| seen.elapsed() < WORKER_TTL)
+    }
     pub(super) fn executor_status(&self) -> Value {
         let current = self.config.executor.as_ref();
         json!({"enabled":current.is_some(),"ready":current.is_some()&&self.workers.verified.as_ref()==current,
@@ -103,7 +111,7 @@ impl App {
         links
             .workers
             .active
-            .retain(|_, (_, seen)| seen.elapsed() < Duration::from_secs(25));
+            .retain(|_, (_, seen)| seen.elapsed() < WORKER_TTL);
         list.extend(links.workers.active.values().map(|(t, _)| t.clone()));
         list.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
         list

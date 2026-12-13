@@ -18,7 +18,7 @@ import {
   X,
 } from 'lucide-react'
 import { useSession } from './workspace'
-import { canConfigure, type Hit, type Space } from './schema'
+import type { Hit, Space } from './schema'
 import { api, describe } from './api'
 import { Busy, Empty, Header, Icon, Problem, Row, SearchField, useAction } from './primitives'
 import { MemoryAccess } from './inbox'
@@ -234,7 +234,7 @@ export function SpaceMenu({ create = false }: { create?: boolean }) {
                   onClick={() =>
                     info.services.some((s) => s.models.length)
                       ? showPicker('space')
-                      : panel({ view: canConfigure(info) ? 'connect' : 'settings' })
+                      : panel({ view: 'connect' })
                   }
                 >
                   {project ? '项目默认模型与联网' : '对话默认模型与联网'}

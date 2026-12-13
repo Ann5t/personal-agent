@@ -141,15 +141,12 @@ async fn approval_scopes_drafts_and_revocation() {
             phrase
         );
     }
-    assert!(
-        !client
-            .call(
-                "api",
-                json!({"op":"remove_service","id":response["services"][0]["id"]})
-            )
-            .await
-            .0
-            .is_success()
+    client
+        .data(json!({"op":"remove_service","id":response["services"][0]["id"]}))
+        .await;
+    assert_eq!(
+        host.data(json!({"op":"overview"})).await["services"],
+        json!([])
     );
     let peers = host.devices(json!({"op":"status"})).await;
     host.devices(json!({"op":"remove","id":peers["host"]["peers"][0]["device"]["id"]}))
@@ -157,6 +154,7 @@ async fn approval_scopes_drafts_and_revocation() {
     let (status, error) = client.call("api", json!({"op":"overview"})).await;
     assert!(!status.is_success());
     assert!(error["error"].as_str().unwrap().contains("移除"), "{error}");
+    assert_eq!(error["revoked"], true);
     client.devices(json!({"op":"switch","remote":false})).await;
     // No old tab may write a message to the wrong workspace after switching.
     assert!(
@@ -173,6 +171,18 @@ async fn approval_scopes_drafts_and_revocation() {
     let restored = client.data(json!({"op":"overview"})).await;
     assert_eq!(restored["spaces"].as_array().unwrap().len(), 1);
     assert_eq!(restored["spaces"][0]["id"], local["id"]);
+    let old = client.devices(json!({"op":"current"})).await["pairing"].clone();
+    client.devices(json!({"op":"forget","pairing":old})).await;
+    client.connect(&host).await;
+    let (status, error) = client
+        .call("api/devices", json!({"op":"forget","pairing":old}))
+        .await;
+    assert!(!status.is_success());
+    assert_eq!(error["revoked"], false);
+    assert_eq!(
+        client.data(json!({"op":"overview"})).await["linked"]["id"],
+        client.scope
+    );
     assert!(
         !std::fs::read(client.dir.path().join("assistant.sqlite3"))
             .unwrap()
@@ -207,10 +217,8 @@ async fn rejected_or_consumed_invitations_grant_no_access() {
     host.devices(json!({"op":"shutdown"})).await;
 }
 
-async fn join_with_code(client: &mut Device, host: &Device, manager: bool) {
-    let issued = host
-        .devices(json!({"op":"issue_code","manager":manager}))
-        .await;
+async fn join_with_code(client: &mut Device, host: &Device) {
+    let issued = host.devices(json!({"op":"issue_code"})).await;
     let snap = client
         .devices(json!({"op":"join","code":issued["code"],"name":"新设备"}))
         .await;
@@ -220,37 +228,43 @@ async fn join_with_code(client: &mut Device, host: &Device, manager: bool) {
     assert_eq!(h["host"]["code_id"], issued["id"]);
     let joined = client.devices(json!({"op":"poll"})).await;
     client.scope = joined["active"]["id"].as_str().unwrap().to_owned();
-    assert_eq!(
-        client.data(json!({"op":"overview"})).await["linked"]["manager"],
-        manager
-    );
+    let view = client.data(json!({"op":"overview"})).await;
+    assert_eq!(view["linked"]["id"], client.scope);
+    assert!(view["linked"].get("manager").is_none());
     assert!(host.devices(json!({"op":"status"})).await["host"]["code_id"].is_null());
 }
 
 #[tokio::test]
-async fn one_code_one_device_manager_grant_is_explicit_and_revocable() {
+async fn paired_devices_share_settings_without_sharing_raw_credentials() {
     let host = Device::open().await;
-    let mut manager = Device::open().await;
-    let mut guest = Device::open().await;
+    let mut phone = Device::open().await;
+    let mut desktop = Device::open().await;
     host.host().await;
-    join_with_code(&mut manager, &host, true).await;
+    join_with_code(&mut phone, &host).await;
     let configure = json!({"op":"configure","input":{"service":{"name":"自己的模型","api":"chat","endpoint":"https://example.invalid/v1","models":[{"id":"model-id"}]},"key":"private-setting-must-stay-on-host"}});
-    let saved = manager.data(configure.clone()).await;
+    let saved = phone.data(configure.clone()).await;
     assert!(
         !saved
             .to_string()
             .contains("private-setting-must-stay-on-host")
     );
-    join_with_code(&mut guest, &host, false).await;
+    join_with_code(&mut desktop, &host).await;
+    let login = desktop.data(json!({"op":"chatgpt_login"})).await;
     assert!(
-        !guest
-            .call("api", json!({"op":"chatgpt_login"}))
-            .await
-            .0
-            .is_success()
+        login["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://auth.openai.com/")
     );
+    let pending = json!({"op":"chatgpt_status","attempt":login["attempt"]});
+    assert_eq!(desktop.data(pending.clone()).await["status"], "waiting");
+    assert!(!phone.call("api", pending.clone()).await.0.is_success());
+    desktop
+        .data(json!({"op":"chatgpt_cancel","attempt":login["attempt"]}))
+        .await;
+    assert!(!desktop.call("api", pending).await.0.is_success());
     assert!(
-        !guest
+        !desktop
             .call(
                 "api",
                 json!({"op":"chatgpt","input":{"action":"models","id":"anything"}})
@@ -259,24 +273,45 @@ async fn one_code_one_device_manager_grant_is_explicit_and_revocable() {
             .0
             .is_success()
     );
-    let info = guest.data(json!({"op":"overview"})).await;
+    let info = desktop.data(json!({"op":"overview"})).await;
     assert_eq!(info["services"][0]["name"], "自己的模型");
     assert!(
         !info
             .to_string()
             .contains("private-setting-must-stay-on-host")
     );
-    assert!(!guest.call("api", configure.clone()).await.0.is_success());
+    let source = desktop.data(json!({"op":"configure","input":{"service":{"name":"电脑的搜索","api":"searxng","endpoint":"https://example.invalid/search","models":[]},"key":""}})).await;
+    let settings = phone.data(json!({"op":"overview"})).await;
+    assert_eq!(settings["services"].as_array().unwrap().len(), 2);
+    let mut defaults = settings["defaults"].clone();
+    defaults["web"] = json!("multiple");
+    defaults["sources"] = json!([source["id"]]);
+    desktop
+        .data(json!({"op":"defaults","choice":defaults}))
+        .await;
+    assert_eq!(
+        phone.data(json!({"op":"overview"})).await["defaults"]["sources"][0],
+        source["id"]
+    );
+    desktop
+        .data(json!({"op":"remove_service","id":source["id"]}))
+        .await;
+    assert_eq!(
+        host.data(json!({"op":"overview"})).await["services"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     let status = host.devices(json!({"op":"status"})).await;
     let peers = status["host"]["peers"].as_array().unwrap();
     assert_eq!(peers.len(), 2);
-    assert_eq!(peers[0]["manager"], true);
-    assert_eq!(peers[1]["manager"], false);
+    assert!(peers.iter().all(|p| p.get("manager").is_none()));
     host.devices(json!({"op":"remove","id":peers[0]["device"]["id"]}))
         .await;
-    assert!(!manager.call("api", configure).await.0.is_success());
+    assert!(!phone.call("api", configure).await.0.is_success());
     assert!(
-        guest
+        desktop
             .call("api", json!({"op":"overview"}))
             .await
             .0
@@ -362,38 +397,77 @@ async fn explicit_ports_do_not_enable_wildcard_listeners_or_unconfirmed_internet
 }
 
 #[tokio::test]
-async fn manager_can_register_and_revoke_a_regular_device_but_cannot_delegate_management() {
+async fn each_peer_can_invite_and_remove_other_peers_but_not_itself_or_the_host() {
     let host = Device::open().await;
     host.host().await;
-    let mut manager = Device::open().await;
-    let mut guest = Device::open().await;
+    let mut phone = Device::open().await;
+    let mut desktop = Device::open().await;
     let third = Device::open().await;
-    join_with_code(&mut manager, &host, true).await;
+    join_with_code(&mut phone, &host).await;
     let issue = json!({"op":"members","action":"issue"});
-    let code = manager.data(issue.clone()).await;
+    let access =
+        |enabled| json!({"op":"set_client_access","permission":"devices","enabled":enabled});
+    let initial = phone.data(json!({"op":"overview"})).await;
+    assert_eq!(
+        initial["client_access"],
+        json!({"devices":false,"backup":false})
+    );
+    assert!(!phone.call("api", issue.clone()).await.0.is_success());
+    assert!(!phone.call("api", access(true)).await.0.is_success());
+    assert!(!phone.call("api/devices", access(true)).await.0.is_success());
+    host.devices(json!({"op":"set_client_access","permission":"backup","enabled":true}))
+        .await;
+    assert!(!phone.call("api", issue.clone()).await.0.is_success());
+    host.devices(access(true)).await;
+    let current = phone.data(json!({"op":"overview"})).await;
+    assert_eq!(
+        current["client_access"],
+        json!({"devices":true,"backup":true})
+    );
+    assert!(current["revision"].as_i64() > initial["revision"].as_i64());
+    let code = phone.data(issue.clone()).await;
     let more = json!({"op":"members","action":"list"});
-    assert_eq!(manager.data(more.clone()).await["code_id"], code["id"]);
-    guest
+    assert_eq!(phone.data(more.clone()).await["code_id"], code["id"]);
+    desktop
         .devices(json!({"op":"join","name":"家中电脑","code":code["code"]}))
         .await;
-    guest.scope = guest.devices(json!({"op":"poll"})).await["active"]["id"]
+    desktop.scope = desktop.devices(json!({"op":"poll"})).await["active"]["id"]
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(!guest.call("api", issue.clone()).await.0.is_success());
+    let own_invitation = desktop.data(issue.clone()).await;
+    assert!(own_invitation["code"].is_string());
+    phone
+        .data(json!({"op":"members","action":"cancel","id":own_invitation["id"]}))
+        .await;
     assert_eq!(
-        guest.data(json!({"op":"overview"})).await["linked"]["manager"],
-        false
+        desktop.data(more.clone()).await["code_id"],
+        own_invitation["id"]
     );
-    let devices = manager.data(more.clone()).await;
+    desktop
+        .data(json!({"op":"members","action":"cancel","id":own_invitation["id"]}))
+        .await;
+    assert!(desktop.data(more.clone()).await["code_id"].is_null());
+    let devices = phone.data(more.clone()).await;
     assert_eq!(devices["peers"].as_array().unwrap().len(), 1);
     assert_eq!(devices["peers"][0]["device"]["name"], "家中电脑");
     let owner =
         host.devices(json!({"op":"status"})).await["host"]["peers"][0]["device"]["id"].clone();
     let remove = |id: &Value| json!({"op":"members","action":"remove","id":id});
-    assert!(!manager.call("api", remove(&owner)).await.0.is_success());
+    assert!(!phone.call("api", remove(&owner)).await.0.is_success());
     assert!(
-        !manager
+        !desktop
+            .call("api", remove(&json!(desktop.scope)))
+            .await
+            .0
+            .is_success()
+    );
+    assert_eq!(
+        desktop.data(more.clone()).await["peers"][0]["device"]["id"],
+        owner
+    );
+    assert!(
+        !phone
             .call(
                 "api",
                 json!({"op":"members","action":"issue","manager":true})
@@ -402,17 +476,45 @@ async fn manager_can_register_and_revoke_a_regular_device_but_cannot_delegate_ma
             .0
             .is_success()
     );
-    manager
+    let pending = phone.data(issue.clone()).await;
+    assert!(
+        third
+            .devices(json!({"op":"join","name":"等待确认","code":pending["code"]}))
+            .await["waiting"]["preapproved"]
+            == true
+    );
+    host.devices(access(false)).await;
+    assert!(
+        !third
+            .call("api/devices", json!({"op":"poll"}))
+            .await
+            .0
+            .is_success()
+    );
+    assert!(
+        !phone
+            .call("api", remove(&devices["peers"][0]["device"]["id"]))
+            .await
+            .0
+            .is_success()
+    );
+    assert!(!desktop.call("api", issue.clone()).await.0.is_success());
+    assert_eq!(
+        desktop.data(json!({"op":"overview"})).await["client_access"],
+        json!({"devices":false,"backup":true})
+    );
+    host.devices(access(true)).await;
+    phone
         .data(remove(&devices["peers"][0]["device"]["id"]))
         .await;
     assert!(
-        !guest
+        !desktop
             .call("api", json!({"op":"overview"}))
             .await
             .0
             .is_success()
     );
-    let second_code = manager.data(issue).await;
+    let second_code = phone.data(issue).await;
     host.devices(json!({"op":"remove","id":owner})).await;
     assert!(
         !third

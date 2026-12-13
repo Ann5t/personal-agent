@@ -68,8 +68,8 @@ fn official(url: &Url) -> bool {
         )
 }
 
-async fn read(url: String, limit: usize) -> Result<Vec<u8>> {
-    let client = Client::builder()
+fn client(timeout_secs: u64) -> Result<Client> {
+    Client::builder()
         .https_only(true)
         .user_agent(concat!("personal-agent/", env!("CARGO_PKG_VERSION")))
         .redirect(Policy::custom(|attempt| {
@@ -80,10 +80,18 @@ async fn read(url: String, limit: usize) -> Result<Vec<u8>> {
             }
         }))
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(if limit == LIMIT { 160 } else { 22 }))
+        .timeout(Duration::from_secs(timeout_secs))
         .build()
+        .context(UNAVAILABLE)
+}
+
+async fn read(url: String, limit: usize) -> Result<Vec<u8>> {
+    let timeout = if limit == LIMIT { 160 } else { 22 };
+    let mut response = client(timeout)?
+        .get(url)
+        .send()
+        .await
         .context(UNAVAILABLE)?;
-    let mut response = client.get(url).send().await.context(UNAVAILABLE)?;
     ensure!(response.status() == reqwest::StatusCode::OK, UNAVAILABLE);
     const LARGE: Invalid = Invalid("更新文件超出大小限制。");
     let length = response.content_length().unwrap_or_default();
@@ -138,17 +146,100 @@ fn select_version(bytes: &[u8]) -> Result<Release> {
         android: android_asset(item, version),
     })
 }
+// The public Atom feed remains available when devices sharing an IP have used
+// up the anonymous API allowance. Only accept this project's release links.
+// Never follow a URL from a feed entry, its title, or its HTML description.
+fn feed_version(bytes: &[u8]) -> Result<String> {
+    const ATOM: &str = "http://www.w3.org/2005/Atom";
+    let root = roxmltree::Document::parse_with_options(
+        std::str::from_utf8(bytes).context(UNAVAILABLE)?,
+        roxmltree::ParsingOptions {
+            nodes_limit: 4096,
+            ..Default::default()
+        },
+    )
+    .context(UNAVAILABLE)?;
+    let feed = root.root_element();
+    ensure!(feed.has_tag_name((ATOM, "feed")), UNAVAILABLE);
+    let prefix = format!("https://github.com/{PROJECT}/releases/tag/v");
+    feed.children()
+        .filter(|node| node.has_tag_name((ATOM, "entry")))
+        .flat_map(|entry| entry.children())
+        .filter(|node| {
+            node.has_tag_name((ATOM, "link")) && node.attribute("rel") == Some("alternate")
+        })
+        .filter_map(|node| {
+            let v = node.attribute("href")?.strip_prefix(&prefix)?;
+            Some((numeric(v)?, v))
+        })
+        .max_by_key(|item| item.0)
+        .map(|(_, v)| v.to_owned())
+        .context(UNAVAILABLE)
+}
+
 pub(crate) async fn latest() -> Result<Release> {
-    let url = format!("https://api.github.com/repos/{PROJECT}/releases?per_page=12");
-    select_version(&read(url, 2 * 1024 * 1024).await?)
+    const INDEX_LIMIT: usize = 2 * 1024 * 1024;
+    let api = format!("https://api.github.com/repos/{PROJECT}/releases?per_page=12");
+    if let Ok(bytes) = read(api, INDEX_LIMIT).await
+        && let Ok(release) = select_version(&bytes)
+    {
+        return Ok(release);
+    }
+    let feed = format!("https://github.com/{PROJECT}/releases.atom");
+    let version = feed_version(&read(feed, INDEX_LIMIT).await?)?;
+    #[cfg(target_os = "android")]
+    let android = if numeric(&version) > numeric(agent_protocol::VERSION) {
+        // Keep the manual release link available if metadata is incomplete.
+        feed_apk(&version).await.ok()
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "android"))]
+    let android = None;
+    Ok(Release { version, android })
+}
+
+fn asset_url(version: &str, name: &str) -> String {
+    format!("https://github.com/{PROJECT}/releases/download/v{version}/{name}")
 }
 
 async fn asset(version: &str, name: &str, limit: usize) -> Result<Vec<u8>> {
-    read(
-        format!("https://github.com/{PROJECT}/releases/download/v{version}/{name}"),
-        limit,
-    )
-    .await
+    read(asset_url(version, name), limit).await
+}
+
+#[cfg(any(windows, target_os = "android", test))]
+async fn signed_digest(version: &str, name: &str) -> Result<String> {
+    let (body, signature) = tokio::try_join!(
+        asset(version, "SHA256SUMS.txt", 64 * 1024),
+        asset(version, "SHA256SUMS.sig", 180)
+    )?;
+    verify_manifest(name, &body, &signature)
+}
+
+// Atom has no asset metadata. A check must never download the whole APK or
+// ask Android for install permission. Verify the bytes again at install time.
+#[cfg(any(target_os = "android", test))]
+async fn feed_apk(version: &str) -> Result<AndroidPackage> {
+    let name = format!("personal-agent-{version}-android.apk");
+    let digest = signed_digest(version, &name).await?;
+    let response = client(22)?
+        .head(asset_url(version, &name))
+        .send()
+        .await
+        .context(UNAVAILABLE)?;
+    ensure!(response.status() == reqwest::StatusCode::OK, UNAVAILABLE);
+    let size = response
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|v| (1..=APK_LIMIT).contains(v))
+        .context(UNAVAILABLE)?;
+    Ok(AndroidPackage {
+        version: version.to_owned(),
+        size,
+        digest,
+    })
 }
 
 pub(crate) async fn download(version: &str) -> Result<Vec<u8>> {
@@ -164,11 +255,7 @@ pub(crate) async fn download(version: &str) -> Result<Vec<u8>> {
     #[cfg(target_os = "android")]
     let name = format!("personal-agent-{version}-android.apk");
     #[cfg(any(windows, target_os = "android"))]
-    let expected = verify_manifest(
-        &name,
-        &asset(version, "SHA256SUMS.txt", 64 * 1024).await?,
-        &asset(version, "SHA256SUMS.sig", 180).await?,
-    )?;
+    let expected = signed_digest(version, &name).await?;
     let data = asset(version, &name, LIMIT).await?;
     #[cfg(any(windows, target_os = "android"))]
     ensure!(
@@ -291,6 +378,41 @@ mod tests {
             assert!(numeric(v).is_none());
         }
     }
+    #[test]
+    fn only_actual_release_links_from_the_project_feed_count() {
+        let feed = br#"<feed xmlns="http://www.w3.org/2005/Atom">
+          <entry><title>v9.9.9</title>
+            <link rel="alternate" href="https://github.com/Ann5t/personal-agent/releases/tag/v1.1.11"/>
+            <content><link rel="alternate" href="https://github.com/Ann5t/personal-agent/releases/tag/v5.0.0"/></content>
+          </entry>
+          <entry><link rel="alternate" href="https://github.com/Ann5t/personal-agent/releases/tag/v1.1.9"/></entry>
+          <entry><link rel="alternate" href="https://github.com/other/personal-agent/releases/tag/v6.0.0"/></entry>
+          <entry><link rel="alternate" href="https://github.com/Ann5t/personal-agent/releases/tag/v7.0.0/foo"/></entry>
+          <entry><link rel="self" href="https://github.com/Ann5t/personal-agent/releases/tag/v8.0.0"/></entry>
+        </feed>"#;
+        assert_eq!(feed_version(feed).unwrap(), "1.1.11");
+        for bad in [
+            "<feed/>",
+            "<html>503</html>",
+            "<feed>",
+            "<!DOCTYPE root [<!ENTITY t 'a'>]><root/>",
+        ] {
+            assert!(feed_version(bad.as_bytes()).is_err());
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "online release check against a published PA_TEST_PUBLIC version"]
+    async fn published_feed_apk_matches_local_file() {
+        let dir = std::path::PathBuf::from(std::env::var_os("PA_TEST_PUBLIC").unwrap());
+        let feed = format!("https://github.com/{PROJECT}/releases.atom");
+        let v = feed_version(&read(feed, 2 * 1024 * 1024).await.unwrap()).unwrap();
+        let apk = feed_apk(&v).await.unwrap();
+        let bytes = std::fs::read(dir.join(format!("personal-agent-{v}-android.apk"))).unwrap();
+        assert_eq!(apk.size, bytes.len());
+        assert_eq!(apk.digest, agent_domain::digest(&bytes));
+    }
+
     #[test]
     fn reject_untrusted_redirect_and_use_only_the_expected_apk() {
         for link in [

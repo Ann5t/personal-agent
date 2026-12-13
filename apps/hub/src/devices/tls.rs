@@ -34,7 +34,8 @@ const NAME: &str = "peer.personal-agent.invalid";
 const BAD_INVITE: Invalid = Invalid("邀请不完整。请重新扫码，或完整粘贴电脑上的邀请。");
 pub(super) const UNAVAILABLE: Invalid =
     Invalid("连不上主服务。请检查主服务是否运行，设备能否访问它的地址和端口。");
-pub(super) const REVOKED: Invalid = Invalid("此设备已被移除或授权失效。请返回本机后重新连接。");
+pub(super) const REVOKED: Invalid =
+    Invalid("此设备已被移除或授权失效。忘记这条连接后，可用新的连接码加入。");
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Identity {
@@ -229,9 +230,9 @@ impl Channel {
         let limit = match response.status() {
             reqwest::StatusCode::OK => MAX_BYTES,
             reqwest::StatusCode::UNAUTHORIZED => bail!(REVOKED),
-            reqwest::StatusCode::FORBIDDEN => bail!(Invalid(
-                "这台设备还没有导出权限，请在主服务上使用新版管理连接码重新添加。"
-            )),
+            reqwest::StatusCode::FORBIDDEN => {
+                bail!(Invalid("请在主服务上允许已连接设备导出加密备份。"))
+            }
             _ => 2048,
         };
         let size = response.content_length().unwrap_or_default();

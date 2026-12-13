@@ -273,14 +273,22 @@ def check_existing(home, uninstall_first):
         assert "<one-time code>" not in result
         entry = home / "personal-agent"
         assert entry.read_bytes() == (args.package / "personal-agent").read_bytes()
-        output = terminal(env, [entry], "1\n1\n\n2\n\n0\n0\n")
+        output = terminal(env, [entry], "1\n1\n\n1\n\n2\n\n0\n0\n")
         assert output.count("<one-time code>") == 2
+        assert "11.20.30.40:18443" in output
+        # Change only backup permission and return through both menus. Opening
+        # the menu again must show the saved setting without issuing a code.
+        output = terminal(env, [entry], "1\n4\n1\nn\n2\ny\n0\n0\n0\n")
+        assert "已连接设备的权限" in output and "<one-time code>" not in output
+        settings = terminal(env, [entry], "1\n4\n0\n0\n0\n")
+        assert re.search(r"管理设备（添加和移除）\s+已关闭", settings)
+        assert re.search(r"导出加密备份\s+已开启", settings)
         assert "11.20.30.40:18443" in terminal(env, [entry], "2\n1\n\n0\n0\n")
         assert local(session, "overview")["spaces"][0]["id"] == before["id"]
         terminal(env, [entry], "5\n1\ny\n")
         assert not entry.exists() and not session.exists()
         print("PASS: previous release", "reinstall" if uninstall_first else "upgrade",
-              "preserved data, address, both codes via menu without PATH", flush=True)
+              "kept data, address, single code type and separate permission controls without PATH", flush=True)
 
 
 if args.previous:

@@ -25,14 +25,14 @@ online() {
 }
 devices() {
     while :; do
-        printf '\n连接码与设备\n  1  管理连接码   可配置模型和搜索、导出备份、管理普通设备\n  2  普通连接码   再加一台自己的设备，每台单独生成\n  3  查看已连接设备\n  4  移除设备\n  0  返回\n'
+        printf '\n连接码与设备\n  1  生成连接码   每台自己的设备单独生成\n  2  查看已连接设备\n  3  移除设备\n  4  已连接设备的权限（在主服务上设置）\n  0  返回\n'
         read_choice '请选择'
         case "$choice" in
-            1) run "$app" --manager-code ;;
-            2) run "$app" --connection-code ;;
-            3) run "$app" --list-devices ;;
-            4) run "$app" --list-devices; read_choice '粘贴要移除的设备编号，回车取消'
+            1) run "$app" --connection-code ;;
+            2) run "$app" --list-devices ;;
+            3) run "$app" --list-devices; read_choice '粘贴要移除的设备编号，回车取消'
                [ -z "$choice" ] || run "$app" --remove-device "$choice" ;;
+            4) run "$app" --client-access; continue ;;
             0|'') return ;;
             *) continue ;;
         esac
@@ -61,7 +61,7 @@ network() {
     done
 }
 transfer() {
-    printf '\n本机数据\n  1  备份到单个加密文件\n  2  从文件恢复到空设备\n  0  返回\n'
+    printf '\n备份与恢复\n  1  备份当前主服务到单个加密文件\n  2  从文件恢复到空白本机\n  0  返回\n'
     read_choice '请选择'
     case "$choice" in
         1) run "$app" --backup ;;

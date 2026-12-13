@@ -13,7 +13,7 @@ import {
   Plus,
   Square,
 } from 'lucide-react'
-import { active, canConfigure, date, intensity, modeLabels, type Message } from './schema'
+import { active, date, intensity, modeLabels, type Message } from './schema'
 import { api, describe } from './api'
 import { useSession } from './workspace'
 import { Busy, Empty, Header, Icon, Problem, Row, useAction } from './primitives'
@@ -26,7 +26,7 @@ import { excerpt, NoteActions, QuoteSnippet } from './notes'
 function Welcome() {
   const { space, info, panel, go, thread } = useSession()
   const materials = thread?.files.filter((d) => d.shared) || []
-  const connected = info.services.some((s) => s.models.length)
+  const hasModels = info.services.some((s) => s.models.length)
   const project = space?.kind === 'project'
   const descendants = info.spaces.filter((s) => s.parent === space?.id && !s.archived)
   return (
@@ -47,16 +47,13 @@ function Welcome() {
       ) : (
         <>
           <img alt="" src="/mark.svg" />
-          <h2>{connected ? '今天想做什么？' : '从一个问题开始'}</h2>
-          {info.inbox && info.inbox.unread > 0 && connected && (
+          <h2>{hasModels ? '今天想做什么？' : '从一个问题开始'}</h2>
+          {info.inbox && info.inbox.unread > 0 && hasModels && (
             <button className="subtle inbox-welcome" onClick={() => panel({ view: 'inbox' })}>
               助手有 {info.inbox.unread} 条新消息
             </button>
           )}
-          {!connected && !canConfigure(info) && (
-            <p>请在主服务或管理设备上接入模型。这里可以先整理资料。</p>
-          )}
-          {!connected && canConfigure(info) && (
+          {!hasModels && (
             <>
               <p>
                 {info.linked
@@ -89,7 +86,7 @@ function Welcome() {
           ))}
         </div>
       )}
-      {!connected && project && canConfigure(info) && (
+      {!hasModels && project && (
         <button className="quiet" onClick={() => panel({ view: 'connect' })}>
           接入模型
         </button>

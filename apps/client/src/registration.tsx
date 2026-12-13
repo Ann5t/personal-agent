@@ -8,6 +8,7 @@ type Code = { id: string; code: string; expires: number }
 type Member = {
   device: { id: string; name: string; platform: string }
   online: boolean
+  executor: boolean
 }
 type Members = { peers: Member[]; code_id: string | null }
 
@@ -16,7 +17,6 @@ const members = <T,>(action: string, id?: string) => api<T>({ op: 'members', act
 // The connection code is only kept in the view that generated it. In particular,
 // no device list or history response ever supplies a previous code.
 export function NewCode({ remote, close }: { remote: boolean; close: () => void }) {
-  const [manager, manage] = useState(false)
   const [issued, set] = useState<Code>()
   const [ended, finish] = useState(false)
   const [problem, report] = useState('')
@@ -28,7 +28,7 @@ export function NewCode({ remote, close }: { remote: boolean; close: () => void 
     run(async () => {
       const result = remote
         ? await members<Code>('issue')
-        : await deviceApi<Code>({ op: 'issue_code', manager })
+        : await deviceApi<Code>({ op: 'issue_code' })
       if (!live.current) {
         void cancel(result.id).catch(() => {})
         return
@@ -75,7 +75,7 @@ export function NewCode({ remote, close }: { remote: boolean; close: () => void 
   }, [issued, remote, ended])
   return (
     <>
-      <h3>{manager ? '添加管理设备' : '添加设备'}</h3>
+      <h3>添加设备</h3>
       {issued && !ended ? (
         <>
           <Invitation {...issued} quick />
@@ -97,24 +97,8 @@ export function NewCode({ remote, close }: { remote: boolean; close: () => void 
           <p>
             {ended
               ? '连接码已使用或已失效，返回可查看已加入的设备。'
-              : '持码设备可以直接加入，查看和修改项目、使用模型并确认操作。请只交给自己的设备。'}
+              : '只给自己的设备使用。加入后可读写项目、配置模型和搜索、确认执行。管理设备和导出加密备份由主服务单独设置。'}
           </p>
-          {!remote && (
-            <>
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={manager}
-                  disabled={busy}
-                  onChange={(e) => manage(e.target.checked)}
-                />
-                允许这台设备管理主服务
-              </label>
-              {manager && (
-                <p className="hint">可更改模型和搜索、导出加密备份、添加或移除普通设备。</p>
-              )}
-            </>
-          )}
           {!ended && <p className="hint">5 分钟内可用一次，生成后原来的码和邀请失效。</p>}
           <button className={ended ? 'quiet' : 'primary'} disabled={busy} onClick={create}>
             {busy ? <Busy /> : ended ? '重新生成' : '生成连接码'}
@@ -129,25 +113,46 @@ export function NewCode({ remote, close }: { remote: boolean; close: () => void 
   )
 }
 
-export function ManagedDevices({ add }: { add: () => void }) {
+export const memberStatus = (m: Pick<Member, 'online' | 'executor'>) =>
+  (m.executor ? '客户端 · 执行端' : '客户端') + (m.online ? ' · 在线' : ' · 离线')
+
+export function OtherDevices({ add, canManage }: { add: () => void; canManage: boolean }) {
   const [list, set] = useState<Member[]>([])
   const [selected, select] = useState<Member>()
   const { busy, error, run } = useAction()
   useEffect(() => {
-    let open = true
     const controller = new AbortController()
-    void run(async () => {
-      const result = await api<Members>({ op: 'members', action: 'list' }, controller.signal)
-      if (open) set(result.peers)
-    })
+    let timer: number | undefined
+    const load = async () => {
+      if (!document.hidden)
+        await run(async () => {
+          const result = await api<Members>({ op: 'members', action: 'list' }, controller.signal)
+          if (!controller.signal.aborted) set(result.peers)
+        })
+      if (!controller.signal.aborted) timer = window.setTimeout(load, 8000)
+    }
+    void load()
     return () => {
-      open = false
+      clearTimeout(timer)
       controller.abort()
     }
   }, [])
   return (
     <section className="stack">
-      {selected ? (
+      {!canManage ? (
+        <>
+          {list.map((m) => (
+            <div className="row" key={m.device.id}>
+              {m.device.platform === 'android' ? <Smartphone /> : <Monitor />}
+              <span className="row-label">
+                {m.device.name}
+                <small>{memberStatus(m)}</small>
+              </span>
+            </div>
+          ))}
+          <p className="hint">要添加或移除其他设备，请在主服务上开启“管理设备”。</p>
+        </>
+      ) : selected ? (
         <>
           <BackStep onBack={() => select(undefined)} />
           <p>移除“{selected.device.name}”后，它将不能访问这里的项目和模型。已下载的文件会保留。</p>
@@ -184,7 +189,7 @@ export function ManagedDevices({ add }: { add: () => void }) {
               onClick={() => select(m)}
             >
               {m.device.name}
-              <small>{m.online ? '在线' : '离线'}</small>
+              <small>{memberStatus(m)}</small>
             </Row>
           ))}
         </>

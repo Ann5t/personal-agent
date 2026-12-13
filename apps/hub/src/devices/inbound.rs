@@ -1,6 +1,6 @@
 //! Routes reachable through the dedicated HTTPS listener. No local UI assets,
 //! installation management, drafts, or local credentials are served here.
-use super::{App, Device, Grant, MAX_PEERS, PROTOCOL, Peer, Pending, hash};
+use super::{Admission, App, Device, MAX_PEERS, PROTOCOL, Peer, Pending, hash};
 use crate::{commands::Command, server};
 use agent_protocol::now_ms;
 use axum::{
@@ -93,19 +93,15 @@ async fn request(
         return Err(GONE);
     }
     let end = ticket.end;
-    let grant = ticket.grant;
+    let preapproved = ticket.admission == Admission::Direct;
     let id = ticket.id.clone();
     let issuer = ticket.issuer.clone();
-    let manager = grant == Grant::Manage;
-    let preapproved = grant != Grant::Review;
     links.invite = None;
     links.pending = Some(Pending {
         ticket: id,
         issuer,
         preapproved,
         peer: Peer {
-            manager,
-            backup: manager,
             device: input.device,
             digest: input.digest,
             since: now_ms(),
@@ -113,7 +109,7 @@ async fn request(
         end,
     });
     Ok(Json(
-        json!({"owner":profile,"manager":manager,"preapproved":preapproved,"seconds":end.saturating_duration_since(Instant::now()).as_secs().max(1)}),
+        json!({"owner":profile,"preapproved":preapproved,"seconds":end.saturating_duration_since(Instant::now()).as_secs().max(1)}),
     ))
 }
 fn key(headers: &HeaderMap) -> &str {
@@ -192,6 +188,11 @@ pub(super) fn allowed(cmd: &Command) -> bool {
     matches!(
         cmd,
         Overview
+            | Chatgpt { .. }
+            | Configure { .. }
+            | Discover { .. }
+            | RemoveService { .. }
+            | Defaults { .. }
             | Preview { .. }
             | Goal { .. }
             | AdjustGoal { .. }
@@ -217,6 +218,7 @@ pub(super) fn allowed(cmd: &Command) -> bool {
             | Trash { .. }
             | DeleteFile { .. }
             | RecoverFile { .. }
+            | PurgeFile { .. }
             | Content { .. }
             | Thumbnail { .. }
             | Upload { .. }
@@ -235,8 +237,8 @@ pub(super) fn allowed(cmd: &Command) -> bool {
     )
 }
 
-// A linked manager can grant regular membership. The ability to make
-// another manager, re-bind the listener or use a local API never travels.
+// Membership is shared. The listener, the local installation and each device's
+// execution settings are deliberately outside this interface.
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Members {
@@ -259,8 +261,11 @@ async fn members(
     let Some(caller) = links.authenticate(key(&headers)) else {
         return DENIED.into_response();
     };
-    if !links.manager(&caller) {
-        return StatusCode::FORBIDDEN.into_response();
+    if !matches!(input, Members::List {}) && !links.config.client_access.devices {
+        return server::result(Err(agent_domain::Invalid(
+            "主服务未允许已连接设备管理其他设备。请在主服务上开启“管理设备”。",
+        )
+        .into()));
     }
     match input {
         Members::List {} => {
@@ -269,11 +274,11 @@ async fn members(
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|p| p["manager"] == false)
+                .filter(|p| p["device"]["id"] != caller)
                 .collect();
-            Json(json!({"peers":peers,"code_id":links.code_id()})).into_response()
+            Json(json!({"peers":peers,"code_id":links.code_id(),"access":links.config.client_access})).into_response()
         }
-        Members::Issue {} => server::result(links.issue(Grant::Join, Some(caller))),
+        Members::Issue {} => server::result(links.issue(Admission::Direct, Some(caller))),
         Members::Cancel { id } => {
             let issuer = links
                 .invite
@@ -286,12 +291,7 @@ async fn members(
             Json(true).into_response()
         }
         Members::Remove { id } => {
-            if !links
-                .config
-                .host
-                .as_ref()
-                .is_some_and(|h| h.peers.iter().any(|p| p.device.id == id && !p.manager))
-            {
+            if id == caller || !links.has_peer(&id) {
                 return StatusCode::FORBIDDEN.into_response();
             }
             server::result(links.remove(&app, &id).map(|_| json!(true)))
@@ -319,17 +319,23 @@ async fn backup(
     let Some(app) = owner.upgrade() else {
         return DENIED.into_response();
     };
-    let authorized = |links: &mut super::Links| {
-        links
-            .authenticate(key(&headers))
-            .is_some_and(|id| links.permits_backup(&id))
+    let actor = {
+        let mut links = app.links.lock().await;
+        let Some(id) = links.authenticate(key(&headers)) else {
+            return DENIED.into_response();
+        };
+        if !links.config.client_access.backup {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        id
     };
-    if !authorized(&mut *app.links.lock().await) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let file = crate::backup::for_manager(&app, input).await;
-    if !authorized(&mut *app.links.lock().await) {
+    let file = crate::backup::for_peer(&app, input).await;
+    let mut links = app.links.lock().await;
+    if links.authenticate(key(&headers)) != Some(actor) {
         return DENIED.into_response();
+    }
+    if !links.config.client_access.backup {
+        return StatusCode::FORBIDDEN.into_response();
     }
     match file {
         Ok(file) => (
@@ -352,49 +358,27 @@ async fn command(
         return DENIED.into_response();
     };
     // Authorization is checked again after any potentially slow upload.
-    let (actor, manager) = {
-        let mut links = app.links.lock().await;
-        let Some(id) = links.authenticate(key(&headers)) else {
-            return DENIED.into_response();
-        };
-        let manager = links.manager(&id);
-        (id, manager)
+    let Some(actor) = app.links.lock().await.authenticate(key(&headers)) else {
+        return DENIED.into_response();
     };
-    if !allowed(&cmd)
-        && !(manager && (service_setting(&cmd) || matches!(cmd, Command::PurgeFile { .. })))
-    {
+    if !allowed(&cmd) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let overview = matches!(cmd, Command::Overview);
     let mut output = match cmd {
-        Command::SetInbox { policy, generation } if !manager => app
-            .db
-            .configure_inbox(&policy, generation, false)
-            .map(|()| serde_json::Value::Null),
-        Command::Chatgpt { input } => app.plan_action(Some(actor), input).await,
+        Command::Chatgpt { input } => app.plan_action(Some(actor.clone()), input).await,
         Command::Preview { input } => app.preview(Some(key(&headers)), input).await,
         other => app.execute(other).await,
     };
     let mut links = app.links.lock().await;
-    let Some(current) = links.authenticate(key(&headers)) else {
+    if links.authenticate(key(&headers)) != Some(actor) {
         return DENIED.into_response();
-    };
-    if overview && let Ok(value) = &mut output {
-        value["remote_backup"] = json!(links.permits_backup(&current));
+    }
+    if overview && let Ok(view) = &mut output {
+        view["client_access"] = json!(links.config.client_access);
     }
     drop(links);
     server::result(output)
-}
-fn service_setting(cmd: &Command) -> bool {
-    use Command::*;
-    matches!(
-        cmd,
-        Chatgpt { .. }
-            | Configure { .. }
-            | Discover { .. }
-            | RemoveService { .. }
-            | Defaults { .. }
-    )
 }
 #[derive(Deserialize)]
 struct After {

@@ -14,7 +14,7 @@ import { NoticePdf } from './notice-pdf'
 import { GoalView, Ongoing } from './goals'
 import { Composer } from './composer'
 import { ShareSheet } from './sharing'
-import { localConnection, type IncomingShare } from './api'
+import type { IncomingShare } from './api'
 import { CreateLocal, Start } from './start'
 import { useSwipe } from './gestures'
 import { FileView, Files, HistoryView } from './files'
@@ -145,8 +145,7 @@ function App() {
   }, [])
   const data = useWorkspace(current, notice)
   const pendingQuote = useRef<{ project: string; answer: Message } | null>(null)
-  const { info, offline, problem, refresh } = data
-  const connected = !!(info?.linked || info?.spaces.length || localConnection().registered)
+  const { info, connected, offline, problem, refresh } = data
   const input = useRef<HTMLTextAreaElement>(null)
   const focus = () => requestAnimationFrame(() => input.current?.focus({ preventScroll: true }))
   const close = useCallback(() => {
@@ -254,14 +253,9 @@ function App() {
       if (e.key === 'Escape' && back()) {
         e.preventDefault()
         e.stopPropagation()
-      } else if (
-        connected &&
-        !cancelShare.current &&
-        (e.ctrlKey || e.metaKey) &&
-        e.key.toLowerCase() === 'k'
-      ) {
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
-        panel({ view: 'search', global: true })
+        if (connected && !cancelShare.current) panel({ view: 'search', global: true })
       }
     }
     window.agentBack = back
@@ -270,7 +264,11 @@ function App() {
     return () => window.removeEventListener('keydown', key)
   }, [back, notice, connected])
   useEffect(() => {
-    window.receiveShare = acceptShare
+    window.receiveShare = (entry) => {
+      if (connected) return acceptShare(entry)
+      window.PersonalAgent?.finishShare?.(entry.id)
+      notice('请先连接主服务，再从原应用分享。')
+    }
     window.receiveInbox = (id) => {
       if (!connected) return
       showPicker(null)
@@ -281,7 +279,7 @@ function App() {
       delete window.receiveShare
       delete window.receiveInbox
     }
-  }, [connected])
+  }, [connected, notice])
   const started = useRef(false)
   useEffect(() => {
     const id = sessionStorage.getItem('just-connected')
@@ -290,11 +288,11 @@ function App() {
     if (info.linked?.id === id) notice('已连接 ' + info.linked.name + '，从左上角打开项目')
   }, [info, notice])
   useEffect(() => {
-    if (((!info || !data.ready) && !problem) || started.current) return
+    if (((!info || (connected && !data.ready)) && !problem) || started.current) return
     started.current = true
     window.ipc?.postMessage('ready')
     window.PersonalAgent?.ready()
-  }, [info, data.ready, problem])
+  }, [info, connected, data.ready, problem])
   const swipe = useSwipe(
     'right',
     () => setDrawer(true),
@@ -306,10 +304,12 @@ function App() {
         {problem ? (
           <>
             <p>{problem}</p>
-            <button className="subtle" onClick={() => location.reload()}>
-              重新连接
-            </button>
-            <ReturnLocal saveAll={data.saveAll} />
+            {!data.revoked && (
+              <button className="subtle" onClick={() => location.reload()}>
+                重新连接
+              </button>
+            )}
+            <ReturnLocal saveAll={data.saveAll} revoked={data.revoked} />
           </>
         ) : (
           <Busy />
@@ -386,7 +386,7 @@ function App() {
             </div>
           </div>
         )}
-        {drawer && (
+        {connected && drawer && (
           <Sheet area="drawer" hidden={pages.length > 0} close={back}>
             <Navigation hide={back} />
           </Sheet>

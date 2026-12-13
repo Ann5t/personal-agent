@@ -123,9 +123,11 @@ export type Content = {
   table?: NumericTable | null
   origin?: [string, string] | null
 }
+export type ClientAccess = { devices: boolean; backup: boolean }
 export type Overview = {
+  client_access?: ClientAccess
   android_update?: { version: string; digest: string; size: number }
-  remote_backup?: boolean
+  has_local_data?: boolean
   trash: Record<string, number>
   inbox?: {
     enabled: boolean
@@ -141,7 +143,6 @@ export type Overview = {
     platform: string
     architecture: string
     version: string
-    manager?: boolean
   }
   version: string
   protocol: number
@@ -274,7 +275,6 @@ export const preset = (s: Service, m: Model): Choice => ({
   service: s.id,
   model: m.id,
 })
-export const canConfigure = (info: Overview) => !info.linked || info.linked.manager === true
 
 export function lookup(info: Overview, choice: Choice) {
   const service = info.services.find((s) => s.id === choice.service)

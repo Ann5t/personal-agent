@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Trash2, Undo2 } from 'lucide-react'
 import { api, describe } from './api'
-import { canConfigure, date } from './schema'
+import { date } from './schema'
 import { BackStep, Busy, Header, Icon, Problem, useAction } from './primitives'
 import { useSession } from './workspace'
 
@@ -101,7 +101,7 @@ export function RecentlyDeleted({ space }: { space?: string }) {
                         <Undo2 />
                         恢复
                       </button>
-                      {canConfigure(info) && row.can_purge && (
+                      {row.can_purge && (
                         <Icon
                           label={'彻底删除 ' + row.name}
                           disabled={busy}

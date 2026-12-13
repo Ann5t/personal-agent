@@ -73,6 +73,10 @@
   align-items: center;
   cursor: pointer;
 }
+.client-access summary {
+  cursor: pointer;
+  padding: 12px 0;
+}
 .device-endpoint {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 86px;

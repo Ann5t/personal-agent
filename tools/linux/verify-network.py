@@ -187,7 +187,7 @@ def verify(stack, root):
     assert host.manage("status")["host"]["address"] == "10.50.0.2:18443"
     phone.manage("join", code=code, name="手机", confirmed=ENDPOINT)
     phone.workspace = phone.manage("poll")["active"]["id"]
-    assert phone.api("overview")["linked"]["manager"]
+    assert phone.api("overview")["linked"]["id"] == phone.workspace
     phone.api(
         "configure",
         input={
@@ -199,22 +199,29 @@ def verify(stack, root):
             }
         },
     )
+    assert phone.api("overview")["client_access"] == {"devices": False, "backup": False}
+    assert "已开启" in host.terminal("--client-access", "2\nn\n1\ny\n0\n")
+    assert phone.api("overview")["client_access"] == {"devices": True, "backup": False}
     issued = phone.api("members", action="issue")
     worker.terminal("--join", "执行电脑\n" + issued["code"] + "\ny\n")
     worker.workspace = worker.manage("current")["active"]["id"]
     assert worker.workspace == phone.workspace
-    assert not worker.api("overview")["linked"]["manager"]
+    assert worker.api("overview")["linked"]["id"] == phone.workspace
+    assert "手机" in worker.terminal("--list-devices")
+    assert "PA1|" in worker.terminal("--connection-code")
     assert "执行电脑" in host.terminal("--list-devices")
     with switch(phone.namespace):
         with socket.socket() as sock:
             sock.settimeout(1)
             assert sock.connect_ex((PUBLIC, int(host.url.split(":")[-1].split("/")[0]))) != 0
     print(
-        "PASS: CLI setup, manager code, configure a model, join a second Linux device. No public UI.",
+        "PASS: CLI setup, one connection code, configure a model, join a second Linux device. No public UI.",
         flush=True,
     )
     worker.terminal("--enable-python")
     wait(lambda: phone.api("targets"))
+    assert phone.api("members", action="list")["peers"][0]["executor"]
+    assert "执行端" in host.terminal("--list-devices")
     space = phone.api("create", title="测试项目", kind="project")["id"]
     choice = phone.api("overview")["defaults"]
     phone.api(
@@ -247,7 +254,7 @@ def verify(stack, root):
     else:
         raise AssertionError("Revoked device could still read data")
     assert len(runs()) == 1
-    print("PASS: same public endpoint after restart, no duplicate work, revocation by manager.", flush=True)
+    print("PASS: same public endpoint after restart, no duplicate work, revocation by peer.", flush=True)
 
 
 with tempfile.TemporaryDirectory(prefix="pa-network-") as tmp, contextlib.ExitStack() as stack:

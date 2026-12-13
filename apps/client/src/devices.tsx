@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { newer } from './installer'
 import { ArrowRight, ChevronRight, Monitor, Smartphone, Plus, Link2 } from 'lucide-react'
-import { deviceApi, describe } from './api'
+import { deviceApi, describe, localConnection } from './api'
+import type { ClientAccess } from './schema'
 import { BackStep, Busy, Header, Problem, Row, useAction } from './primitives'
 import { useSession } from './workspace'
 import { Invitation, Join } from './invitation'
-import { ManagedDevices, NewCode } from './registration'
+import { OtherDevices, NewCode, memberStatus } from './registration'
 import './devices.css'
 import { PreviewEntry, type PreviewStatus } from './preview'
 import { ExecutorEntry, type ExecutorStatus } from './runs'
@@ -17,7 +18,7 @@ type Descriptor = {
   platform: string
   architecture: string
 }
-type Device = { device: Descriptor; online: boolean; since: number; manager?: boolean }
+type Device = { device: Descriptor; online: boolean; executor: boolean; since: number }
 type Approval = { device: Descriptor; digits: string; expires: number; preapproved?: boolean }
 type State = {
   preview?: PreviewStatus
@@ -31,6 +32,7 @@ type State = {
   waiting: Approval | null
   host: null | {
     enabled: boolean
+    access: ClientAccess
     address: string
     endpoint: string | null
     device: Descriptor
@@ -52,7 +54,19 @@ const switchTo = async (remote: boolean, save: () => Promise<void>) => {
   location.reload()
 }
 
-export function ReturnLocal({ saveAll }: { saveAll: () => Promise<void> }) {
+const forgetPairing = async (save: () => Promise<void>) => {
+  await save()
+  await act({ op: 'forget', pairing: localConnection().pairing })
+  location.reload()
+}
+
+export function ReturnLocal({
+  saveAll,
+  revoked = false,
+}: {
+  saveAll: () => Promise<void>
+  revoked?: boolean
+}) {
   const [remote, set] = useState(false)
   const { error, run, busy } = useAction()
   useEffect(() => {
@@ -60,6 +74,24 @@ export function ReturnLocal({ saveAll }: { saveAll: () => Promise<void> }) {
       .then((s) => set(!!s.active))
       .catch(() => {})
   }, [])
+  if (revoked)
+    return (
+      <>
+        <button
+          className="primary"
+          disabled={busy}
+          onClick={() => run(() => forgetPairing(saveAll))}
+        >
+          忘记失效连接
+        </button>
+        {error && (
+          <button className="quiet" onClick={() => location.reload()}>
+            重新检查
+          </button>
+        )}
+        <Problem text={error} />
+      </>
+    )
   if (!remote) return null
   return (
     <>
@@ -71,14 +103,29 @@ export function ReturnLocal({ saveAll }: { saveAll: () => Promise<void> }) {
   )
 }
 
-function DeviceName({ device }: { device: Descriptor }) {
+function DeviceName({ device, host = false }: { device: Descriptor; host?: boolean }) {
+  const platform =
+    device.platform === 'windows'
+      ? 'Windows'
+      : device.platform === 'linux'
+        ? 'Linux'
+        : device.platform === 'android'
+          ? 'Android'
+          : device.platform
+  const arch =
+    device.architecture === 'aarch64'
+      ? 'ARM64'
+      : device.architecture === 'x86_64'
+        ? 'x64'
+        : device.architecture
   return (
     <div className="device-name">
       {device.platform === 'android' ? <Smartphone /> : <Monitor />}
       <div>
         <h3>{device.name}</h3>
         <small>
-          {device.platform} · {device.architecture} · {device.version}
+          {host && '主服务 · '}
+          {platform} {arch} · {device.version}
         </small>
       </div>
     </div>
@@ -256,7 +303,7 @@ export function Devices({
         <DeviceName device={pending.device} />
         <h3>允许这台设备连接？</h3>
         <p>
-          请核对两边的数字。允许后，它能查看和修改项目、访问对话与资料、使用已接入的模型。模型密钥留在这里。
+          请核对两边的数字。加入后可读写项目、配置模型和搜索、确认执行。管理设备和导出加密备份由主服务单独设置。
         </p>
         <strong aria-label={'核对数字 ' + Array.from(pending.digits).join(' ')} className="digits">
           {digits(pending.digits)}
@@ -283,7 +330,8 @@ export function Devices({
         </div>
       </>
     )
-  else if (view === 'code') content = <NewCode remote={!!active} close={() => show('home')} />
+  else if (view === 'code' && (!active || info.client_access?.devices))
+    content = <NewCode remote={!!active} close={() => show('home')} />
   else if (invite)
     content = (
       <>
@@ -310,8 +358,14 @@ export function Devices({
   else if (data.remote)
     content = (
       <>
-        <DeviceName device={active && info.linked ? info.linked : data.remote} />
-        {active && info.linked?.manager && <ManagedDevices add={() => show('code')} />}
+        <DeviceName device={active && info.linked ? info.linked : data.remote} host />
+        {active && info.linked && (
+          <OtherDevices
+            key={String(info.client_access?.devices)}
+            canManage={!!info.client_access?.devices}
+            add={() => show('code')}
+          />
+        )}
         {active &&
           info.linked &&
           info.linked.version !== info.version &&
@@ -329,19 +383,19 @@ export function Devices({
           ))}
         <p>
           {active
-            ? '正在查看这台电脑上的记录，未发送的草稿保存在本机。'
-            : '现在使用本机记录。切换后会打开电脑上的项目，本机记录仍然保留。'}
+            ? '正在使用主服务上的项目和对话，未发送的草稿保存在本机。'
+            : '已保留配对。重新连接后可以继续使用主服务上的项目和对话。'}
         </p>
         <button
-          className="primary"
+          className={active && onMobile ? 'subtle' : 'primary'}
           disabled={busy}
           onClick={() => perform(() => switchTo(!active, saveAll))}
         >
-          {active ? '返回本机' : '使用这台电脑'}
+          {active ? (onMobile ? '暂时断开' : '返回本机') : '重新连接'}
         </button>
         {ask ? (
           <>
-            <p>本机将忘记连接凭据。下次需要重新配对。电脑不在线时，还需在电脑上移除此设备。</p>
+            <p>下次连接需要新的连接码。如果主服务不在线，还需在主服务上移除本机。</p>
             <div className="actions">
               <button className="quiet" onClick={() => confirm(false)}>
                 取消
@@ -349,13 +403,7 @@ export function Devices({
               <button
                 className="subtle"
                 disabled={busy}
-                onClick={() =>
-                  perform(async () => {
-                    await saveAll()
-                    await act({ op: 'forget' })
-                    location.reload()
-                  })
-                }
+                onClick={() => perform(() => forgetPairing(saveAll))}
               >
                 确认断开
               </button>
@@ -363,7 +411,7 @@ export function Devices({
           </>
         ) : (
           <button className="quiet" onClick={() => confirm(true)}>
-            忘记这台电脑
+            忘记主服务
           </button>
         )}
       </>
@@ -474,8 +522,7 @@ export function Devices({
       <>
         <DeviceName device={peer.device} />
         <p className="hint">
-          {peer.online ? '在线' : '离线'} · {new Date(peer.since).toLocaleDateString('zh-CN')} 加入
-          {peer.manager ? ' · 管理设备' : ''}
+          {memberStatus(peer)} · {new Date(peer.since).toLocaleDateString('zh-CN')} 加入
         </p>
         {ask ? (
           <>
@@ -508,12 +555,32 @@ export function Devices({
       <>
         <div>
           <h3>{host.device.name}</h3>
-          <p className="hint">{host.endpoint || host.address} · 已开放连接</p>
+          <p className="hint">主服务 · {host.endpoint || host.address} · 已开放连接</p>
         </div>
         <button className="subtle" disabled={busy} onClick={createInvite}>
           <Plus />
           添加设备
         </button>
+        <details className="client-access">
+          <summary>已连接设备的权限</summary>
+          <p className="hint">所有已连接的设备都能配置模型和搜索。以下设置对它们同时生效。</p>
+          {(['devices', 'backup'] as const).map((permission) => (
+            <label key={permission} className="device-custom">
+              <input
+                type="checkbox"
+                checked={host.access[permission]}
+                disabled={busy}
+                onChange={(e) => {
+                  const enabled = e.target.checked
+                  void perform(async () => {
+                    update(await act({ op: 'set_client_access', permission, enabled }))
+                  })
+                }}
+              />
+              {permission === 'devices' ? '管理设备（添加和移除）' : '导出加密备份'}
+            </label>
+          ))}
+        </details>
         <div>
           {host.peers.map((p) => (
             <Row
@@ -523,7 +590,7 @@ export function Devices({
               onClick={() => inspect(p.device.id)}
             >
               {p.device.name}
-              <small>{p.online ? '在线' : '离线'}</small>
+              <small>{memberStatus(p)}</small>
             </Row>
           ))}
         </div>

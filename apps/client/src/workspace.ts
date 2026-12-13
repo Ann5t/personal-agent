@@ -3,12 +3,21 @@ import type { Attachment, Upload } from './schema'
 import { createContext, useContext, useEffect, useState, useRef, useCallback } from 'react'
 import type { Choice, Compose, Draft, Overview, Panel, Space, Thread, Message } from './schema'
 import { emptyChoice, newRequest } from './schema'
-import { api, changed, describe, ExpiredError, AccessLost } from './api'
+import {
+  api,
+  changed,
+  describe,
+  ExpiredError,
+  AccessLost,
+  PairingRevoked,
+  localConnection,
+} from './api'
 
 export type Picker = 'message' | 'default' | 'space' | 'photo'
 export type Notice = (text: string) => void
 export type Session = {
   info: Overview
+  connected: boolean
   space?: Space
   thread?: Thread
   draft: Compose
@@ -59,7 +68,7 @@ async function readDraft(space: string): Promise<Compose> {
   return draft.request ? { ...draft, attachments: restoreAttachments(files || []) } : initial()
 }
 
-export function useDraft(space: string, notice: Notice) {
+function useDraft(space: string, notice: Notice, enabled: boolean) {
   const sending = useRef(new Set<string>()).current
   const slots = useRef(new Map<string, Compose>())
   const stored = useRef(new Map<string, Attachment[]>())
@@ -103,6 +112,7 @@ export function useDraft(space: string, notice: Notice) {
     }
   }, [flush])
   useEffect(() => {
+    if (!enabled) return
     let valid = true
     if (!slots.current.has(space)) {
       readDraft(space)
@@ -120,7 +130,7 @@ export function useDraft(space: string, notice: Notice) {
       valid = false
       if (queued.current.has(space)) flush(space)
     }
-  }, [space, flush, notice])
+  }, [space, flush, notice, enabled])
   const update = useCallback(
     (change: Partial<Compose>) => {
       const prev = slots.current.get(space)
@@ -208,6 +218,7 @@ export function useWorkspace(current: string, notice: Notice) {
   const [info, setInfo] = useState<Overview>()
   const [thread, setThread] = useState<Thread>()
   const [problem, report] = useState('')
+  const [revoked, setRevoked] = useState(false)
   const [offline, setOffline] = useState(false)
   const ticket = useRef(0)
   const followSent = useRef('')
@@ -216,7 +227,10 @@ export function useWorkspace(current: string, notice: Notice) {
   if (requested.current !== current) followSent.current = ''
   requested.current = current
   const revision = useRef(-1)
-  const data = useDraft(current, notice)
+  // A local project, a restored backup and a saved pairing are not an active connection.
+  const connected =
+    !!info && (!!info.linked || (info.platform !== 'android' && localConnection().registered))
+  const data = useDraft(current, notice, connected)
 
   const refresh = useCallback(async () => {
     const key = requested.current
@@ -259,6 +273,8 @@ export function useWorkspace(current: string, notice: Notice) {
           setOffline(true)
           report(describe(e))
           if (e instanceof AccessLost) {
+            ticket.current++
+            setRevoked(e instanceof PairingRevoked)
             setInfo(undefined)
             setThread(undefined)
             return
@@ -303,10 +319,12 @@ export function useWorkspace(current: string, notice: Notice) {
   }
   return {
     info,
+    connected,
     space,
     thread: active,
     followSent,
     problem,
+    revoked,
     offline,
     base,
     choice,

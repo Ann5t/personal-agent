@@ -1,5 +1,5 @@
 //! A host owns its identity and grants each device separate credentials.
-//! Only an explicitly designated manager can edit services from a client.
+//! Every paired device can manage shared settings. Host configuration stays local.
 mod control;
 mod inbound;
 mod jobs;
@@ -38,6 +38,11 @@ pub(super) fn access_lost(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<Invalid>()
         .is_some_and(|e| e.0 == proxy::STALE.0 || e.0 == tls::REVOKED.0)
+}
+pub(super) fn pairing_revoked(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<Invalid>()
+        .is_some_and(|e| e.0 == tls::REVOKED.0)
 }
 
 #[derive(Debug)]
@@ -112,11 +117,6 @@ struct Peer {
     device: Device,
     digest: [u8; 32],
     since: i64,
-    #[serde(default)]
-    manager: bool,
-    // Old manager grants did not mention archive exports.
-    #[serde(default)]
-    backup: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Host {
@@ -139,14 +139,21 @@ struct Remote {
     host: Device,
     me: Device,
     secret: String,
-    #[serde(default)]
-    manager: bool,
+}
+// These switches apply equally to all paired clients. They are never supplied
+// by a joining device or encoded in an invitation.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct ClientAccess {
+    devices: bool,
+    backup: bool,
 }
 #[derive(Clone, Serialize, Deserialize, Default)]
 struct Config {
     // Creating the local workspace does not open any network listeners.
     #[serde(default)]
     local_workspace: bool,
+    #[serde(default)]
+    client_access: ClientAccess,
     #[serde(default)]
     page_preview: bool,
     #[serde(default)]
@@ -160,13 +167,12 @@ struct Ticket {
     issuer: Option<String>,
     digest: [u8; 32],
     end: Instant,
-    grant: Grant,
+    admission: Admission,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Grant {
+enum Admission {
     Review,
-    Join,
-    Manage,
+    Direct,
 }
 struct Pending {
     ticket: String,
@@ -234,7 +240,7 @@ impl Links {
             config.executor = None;
             config.page_preview = false;
         }
-        db.save_device_settings(&config)?;
+        db.save_device_settings(&config, config.client_access != self.config.client_access)?;
         if self.config.page_preview && !config.page_preview {
             self.stop_preview_worker();
         }
@@ -299,13 +305,15 @@ impl Links {
     fn snapshot(&mut self) -> Value {
         self.expire();
         let host=self.config.host.as_ref().map(|h|{
-            let peers=h.peers.iter().map(|p|{
-                let elapsed=self.seen.get(&p.device.id).map(Instant::elapsed);
-                json!({"device":p.device,"since":p.since,"manager":p.manager,"online":self.server.is_some()&&elapsed.is_some_and(|v|v<Duration::from_secs(35))})
+            let peers = h.peers.iter().map(|p| {
+                let id = &p.device.id;
+                let online = self.server.is_some() && self.seen.get(id).is_some_and(|seen| seen.elapsed() < Duration::from_secs(35));
+                let executor = online && (self.compute_available(id) || self.preview.available(id));
+                json!({"device":p.device,"since":p.since,"online":online,"executor":executor})
             }).collect::<Vec<_>>();
             json!({"enabled":self.server.is_some(),"device":h.device,"address":h.address,"endpoint":h.endpoint,
-            "problem":self.host_problem,"peers":peers,
-            "expires":self.invite.as_ref().filter(|t|t.grant==Grant::Review).map(|t|expiry(t.end)),
+            "problem":self.host_problem,"peers":peers,"access":self.config.client_access,
+            "expires":self.invite.as_ref().filter(|t|t.admission==Admission::Review).map(|t|expiry(t.end)),
             "code_id":self.code_id(),
             "pending":self.pending.as_ref().filter(|p|!p.preapproved).map(|p|json!({"device":p.peer.device,
                 "digits":digits(&p.peer.digest),"expires":expiry(p.end)}))})
@@ -319,18 +327,11 @@ impl Links {
               "addresses":networks.local,"public_interfaces":networks.public,"default_port":network::DEFAULT_PORT,
               "platform":std::env::consts::OS,"architecture":std::env::consts::ARCH,"version":VERSION})
     }
-    pub(crate) fn manager(&self, id: &str) -> bool {
+    pub(crate) fn has_peer(&self, id: &str) -> bool {
         self.config
             .host
             .as_ref()
-            .is_some_and(|host| host.peers.iter().any(|p| p.device.id == id && p.manager))
-    }
-    fn permits_backup(&self, id: &str) -> bool {
-        self.config.host.as_ref().is_some_and(|host| {
-            host.peers
-                .iter()
-                .any(|p| p.device.id == id && p.manager && p.backup)
-        })
+            .is_some_and(|host| host.peers.iter().any(|p| p.device.id == id))
     }
     fn authenticate(&mut self, key: &str) -> Option<String> {
         if self.server.is_none() || key.len() != 43 {
@@ -353,6 +354,9 @@ impl Links {
 }
 impl App {
     pub(super) async fn resume_host(self: &Arc<Self>) {
+        if cfg!(target_os = "android") {
+            return;
+        }
         let mut links = self.links.lock().await;
         let Some(h) = links
             .config

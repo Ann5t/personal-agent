@@ -157,12 +157,12 @@ async fn pair(master: &Arc<App>, phone: &Arc<App>) -> String {
         .await
         .unwrap();
     let result = master
-        .devices(serde_json::from_value(json!({"op":"issue_code","manager":true})).unwrap())
+        .devices(serde_json::from_value(json!({"op":"issue_code"})).unwrap())
         .await
         .unwrap();
     phone
         .devices(
-            serde_json::from_value(json!({"op":"join","code":result["code"],"name":"管理端"}))
+            serde_json::from_value(json!({"op":"join","code":result["code"],"name":"客户端"}))
                 .unwrap(),
         )
         .await

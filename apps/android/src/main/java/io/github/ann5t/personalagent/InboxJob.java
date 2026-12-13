@@ -90,8 +90,9 @@ public final class InboxJob extends JobService {
             try {
                 String local = MainActivity.startFor(this);
                 JSONObject selected = request(local, "api/devices", "current", "").optJSONObject("active");
-                String scope = selected == null ? "" : selected.getString("id");
-                result = request(local, "api", "inbox_signal", scope).optString("latest", "");
+                if (selected != null) {
+                    result = request(local, "api", "inbox_signal", selected.getString("id")).optString("latest", "");
+                }
             } catch (Exception | LinkageError unavailable) {
                 // Offline, older service, or unable to unlock: leave the inbox on the hub.
             }

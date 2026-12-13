@@ -15,43 +15,39 @@ import './backup.css'
 
 export function TransferLink() {
   const { info, panel, saveAll } = useSession()
-  const [help, show] = useState<'export' | 'restore'>()
+  const [help, show] = useState(false)
   const remote = info.linked
-  const canExport = !remote || (remote.manager && info.remote_backup)
-  const hasData = info.spaces.length > 0
+  const restricted = remote && !info.client_access?.backup
+  const hasData = info.has_local_data || info.spaces.length > 0
   return (
     <>
       <div className="transfer-links">
         <Row
           icon={<Download />}
-          disabled={!!canExport && !hasData}
-          onClick={() => (canExport ? panel({ view: 'backup', exporting: true }) : show('export'))}
+          disabled={!hasData || !!restricted}
+          onClick={() => panel({ view: 'backup', exporting: true })}
         >
           导出备份
         </Row>
         <Row
           icon={<Upload />}
           disabled={!remote && hasData}
-          onClick={() => (remote ? show('restore') : panel({ view: 'backup', exporting: false }))}
+          onClick={() => (remote ? show(true) : panel({ view: 'backup', exporting: false }))}
         >
           从备份恢复
         </Row>
       </div>
       {remote ? (
         <>
-          {help && <BackStep onBack={() => show(undefined)} />}
+          {help && <BackStep onBack={() => show(false)} />}
           <p className="hint">
-            {help === 'export'
-              ? remote.manager
-                ? '这次连接没有导出权限。更新主服务后，用新的管理连接码重新加入，或直接在主服务上备份。'
-                : remote.platform === 'linux'
-                  ? '在“' + remote.name + '”的终端运行 ~/personal-agent，选 3 → 1，保存加密文件。'
-                  : '在“' + remote.name + '”上打开设置 → 本机与版本 → 导出备份。'
-              : help === 'restore'
-                ? '返回本机后，在本机与版本里选择备份文件。恢复需要空设备，不会写入主服务。'
+            {help
+              ? '返回本机后，在本机与版本里选择备份文件。恢复需要空设备，不会写入主服务。'
+              : restricted
+                ? '请在主服务“' + remote.name + '”上允许已连接设备导出加密备份。'
                 : '对话和资料在“' + remote.name + '”，草稿保留在本机。'}
           </p>
-          {help === 'restore' && <ReturnLocal saveAll={saveAll} />}
+          {help && <ReturnLocal saveAll={saveAll} />}
         </>
       ) : (
         <p className="hint">
@@ -98,7 +94,7 @@ function Contents({ name, data }: { name: string; data: BackupSummary }) {
 }
 
 export function Transfer({ exporting }: { exporting: boolean }) {
-  const { info, back, close, notice, refresh, setDrawer } = useSession()
+  const { info, connected, back, close, notice, refresh, setDrawer } = useSession()
   const [file, setFile] = useState<File>()
   const picker = useRef<HTMLInputElement>(null)
   const [first, setFirst] = useState('')
@@ -149,7 +145,7 @@ export function Transfer({ exporting }: { exporting: boolean }) {
     run(async () => {
       if (done) {
         close()
-        setDrawer(window.matchMedia('(max-width: 899px)').matches)
+        if (connected) setDrawer(window.matchMedia('(max-width: 899px)').matches)
         return
       }
       if (checked) {
@@ -182,7 +178,9 @@ export function Transfer({ exporting }: { exporting: boolean }) {
       }
     })
   const action = done
-    ? '查看项目和对话'
+    ? connected
+      ? '查看项目和对话'
+      : '返回接入页'
     : exporting
       ? '保存加密备份'
       : checked
@@ -193,6 +191,10 @@ export function Transfer({ exporting }: { exporting: boolean }) {
   const hint = info.services.some((s) => s.models.length)
     ? '接着聊天时会使用本机的模型设置。'
     : '聊天前请重新接入模型。'
+  const localHint =
+    info.platform === 'android'
+      ? '本机资料不会自动上传。要在手机上使用这些项目，请在空白主服务上恢复这份备份，再连接手机。'
+      : '在接入页选择“在本机创建主服务”，即可打开本机项目。'
   return (
     <>
       <Header title={done ? '恢复完成' : exporting ? '导出备份' : '从备份恢复'} previous={!done} />
@@ -200,8 +202,14 @@ export function Transfer({ exporting }: { exporting: boolean }) {
         {done ? (
           <div role="status">
             <h3>对话和资料已恢复</h3>
-            <p>可以从侧栏打开原来的项目，已归档的内容仍在归档里。</p>
-            <p className="hint">{hint}其他设备需要重新配对。</p>
+            {connected ? (
+              <>
+                <p>可以从侧栏打开原来的项目，已归档的内容仍在归档里。</p>
+                <p className="hint">{hint}其他设备需要重新配对。</p>
+              </>
+            ) : (
+              <p>{localHint}</p>
+            )}
           </div>
         ) : checked ? (
           <>
@@ -211,7 +219,7 @@ export function Transfer({ exporting }: { exporting: boolean }) {
               }}
             />
             <Contents name={file!.name} data={checked.summary} />
-            <p>恢复后可直接阅读。{hint}其他设备需要重新配对。</p>
+            <p>{connected ? '恢复后可直接阅读。' + hint + '其他设备需要重新配对。' : localHint}</p>
             <button
               className="quiet"
               disabled={busy}
@@ -256,6 +264,7 @@ export function Transfer({ exporting }: { exporting: boolean }) {
             ) : (
               <>
                 <p>选择自己导出的 .pabackup 文件。核对内容后才会写入。</p>
+                {!connected && <p className="hint">{localHint}</p>}
                 <Row
                   className="backup-file"
                   icon={<FileLock2 />}

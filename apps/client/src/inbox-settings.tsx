@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from './api'
-import { canConfigure, date } from './schema'
+import { date } from './schema'
 import { searchable } from './web-sources'
 import { useSession } from './workspace'
 import { Busy, Header, Problem, Row, useAction } from './primitives'
@@ -80,7 +80,6 @@ export function Preferences({ data, previous }: { data: Mailbox; previous: boole
   const discovery = !!p.discovery_source
   const web = p.web || discovery
   const enabled = p.local || web
-  const manager = canConfigure(info)
   const sources = info.services.filter(searchable)
   const advanced = p.discovery_source !== undefined
   const zone = -new Date().getTimezoneOffset()
@@ -120,7 +119,7 @@ export function Preferences({ data, previous }: { data: Mailbox; previous: boole
             <label>
               <input
                 type="checkbox"
-                disabled={!manager || !sources.length}
+                disabled={!sources.length}
                 checked={discovery}
                 onChange={(e) =>
                   change({ discovery_source: e.target.checked ? sources[0].id : '' })
@@ -128,11 +127,8 @@ export function Preferences({ data, previous }: { data: Mailbox; previous: boole
               />
               留意聊天里提过的事
             </label>
-            <p className="hint">
-              例如，随口提过一场比赛，开始报名时提醒你。
-              {!manager ? '请在主服务或管理设备上设置。' : ''}
-            </p>
-            {manager && !sources.length && (
+            <p className="hint">例如，随口提过一场比赛，开始报名时提醒你。</p>
+            {!sources.length && (
               <button className="subtle" onClick={() => panel({ view: 'webSource' })}>
                 接入搜索来源
               </button>
@@ -143,7 +139,6 @@ export function Preferences({ data, previous }: { data: Mailbox; previous: boole
                   查新用
                   <select
                     aria-label="查新用的搜索来源"
-                    disabled={!manager}
                     value={p.discovery_source}
                     onChange={(e) => change({ discovery_source: e.target.value })}
                   >
@@ -161,7 +156,6 @@ export function Preferences({ data, previous }: { data: Mailbox; previous: boole
                 <label>
                   <input
                     type="checkbox"
-                    disabled={!manager}
                     checked={!!p.discovery_history}
                     onChange={(e) => change({ discovery_history: e.target.checked })}
                   />
@@ -213,7 +207,6 @@ export function Preferences({ data, previous }: { data: Mailbox; previous: boole
                 <label>
                   <input
                     type="checkbox"
-                    disabled={!manager}
                     checked={!!p.offline_pdf}
                     onChange={(e) => change({ offline_pdf: e.target.checked })}
                   />

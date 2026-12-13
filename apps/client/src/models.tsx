@@ -20,7 +20,6 @@ import { api } from './api'
 import {
   intensity,
   modeLabels,
-  canConfigure,
   lookup,
   preset,
   type Api,
@@ -622,20 +621,15 @@ export function ModelPicker({
                 </section>
               )
             })}
-            {canConfigure(info) && (
-              <Row
-                icon={<Plus />}
-                onClick={() => {
-                  close()
-                  panel({ view: 'connect' })
-                }}
-              >
-                接入模型
-              </Row>
-            )}
-            {!canConfigure(info) && !info.services.some((s) => s.models.length) && (
-              <p className="hint">请先在主服务或已获管理权限的设备上接入模型。</p>
-            )}
+            <Row
+              icon={<Plus />}
+              onClick={() => {
+                close()
+                panel({ view: 'connect' })
+              }}
+            >
+              接入模型
+            </Row>
           </>
         ) : (
           <>
@@ -768,7 +762,7 @@ export function Settings({
 }) {
   const { info, showPicker, panel } = useSession()
   type Tab = 'models' | 'about' | 'devices' | 'web'
-  const [tabs, select] = useState<Tab[]>([initial ?? (canConfigure(info) ? 'models' : 'devices')])
+  const [tabs, select] = useState<Tab[]>([initial ?? 'models'])
   const tab = tabs[tabs.length - 1]
   const setTab = (next: Tab) => {
     if (tab === next) return
@@ -803,21 +797,6 @@ export function Settings({
             <WebSettings />
           ) : tab === 'devices' ? (
             <Devices onUpdate={() => panel({ view: 'settings', tab: 'about' })} />
-          ) : tab === 'models' && info.linked && !canConfigure(info) ? (
-            <>
-              <h3>{info.linked.name}的模型</h3>
-              <p className="hint">输入框旁可以切换模型。请在主服务或管理设备上更改模型设置。</p>
-              {info.services
-                .filter((s) => s.models.length)
-                .map((s) => (
-                  <div key={s.id}>
-                    <h4>{s.name}</h4>
-                    {s.models.map((m) => (
-                      <p key={m.id}>{m.name}</p>
-                    ))}
-                  </div>
-                ))}
-            </>
           ) : tab === 'models' ? (
             <>
               {info.services.some((s) => s.models.length > 0) && (

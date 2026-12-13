@@ -27,11 +27,17 @@ impl Store {
         let text = self.vault.open(LINK_KEY, value)?;
         Ok(Some(serde_json::from_str(&text)?))
     }
-    pub fn save_device_settings(&self, value: &impl Serialize) -> Result<()> {
+    pub fn save_device_settings(&self, value: &impl Serialize, publish: bool) -> Result<()> {
         let text = Zeroizing::new(serde_json::to_string(value)?);
         let sealed = self.vault.seal(LINK_KEY, &text)?;
-        let db = self.lock()?;
-        set_pref(&db, LINK_KEY, &sealed)
+        let mut db = self.lock()?;
+        let tx = db.transaction()?;
+        set_pref(&tx, LINK_KEY, &sealed)?;
+        if publish {
+            crate::bump(&tx)?;
+        }
+        tx.commit()?;
+        Ok(())
     }
     pub fn peer_draft(&self, server: &str, space: Option<&str>) -> Result<(Draft, Vec<Upload>)> {
         let scoped = key(server, space)?;
@@ -81,7 +87,7 @@ mod tests {
         db.save_peer_draft("hub", None, &item, None).unwrap();
         assert!(db.peer_draft("hub", None).unwrap().0.text.is_empty());
         let marker = "synthetic-test-device-credential";
-        db.save_device_settings(&marker).unwrap();
+        db.save_device_settings(&marker, false).unwrap();
         assert_eq!(
             db.device_settings::<String>().unwrap().as_deref(),
             Some(marker)

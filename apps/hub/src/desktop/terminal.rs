@@ -23,9 +23,9 @@ pub(super) const HELP: &str = "已安装的 Linux 版
   --restore           从备份恢复
   --setup-server      设置主服务网卡、地址和端口
   --change-address    先验证新地址，成功后才替换原连接
-  --manager-code      为自己的管理设备生成一次性连接码
-  --connection-code   为普通设备生成一次性连接码
-  --list-devices      查看设备名称、权限和编号
+  --connection-code   为自己的另一台设备生成一次性连接码
+  --client-access     在主服务设置已连接设备的权限
+  --list-devices      查看设备名称、平台和编号
   --remove-device ID  移除一台设备
   --stop-sharing      停止接收设备连接，保留记录和授权
   --join              粘贴主服务连接码，加入已有网络
@@ -87,8 +87,8 @@ pub(super) fn handle() -> Result<bool> {
             | "--change-address"
             | "--backup"
             | "--restore"
-            | "--manager-code"
             | "--connection-code"
+            | "--client-access"
             | "--list-devices"
             | "--remove-device"
             | "--stop-sharing"
@@ -175,10 +175,15 @@ impl Local {
     }
 
     async fn api(&self, action: Value) -> Result<Value> {
+        self.request("api/devices", "", action).await
+    }
+
+    async fn request(&self, path: &str, workspace: &str, action: Value) -> Result<Value> {
         let result = self
             .client
-            .post(format!("http://127.0.0.1:{}/api/devices", self.port))
+            .post(format!("http://127.0.0.1:{}/{path}", self.port))
             .bearer_auth(self.secret.as_str())
+            .header("x-workspace", workspace)
             .json(&action)
             .send()
             .await
@@ -194,13 +199,44 @@ impl Local {
     async fn run(&self, op: &str, id: Option<String>) -> Result<()> {
         let state = self.api(json!({"op":"status"})).await?;
         let host = &state["host"];
+        let remote = state["active"]["id"].as_str();
+        let members = match (op, remote) {
+            ("--list-devices" | "--remove-device" | "--backup" | "--connection-code", Some(id)) => {
+                self.request("api", id, json!({"op":"members","action":"list"}))
+                    .await?
+            }
+            _ => Value::Null,
+        };
+        let peers = if remote.is_some() {
+            &members["peers"]
+        } else {
+            &host["peers"]
+        };
         match op {
             "--setup-server" | "--change-address" => {
                 self.setup(&state, op == "--change-address").await?
             }
-            "--backup" => self.backup().await?,
+            "--backup" => {
+                ensure!(
+                    remote.is_none() || members["access"]["backup"] == true,
+                    "请在主服务上允许已连接设备导出加密备份。"
+                );
+                self.backup(&state["active"]).await?
+            }
             "--restore" => self.restore().await?,
-            "--connection-code" | "--manager-code" => self.issue(op == "--manager-code").await?,
+            "--client-access" => {
+                ensure!(
+                    remote.is_none() && host["enabled"] == true,
+                    "请在已开启设备连接的主服务上修改权限。"
+                );
+                self.client_access(host).await?
+            }
+            "--remove-device" | "--connection-code"
+                if remote.is_some() && members["access"]["devices"] != true =>
+            {
+                bail!("请在主服务上开启“管理设备”。")
+            }
+            "--connection-code" => self.issue(remote).await?,
             "--join" => self.join(&state).await?,
             "--list-devices" => {
                 if let Some(active) = state["active"]["name"].as_str() {
@@ -220,16 +256,21 @@ impl Local {
                     if let Some(problem) = host["problem"].as_str() {
                         println!("{problem}")
                     }
-                    for p in host["peers"].as_array().context(START)? {
+                } else if remote.is_none() {
+                    println!("当前使用本机。")
+                }
+                if let Some(list) = peers.as_array() {
+                    for p in list {
                         let device = &p["device"];
                         println!(
-                            "{}  {}  {}  {}",
+                            "{}  {}  {}  {}  {}",
                             device["id"].as_str().unwrap_or("-"),
                             device["name"].as_str().unwrap_or("-"),
-                            if p["manager"] == true {
-                                "管理设备"
+                            device["platform"].as_str().unwrap_or("-"),
+                            if p["executor"] == true {
+                                "客户端 · 执行端"
                             } else {
-                                "普通设备"
+                                "客户端"
                             },
                             if p["online"] == true {
                                 "在线"
@@ -238,19 +279,26 @@ impl Local {
                             }
                         );
                     }
-                } else if state["active"].is_null() {
-                    println!("当前使用本机。")
                 }
             }
             "--remove-device" => {
                 let id = id.context("请填写设备编号。")?;
-                let name = host["peers"]
+                let name = peers
                     .as_array()
                     .and_then(|ps| ps.iter().find(|p| p["device"]["id"] == id))
                     .and_then(|p| p["device"]["name"].as_str())
                     .context("找不到这个设备编号。")?;
                 if confirm(&format!("移除“{name}”访问这里的权限？"))? {
-                    self.api(json!({"op":"remove","id":id})).await?;
+                    if let Some(owner) = remote {
+                        self.request(
+                            "api",
+                            owner,
+                            json!({"op":"members","action":"remove","id":id}),
+                        )
+                        .await?;
+                    } else {
+                        self.api(json!({"op":"remove","id":id})).await?;
+                    }
                     println!("已移除。")
                 }
             }
@@ -300,9 +348,7 @@ impl Local {
             if let Some(problem) = host["problem"].as_str() {
                 println!("连接服务需要处理  {problem}")
             }
-            println!(
-                "管理设备请用 ~/.local/bin/personal-agent --manager-code。普通设备请用 ~/.local/bin/personal-agent --connection-code。"
-            );
+            println!("新增设备请运行 ~/personal-agent，选择 1 → 1 生成连接码。");
             println!("更改地址请从管理菜单选择“服务与网络”。");
             return Ok(());
         }
@@ -350,9 +396,9 @@ impl Local {
         let endpoint = SocketAddrV4::new(contact, port);
         println!("主服务将在 {ip}:{port} 接收设备连接，其他设备使用 {endpoint}。");
         if !confirm(if replacing {
-            "确认更改并生成管理连接码？"
+            "确认更改并生成连接码？"
         } else {
-            "确认开启并生成管理连接码？"
+            "确认开启并生成连接码？"
         })? {
             println!("已取消，未生成连接码。");
             return Ok(());
@@ -360,20 +406,48 @@ impl Local {
         self.api(json!({"op":"host","name":name,"ip":ip,"endpoint":endpoint,"replacing":if replacing {before}else{None}}))
             .await?;
         println!("请确保设备可以访问 TCP {port}。管理页面仅限本机，不要开放管理端口。");
-        self.issue(true).await
+        self.issue(None).await
     }
 
-    async fn issue(&self, manager: bool) -> Result<()> {
-        let result = self
-            .api(json!({"op":"issue_code","manager":manager}))
-            .await?;
-        if manager {
+    async fn client_access(&self, host: &Value) -> Result<()> {
+        let mut access = host["access"].clone();
+        let status = |v: &Value| if *v == true { "已开启" } else { "已关闭" };
+        println!("已连接设备的权限\n所有已连接的设备都能配置模型和搜索。以下设置对它们同时生效。");
+        loop {
             println!(
-                "管理连接码还允许修改模型和搜索、导出加密备份、添加或移除普通设备。仅用于你自己的管理设备。"
+                "  1  管理设备（添加和移除）  {}\n  2  导出加密备份            {}\n  0  返回",
+                status(&access["devices"]),
+                status(&access["backup"])
             );
-        } else {
-            println!("普通设备加入后能读取和修改项目、使用模型和确认操作。")
+            let (permission, title) = match ask("选择要更改的权限", "0")?.as_str() {
+                "1" => ("devices", "管理设备"),
+                "2" => ("backup", "导出加密备份"),
+                "0" => return Ok(()),
+                _ => continue,
+            };
+            let enabled = access[permission] != true;
+            let verb = if enabled { "允许" } else { "禁止" };
+            if confirm(&format!("确定{verb}所有已连接设备{title}？"))? {
+                let updated = self
+                    .api(
+                        json!({"op":"set_client_access","permission":permission,"enabled":enabled}),
+                    )
+                    .await?;
+                access = updated["host"]["access"].clone();
+            }
         }
+    }
+
+    async fn issue(&self, remote: Option<&str>) -> Result<()> {
+        let result = if let Some(owner) = remote {
+            self.request("api", owner, json!({"op":"members","action":"issue"}))
+                .await?
+        } else {
+            self.api(json!({"op":"issue_code"})).await?
+        };
+        println!(
+            "只给自己的设备使用。加入后可读写项目、配置模型和搜索、确认执行。管理设备和导出加密备份由主服务单独设置。"
+        );
         println!(
             "在“连接电脑或服务器”里粘贴下面一整行。5 分钟内仅可用一次，重新生成会使旧码失效。"
         );

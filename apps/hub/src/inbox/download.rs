@@ -211,7 +211,7 @@ mod tests {
             offline_pdf: true,
             ..Policy::initial()
         };
-        assert!(db.configure_inbox(&policy, 0, false).is_err());
+        assert!(db.set_inbox(&policy, 1).is_err());
         db.set_inbox(&policy, 0)?;
         let project = db.create_space(SpaceKind::Project, "实验记录")?;
         let message: Send = serde_json::from_value(serde_json::json!({

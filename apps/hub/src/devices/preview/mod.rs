@@ -86,6 +86,10 @@ pub(super) struct State {
     attempt: u64,
 }
 impl State {
+    pub(super) fn available(&self, id: &str) -> bool {
+        self.broker.available(id)
+    }
+
     pub(super) fn revoke(&mut self, actor: &str) {
         self.broker.revoke(actor)
     }

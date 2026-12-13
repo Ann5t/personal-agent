@@ -335,9 +335,7 @@ function Letter({
                 '会发给' +
                 service?.name +
                 '，在独立对话里继续。'
-              : info.linked
-                ? '请在主服务上接入模型。'
-                : '先接入一个模型。'}
+              : '先接入一个模型。'}
           </small>
           <div className="actions">
             <button type="button" disabled={busy} className="subtle" onClick={() => reply(false)}>
@@ -348,15 +346,9 @@ function Letter({
                 {busy ? <Busy /> : '发送'}
               </button>
             ) : (
-              !info.linked && (
-                <button
-                  type="button"
-                  className="primary"
-                  onClick={() => panel({ view: 'connect' })}
-                >
-                  接入模型
-                </button>
-              )
+              <button type="button" className="primary" onClick={() => panel({ view: 'connect' })}>
+                接入模型
+              </button>
             )}
           </div>
         </form>

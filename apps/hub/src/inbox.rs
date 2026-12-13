@@ -24,7 +24,7 @@ pub(super) fn launch(owner: Weak<App>) {
 
 impl App {
     pub(super) async fn check_inbox(&self, manual: bool) -> Result<usize> {
-        if self.links.lock().await.has_remote() {
+        if cfg!(target_os = "android") || self.links.lock().await.has_remote() {
             return Ok(0);
         }
         let db = self.db.clone();

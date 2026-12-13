@@ -33,18 +33,19 @@ const authorization = 'Bearer ' + (boot || sessionStorage.getItem('local-session
 export class ConnectionError extends Error {}
 export class ExpiredError extends Error {}
 export class AccessLost extends Error {}
+export class PairingRevoked extends AccessLost {}
 type Command = { op: string; [key: string]: unknown }
 let owner: Promise<string> | undefined
 let registered = false
-let paired = false
-export const localConnection = () => ({ registered, paired })
+let pairing: string | null = null
+export const localConnection = () => ({ registered, pairing })
 function workspace() {
-  owner ??= deviceApi<{ active?: { id: string }; local?: boolean; paired?: boolean }>({
+  owner ??= deviceApi<{ active?: { id: string }; local?: boolean; pairing: string | null }>({
     op: 'current',
   })
     .then((s) => {
       registered = !!s.local
-      paired = !!s.paired
+      pairing = s.pairing
       return s.active?.id || ''
     })
     .catch((e) => {
@@ -60,6 +61,7 @@ async function failure(r: Response): Promise<never> {
   if (r.status === 401) throw new ExpiredError('会话已结束，请从应用重新打开。')
   const data = await r.json().catch(() => null)
   const reason = data?.error || '这次操作没有完成，请重试。'
+  if (r.status === 403 && data?.revoked === true) throw new PairingRevoked(reason)
   if (r.status === 403 || r.status === 409) throw new AccessLost(reason)
   throw new Error(reason)
 }

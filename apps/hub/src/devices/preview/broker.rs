@@ -148,6 +148,12 @@ pub(super) struct Broker {
     session: Option<Session>,
 }
 impl Broker {
+    pub(super) fn available(&self, id: &str) -> bool {
+        self.offers
+            .get(id)
+            .is_some_and(|o| o.at.elapsed() < CONTACT)
+    }
+
     pub(super) fn retire(&mut self, actor: &str, instance: String, now: Instant) {
         if self
             .offers
