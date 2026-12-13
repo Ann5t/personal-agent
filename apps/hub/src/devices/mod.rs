@@ -235,6 +235,14 @@ impl Links {
     pub(crate) fn has_remote(&self) -> bool {
         self.config.selected
     }
+    // A restore must not silently disclose the imported project history
+    // to devices that were paired with the destination beforehand.
+    pub(super) fn has_peers(&self) -> bool {
+        self.config
+            .host
+            .as_ref()
+            .is_some_and(|host| !host.peers.is_empty())
+    }
     fn active(&self) -> Option<&Device> {
         self.config
             .remote

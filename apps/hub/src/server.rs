@@ -43,6 +43,7 @@ pub(super) fn router(app: Arc<App>, port: u16, token: &str) -> Router {
         )
         .route("/api/changes", get(changes))
         .route("/api/download/{id}/{version}", get(download))
+        .merge(crate::backup::routes(&app))
         .fallback(get(ui))
         .layer(DefaultBodyLimit::max(36 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(guard, protect))

@@ -497,3 +497,43 @@ fn a_generated_name_never_relabels_an_identical_upload() {
     assert_ne!(kept.id, doc.id);
     assert!(l.hub.result_origin(&doc.id, 1).unwrap().is_none());
 }
+
+#[test]
+fn backup_carries_the_receipt_and_result_without_reauthorizing_the_worker() {
+    let (l, f) = data_lab();
+    let pass = b"local test passphrase";
+    assert!(l.hub.export_backup(pass).is_err());
+    let r = approve_data(&l, &f);
+    receive_data(&l, &r);
+    assert!(l.hub.export_backup(pass).is_err());
+    finish_data(&l, &r);
+    let doc = l
+        .hub
+        .keep_result(&r.ticket.id, &r.fingerprint, false)
+        .unwrap();
+    let sealed = l.hub.export_backup(pass).unwrap();
+    let dir = tempdir().unwrap();
+    let restored = Store::open(dir.path()).unwrap();
+    let plan = restored
+        .inspect_backup(zeroize::Zeroizing::new(sealed), pass)
+        .unwrap();
+    assert_eq!(plan.summary().runs, 1);
+    restored.restore_backup(plan).unwrap();
+    let saved = restored
+        .preview_result(&r.ticket.id)
+        .unwrap()
+        .saved
+        .unwrap();
+    assert_eq!(saved.id, doc.id);
+    assert!(
+        restored
+            .next_job(&r.ticket.proposal.target)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        restored.result_origin(&doc.id, 1).unwrap().unwrap().1,
+        r.ticket.id
+    );
+    assert!(restored.overview().unwrap().attention.is_empty());
+}

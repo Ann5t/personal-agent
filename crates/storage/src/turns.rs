@@ -21,7 +21,7 @@ pub struct Turn {
     pub details: Details,
 }
 
-fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
+pub(crate) fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
     let phase: String = r.get(4)?;
     let phase = match phase.as_str() {
         "pending" => Phase::Pending,

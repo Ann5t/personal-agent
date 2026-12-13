@@ -222,6 +222,7 @@ export type Panel =
   | { view: 'runCode'; message: string; code: string }
   | { view: 'executor' }
   | { view: 'title' | 'create' | 'move' | 'archive' }
+  | { view: 'backup'; exporting: boolean }
   | { view: 'settings' }
   | { view: 'devices' }
   | { view: 'connect'; service?: Service }

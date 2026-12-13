@@ -244,9 +244,23 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void save(String id, int version, String name, String type) {
             if (id == null || !id.matches("[a-f0-9-]{36}") || version < 1 || name == null ||
                 name.contains("/") || name.contains("\\") || name.length() > 512) return;
+            pickDestination("api/download/" + id + "/" + version, name, type);
+        }
+
+        @JavascriptInterface public void saveBackup(String id, String name) {
+            if (id == null || !id.matches("[a-f0-9-]{36}") || name == null ||
+                !name.matches("个人助手-[0-9]{8}-[0-9]{6}[.]pabackup")) return;
+            pickDestination("api/backup/" + id + "/file", name, "application/octet-stream");
+        }
+
+        private void pickDestination(String path, String name, String type) {
             runOnUiThread(() -> {
-                if (!alive() || exportPath != null) return;
-                exportPath = "api/download/" + id + "/" + version;
+                if (!alive()) return;
+                if (exportPath != null) {
+                    toast("请先完成上一次保存。");
+                    return;
+                }
+                exportPath = path;
                 try {
                     startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
                         .setType(type == null ? "application/octet-stream" : type)
@@ -313,6 +327,8 @@ public final class MainActivity extends Activity {
             if (path != null && result == RESULT_OK && data != null && externalDocument(data.getData())) {
                 Uri destination = data.getData();
                 IO.execute(() -> export(path, destination));
+            } else if (path != null && path.startsWith("api/backup/")) {
+                toast(result == RESULT_CANCELED ? "已取消保存" : "未选中可保存的位置。");
             }
             return;
         }
@@ -343,13 +359,21 @@ public final class MainActivity extends Activity {
             connection.setConnectTimeout(3000);
             connection.setReadTimeout(15000);
             if (connection.getResponseCode() != 200) throw new IllegalStateException();
+            boolean backup = path.startsWith("api/backup/");
+            int expected = connection.getContentLength();
+            if (backup && expected <= 0) throw new IllegalStateException();
             try (InputStream in = connection.getInputStream();
                  OutputStream out = getContentResolver().openOutputStream(destination, "w")) {
                 if (out == null) throw new IllegalStateException();
                 byte[] buffer = new byte[32768];
-                for (int n; (n = in.read(buffer)) != -1;) out.write(buffer, 0, n);
+                int written = 0;
+                for (int n; (n = in.read(buffer)) != -1;) {
+                    out.write(buffer, 0, n);
+                    written += n;
+                }
+                if (expected >= 0 && written != expected) throw new IllegalStateException();
             }
-            toast("已保存原件");
+            toast(backup ? "已保存加密备份" : "已保存原件");
         } catch (Exception e) {
             toast("未能保存文件，请检查目标位置。");
         } finally {

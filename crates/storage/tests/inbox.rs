@@ -291,3 +291,27 @@ fn page_boundaries_keep_unread_entries_with_equal_timestamps() {
     );
     assert_eq!(db.overview().unwrap().inbox.unread, 54);
 }
+
+#[test]
+fn backup_keeps_the_inbox_but_does_not_restart_background_search() {
+    let dir = tempdir().unwrap();
+    let db = Store::open(dir.path()).unwrap();
+    let (choice, _) = setup(&db);
+    let a = db.create_space(SpaceKind::Project, "读书会").unwrap();
+    let b = db.create_space(SpaceKind::Chat, "课程").unwrap();
+    db.set_inbox(&policy(), 0).unwrap();
+    ask(&db, &choice, &a.id, "我想研究非线性滤波器的结构", None);
+    ask(&db, &choice, &b.id, "非线性滤波器参数", None);
+    let pass = b"portable backup pass";
+    let sealed = db.export_backup(pass).unwrap();
+    let dest = tempdir().unwrap();
+    let next = Store::open(dest.path()).unwrap();
+    let plan = next
+        .inspect_backup(zeroize::Zeroizing::new(sealed), pass)
+        .unwrap();
+    assert_eq!(plan.summary().notices, 1);
+    next.restore_backup(plan).unwrap();
+    assert_eq!(next.inbox(false, None).unwrap().notices[0].sources.len(), 2);
+    assert!(!next.overview().unwrap().inbox.enabled);
+    assert!(next.reserve_inbox(now_ms(), true).unwrap().is_empty());
+}

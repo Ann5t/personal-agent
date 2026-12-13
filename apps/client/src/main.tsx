@@ -4,6 +4,7 @@ import { Context, useWorkspace, type Picker } from './workspace'
 import type { Panel, Message } from './schema'
 import { NoteEditor, Excerpt, excerpt } from './notes'
 import { Connect, ModelPicker, Settings } from './models'
+import { Transfer } from './backup'
 import { Navigation, TopBar, SpaceMenu, Move, SearchPanel, ArchiveList } from './navigation'
 import { WebSource } from './web-sources'
 import { Permission } from './evidence'
@@ -54,6 +55,8 @@ function View({ page, previous, visible }: { page: Panel; previous: boolean; vis
       return <ManualRun code={page.code} message={page.message} />
     case 'executor':
       return <Executor />
+    case 'backup':
+      return <Transfer exporting={page.exporting} />
     case 'settings':
       return <Settings previous={previous} />
     case 'devices':
@@ -97,6 +100,7 @@ function area(page: Panel) {
     case 'allowPreview':
     case 'executor':
     case 'settings':
+    case 'backup':
     case 'connect':
     case 'webSource':
     case 'devices':

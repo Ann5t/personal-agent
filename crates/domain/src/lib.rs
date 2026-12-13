@@ -226,6 +226,50 @@ fn detect(name: &str, data: &[u8]) -> &'static str {
     "application/octet-stream"
 }
 
+/// Uploaded files and imported versions use the same name, type and text rules.
+/// The caller passes original bytes. Never trust archived MIME or text copies.
+pub fn prepare_bytes(
+    file_name: &str,
+    data: Vec<u8>,
+    shared: bool,
+    pages: &[String],
+) -> Result<PreparedFile> {
+    if data.len() > MAX_SOURCE_BYTES {
+        return Err(Invalid("单份文件不能超过 16 MB。"));
+    }
+    let name = file_name.trim();
+    if name.is_empty()
+        || name.chars().count() > 255
+        || name.contains(['/', '\\'])
+        || matches!(name, "." | "..")
+        || name
+            .chars()
+            .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+    {
+        return Err(Invalid("文件名无效，请重命名后再添加。"));
+    }
+    let mime = detect(name, &data);
+    let text = if mime == "application/pdf" {
+        pdf_text(pages)?
+    } else if mime.starts_with("text/") {
+        let raw = std::str::from_utf8(&data)
+            .unwrap_or_default()
+            .trim_start_matches('\u{feff}');
+        raw.chars().take(400_000).collect()
+    } else {
+        String::new()
+    };
+    let digest = digest(&data);
+    Ok(PreparedFile {
+        name: name.to_owned(),
+        mime: mime.to_string(),
+        data,
+        text,
+        shared,
+        digest,
+    })
+}
+
 pub fn prepare(files: &[Upload]) -> Result<Vec<PreparedFile>> {
     if files.len() > 12 {
         return Err(Invalid("一次最多添加 12 份文件。"));
@@ -234,17 +278,6 @@ pub fn prepare(files: &[Upload]) -> Result<Vec<PreparedFile>> {
     files
         .iter()
         .map(|file| {
-            let name = file.name.trim();
-            if name.is_empty()
-                || name.chars().count() > 255
-                || name.contains(['/', '\\'])
-                || matches!(name, "." | "..")
-                || name.chars().any(|c| {
-                    c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
-                })
-            {
-                return Err(Invalid("文件名无效，请重命名后再添加。"));
-            }
             if file.data.len() > MAX_SOURCE_BYTES.div_ceil(3) * 4 {
                 return Err(Invalid("单份文件不能超过 16 MB。"));
             }
@@ -255,26 +288,7 @@ pub fn prepare(files: &[Upload]) -> Result<Vec<PreparedFile>> {
             if data.len() > MAX_SOURCE_BYTES || total > MAX_TURN_BYTES {
                 return Err(Invalid("单份不超过 16 MB，一次最多 24 MB。请分批添加。"));
             }
-            let mime = detect(name, &data);
-            let text = if mime == "application/pdf" {
-                pdf_text(&file.pages)?
-            } else if mime.starts_with("text/") {
-                let raw = std::str::from_utf8(&data)
-                    .unwrap_or_default()
-                    .trim_start_matches('\u{feff}');
-                raw.chars().take(400_000).collect()
-            } else {
-                String::new()
-            };
-            let digest = digest(&data);
-            Ok(PreparedFile {
-                name: name.to_owned(),
-                mime: mime.to_string(),
-                data,
-                text,
-                shared: file.shared,
-                digest,
-            })
+            prepare_bytes(&file.name, data, file.shared, &file.pages)
         })
         .collect()
 }

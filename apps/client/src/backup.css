@@ -1,0 +1,38 @@
+.transfer input[hidden] {
+  display: none;
+}
+.transfer input[type='password'] {
+  font-size: 16px;
+}
+.transfer p {
+  margin: 7px 0;
+}
+.transfer .backup-file,
+.backup-card {
+  background: var(--wash);
+  overflow-wrap: anywhere;
+}
+.backup-card {
+  padding: 15px 17px;
+  border-radius: 15px;
+  margin-top: 12px;
+}
+.backup-card dl {
+  display: grid;
+  margin: 11px 0 0;
+  gap: 9px;
+}
+.backup-card dl div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 14px;
+}
+.backup-card dt {
+  color: #4b645d;
+}
+.backup-card dd {
+  font-weight: 600;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}

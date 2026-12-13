@@ -1,4 +1,5 @@
 //! Short SQLite transactions. Network calls always happen after the transaction closes.
+pub mod backup;
 mod devices;
 mod documents;
 mod goals;

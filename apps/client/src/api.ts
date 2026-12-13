@@ -8,6 +8,7 @@ declare global {
     PersonalAgent?: {
       watch: (allow: boolean) => void
       watching: () => boolean
+      saveBackup: (id: string, name: string) => void
       save: (file: string, version: number, name: string, mime: string) => void
       exit: () => void
       ready: () => void
@@ -164,13 +165,82 @@ export async function download({ document: file }: Content) {
     version: file.version,
     download: true,
   })
+  saveBlob(file.name, new Blob([binary(res.data || '')], { type: 'application/octet-stream' }))
+}
+
+function saveBlob(name: string, blob: Blob) {
   const link = document.createElement('a')
-  link.href = URL.createObjectURL(
-    new Blob([binary(res.data || '')], { type: 'application/octet-stream' }),
-  )
-  link.download = file.name
+  link.href = URL.createObjectURL(blob)
+  link.download = name
   document.body.append(link)
   link.click()
   link.remove()
   setTimeout(() => URL.revokeObjectURL(link.href), 60000)
+}
+
+export type BackupSummary = {
+  created: number
+  projects: number
+  chats: number
+  messages: number
+  files: number
+  versions: number
+  notices: number
+  runs: number
+}
+export type CheckedBackup = { id: string; summary: BackupSummary }
+
+async function transfer(path: string, body?: Blob, signal?: AbortSignal) {
+  if (await workspace()) throw new Error('请在保存这些内容的设备上操作。')
+  const response = await fetch('/api/backup/' + path, {
+    method: path.endsWith('/file') ? 'GET' : 'POST',
+    headers: { authorization },
+    body,
+    signal,
+    cache: 'no-store',
+    redirect: 'error',
+  }).catch(() => {
+    throw new ConnectionError('暂时连不上本机。请重新打开设置检查结果。')
+  })
+  if (response.status === 413) throw new Error('备份文件不能超过 48 MB。')
+  if (!response.ok) return failure(response)
+  return response
+}
+export async function saveBackup(password: string, signal: AbortSignal) {
+  const r = await transfer('export', new Blob([password]), signal)
+  const { id } = (await r.json()) as { id: string }
+  const now = new Date()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(pad).join('')
+  const time = [now.getHours(), now.getMinutes(), now.getSeconds()].map(pad).join('')
+  const name = '个人助手-' + date + '-' + time + '.pabackup'
+  if (signal.aborted) {
+    discardBackup(id)
+    return
+  }
+  if (window.PersonalAgent) {
+    window.PersonalAgent.saveBackup(id, name)
+    return
+  }
+  const data = await (await transfer(id + '/file', undefined, signal)).blob()
+  if (!signal.aborted) saveBlob(name, data)
+}
+
+export async function checkBackup(
+  password: string,
+  file: File,
+  signal: AbortSignal,
+): Promise<CheckedBackup> {
+  const bytes = new TextEncoder().encode(password)
+  const length = new Uint8Array(2)
+  new DataView(length.buffer).setUint16(0, bytes.length, true)
+  const body = new Blob([length, bytes, file], { type: 'application/octet-stream' })
+  bytes.fill(0)
+  return (await transfer('inspect', body, signal)).json()
+}
+export function discardBackup(id: string) {
+  void transfer(id + '/discard').catch(() => {})
+}
+export async function restoreBackup(id: string): Promise<BackupSummary> {
+  return (await transfer(id + '/restore')).json()
 }

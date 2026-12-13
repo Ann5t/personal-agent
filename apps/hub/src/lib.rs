@@ -1,6 +1,7 @@
 //! Single-user local service with an embedded offline client.
 #[cfg(target_os = "android")]
 mod android;
+mod backup;
 mod commands;
 #[cfg(not(target_os = "android"))]
 pub mod desktop;
@@ -22,6 +23,7 @@ use tokio::{net::TcpListener, sync::watch};
 
 #[derive(Clone)]
 pub struct App {
+    transfers: Arc<backup::Transfers>,
     links: Arc<tokio::sync::Mutex<devices::Links>>,
     db: Store,
     http: Transport,
@@ -58,6 +60,7 @@ impl App {
         let db = Store::with_secret(dir, key)?;
         let (clock, _) = watch::channel(db.revision()?);
         Ok(App {
+            transfers: Arc::default(),
             links: Arc::new(tokio::sync::Mutex::new(devices::Links::load(&db)?)),
             db,
             http: Transport::new()?,

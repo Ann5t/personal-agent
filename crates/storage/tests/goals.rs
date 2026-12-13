@@ -249,3 +249,29 @@ fn restart_preserves_completed_subwork_but_never_replays_inflight_calls() {
     assert!(db.drive_goal(&id, v).unwrap());
     assert_eq!(db.reserve_steps(&id, v, &[]).unwrap(), Some(3));
 }
+
+#[test]
+fn backup_turns_paused_work_into_history_only_on_the_new_computer() {
+    let lab = Lab::new();
+    let id = lab.submit("核对讲义", 6);
+    let pass = b"local test passphrase";
+    assert!(lab.db.export_backup(pass).is_err());
+    lab.db.adjust_goal(&id, 1, Change::Pause).unwrap();
+    let sealed = lab.db.export_backup(pass).unwrap();
+    assert_eq!(lab.db.goal(&id).unwrap().progress.state, State::Paused);
+    let dest = tempdir().unwrap();
+    let store = Store::open(dest.path()).unwrap();
+    let plan = store
+        .inspect_backup(zeroize::Zeroizing::new(sealed), pass)
+        .unwrap();
+    store.restore_backup(plan).unwrap();
+    let view = store.goal(&id).unwrap();
+    assert_eq!(view.progress.state, State::Stopped);
+    assert!(
+        store
+            .adjust_goal(&id, view.progress.revision, Change::Resume { extra: 2 })
+            .is_err()
+    );
+    assert!(store.overview().unwrap().busy.is_empty());
+    assert!(store.overview().unwrap().services.is_empty());
+}

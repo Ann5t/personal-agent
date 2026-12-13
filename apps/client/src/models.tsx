@@ -1,3 +1,4 @@
+import { TransferLink } from './backup'
 import { GoalChoice } from './goal-choice'
 import { useState } from 'react'
 import { WebSource, WebSettings, WebChoice, searchable } from './web-sources'
@@ -764,6 +765,7 @@ export function Settings({ previous }: { previous: boolean }) {
                     ? '项目、资料和对话保存在' + info.linked.name + '。未发送的草稿保留在本机。'
                     : '对话、资料和设置保存在本机。发送消息时，所选模型服务会收到问题、近期对话和相关资料。'}
                 </p>
+                <TransferLink />
                 {loc ? (
                   <p className="path">{loc}</p>
                 ) : (

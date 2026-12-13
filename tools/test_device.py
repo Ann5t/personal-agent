@@ -25,7 +25,8 @@ def wait(check, timeout=20):
 
 
 class Device:
-    def __init__(self, directory: Path, executable: Path):
+    def __init__(self, directory: Path, executable: Path, *, runner: Path | None = None):
+        self.runner = [str(runner.resolve())] if runner else []
         self.executable = executable
         self.home = directory
         self.process = None
@@ -34,7 +35,7 @@ class Device:
     def start(self):
         self.home.mkdir(exist_ok=True)
         ready = self.home / str(uuid.uuid4())
-        self.process = subprocess.Popen([str(self.executable.resolve()), "--headless",
+        self.process = subprocess.Popen([*self.runner, str(self.executable.resolve()), "--headless",
                                          "--data-dir", str(self.home), "--ready-file", str(ready)],
                                         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         wait(lambda: ready.exists() and ready.stat().st_size > 50)

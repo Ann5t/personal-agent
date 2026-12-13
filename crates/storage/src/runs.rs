@@ -128,11 +128,7 @@ pub(crate) fn propose(
     Ok(run)
 }
 
-fn save(db: &Connection, run: &mut Run, now: i64) -> Result<()> {
-    run.updated = now;
-    let due = run
-        .granted
-        .map_or(run.ticket.expires, |time| time + WAIT_RESULT);
+pub(crate) fn history(run: &Run) -> String {
     let label = match run.stage {
         Stage::Completed => "完成",
         Stage::Stopped => "已停止",
@@ -142,7 +138,7 @@ fn save(db: &Connection, run: &mut Run, now: i64) -> Result<()> {
         Stage::Expired => "已过期",
         _ => "",
     };
-    let text = if label.is_empty() {
+    if label.is_empty() {
         String::new()
     } else {
         let p = &run.ticket.proposal;
@@ -153,7 +149,15 @@ fn save(db: &Connection, run: &mut Run, now: i64) -> Result<()> {
             run.note,
             run.output.chars().take(1600).collect::<String>()
         )
-    };
+    }
+}
+
+fn save(db: &Connection, run: &mut Run, now: i64) -> Result<()> {
+    run.updated = now;
+    let due = run
+        .granted
+        .map_or(run.ticket.expires, |time| time + WAIT_RESULT);
+    let text = history(run);
     db.execute(
         "UPDATE runs SET active=?1,waiting=?2,due=?3,data=?4,summary=?5 WHERE id=?6",
         params![
