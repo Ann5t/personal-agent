@@ -1,3 +1,4 @@
+import { visitWorkspace } from './support'
 import { test, expect, button, field, dialog, setup, nav, snap, noClipping } from './support'
 import type { Page } from '@playwright/test'
 
@@ -14,7 +15,7 @@ async function executor(page: Page) {
 
 test('没有开放设备时，代码块仍可阅读，能找到应该从哪里设置', async ({ page, host, provider }) => {
   await page.setViewportSize({ width: 360, height: 720 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await field(page).fill('只要代码')
   await button(page, '发送').click()
@@ -35,7 +36,7 @@ test.describe('@executor 已通过隔离检查的桌面安装', () => {
     provider,
   }) => {
     test.setTimeout(55000)
-    await page.goto(host.url)
+    await visitWorkspace(page, host.url)
     await setup(page, provider.url)
     await executor(page)
     await page.setViewportSize({ width: 390, height: 800 })
@@ -77,7 +78,7 @@ test.describe('@executor 已通过隔离检查的桌面安装', () => {
     provider,
   }) => {
     test.setTimeout(42000)
-    await page.goto(host.url)
+    await visitWorkspace(page, host.url)
     await setup(page, provider.url)
     await executor(page)
     await field(page).fill('只要代码')

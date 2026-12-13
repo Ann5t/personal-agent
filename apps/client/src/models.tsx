@@ -2,7 +2,7 @@ import { TransferLink } from './backup'
 import { Installation } from './installation'
 import { GoalChoice } from './goal-choice'
 import { useState } from 'react'
-import { WebSource, WebSettings, WebChoice, searchable } from './web-sources'
+import { WebSource, WebSettings, WebChoice } from './web-sources'
 import { Devices } from './devices'
 import {
   Check,
@@ -18,6 +18,7 @@ import {
 import { api } from './api'
 import {
   intensity,
+  modeLabels,
   canConfigure,
   lookup,
   preset,
@@ -27,7 +28,17 @@ import {
   type Service,
 } from './schema'
 import { useSession, type Picker } from './workspace'
-import { Busy, Header, Icon, Problem, Row, SearchField, Sheet, useAction } from './primitives'
+import {
+  BackStep,
+  Busy,
+  Header,
+  Icon,
+  Problem,
+  Row,
+  SearchField,
+  Sheet,
+  useAction,
+} from './primitives'
 
 const entries = [
   { key: 'deepseek', name: 'DeepSeek', url: 'https://api.deepseek.com', api: 'deepseek' },
@@ -45,7 +56,7 @@ const findEntry = (s?: Service) =>
   s ? entries.find((t) => t.api === s.api && s.endpoint === t.url) || entries[2] : entries[0]
 
 export function Connect({ service, previous }: { service?: Service; previous: boolean }) {
-  const { back, info, refresh, notice } = useSession()
+  const { popPanel, info, refresh, notice } = useSession()
   const [entry, setEntry] = useState<(typeof entries)[number]>(findEntry(service))
   const [name, setName] = useState(service?.name || entry.name)
   const [endpoint, setEndpoint] = useState<string>(service?.endpoint || entry.url)
@@ -109,7 +120,7 @@ export function Connect({ service, previous }: { service?: Service; previous: bo
         input: { ...input, service: { ...input.service, name: display, models: list } },
       })
       await refresh()
-      back()
+      popPanel()
       notice(
         !info.defaults.service
           ? '已设 ' + saved.models[0].name + ' 为默认模型'
@@ -167,7 +178,6 @@ export function Connect({ service, previous }: { service?: Service; previous: bo
               >
                 <option value="chat">Chat Completions 兼容</option>
                 <option value="responses">Responses 兼容</option>
-                <option value="deepseek">DeepSeek 兼容</option>
               </select>
             </label>
             <label>
@@ -229,7 +239,7 @@ export function Connect({ service, previous }: { service?: Service; previous: bo
                   setError('')
                 }}
               >
-                手动填写
+                添加模型 ID
               </button>
             )}
           </div>
@@ -239,7 +249,7 @@ export function Connect({ service, previous }: { service?: Service; previous: bo
             <div className="section-top">
               <h3>选择模型</h3>
               <button className="quiet" onClick={() => setManual(!manual)}>
-                手动填写
+                {manual ? '收起模型 ID' : '添加模型 ID'}
               </button>
             </div>
             {catalog.length > 5 && (
@@ -256,14 +266,14 @@ export function Connect({ service, previous }: { service?: Service; previous: bo
                   {m.name}
                 </Row>
               ))}
-              {!filtered.length && <p className="hint">未找到，可以手动填写模型标识。</p>}
+              {!filtered.length && <p className="hint">未找到，可以添加完整的模型 ID。</p>}
               {filtered.length > 100 && <p className="hint">输入名称可查找其余模型。</p>}
             </div>
           </section>
         )}
         {manual && (
           <label>
-            模型标识
+            模型 ID
             <div className="inline-input">
               <input
                 value={custom}
@@ -284,7 +294,7 @@ export function Connect({ service, previous }: { service?: Service; previous: bo
                 <Plus />
               </Icon>
             </div>
-            <small>手动填写只保存配置。首次发消息时验证能否使用。</small>
+            <small>适用于无法读取列表的服务。首次发消息时验证。</small>
           </label>
         )}
         {models.length > 0 && (
@@ -307,6 +317,7 @@ export function Connect({ service, previous }: { service?: Service; previous: bo
           <div className="remove">
             {confirm ? (
               <>
+                <BackStep onBack={() => ask(false)} />
                 <p>删除后会移除本机保存的密钥。原有对话和文件仍然保留。</p>
                 <div className="actions">
                   <button className="quiet" onClick={() => ask(false)}>
@@ -319,7 +330,7 @@ export function Connect({ service, previous }: { service?: Service; previous: bo
                       run(async () => {
                         await api({ op: 'remove_service', id: service.id })
                         await refresh()
-                        back()
+                        popPanel()
                         notice('已移除服务')
                       })
                     }
@@ -468,6 +479,29 @@ export function ModelPicker({
           : {}),
       })
   }
+  function switchModel(s: Service, m: Model) {
+    const next = preset(s, m)
+    // Keep an explicit search selection when switching models. Never replace
+    // an unavailable search with an unrelated provider.
+    if (value.web === 'model') {
+      if (m.native_search) next.web = 'model'
+      else notice('此模型没有自带搜索，已切为不联网。可选多源搜索。')
+    } else if (value.web === 'multiple') {
+      next.sources = value.sources.filter((id) => !(id === s.id && m.native_search))
+      if (next.sources.length) next.web = 'multiple'
+      else if (m.native_search && value.sources.includes(s.id)) next.web = 'model'
+    }
+    choose(next)
+  }
+  const internet = (
+    <WebChoice
+      add={() => showSource(true)}
+      value={value}
+      choose={choose}
+      native={!!model?.native_search}
+      compact={list}
+    />
+  )
   if (addSource)
     return (
       <Sheet area="popup" close={() => showSource(false)}>
@@ -488,18 +522,19 @@ export function ModelPicker({
     <Sheet area="popup" close={() => (list && model && !imagesOnly ? setList(false) : close())}>
       <header className="panel-head">
         {list && model && !imagesOnly && (
-          <Icon label="返回" onClick={() => setList(false)}>
+          <Icon label="返回" data-menu-cancel onClick={() => setList(false)}>
             <ArrowLeft />
           </Icon>
         )}
-        <h2>{list ? (imagesOnly ? '能看图的模型' : '选择模型') : title}</h2>
+        <h2>{list ? (imagesOnly ? '能看图的模型' : '模型与联网') : title}</h2>
         <Icon label="关闭选择" onClick={close}>
           <span className="cross">×</span>
         </Icon>
       </header>
-      <div className="panel-scroll stack">
+      <div className="panel-scroll stack picker-content" key={list ? 'list' : 'current'}>
         {list ? (
           <>
+            {!imagesOnly && internet}
             {info.services.reduce((n, s) => n + s.models.length, 0) > 6 && (
               <SearchField label="搜索模型或服务" value={query} onChange={setQuery} />
             )}
@@ -521,7 +556,7 @@ export function ModelPicker({
                       <Row
                         key={m.id}
                         onClick={() => {
-                          if (!same) choose(preset(s, m))
+                          if (!same) switchModel(s, m)
                           if (imagesOnly) close()
                           else setList(false)
                         }}
@@ -546,6 +581,9 @@ export function ModelPicker({
                 接入模型
               </Row>
             )}
+            {!canConfigure(info) && !info.services.some((s) => s.models.length) && (
+              <p className="hint">请先在主服务或已获管理权限的设备上接入模型。</p>
+            )}
           </>
         ) : (
           <>
@@ -561,6 +599,7 @@ export function ModelPicker({
             >
               {model?.name}
             </Row>
+            {internet}
             {levels.length > 0 && (
               <section className="rule">
                 <div className="section-top">
@@ -593,12 +632,6 @@ export function ModelPicker({
                 </div>
               </section>
             )}
-            <WebChoice
-              add={() => showSource(true)}
-              value={value}
-              choose={choose}
-              native={!!model?.native_search}
-            />
             {which === 'message' && <GoalChoice />}
             {changingService && (
               <p className="hint" role="note">
@@ -647,7 +680,7 @@ export function ModelPicker({
 }
 
 export function ModelButton() {
-  const { choice, info, showPicker, panel, ready, draft } = useSession()
+  const { choice, info, showPicker, ready, draft } = useSession()
   const { model } = lookup(info, choice)
   return (
     <button
@@ -655,36 +688,46 @@ export function ModelButton() {
       aria-label="选择本条消息的模型和联网"
       disabled={!ready}
       className="compact-model"
-      onClick={() =>
-        info.services.some((s) => s.models.length)
-          ? showPicker('message')
-          : panel({ view: canConfigure(info) ? 'connect' : 'settings' })
-      }
+      onClick={() => showPicker('message')}
     >
       <span>
         {draft.goal ? '持续推进 · ' : ''}
         {model?.name || (choice.model ? '切换模型' : '选择模型')}
         {choice.effort ? ' · ' + (intensity[choice.effort] || choice.effort) : ''}
       </span>
-      {(model?.native_search || info.services.some(searchable)) && (
-        <Globe className={choice.web === 'off' ? '' : 'enabled'} />
-      )}
+      <strong className={'net-label ' + (choice.web === 'off' ? '' : 'enabled')}>
+        <Globe />
+        {modeLabels[choice.web]}
+      </strong>
       <ChevronDown />
     </button>
   )
 }
 
-export function Settings({ previous }: { previous: boolean }) {
+export function Settings({
+  previous,
+  initial,
+}: {
+  previous: boolean
+  initial?: 'models' | 'web' | 'devices' | 'about'
+}) {
   const { info, showPicker, panel } = useSession()
-  const [tab, setTab] = useState<'models' | 'about' | 'devices' | 'web'>(
-    canConfigure(info) ? 'models' : 'devices',
-  )
+  type Tab = 'models' | 'about' | 'devices' | 'web'
+  const [tabs, select] = useState<Tab[]>([initial ?? (canConfigure(info) ? 'models' : 'devices')])
+  const tab = tabs[tabs.length - 1]
+  const setTab = (next: Tab) => {
+    if (tab === next) return
+    select((prev) =>
+      matchMedia('(max-width:899px)').matches ? [...prev.slice(-10), next] : [next],
+    )
+  }
   const [loc, setLoc] = useState('')
   const { model, service } = lookup(info, info.defaults)
   const { run, error } = useAction()
   return (
     <>
       <Header title="设置" previous={previous} />
+      {tabs.length > 1 && <BackStep onBack={() => select((prev) => prev.slice(0, -1))} />}
       <div className="settings-body">
         <nav className="settings-nav">
           <button aria-pressed={tab === 'models'} onClick={() => setTab('models')}>
@@ -700,11 +743,11 @@ export function Settings({ previous }: { previous: boolean }) {
             本机与版本
           </button>
         </nav>
-        <div className="panel-scroll stack">
+        <div key={tab} className="panel-scroll stack">
           {tab === 'web' ? (
             <WebSettings />
           ) : tab === 'devices' ? (
-            <Devices onUpdate={() => setTab('about')} />
+            <Devices onUpdate={() => panel({ view: 'settings', tab: 'about' })} />
           ) : tab === 'models' && info.linked && !canConfigure(info) ? (
             <>
               <h3>{info.linked.name}的模型</h3>
@@ -728,7 +771,9 @@ export function Settings({ previous }: { previous: boolean }) {
                   <h4>新对话和项目的默认选择</h4>
                   <Row tail={<ChevronRight />} onClick={() => showPicker('default')}>
                     {model?.name || '选择模型'}
-                    <small>{service?.name}</small>
+                    <small>
+                      {service?.name} · {modeLabels[info.defaults.web]}
+                    </small>
                   </Row>
                 </section>
               )}
@@ -757,22 +802,18 @@ export function Settings({ previous }: { previous: boolean }) {
               <Installation />
               <section>
                 <h4>本机数据</h4>
-                <p className="hint">
-                  {info.linked
-                    ? '项目、资料和对话保存在' + info.linked.name + '。未发送的草稿保留在本机。'
-                    : '对话、资料和设置保存在本机。发送消息时，所选模型服务会收到问题、近期对话和相关资料。'}
-                </p>
                 <TransferLink />
-                {loc ? (
-                  <p className="path">{loc}</p>
-                ) : (
-                  <button
-                    className="quiet"
-                    onClick={() => run(async () => setLoc(await api<string>({ op: 'location' })))}
-                  >
-                    查看存储位置
-                  </button>
-                )}
+                {!info.linked &&
+                  (loc ? (
+                    <p className="path">{loc}</p>
+                  ) : (
+                    <button
+                      className="quiet"
+                      onClick={() => run(async () => setLoc(await api<string>({ op: 'location' })))}
+                    >
+                      查看存储位置
+                    </button>
+                  ))}
                 <Problem text={error} />
               </section>
             </>

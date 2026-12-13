@@ -1,3 +1,4 @@
+import { visitWorkspace } from './support'
 import { type Page } from '@playwright/test'
 import {
   button,
@@ -29,7 +30,7 @@ test('安卓分享链接，先返回，改选项目后保留两处草稿，链�
   provider,
 }) => {
   await page.setViewportSize({ width: 320, height: 604 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await project(page, '春季摄影')
   await field(page).fill('先挑黄昏的照片')
@@ -61,7 +62,7 @@ test('安卓分享链接，先返回，改选项目后保留两处草稿，链�
 
 test('安卓分享多文件到未打开项目，重启后仍能添加说明和逐份移除', async ({ page, host }) => {
   await page.setViewportSize({ width: 390, height: 790 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await project(page, '图书交换')
   await field(page).fill('周五下午')
   await expect
@@ -100,7 +101,7 @@ test('安卓分享多文件到未打开项目，重启后仍能添加说明和�
   await page.goto('about:blank')
   await host.stop()
   await host.start()
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await nav(page)
   await button(page, '图书交换').click()
   await expect(field(page)).toHaveValue('周五下午\n先看看有没有重复的资料。')
@@ -110,7 +111,7 @@ test('安卓分享多文件到未打开项目，重启后仍能添加说明和�
 })
 
 test('安卓分享不完整、超限或保存失败时留下原稿，再试只追加一次', async ({ page, host }) => {
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await expect(field(page)).toBeEditable()
   await field(page).fill('开头')
   await receive(page, '要保留', 2)
@@ -158,7 +159,7 @@ test('同名项目只在需要时显示更新时间，归档对话不能作为�
     ]
     await route.fulfill({ response, json: body })
   })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await expect(field(page)).toBeEditable()
   await receive(page, '明天开始')
   const options = await destination(page).locator('option').allTextContents()

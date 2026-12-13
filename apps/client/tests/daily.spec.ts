@@ -1,3 +1,4 @@
+import { visitWorkspace } from './support'
 import {
   test,
   expect,
@@ -18,7 +19,7 @@ const send = async (page: Page, text: string) => {
   await expect(field(page)).toHaveValue('')
 }
 test('正在生成时还能补充问题，只停止指定的回答', async ({ page, host, provider }) => {
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await send(page, '慢回答')
   await expect(button(page, '停止')).toBeVisible()
@@ -48,7 +49,7 @@ test('在路上中断，重开后仍能发已选附件，发送成功不再留�
   provider,
 }) => {
   await page.setViewportSize({ width: 320, height: 640 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await project(page, '有点长的图书馆借阅资料准备和公益活动筹备项目')
   const choose = page.waitForEvent('filechooser')
@@ -64,7 +65,7 @@ test('在路上中断，重开后仍能发已选附件，发送成功不再留�
   await page.waitForTimeout(600)
   await host.stop()
   await host.start()
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await nav(page)
   await page.getByRole('button', { name: /有点长的图书馆/ }).click()
   await expect(button(page, '移除 备忘.txt')).toBeVisible()
@@ -91,7 +92,7 @@ test('在路上中断，重开后仍能发已选附件，发送成功不再留�
 })
 
 test('一条独立对话可以移入项目、移出、归档、搜索并恢复', async ({ page, host, provider }) => {
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await project(page, '课外阅读')
   await button(page, '新建独立对话').click()
@@ -119,7 +120,7 @@ test('一条独立对话可以移入项目、移出、归档、搜索并恢复',
 })
 
 test('手机改变模型后取消外发，草稿保留，确认只执行一次', async ({ page, host, provider }) => {
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await project(page, '我的笔记')
   await button(page, '设置').click()
@@ -149,7 +150,7 @@ test('手机改变模型后取消外发，草稿保留，确认只执行一次',
 })
 
 test('中文输入法和长名字不占掉发送按钮，收起浮窗保留输入', async ({ page, host, provider }) => {
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await field(page).fill('先记录，再继续')
   await field(page).dispatchEvent('compositionstart')
@@ -171,7 +172,7 @@ test('中文输入法和长名字不占掉发送按钮，收起浮窗保留输�
 })
 
 test('更换项目的默认服务前能看见发送范围，取消不改设置', async ({ page, host, provider }) => {
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await project(page, '读书会')
   await button(page, '设置').click()

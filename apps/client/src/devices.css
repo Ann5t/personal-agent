@@ -107,3 +107,25 @@
     padding: 10px 12px;
   }
 }
+.scanner {
+  margin: 0 auto;
+  width: min(100%, 46dvh, 420px);
+  aspect-ratio: 1;
+  overflow: hidden;
+  background: #10231e;
+  border-radius: 20px;
+  position: relative;
+}
+.scanner video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.scanner::after {
+  content: '';
+  position: absolute;
+  inset: 7%;
+  border: 2px solid #d6fff4;
+  box-shadow: 0 0 0 60px #0c232b55;
+  border-radius: 12px;
+}

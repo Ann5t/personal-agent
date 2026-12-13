@@ -1,3 +1,4 @@
+import { visitWorkspace } from './support'
 import {
   test,
   expect,
@@ -42,7 +43,7 @@ test('手机整理一条回答，放弃时不产生资料，保存和修改后�
   provider,
 }) => {
   await page.setViewportSize({ width: 390, height: 780 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await project(page, '读书会')
   await ask(page, '是不是七点开始')
@@ -98,7 +99,7 @@ test('从对话把回答带到项目，两边草稿互不挤占；已发文字�
   provider,
 }) => {
   await page.setViewportSize({ width: 320, height: 645 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await project(page, '行程')
   await field(page).fill('整理成清单')
@@ -135,7 +136,7 @@ test('从对话把回答带到项目，两边草稿互不挤占；已发文字�
   await page.waitForTimeout(420)
   await host.stop()
   await host.start()
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await nav(page)
   await button(page, '行程').click()
   await expect(field(page)).toHaveValue('等明天再决定')
@@ -170,7 +171,7 @@ test('笔记同时在两台设备打开，更新不覆盖，旧窗口保留用�
   test.setTimeout(48000)
   const phone = await browser.newPage({ viewport: { width: 320, height: 612 }, locale: 'zh-CN' })
   try {
-    await owner.goto(host.url)
+    await visitWorkspace(owner, host.url)
     await phone.goto(peer.url)
     await setup(owner, provider.url)
     await project(owner, '出发安排')

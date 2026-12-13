@@ -386,9 +386,9 @@ export function ArchiveList() {
   )
 }
 
-export function SearchPanel({ global }: { global: boolean }) {
+export function SearchPanel({ global, initial }: { global: boolean; initial?: string }) {
   const { info, space, panel, go } = useSession()
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(initial ?? '')
   const [rows, setRows] = useState<Hit[]>([])
   const [busy, setBusy] = useState(false)
   const [error, report] = useState('')
@@ -467,7 +467,7 @@ export function SearchPanel({ global }: { global: boolean }) {
                           page: hit.page,
                           version: hit.version ?? undefined,
                         })
-                      else go(hit.space, hit.target === hit.space ? undefined : hit.target)
+                      else go(hit.space, hit.target === hit.space ? undefined : hit.target, query)
                     }}
                   >
                     {hit.title}

@@ -1,3 +1,4 @@
+import { visitWorkspace } from './support'
 import type { Page } from '@playwright/test'
 import {
   test,
@@ -22,7 +23,7 @@ async function upload(page: Page, name: string, text: string) {
 
 test('只看数据不接入模型，倒序横坐标显示散点，原表保留精确值', async ({ page, host }) => {
   await page.setViewportSize({ width: 320, height: 648 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await button(page, '先创建项目').click()
   await page.getByLabel('项目名称').fill('读数变化')
   await button(page, '创建项目').click()
@@ -44,7 +45,7 @@ test('只看数据不接入模型，倒序横坐标显示散点，原表保留�
 })
 
 async function prepare(page: Page, url: string, endpoint: string) {
-  await page.goto(url)
+  await visitWorkspace(page, url)
   await setup(page, endpoint)
   await nav(page)
   await button(page, '设置').click()
@@ -133,7 +134,7 @@ test.describe('@executor 用上传的资料计算', () => {
     await expect(field(page)).toHaveValue('后面还想核对另一组')
     await host.stop()
     await host.start()
-    await page.goto(host.url)
+    await visitWorkspace(page, host.url)
     await nav(page)
     await page
       .getByRole('button', { name: /测量记录/ })

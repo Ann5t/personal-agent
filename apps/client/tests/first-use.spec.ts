@@ -1,3 +1,4 @@
+import { visitWorkspace } from './support'
 import {
   test,
   expect,
@@ -17,7 +18,7 @@ test('只想检查版本的人能在设置找到本机的升级办法，不会�
     if (r.url().startsWith('https://')) external.push(r.url())
   })
   await page.setViewportSize({ width: 360, height: 740 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await nav(page)
   await button(page, '设置').click()
   await button(page, '本机与版本').click()
@@ -33,7 +34,7 @@ test('只想检查版本的人能在设置找到本机的升级办法，不会�
 
 test('没有模型账号的人先放资料，读正文，再从本机拿回原件', async ({ page, host }) => {
   await page.setViewportSize({ width: 390, height: 810 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await expect(field(page)).toBeEditable()
   await snap(page, 'phone-blank')
   await button(page, '先创建项目').click()
@@ -64,7 +65,7 @@ test('没有模型账号的人先放资料，读正文，再从本机拿回原�
   await page.waitForTimeout(360)
   await host.stop()
   await host.start()
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await nav(page)
   await button(page, '读书会').click()
   await expect(field(page)).toHaveValue('什么时间到？')
@@ -77,7 +78,7 @@ test('接入自建模型，临时改强度，查出处并引用，不需要了�
   host,
   provider,
 }) => {
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await project(page, '周三活动')
   await button(page, '项目资料').click()

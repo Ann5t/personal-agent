@@ -24,10 +24,12 @@ export type Session = {
   sending: Set<string>
   panel: (page: Panel) => void
   back: () => void
+  popPanel: () => void
+  canBack: boolean
   close: () => void
   showPicker: (which: Picker | null) => void
   setDrawer: (open: boolean) => void
-  go: (id?: string, target?: string) => void
+  go: (id?: string, target?: string, query?: string) => void
   quoteTo: (project: string, answer: Message) => void
   notice: Notice
   refresh: () => Promise<void>

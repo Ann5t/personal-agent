@@ -1,3 +1,4 @@
+import { visitWorkspace } from './support'
 import {
   test,
   expect,
@@ -59,7 +60,7 @@ test('用旧电脑导出笔记和对话，到新手机先核对再恢复。没�
   provider,
 }) => {
   await page.setViewportSize({ width: 1220, height: 820 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await project(page, '读书会')
   await field(page).fill('是不是七点开始')
@@ -80,7 +81,7 @@ test('用旧电脑导出笔记和对话，到新手机先核对再恢复。没�
   await field(page).fill('只属于原设备的草稿')
   const file = await save(page)
   await page.setViewportSize({ width: 390, height: 796 })
-  await page.goto(peer.url)
+  await visitWorkspace(page, peer.url)
   await field(page).fill('新手机还没问的问题')
   await open(page, file)
   await inspect(page, '这次试一下输错密码的效果')
@@ -112,10 +113,10 @@ test('用旧电脑导出笔记和对话，到新手机先核对再恢复。没�
   await expect(dialog(page)).toContainText('先去东门')
   await peer.stop()
   await peer.start()
-  await page.goto(peer.url)
+  await visitWorkspace(page, peer.url)
   await expect(field(page)).toHaveValue('新手机还没问的问题')
   await settings(page)
-  await expect(button(page, '从备份恢复')).toHaveCount(0)
+  await expect(button(page, '从备份恢复')).toBeDisabled()
   await expect(button(page, '导出备份')).toBeVisible()
   expect(provider.calls.length).toBe(1)
 })
@@ -126,10 +127,10 @@ test('小屏选错文件可以更换，两端同时新增内容不会被恢复�
   peer,
 }) => {
   await page.setViewportSize({ width: 320, height: 645 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await project(page, '读书会')
   const file = await save(page)
-  await page.goto(peer.url)
+  await visitWorkspace(page, peer.url)
   await open(page, { ...file, name: '备份.pabackup', buffer: Buffer.from('wrong content') })
   await inspect(page)
   await expect(dialog(page)).toContainText('无法识别')
@@ -142,7 +143,7 @@ test('小屏选错文件可以更换，两端同时新增内容不会被恢复�
   await expect(dialog(page)).toContainText('核对备份内容')
   await noClipping(page)
   const other = await context.newPage()
-  await other.goto(peer.url)
+  await visitWorkspace(other, peer.url)
   await project(other, '另一窗口刚建的项目')
   await button(page, '恢复到本机').click()
   await expect(dialog(page)).toContainText('本机已有项目')
@@ -154,10 +155,10 @@ test('小屏选错文件可以更换，两端同时新增内容不会被恢复�
 
 test('在桌面恢复后回到原侧栏，空项目也能接着添加资料', async ({ page, host, peer }) => {
   await page.setViewportSize({ width: 1200, height: 824 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await project(page, '下一次出行')
   const file = await save(page)
-  await page.goto(peer.url)
+  await visitWorkspace(page, peer.url)
   await open(page, file)
   await inspect(page)
   await expect(dialog(page)).toContainText('项目')

@@ -1,3 +1,4 @@
+import { visitWorkspace } from './support'
 import {
   test,
   expect,
@@ -34,7 +35,7 @@ test('手机上打开两页中英手册，看完第 2 页返回，草稿和阅�
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   await page.setViewportSize({ width: 390, height: 810 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await project(page, '阅读组')
   await field(page).fill('在几点集合')
@@ -82,7 +83,7 @@ async function sendQuestion(page: Page) {
 }
 
 test('错误 PDF 也能保留原件、下载，不能显示虚构页数或正文', async ({ page, host }) => {
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await project(page, '文件收集')
   await button(page, '项目资料').click()
   const picker = page.waitForEvent('filechooser')
@@ -106,7 +107,7 @@ test('临时切走并重启，读到一半的对话能回到原消息，不会�
   provider,
 }) => {
   await page.setViewportSize({ width: 365, height: 680 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await project(page, '读到一半')
   for (let i = 0; i < 5; i++) {
@@ -121,7 +122,7 @@ test('临时切走并重启，读到一半的对话能回到原消息，不会�
   await page.waitForTimeout(440)
   await host.stop()
   await host.start()
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await nav(page)
   await page.getByRole('button', { name: '读到一半', exact: true }).click()
   await expect(button(page, '回到最新消息')).toBeVisible()
@@ -132,7 +133,7 @@ test('临时切走并重启，读到一半的对话能回到原消息，不会�
 
 test('上传新版后能预览旧内容，取消不覆盖，确认后保留三版', async ({ page, host }) => {
   await page.setViewportSize({ width: 375, height: 749 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await project(page, '课程笔记')
   await button(page, '项目资料').click()
   async function upload(action: string, text: string) {
@@ -197,7 +198,7 @@ test('电脑读到一半，手机打开同一段并发消息，电脑原地等�
   const phone = await browser.newPage({ viewport: { width: 345, height: 695 }, locale: 'zh-CN' })
   try {
     await page.setViewportSize({ width: 1200, height: 715 })
-    await page.goto(host.url)
+    await visitWorkspace(page, host.url)
     await phone.goto(peer.url)
     await setup(page, provider.url)
     await project(page, '一起阅读')
@@ -268,7 +269,7 @@ test('手机接着看第二页，引用第一页后在电脑翻页，核对引�
     expect((await update).accepted).toBe(true)
   }
   try {
-    await page.goto(host.url)
+    await visitWorkspace(page, host.url)
     await phone.goto(peer.url)
     await setup(page, provider.url)
     await project(page, '一起阅读')

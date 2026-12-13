@@ -1,4 +1,5 @@
 import { readImage } from './invite-image'
+import { Scanner } from './scan'
 import { useRef, useState } from 'react'
 import { Camera, Copy, Image as ImageIcon } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
@@ -91,7 +92,7 @@ export function Join({
   android: boolean
 }) {
   const { run, busy, error, setError } = useAction()
-  const camera = useRef<HTMLInputElement>(null)
+  const [scanning, scan] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
   const [code, fill] = useState('')
   const target = destination(code)
@@ -117,6 +118,19 @@ export function Join({
     })
   }
   const disabled = pending || busy || !name.trim()
+  if (scanning)
+    return (
+      <Scanner
+        close={() => scan(false)}
+        onCode={(raw) => {
+          if (raw.length > 2048 || !destination(raw)) return false
+          fill(raw.trim())
+          scan(false)
+          setError('')
+          return true
+        }}
+      />
+    )
   return (
     <>
       <label>
@@ -128,14 +142,6 @@ export function Join({
           disabled={busy || pending}
         />
       </label>
-      <input
-        hidden
-        type="file"
-        ref={camera}
-        accept="image/*"
-        capture="environment"
-        onChange={(e) => read(e.target)}
-      />
       <input hidden type="file" ref={picker} accept="image/*" onChange={(e) => read(e.target)} />
       <label>
         连接码
@@ -173,9 +179,9 @@ export function Join({
       </button>
       <div className="join-options">
         {android && (
-          <button className="quiet" disabled={disabled} onClick={() => camera.current?.click()}>
+          <button className="quiet" disabled={disabled} onClick={() => scan(true)}>
             <Camera />
-            拍摄二维码
+            扫描二维码
           </button>
         )}
         <button className="quiet" disabled={disabled} onClick={() => picker.current?.click()}>

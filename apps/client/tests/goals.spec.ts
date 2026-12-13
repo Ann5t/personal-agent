@@ -1,3 +1,4 @@
+import { visitWorkspace } from './support'
 import {
   test,
   expect,
@@ -37,7 +38,7 @@ test('新手只开启一次。合到一条回答，点开看工作经过，下�
   provider,
 }) => {
   await page.setViewportSize({ width: 360, height: 690 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await project(page, '暑期课程')
   await goal(page, '核对日期和费用', '6', true)
@@ -64,7 +65,7 @@ test('同一项目同时进行两件事。询问进度不再调用模型，改�
 }) => {
   test.setTimeout(48000)
   await page.setViewportSize({ width: 390, height: 795 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await project(page, '课程进度')
   await goal(page, '稍等，先核对两份说明')
@@ -113,7 +114,7 @@ test('手机上说先停一下不直接取消。关闭进度继续阅读，重�
 }) => {
   test.setTimeout(47000)
   await page.setViewportSize({ width: 320, height: 652 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await project(page, '用户选择')
   await goal(page, '稍等，核对说明')
@@ -129,7 +130,7 @@ test('手机上说先停一下不直接取消。关闭进度继续阅读，重�
   await noClipping(page)
   await host.stop()
   await host.start()
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await nav(page)
   await page.getByRole('button', { name: /^用户选择 .*确认/ }).click()
   await expect(page.locator('.pause-reason')).toBeVisible()
@@ -148,7 +149,7 @@ test('调用上限不足时没有擅自拆分。电脑上加三次，遇到重�
   host,
   provider,
 }) => {
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url, '本机验证', 'responses')
   await goal(page, '反复核对课程信息', '3')
   await expect(page.locator('.pause-reason')).toContainText('剩余调用次数不足')
@@ -169,7 +170,7 @@ test('调用上限不足时没有擅自拆分。电脑上加三次，遇到重�
 test('确认设备运行，收到真实输出后才自动汇总给同一模型', async ({ page, host, provider }) => {
   test.skip(!process.env.PA_TEST_SANDBOX, '需要支持隔离运行的完整版')
   test.setTimeout(56000)
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await button(page, '设置').click()
   await button(page, '我的设备').click()

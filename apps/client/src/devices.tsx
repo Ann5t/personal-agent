@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { newer } from './installer'
 import { ArrowRight, ChevronRight, Monitor, Smartphone, Plus, Link2 } from 'lucide-react'
 import { deviceApi, describe } from './api'
-import { Busy, Header, Problem, Row, useAction } from './primitives'
+import { BackStep, Busy, Header, Problem, Row, useAction } from './primitives'
 import { useSession } from './workspace'
 import { Invitation, Join } from './invitation'
 import { ManagedDevices, NewCode } from './registration'
@@ -560,6 +560,22 @@ export function Devices({
       {standalone && <Header title="连接电脑或服务器" />}
       <div className={(standalone ? 'panel-scroll ' : '') + 'stack device-flow'}>
         {errorView}
+        {waiting ? (
+          <BackStep
+            onBack={() =>
+              perform(async () => {
+                update(await act({ op: 'cancel_join' }))
+                select('join')
+              })
+            }
+          />
+        ) : invite && !pending ? (
+          <BackStep onBack={() => action({ op: 'cancel_invite' })} />
+        ) : ask ? (
+          <BackStep onBack={() => confirm(false)} />
+        ) : !standalone && (selected || view !== 'home') ? (
+          <BackStep onBack={() => show('home')} />
+        ) : null}
         {content}
         {data &&
           view === 'home' &&

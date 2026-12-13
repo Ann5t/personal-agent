@@ -36,3 +36,13 @@
   margin: 0;
   font-variant-numeric: tabular-nums;
 }
+.transfer-links {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.transfer-links .row {
+  padding-inline: 4px;
+  font-size: 15px;
+  gap: 6px;
+}

@@ -352,6 +352,18 @@ export { expect }
 export const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 export const field = (page: Page) => page.getByRole('textbox', { name: '发送消息', exact: true })
 export const dialog = (page: Page) => page.getByRole('dialog').last()
+// Exercise the same first-run controls as a user choosing this computer as
+// their home server. Clients joining another device use the unmodified start page.
+export async function visitWorkspace(page: Page, url: string) {
+  await page.goto(url)
+  const root = page.locator('main')
+  await expect(root).toBeVisible()
+  if (await root.locator('.start-box').count()) {
+    await button(page, '在本机创建主服务').click()
+    await button(page, '创建主服务').click()
+  }
+  await expect(page.locator('main:not(.start)')).toBeVisible()
+}
 export async function setup(page: Page, endpoint: string, name = '本机阅读', protocol = 'chat') {
   await button(page, '接入模型').last().click()
   await button(page, '其他服务').click()

@@ -45,6 +45,9 @@ import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
     private static final int ATTACH = 101, CAMERA = 102, SAVE = 103;
+    private static final int QR_PERMISSION = 105, PHOTO_PERMISSION = 106;
+    private volatile boolean scannerVisible;
+    private PermissionRequest scanRequest;
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static native String startLocal(String directory, byte[] secret);
     private FrameLayout root;
@@ -182,7 +185,18 @@ public final class MainActivity extends Activity {
                 choose(cb, params);
                 return true;
             }
-            @Override public void onPermissionRequest(PermissionRequest request) { request.deny(); }
+            @Override public void onPermissionRequest(PermissionRequest request) {
+                if (!canScan(request) || scanRequest != null) { request.deny(); return; }
+                if (cameraAllowed()) {
+                    request.grant(new String[] { PermissionRequest.RESOURCE_VIDEO_CAPTURE });
+                } else {
+                    scanRequest = request;
+                    requestPermissions(new String[] {android.Manifest.permission.CAMERA}, QR_PERMISSION);
+                }
+            }
+            @Override public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (scanRequest == request) scanRequest = null;
+            }
         });
         web.addJavascriptInterface(new Bridge(), "PersonalAgent");
         root.removeAllViews();
@@ -196,7 +210,26 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStart() { super.onStart(); visible = true; }
 
-    @Override protected void onStop() { visible = false; super.onStop(); }
+    @Override protected void onStop() {
+        visible = false;
+        scannerVisible = false;
+        super.onStop();
+    }
+
+    private boolean cameraAllowed() {
+        return checkSelfPermission(android.Manifest.permission.CAMERA)
+            == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean canScan(PermissionRequest request) {
+        if (!visible || !loaded || !scannerVisible || !alive() || web.getUrl() == null
+                || !web.getUrl().startsWith(origin)) return false;
+        Uri site = request.getOrigin();
+        String[] resources = request.getResources();
+        return resources.length == 1 && PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resources[0])
+            && "http".equals(site.getScheme()) && "127.0.0.1".equals(site.getHost())
+            && site.getPort() == Uri.parse(origin).getPort();
+    }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
@@ -256,6 +289,17 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
+        if (code == QR_PERMISSION && scanRequest != null) {
+            PermissionRequest request = scanRequest;
+            scanRequest = null;
+            if (cameraAllowed() && canScan(request)) {
+                request.grant(new String[] { PermissionRequest.RESOURCE_VIDEO_CAPTURE });
+            } else request.deny();
+        }
+        if (code == PHOTO_PERMISSION && choice != null && alive()) {
+            if (cameraAllowed()) openCamera();
+            else { finishChoice(null); toast("未授权拍照，仍可选择已有图片。"); }
+        }
         if (code == NOTIFICATIONS && alive()) {
             boolean allowed = results.length != 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
             boolean enabled = InboxJob.set(this, allowed);
@@ -264,6 +308,7 @@ public final class MainActivity extends Activity {
     }
 
     private final class Bridge {
+        @JavascriptInterface public void scanning(boolean enabled) { scannerVisible = enabled; }
         @JavascriptInterface public boolean watching() { return InboxJob.enabled(MainActivity.this); }
         @JavascriptInterface public void watch(boolean allow) { runOnUiThread(() -> watchInbox(allow)); }
 
@@ -316,6 +361,20 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void openCamera() {
+        try {
+            capture = CaptureProvider.create(this);
+            Intent request = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            request.putExtra(MediaStore.EXTRA_OUTPUT, capture);
+            request.setClipData(ClipData.newRawUri("photo", capture));
+            request.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(request, CAMERA);
+        } catch (Exception failure) {
+            finishChoice(null);
+            toast("无法打开相机，请从相册选择。");
+        }
+    }
+
     private void choose(ValueCallback<Uri[]> cb, WebChromeClient.FileChooserParams params) {
         // Reuse the normal attachment pipeline without giving JavaScript URI access.
         for (String type : params.getAcceptTypes()) {
@@ -334,12 +393,8 @@ public final class MainActivity extends Activity {
         choice = cb;
         try {
             if (params.isCaptureEnabled()) {
-                capture = CaptureProvider.create(this);
-                Intent request = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
-                request.putExtra(MediaStore.EXTRA_OUTPUT, capture);
-                request.setClipData(ClipData.newRawUri("photo", capture));
-                request.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                startActivityForResult(request, CAMERA);
+                if (cameraAllowed()) openCamera();
+                else requestPermissions(new String[] {android.Manifest.permission.CAMERA}, PHOTO_PERMISSION);
             } else {
                 boolean photos = Arrays.asList(params.getAcceptTypes()).contains("image/*");
                 boolean multiple = params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE;
@@ -455,6 +510,8 @@ public final class MainActivity extends Activity {
 
     @Override public void onBackPressed() { back(); }
     @Override protected void onDestroy() {
+        scannerVisible = false;
+        if (scanRequest != null) { scanRequest.deny(); scanRequest = null; }
         update.discard();
         finishChoice(null);
         if (web != null) {

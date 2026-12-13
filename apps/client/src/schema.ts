@@ -241,11 +241,13 @@ export type Panel =
   | { view: 'executor' }
   | { view: 'title' | 'create' | 'move' | 'archive' }
   | { view: 'backup'; exporting: boolean }
-  | { view: 'settings' }
+  | { view: 'settings'; tab?: 'models' | 'web' | 'devices' | 'about' }
+  | { view: 'createLocal' }
   | { view: 'devices' }
   | { view: 'connect'; service?: Service }
   | { view: 'webSource'; service?: Service }
-  | { view: 'files' | 'search'; global: boolean }
+  | { view: 'files'; global: boolean }
+  | { view: 'search'; global: boolean; query?: string }
   | { view: 'file'; id: string; version?: number; page?: number | null }
   | { view: 'history'; doc: Doc }
   | { view: 'message'; message: Message }

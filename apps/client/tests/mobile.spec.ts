@@ -1,0 +1,198 @@
+import {
+  test,
+  expect,
+  button,
+  dialog,
+  field,
+  noClipping,
+  setup,
+  snap,
+  visitWorkspace,
+} from './support'
+import { openInvite } from './pairing'
+import type { Page } from '@playwright/test'
+
+test.use({ viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true })
+const back = async (page: Page) => {
+  expect(await page.evaluate(() => window.agentBack?.())).toBe(true)
+  await page.waitForFunction(
+    () =>
+      !document
+        .getAnimations()
+        .some((a) => a.playState === 'running' && (a.effect?.getTiming().iterations || 0) === 1),
+  )
+}
+const android = async (page: Page) =>
+  page.route('**/api', async (r) => {
+    if (r.request().postDataJSON().op !== 'overview') return r.continue()
+    const response = await r.fetch()
+    await r.fulfill({ response, json: { ...(await response.json()), platform: 'android' } })
+  })
+async function slide(page: Page, x: number, y: number, dx: number, dy: number) {
+  const client = await page.context().newCDPSession(page)
+  const contact = (i: number) => [{ x: x + (dx * i) / 7, y: y + (dy * i) / 7, id: 0 }]
+  try {
+    await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: contact(0) })
+    for (let i = 1; i <= 7; i++)
+      await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: contact(i) })
+    await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  } finally {
+    await client.detach()
+  }
+}
+
+test('未连接的安卓只显示接入与设置，拒绝相机权限仍可粘贴，逐层返回', async ({ page, host }) => {
+  await android(page)
+  await page.addInitScript(() =>
+    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+      value: () => Promise.reject(new Error('denied')),
+    }),
+  )
+  await page.goto(host.url)
+  await expect(button(page, '连接电脑或服务器')).toBeVisible()
+  await expect(field(page)).toHaveCount(0)
+  await expect(button(page, '在本机创建主服务')).toHaveCount(0)
+  await page.keyboard.press('Control+k')
+  await expect(dialog(page)).toHaveCount(0)
+  await snap(page, 'android-start')
+  await button(page, '本机与版本').click()
+  await expect(button(page, '导出备份')).toBeDisabled()
+  await expect(button(page, '从备份恢复')).toBeEnabled()
+  await noClipping(page)
+  await back(page)
+  await button(page, '模型').click()
+  await button(page, '接入模型').click()
+  await back(page)
+  await expect(button(page, '接入模型')).toBeVisible()
+  await back(page)
+  await button(page, '连接电脑或服务器').click()
+  await page.getByLabel('本机名称').fill('外出的手机')
+  await button(page, '扫描二维码').click()
+  await expect(dialog(page)).toContainText('无法使用相机')
+  await back(page)
+  await expect(page.getByLabel('本机名称')).toHaveValue('外出的手机')
+  await expect(page.getByLabel('连接码', { exact: true })).toBeEditable()
+  await back(page)
+  await expect(page.locator('.start-box')).toBeVisible()
+  await expect(dialog(page)).toHaveCount(0)
+})
+
+test('真实触摸事件区分上下滚动和侧滑，设置、设备、连接、设备和侧栏按顺序返回', async ({
+  page,
+  host,
+}) => {
+  await visitWorkspace(page, host.url)
+  await field(page).fill('留在当前消息')
+  await slide(page, 78, 412, 25, -135)
+  await expect(dialog(page)).toHaveCount(0)
+  await slide(page, 80, 410, 176, -10)
+  await expect(button(page, '设置')).toBeInViewport()
+  await slide(page, 260, 410, -166, 13)
+  await expect(dialog(page)).toHaveCount(0)
+  await slide(page, 61, 399, 211, 5)
+  await button(page, '设置').click()
+  await button(page, '我的设备').click()
+  await dialog(page).getByRole('button', { name: '连接电脑或服务器', exact: true }).click()
+  await expect(page.getByLabel('本机名称')).toBeVisible()
+  await back(page)
+  await expect(button(page, '添加设备')).toBeVisible()
+  await back(page)
+  await expect(button(page, '模型')).toHaveAttribute('aria-pressed', 'true')
+  await slide(page, 68, 265, 167, 8)
+  await expect(page.locator('.drawer:visible')).toHaveCount(1)
+  await back(page)
+  await expect(field(page)).toHaveValue('留在当前消息')
+})
+
+test('小屏展开模型列表仍可切换搜索，独立来源随本条消息保留，返回不会跳过选择器', async ({
+  page,
+  host,
+  provider,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  await visitWorkspace(page, host.url)
+  const picker = button(page, '选择本条消息的模型和联网')
+  await picker.click()
+  await expect(button(page, '多源搜索')).toBeInViewport()
+  await expect(button(page, '模型联网')).toBeDisabled()
+  await back(page)
+  await setup(page, provider.url)
+  await picker.click()
+  await expect(button(page, '不联网')).toBeInViewport()
+  await page.locator('.model-name').click()
+  await expect(button(page, '多源搜索')).toBeInViewport()
+  await button(page, '多源搜索').click()
+  await page.getByRole('combobox', { name: '搜索服务' }).selectOption('searxng')
+  await page.getByLabel('服务地址').fill(provider.url + '/engineA')
+  await page.getByLabel('显示名称').fill('书目搜索')
+  await button(page, '保存').click()
+  await expect(button(page, '多源搜索')).toHaveAttribute('aria-pressed', 'true')
+  await dialog(page)
+    .getByRole('button', { name: /长名称用于/ })
+    .click()
+  await expect(page.getByRole('checkbox', { name: '书目搜索' })).toBeChecked()
+  await noClipping(page)
+  await snap(page, 'phone-model-search')
+  await page.locator('.model-name').click()
+  await back(page)
+  await expect(page.locator('.model-name')).toBeVisible()
+  await back(page)
+  await expect(picker).toContainText('多源搜索')
+  await expect(picker.locator('.net-label')).toBeInViewport()
+  await noClipping(page)
+})
+
+test('扫码读取连续视频中的真实配对图，关闭摄像头并等待核对，不自动连接', async ({
+  page,
+  host,
+  peer,
+  browser,
+}) => {
+  const desktop = await browser.newPage({ viewport: { width: 1280, height: 850 } })
+  try {
+    await visitWorkspace(desktop, host.url)
+    await openInvite(desktop)
+    const image = (await desktop.locator('.qr').screenshot()).toString('base64')
+    await android(page)
+    await page.addInitScript((img) => {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: async (c: MediaStreamConstraints) => {
+          if (c.audio !== false) throw Error('microphone')
+          const canvas = document.createElement('canvas')
+          canvas.width = 640
+          canvas.height = 640
+          const ctx = canvas.getContext('2d')!
+          const photo = new Image()
+          photo.src = 'data:image/png;base64,' + img
+          await photo.decode()
+          const stream = canvas.captureStream(12)
+          const tick = window.setInterval(() => {
+            ctx.fillStyle = 'white'
+            ctx.fillRect(0, 0, 640, 640)
+            ctx.drawImage(photo, 64, 64, 512, 512)
+            if (!stream.active) {
+              document.body.dataset.camera = 'stopped'
+              clearInterval(tick)
+            }
+          }, 90)
+          return stream
+        },
+      })
+    }, image)
+    await page.goto(peer.url)
+    await button(page, '连接电脑或服务器').click()
+    await button(page, '扫描二维码').click()
+    await expect(page.getByLabel('连接码', { exact: true })).toHaveValue(/127\.0\.0\.1:/, {
+      timeout: 7500,
+    })
+    await expect(page.locator('body')).toHaveAttribute('data-camera', 'stopped')
+    await expect(button(page, '连接')).toBeEnabled()
+    await expect(desktop.getByLabel('核对数字')).toHaveCount(0)
+    await button(page, '连接').click()
+    await expect(page.getByLabel('核对数字')).toBeVisible()
+    await back(page)
+    await expect(button(page, '扫描二维码')).toBeVisible()
+  } finally {
+    await desktop.close()
+  }
+})

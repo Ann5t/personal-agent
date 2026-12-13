@@ -1,3 +1,4 @@
+import { visitWorkspace } from './support'
 import {
   test,
   expect,
@@ -33,7 +34,7 @@ test('手机只核实新链接，回复可取消，发出第一句才建对话�
 }) => {
   test.setTimeout(45500)
   await page.setViewportSize({ width: 390, height: 820 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await project(page, '假期阅读')
   await button(page, editor).click()
@@ -144,7 +145,7 @@ test('两段相关讨论在助手里相遇，搜索可跳转，排除后不再�
   host,
   provider,
 }) => {
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await project(page, '仪器课程')
   await say(page, '本周学习非线性滤波器的原理')
@@ -186,7 +187,7 @@ test('窄屏按实际停留标记，设置遮住列表时和屏幕以外的来�
 }) => {
   test.setTimeout(42000)
   await page.setViewportSize({ width: 342, height: 604 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   async function call(op: string, args = {}) {
     const result = await request.post(host.base + 'api', {

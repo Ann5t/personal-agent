@@ -68,6 +68,12 @@ main .layer.popup {
 .drawer {
   justify-content: flex-start !important;
 }
+.layer.drawer.peek {
+  pointer-events: none;
+}
+.layer.drawer.peek > .sheet {
+  animation: none !important;
+}
 .drawer > .sheet {
   width: min(310px, 87vw);
   height: 100%;
@@ -442,6 +448,18 @@ img.preview {
   }
 }
 @media (max-width: 899px) {
+  .layer.drawer > .sheet,
+  .layer .panel-scroll:not(:has(.scanner)),
+  main .discussion {
+    overscroll-behavior-x: contain;
+  }
+  .layer.drawer > .sheet,
+  main .discussion {
+    touch-action: pan-y pinch-zoom;
+  }
+  .layer.drawer.peek .sheet {
+    will-change: transform;
+  }
   :root {
     --topbar: 56px;
   }

@@ -141,6 +141,9 @@ struct Remote {
 }
 #[derive(Clone, Serialize, Deserialize, Default)]
 struct Config {
+    // Creating the local workspace does not open any network listeners.
+    #[serde(default)]
+    local_workspace: bool,
     #[serde(default)]
     page_preview: bool,
     #[serde(default)]

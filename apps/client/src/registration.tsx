@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Monitor, Plus, Smartphone } from 'lucide-react'
 import { api, describe, deviceApi } from './api'
-import { Busy, Problem, Row, useAction } from './primitives'
+import { BackStep, Busy, Problem, Row, useAction } from './primitives'
 import { Invitation } from './invitation'
 
 type Code = { id: string; code: string; expires: number }
@@ -103,7 +103,7 @@ export function NewCode({ remote, close }: { remote: boolean; close: () => void 
             {busy ? <Busy /> : ended ? '重新生成' : '生成连接码'}
           </button>
           <button className={ended ? 'primary' : 'quiet'} disabled={busy} onClick={close}>
-            {ended ? '返回' : '取消'}
+            {ended ? '查看已连接设备' : '取消'}
           </button>
         </>
       )}
@@ -132,6 +132,7 @@ export function ManagedDevices({ add }: { add: () => void }) {
     <section className="stack">
       {selected ? (
         <>
+          <BackStep onBack={() => select(undefined)} />
           <p>移除“{selected.device.name}”后，它将不能访问这里的项目和模型。已下载的文件会保留。</p>
           <div className="actions">
             <button className="quiet" disabled={busy} onClick={() => select(undefined)}>

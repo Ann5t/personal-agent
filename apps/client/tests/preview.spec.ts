@@ -1,8 +1,9 @@
+import { visitWorkspace } from './support'
 import { test, button, field, setup, project, expect, noClipping, snap, dialog } from './support'
 import { resolve } from 'node:path'
 
 test('回答里的单页不自动运行，返回后草稿还在', async ({ page, host, provider }) => {
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await page.setViewportSize({ width: 320, height: 612 })
   await field(page).fill('给我单页示例')
@@ -20,7 +21,7 @@ test('回答里的单页不自动运行，返回后草稿还在', async ({ page,
 test('周五出差，回到项目试点网页，再切换电脑尺寸', async ({ page, host, context }) => {
   test.skip(!process.env.PA_TEST_SANDBOX, '需要安装浏览器及本机运行环境')
   test.setTimeout(54000)
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await button(page, '设置').click()
   await button(page, '我的设备').click()
   await button(page, '独立网页预览').click()
@@ -69,7 +70,7 @@ test('周五出差，回到项目试点网页，再切换电脑尺寸', async ({
   await snap(page, 'preview-control')
   const desktop = await context.newPage()
   await desktop.setViewportSize({ width: 1280, height: 840 })
-  await desktop.goto(host.url)
+  await visitWorkspace(desktop, host.url)
   await desktop
     .getByRole('button', { name: /周末出发/ })
     .first()

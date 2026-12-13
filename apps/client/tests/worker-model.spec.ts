@@ -1,3 +1,4 @@
+import { visitWorkspace } from './support'
 import {
   button,
   dialog,
@@ -29,7 +30,7 @@ test('临时指定同一服务的另一个模型，重开草稿，实际只在�
   provider,
 }) => {
   await page.setViewportSize({ width: 320, height: 704 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await project(page, '课程核对')
   await field(page).fill('核对日期和费用')
@@ -70,7 +71,7 @@ test('关闭持续推进、改变主模型或连到旧服务不会暗中保留�
   host,
   provider,
 }) => {
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await field(page).fill('还没发出')
   await chooseWorker(page)

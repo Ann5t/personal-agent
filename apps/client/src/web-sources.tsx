@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { ChevronRight, ChevronLeft, Globe, Plus, Trash2, X } from 'lucide-react'
 import { api } from './api'
-import { Busy, Header, Icon, Problem, Row, useAction } from './primitives'
+import { BackStep, Busy, Header, Icon, Problem, Row, useAction } from './primitives'
 import { canConfigure, modeLabels, type Api, type Choice, type Service } from './schema'
 import { useSession } from './workspace'
 
@@ -68,7 +68,7 @@ export function WebSource({
   previous: boolean
   inside?: (added?: Service) => void
 }) {
-  const { info, back, refresh, notice, showPicker } = useSession()
+  const { info, popPanel, refresh, notice, showPicker } = useSession()
   const [kind, pick] = useState<Api>(
     service?.api || (info.services.some((s) => s.api === 'deepseek') ? 'brave' : 'deepseek_search'),
   )
@@ -102,7 +102,7 @@ export function WebSource({
       const saved = await api<Service>({ op: 'configure', input })
       await refresh()
       if (inside) inside(saved)
-      else back()
+      else popPanel()
     })
   }
   return (
@@ -203,6 +203,7 @@ export function WebSource({
             {service &&
               (confirm ? (
                 <div className="stack">
+                  <BackStep onBack={() => remove(false)} />
                   <p>移除后保留过去的回答。原来选了这个来源的项目需要重新选择联网范围。</p>
                   <div className="actions">
                     <button className="quiet" onClick={() => remove(false)}>
@@ -215,7 +216,7 @@ export function WebSource({
                         run(async () => {
                           await api({ op: 'remove_service', id: service.id })
                           await refresh()
-                          back()
+                          popPanel()
                           notice('已移除搜索来源')
                         })
                       }
@@ -249,11 +250,13 @@ export function WebChoice({
   choose,
   native,
   add,
+  compact = false,
 }: {
   value: Choice
   choose: (value: Choice) => void
   native: boolean
   add: () => void
+  compact?: boolean
 }) {
   const { info, notice } = useSession()
   const sources = info.services.filter((s) => searchable(s) && (!native || s.id !== value.service))
@@ -288,7 +291,7 @@ export function WebChoice({
     else notice('一次最多选六家。')
   }
   return (
-    <section className="rule stack">
+    <section className="rule stack web-choice">
       <span>联网搜索</span>
       <div className="segments web-segments">
         {(['off', 'model', 'multiple'] as const).map((web) => (
@@ -302,7 +305,15 @@ export function WebChoice({
           </button>
         ))}
       </div>
-      {value.web === 'multiple' && (
+      {!native && value.web !== 'multiple' && (
+        <small>
+          {value.model ? '这个模型没有自带搜索，可选多源搜索。' : '选定模型后可用它自带的搜索。'}
+        </small>
+      )}
+      {value.web === 'multiple' && compact && (
+        <small>已选 {selected.length} 个来源，选定模型后可调整。</small>
+      )}
+      {value.web === 'multiple' && !compact && (
         <div className="web-options">
           <small>{native ? '模型联网和以下来源' : '独立搜索来源'}</small>
           {unlisted && (

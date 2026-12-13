@@ -27,6 +27,23 @@
   min-height: 41px;
   white-space: nowrap;
 }
+.picker-content > .web-choice:first-child {
+  border: 0;
+  padding-top: 0;
+}
+.picker-content > .web-choice small {
+  line-height: 1.45;
+  font-size: 13px;
+  color: var(--muted);
+}
+.picker-content .web-segments {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.picker-content .web-segments button {
+  font-size: clamp(13px, 4vw, 15px);
+  padding-inline: 1px;
+}
 .source-row {
   display: flex;
   align-items: center;

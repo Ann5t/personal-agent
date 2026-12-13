@@ -1,3 +1,4 @@
+import { visitWorkspace } from './support'
 import { test, expect, nav, field, button, setup, dialog, noClipping, snap } from './support'
 import type { Page } from '@playwright/test'
 
@@ -27,7 +28,7 @@ async function full(page: Page, url: string) {
 test('核对短检索词，取消保留私密问题。超时后只补查失败的一家', async ({ page, host, provider }) => {
   test.setTimeout(45000)
   await page.setViewportSize({ width: 320, height: 675 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await full(page, provider.url)
   const privateText = '我的学号是 203942001，请查图书馆暑期几点开门。'
@@ -80,7 +81,7 @@ test('核对短检索词，取消保留私密问题。超时后只补查失败�
 })
 test('原文引用紧跟正文，模型联网和独立搜索共用一次发送', async ({ page, host, provider }) => {
   await page.setViewportSize({ width: 1210, height: 825 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url, '我的阅读服务', 'responses')
   await nav(page)
   await button(page, '设置').click()
@@ -110,7 +111,7 @@ test('原文引用紧跟正文，模型联网和独立搜索共用一次发送',
 })
 test('从消息旁首次接入独立搜索，键盘弹出后仍能编辑并发送', async ({ page, host, provider }) => {
   await page.setViewportSize({ width: 390, height: 803 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await field(page).fill('查一下开放时间')
   await button(page, picker).click()

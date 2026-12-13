@@ -6,6 +6,7 @@ use tokio::sync::MutexGuard;
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Action {
     Current,
+    CreateLocal,
     Status,
     Executor {
         enabled: bool,
@@ -141,7 +142,20 @@ impl App {
         let mut links = self.links.lock().await;
         links.expire();
         match action {
-            Current => return Ok(json!({"active":links.active()})),
+            Current => {
+                return Ok(json!({"active":links.active(),
+                "local":links.config.local_workspace || links.config.host.is_some(),
+                "paired":links.config.remote.is_some()}));
+            }
+            CreateLocal => {
+                if cfg!(target_os = "android") || links.has_remote() || links.waiting.is_some() {
+                    bail!(Invalid("请先加入自己的主服务。"));
+                }
+                let mut next = links.config.clone();
+                next.local_workspace = true;
+                links.commit(&self.db, next)?;
+                return Ok(json!(true));
+            }
             Status => {}
             Preview { enabled, workspace } => {
                 drop(links);

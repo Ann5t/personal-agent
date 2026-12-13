@@ -1,3 +1,4 @@
+import { visitWorkspace } from './support'
 import { type Page } from '@playwright/test'
 import { openInvite, scan } from './pairing'
 import {
@@ -64,7 +65,7 @@ test('发送前发现模型看不到图片，可换成本次读图，只有明�
   provider,
 }) => {
   await page.setViewportSize({ width: 320, height: 664 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   const pictures = await samples(page)
   const choose = page.waitForEvent('filechooser')
@@ -100,7 +101,7 @@ test('电脑发照片，手机只加载小图，选第二张才取原版，回�
 }) => {
   const phone = await browser.newPage({ viewport: { width: 360, height: 740 }, locale: 'zh-CN' })
   try {
-    await page.goto(host.url)
+    await visitWorkspace(page, host.url)
     await phone.goto(peer.url)
     await setup(page, provider.url)
     await project(page, '街角的颜色')
@@ -169,7 +170,7 @@ test('小图取不到时仍能点文件名打开原图，旧主服务不发起�
     return route.continue()
   })
   await page.setViewportSize({ width: 320, height: 610 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   await project(page, '拍照')
   await sendPhotos(page)
@@ -191,7 +192,7 @@ test('主模型能读图，但分工模型不能时提醒改选，禁止发送�
   provider,
 }) => {
   await page.setViewportSize({ width: 360, height: 680 })
-  await page.goto(host.url)
+  await visitWorkspace(page, host.url)
   await setup(page, provider.url)
   const pictures = await samples(page)
   const choose = page.waitForEvent('filechooser')

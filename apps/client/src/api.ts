@@ -11,6 +11,7 @@ declare global {
     notificationStatus?: (enabled: boolean) => void
     PersonalAgent?: {
       finishShare?: (id: string) => void
+      scanning?: (open: boolean) => void
       watch: (allow: boolean) => void
       watching: () => boolean
       saveBackup: (id: string, name: string) => void
@@ -34,9 +35,18 @@ export class ExpiredError extends Error {}
 export class AccessLost extends Error {}
 type Command = { op: string; [key: string]: unknown }
 let owner: Promise<string> | undefined
+let registered = false
+let paired = false
+export const localConnection = () => ({ registered, paired })
 function workspace() {
-  owner ??= deviceApi<{ active?: { id: string } }>({ op: 'current' })
-    .then((s) => s.active?.id || '')
+  owner ??= deviceApi<{ active?: { id: string }; local?: boolean; paired?: boolean }>({
+    op: 'current',
+  })
+    .then((s) => {
+      registered = !!s.local
+      paired = !!s.paired
+      return s.active?.id || ''
+    })
     .catch((e) => {
       owner = undefined
       throw e

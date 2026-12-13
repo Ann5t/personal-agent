@@ -1,0 +1,62 @@
+.start {
+  width: 100%;
+  overflow-y: auto;
+  background: var(--paper);
+  justify-content: safe center;
+  padding: 26px 18px;
+}
+.start-box {
+  margin: auto;
+  width: min(100%, 360px);
+  text-align: center;
+}
+.start h1 {
+  font-size: 24px;
+  letter-spacing: -0.03em;
+  margin: 18px 0 6px;
+}
+.start-box > p {
+  color: var(--dim, #596b66);
+  font-size: 15px;
+  line-height: 1.65;
+  margin: 0 auto 28px;
+}
+.start-box > .primary,
+.start-box > .quiet {
+  width: 100%;
+  min-height: 46px;
+  justify-content: center;
+  gap: 10px;
+}
+.start-box > .quiet {
+  margin-top: 7px;
+}
+.start-tools {
+  margin-top: 26px;
+  border-top: 1px solid var(--line);
+  padding-top: 13px;
+  text-align: left;
+}
+.start-tools .row {
+  min-height: 49px;
+}
+.start-tools .row > svg:last-child {
+  width: 16px;
+  opacity: 0.6;
+}
+@media (max-height: 540px) {
+  .start-box > img {
+    width: 36px;
+    height: 36px;
+  }
+  .start h1 {
+    margin-top: 6px;
+    font-size: 21px;
+  }
+  .start-box > p {
+    margin-bottom: 15px;
+  }
+  .start-tools {
+    margin-top: 12px;
+  }
+}

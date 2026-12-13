@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Download, FileLock2, Upload } from 'lucide-react'
 import { useSession } from './workspace'
+import { ReturnLocal } from './devices'
 import {
   checkBackup,
   discardBackup,
@@ -9,20 +10,54 @@ import {
   type CheckedBackup,
   type BackupSummary,
 } from './api'
-import { Busy, Header, Problem, Row, useAction } from './primitives'
+import { BackStep, Busy, Header, Problem, Row, useAction } from './primitives'
 import './backup.css'
 
 export function TransferLink() {
-  const { info, panel } = useSession()
-  if (info.linked) return <p className="hint">如需导出备份，请在{info.linked.name}上操作。</p>
-  const exporting = info.spaces.length > 0
+  const { info, panel, saveAll } = useSession()
+  const [help, show] = useState<'export' | 'restore'>()
+  const remote = info.linked
+  const hasData = info.spaces.length > 0
   return (
-    <Row
-      icon={exporting ? <Download /> : <Upload />}
-      onClick={() => panel({ view: 'backup', exporting })}
-    >
-      {exporting ? '导出备份' : '从备份恢复'}
-    </Row>
+    <>
+      <div className="transfer-links">
+        <Row
+          icon={<Download />}
+          disabled={!remote && !hasData}
+          onClick={() => (remote ? show('export') : panel({ view: 'backup', exporting: true }))}
+        >
+          导出备份
+        </Row>
+        <Row
+          icon={<Upload />}
+          disabled={!remote && hasData}
+          onClick={() => (remote ? show('restore') : panel({ view: 'backup', exporting: false }))}
+        >
+          从备份恢复
+        </Row>
+      </div>
+      {remote ? (
+        <>
+          {help && <BackStep onBack={() => show(undefined)} />}
+          <p className="hint">
+            {help === 'export'
+              ? remote.platform === 'linux'
+                ? '在“' + remote.name + '”的终端运行 ~/personal-agent，选 3 → 1，保存加密文件。'
+                : '在“' + remote.name + '”上打开设置 → 本机与版本 → 导出备份。'
+              : help === 'restore'
+                ? '返回本机后，在本机与版本里选择备份文件。恢复需要空设备，不会写入主服务。'
+                : '对话和资料在“' + remote.name + '”，草稿保留在本机。'}
+          </p>
+          {help === 'restore' && <ReturnLocal saveAll={saveAll} />}
+        </>
+      ) : (
+        <p className="hint">
+          {hasData
+            ? '备份保存为一个加密文件。为避免覆盖，恢复需要空设备。'
+            : '本机还没有可备份的对话或资料。'}
+        </p>
+      )}
+    </>
   )
 }
 
@@ -167,6 +202,11 @@ export function Transfer({ exporting }: { exporting: boolean }) {
           </div>
         ) : checked ? (
           <>
+            <BackStep
+              onBack={() => {
+                if (!busy) changeFile(file)
+              }}
+            />
             <Contents name={file!.name} data={checked.summary} />
             <p>恢复后可直接阅读。{hint}其他设备需要重新配对。</p>
             <button

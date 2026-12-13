@@ -885,11 +885,22 @@ th {
   height: 15px;
   color: var(--muted);
 }
-.compact-model svg.enabled {
+.compact-model .net-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-weight: 450;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: 13px;
+}
+.compact-model .net-label.enabled,
+.compact-model .net-label.enabled svg {
   color: var(--accent);
   stroke-width: 2.5;
 }
-.compact-model svg:last-child {
+.compact-model > svg:last-child {
   width: 13px;
 }
 .send {

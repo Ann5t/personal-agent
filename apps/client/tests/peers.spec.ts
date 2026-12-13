@@ -1,3 +1,4 @@
+import { visitWorkspace } from './support'
 import {
   test,
   expect,
@@ -21,7 +22,7 @@ test('窄屏和缩放图片都能读取同一邀请，错误图片不会发起�
   test.setTimeout(44000)
   const mobile = await browser.newPage({ viewport: { width: 343, height: 674 } })
   try {
-    await page.goto(host.url)
+    await visitWorkspace(page, host.url)
     await mobile.goto(peer.url)
     const response = page.waitForResponse(
       (res) => res.url().endsWith('/api/devices') && res.request().postDataJSON()?.op === 'invite',
@@ -75,7 +76,7 @@ test('外出后用手机继续电脑上的项目，自动同步对话，保留�
   const owner = page
   const phone = await browser.newPage({ viewport: { width: 360, height: 760 }, locale: 'zh-CN' })
   try {
-    await owner.goto(host.url)
+    await visitWorkspace(owner, host.url)
     await phone.goto(peer.url)
     await setup(owner, provider.url)
     await project(owner, '共同学习')
@@ -110,7 +111,7 @@ test('外出后用手机继续电脑上的项目，自动同步对话，保留�
       timeout: 14000,
     })
     await host.start()
-    await owner.goto(host.url)
+    await visitWorkspace(owner, host.url)
     await expect(phone.locator('.offline')).toHaveCount(0, { timeout: 10500 })
     await expect(field(phone)).toHaveValue('手头的资料还没发')
     await button(owner, '设置').click()
@@ -122,9 +123,13 @@ test('外出后用手机继续电脑上的项目，自动同步对话，保留�
     await button(owner, '确认移除').click()
     await expect(phone.getByText(/已被移除/)).toBeVisible({ timeout: 14000 })
     await button(phone, '返回本机').click()
-    await expect(button(phone, '连接电脑或服务器')).toBeVisible()
-    await nav(phone)
+    await expect(button(phone, '我的设备')).toBeVisible()
+    await expect(field(phone)).toHaveCount(0)
     await expect(phone.getByText('共同学习')).toHaveCount(0)
+    await button(phone, '我的设备').click()
+    await button(phone, '忘记这台电脑').click()
+    await button(phone, '确认断开').click()
+    await expect(button(phone, '连接电脑或服务器')).toBeVisible()
   } finally {
     await phone.close()
   }
@@ -139,9 +144,9 @@ test('电脑拒绝申请，320 像素手机可退出，未发送的数据不会�
   test.setTimeout(32000)
   const phone = await browser.newPage({ viewport: { width: 320, height: 645 }, locale: 'zh-CN' })
   try {
-    await page.goto(host.url)
+    await visitWorkspace(page, host.url)
     await project(page, '仅在书房')
-    await phone.goto(peer.url)
+    await visitWorkspace(phone, peer.url)
     await field(phone).fill('请保留在本机')
     await openInvite(page)
     await scan(page, phone)

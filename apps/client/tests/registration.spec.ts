@@ -1,3 +1,4 @@
+import { visitWorkspace } from './support'
 import { test, expect, nav, button, field, setup, dialog, noClipping, snap } from './support'
 import { openInvite } from './pairing'
 import type { Page, APIRequestContext } from '@playwright/test'
@@ -86,7 +87,7 @@ test('无桌面主服务给首台手机发码。手机配置服务后给另一�
 test('三种宽度可查看和取消服务器地址设置，普通连接不要求填写端口', async ({ page, host }) => {
   for (const width of [320, 390, 1220]) {
     await page.setViewportSize({ width, height: 740 })
-    await page.goto(host.url)
+    await visitWorkspace(page, host.url)
     await nav(page)
     await button(page, '设置').click()
     await button(page, '我的设备').click()
@@ -115,7 +116,7 @@ test('连接码可取消、重发。粘贴不完整或已经作废的码不会�
 }) => {
   const mobile = await browser.newPage({ viewport: { width: 320, height: 680 } })
   try {
-    await page.goto(host.url)
+    await visitWorkspace(page, host.url)
     await openInvite(page)
     await button(page, '改用直接加入的连接码').click()
     const created = page.waitForResponse(

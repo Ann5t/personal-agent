@@ -13,7 +13,9 @@ import { Inbox, InboxSettings } from './inbox'
 import { GoalView, Ongoing } from './goals'
 import { Composer } from './composer'
 import { ShareSheet } from './sharing'
-import type { IncomingShare } from './api'
+import { localConnection, type IncomingShare } from './api'
+import { CreateLocal, Start } from './start'
+import { useSwipe } from './gestures'
 import { FileView, Files, HistoryView } from './files'
 import { AllowPreview, PagePreview } from './preview'
 import { Busy, Sheet } from './primitives'
@@ -60,7 +62,9 @@ function View({ page, previous, visible }: { page: Panel; previous: boolean; vis
     case 'backup':
       return <Transfer exporting={page.exporting} />
     case 'settings':
-      return <Settings previous={previous} />
+      return <Settings previous={previous} initial={page.tab} />
+    case 'createLocal':
+      return <CreateLocal />
     case 'devices':
       return <Devices standalone />
     case 'webSource':
@@ -89,7 +93,7 @@ function View({ page, previous, visible }: { page: Panel; previous: boolean; vis
     case 'history':
       return <HistoryView doc={page.doc} />
     case 'search':
-      return <SearchPanel global={page.global} />
+      return <SearchPanel global={page.global} initial={page.query} />
     case 'message':
       return <Detail message={page.message} previous={previous} />
     case 'permission':
@@ -102,6 +106,7 @@ function area(page: Panel) {
     case 'allowPreview':
     case 'executor':
     case 'settings':
+    case 'createLocal':
     case 'backup':
     case 'connect':
     case 'webSource':
@@ -123,6 +128,7 @@ function App() {
   const [drawer, setDrawer] = useState(false)
   const [collapsed, collapse] = useState(false)
   const [pages, stack] = useState<Panel[]>([])
+  const history = useRef<{ drawer: boolean; pages: Panel[]; current: string }[]>([])
   const [picker, showPicker] = useState<Picker | null>(null)
   const [toast, say] = useState('')
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -134,6 +140,7 @@ function App() {
   const data = useWorkspace(current, notice)
   const pendingQuote = useRef<{ project: string; answer: Message } | null>(null)
   const { info, offline, problem, refresh } = data
+  const connected = !!(info?.linked || info?.spaces.length || localConnection().registered)
   const input = useRef<HTMLTextAreaElement>(null)
   const focus = () => requestAnimationFrame(() => input.current?.focus({ preventScroll: true }))
   const close = useCallback(() => {
@@ -141,12 +148,19 @@ function App() {
     stack([])
     setDrawer(false)
   }, [])
+  const popPanel = useCallback(() => stack((prev) => prev.slice(0, -1)), [])
   const back = useCallback(() => {
-    if (share) {
+    if (share && connected) {
       cancelShare.current?.click()
       return true
     }
-    const menu = document.querySelector<HTMLButtonElement>('[data-menu-cancel]')
+    const menu = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        picker ? '.popup [data-menu-cancel]' : '[data-menu-cancel]',
+      ),
+    )
+      .filter((b) => !b.closest('[hidden],[inert]') && b.getClientRects().length)
+      .at(-1)
     if (menu) {
       menu.click()
       return true
@@ -155,26 +169,50 @@ function App() {
       showPicker(null)
       return true
     }
+    const step = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-step-back]'))
+      .filter((b) => !b.parentElement?.closest('[hidden],[inert]'))
+      .at(-1)
+    if (step) {
+      step.click()
+      return true
+    }
     if (pages.length) {
-      stack((prev) => prev.slice(0, -1))
+      popPanel()
       return true
     }
     if (drawer) {
       setDrawer(false)
       return true
     }
+    const prev = connected && history.current.pop()
+    if (prev) {
+      select(prev.current)
+      setTarget('')
+      stack(prev.pages)
+      setDrawer(prev.drawer)
+      return true
+    }
     return false
-  }, [picker, pages, drawer, share])
+  }, [picker, pages, drawer, share, connected, popPanel])
   const panel = (page: Panel) => {
     showPicker(null)
-    setDrawer(false)
     stack((prev) => {
-      if (['search', 'files', 'settings', 'archive', 'create', 'title'].includes(page.view))
-        return [page]
+      if (page.view === 'search' && prev.at(-1)?.view === 'search') return prev
       return [...prev, page]
     })
   }
-  const go = (id = '', message = '') => {
+  const go = (id = '', message = '', query?: string) => {
+    if (
+      matchMedia('(max-width: 899px)').matches &&
+      ((drawer && !pages.length) ||
+        ['search', 'archive', 'inbox'].includes(pages.at(-1)?.view || ''))
+    ) {
+      // Going from a result to a chat changes the workspace. Keep its
+      // origin too, so Back restores the search and the drawer behind it.
+      const saved = pages.map((p) => (p.view === 'search' ? { ...p, query } : p))
+      history.current.push({ current, pages: saved, drawer })
+      if (history.current.length > 12) history.current.shift()
+    } else if (id !== current) history.current = []
     pendingQuote.current = null
     select(id)
     setTarget(message)
@@ -210,7 +248,12 @@ function App() {
       if (e.key === 'Escape' && back()) {
         e.preventDefault()
         e.stopPropagation()
-      } else if (!cancelShare.current && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      } else if (
+        connected &&
+        !cancelShare.current &&
+        (e.ctrlKey || e.metaKey) &&
+        e.key.toLowerCase() === 'k'
+      ) {
         e.preventDefault()
         panel({ view: 'search', global: true })
       }
@@ -219,10 +262,11 @@ function App() {
     window.savedFile = notice
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [back, notice])
+  }, [back, notice, connected])
   useEffect(() => {
     window.receiveShare = acceptShare
     window.receiveInbox = (id) => {
+      if (!connected) return
       showPicker(null)
       setDrawer(false)
       stack([{ view: 'inbox', focus: id || undefined }])
@@ -231,7 +275,7 @@ function App() {
       delete window.receiveShare
       delete window.receiveInbox
     }
-  }, [])
+  }, [connected])
   const started = useRef(false)
   useEffect(() => {
     const id = sessionStorage.getItem('just-connected')
@@ -245,7 +289,11 @@ function App() {
     window.ipc?.postMessage('ready')
     window.PersonalAgent?.ready()
   }, [info, data.ready, problem])
-  const edge = useRef({ x: 0, y: 0 })
+  const swipe = useSwipe(
+    'right',
+    () => setDrawer(true),
+    connected && !drawer && !pages.length && !picker && !share,
+  )
   if (!info)
     return (
       <div className="loading">
@@ -281,60 +329,69 @@ function App() {
         setDrawer,
         close,
         back,
+        popPanel,
+        canBack: drawer || pages.length > 1 || !connected,
       }}
     >
       <div
         className={'shell' + (collapsed ? ' collapsed' : '') + (side ? ' split' : '')}
         data-platform={info.platform}
-        inert={!!share}
+        inert={!!share && connected}
         onPointerDownCapture={toast ? () => say('') : undefined}
         onKeyDownCapture={toast ? () => say('') : undefined}
       >
-        {!collapsed && (
+        {!connected && <Start inactive={!!modal} />}
+        {connected && !collapsed && (
           <div className="rail" inert={drawer}>
             <Navigation hide={() => collapse(true)} />
           </div>
         )}
-        <main
-          inert={drawer}
-          onTouchStart={(e) => {
-            const p = e.touches[0]
-            edge.current = { x: p.clientX, y: p.clientY }
-          }}
-          onTouchEnd={(e) => {
-            const p = e.changedTouches[0]
-            if (
-              !modal &&
-              !picker &&
-              edge.current.x < 30 &&
-              p.clientX - edge.current.x > 85 &&
-              Math.abs(edge.current.y - p.clientY) < 50
-            )
-              setDrawer(true)
-          }}
-        >
-          <TopBar collapsed={collapsed} expand={() => collapse(false)} />
-          {offline && (
-            <div className="offline" role="status">
-              {info.linked && problem.includes('连不上主服务')
-                ? '连不上主服务，正在重试。草稿保存在本机。'
-                : problem || '正在重新连接…'}
+        {connected && (
+          <main inert={drawer} {...swipe.handlers}>
+            <TopBar collapsed={collapsed} expand={() => collapse(false)} />
+            {offline && (
+              <div className="offline" role="status">
+                {info.linked && problem.includes('连不上主服务')
+                  ? '连不上主服务，正在重试。草稿保存在本机。'
+                  : problem || '正在重新连接…'}
+              </div>
+            )}
+            <Discussion key={current} scope={current} />
+            <Composer scope={current} input={input} />
+            {(picker === 'message' || picker === 'photo') && (
+              <ModelPicker which="message" imagesOnly={picker === 'photo'} />
+            )}
+          </main>
+        )}
+        {connected && !drawer && swipe.distance > 0 && (
+          <div
+            inert
+            aria-hidden="true"
+            className="layer drawer peek"
+            style={{
+              backgroundColor: 'rgba(16,43,36,' + Math.min(0.21, swipe.distance / 1280) + ')',
+            }}
+          >
+            <div
+              className="sheet"
+              style={{ transform: 'translateX(calc(-100% + min(100%, ' + swipe.distance + 'px)))' }}
+            >
+              <Navigation hide={() => {}} />
             </div>
-          )}
-          <Discussion key={current} scope={current} />
-          <Composer scope={current} input={input} />
-          {(picker === 'message' || picker === 'photo') && (
-            <ModelPicker which="message" imagesOnly={picker === 'photo'} />
-          )}
-        </main>
+          </div>
+        )}
         {drawer && (
-          <Sheet area="drawer" close={back}>
+          <Sheet area="drawer" hidden={pages.length > 0} close={back}>
             <Navigation hide={back} />
           </Sheet>
         )}
         {pages.map((page, i) => (
           <Sheet key={page.view + i} close={back} area={area(page)} hidden={i !== pages.length - 1}>
-            <View page={page} previous={i > 0} visible={i === pages.length - 1} />
+            <View
+              page={page}
+              previous={i > 0 || drawer || !connected}
+              visible={i === pages.length - 1}
+            />
           </Sheet>
         ))}
         {picker && picker !== 'message' && picker !== 'photo' && (
@@ -348,7 +405,7 @@ function App() {
           </div>
         )}
       </div>
-      {share && (
+      {share && connected && (
         <ShareSheet
           key={share.id}
           item={share}
