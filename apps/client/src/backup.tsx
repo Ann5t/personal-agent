@@ -17,14 +17,15 @@ export function TransferLink() {
   const { info, panel, saveAll } = useSession()
   const [help, show] = useState<'export' | 'restore'>()
   const remote = info.linked
+  const canExport = !remote || (remote.manager && info.remote_backup)
   const hasData = info.spaces.length > 0
   return (
     <>
       <div className="transfer-links">
         <Row
           icon={<Download />}
-          disabled={!remote && !hasData}
-          onClick={() => (remote ? show('export') : panel({ view: 'backup', exporting: true }))}
+          disabled={!!canExport && !hasData}
+          onClick={() => (canExport ? panel({ view: 'backup', exporting: true }) : show('export'))}
         >
           导出备份
         </Row>
@@ -41,9 +42,11 @@ export function TransferLink() {
           {help && <BackStep onBack={() => show(undefined)} />}
           <p className="hint">
             {help === 'export'
-              ? remote.platform === 'linux'
-                ? '在“' + remote.name + '”的终端运行 ~/personal-agent，选 3 → 1，保存加密文件。'
-                : '在“' + remote.name + '”上打开设置 → 本机与版本 → 导出备份。'
+              ? remote.manager
+                ? '这次连接没有导出权限。更新主服务后，用新的管理连接码重新加入，或直接在主服务上备份。'
+                : remote.platform === 'linux'
+                  ? '在“' + remote.name + '”的终端运行 ~/personal-agent，选 3 → 1，保存加密文件。'
+                  : '在“' + remote.name + '”上打开设置 → 本机与版本 → 导出备份。'
               : help === 'restore'
                 ? '返回本机后，在本机与版本里选择备份文件。恢复需要空设备，不会写入主服务。'
                 : '对话和资料在“' + remote.name + '”，草稿保留在本机。'}
@@ -224,7 +227,16 @@ export function Transfer({ exporting }: { exporting: boolean }) {
           <>
             {exporting ? (
               <div>
-                <h3>把对话和资料带到新设备</h3>
+                <h3>
+                  {info.linked
+                    ? '备份“' + info.linked.name + '”的对话和资料'
+                    : '把对话和资料带到新设备'}
+                </h3>
+                {info.linked && (
+                  <p>
+                    密码会经加密连接交给主服务，主服务加密后将一个文件发回本机。请妥善保存密码。
+                  </p>
+                )}
                 <p>含归档、附件、项目笔记和历史版本。</p>
                 <p className="hint">
                   不含服务配置、密钥、设备授权和草稿。暂停的工作只保留记录。文件上限 48 MB。

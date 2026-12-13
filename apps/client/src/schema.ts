@@ -127,6 +127,7 @@ export type Overview = {
   worker_models?: boolean
   thumbnails?: boolean
   android_update?: { version: string; digest: string; size: number }
+  remote_backup?: boolean
   shared_reading?: boolean
   page_preview?: boolean
   project_notes?: boolean

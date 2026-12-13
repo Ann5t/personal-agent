@@ -207,10 +207,12 @@ export type BackupSummary = {
 export type CheckedBackup = { id: string; summary: BackupSummary }
 
 async function transfer(path: string, body?: Blob, signal?: AbortSignal) {
-  if (await workspace()) throw new Error('请在保存这些内容的设备上操作。')
+  const owner = await workspace()
+  if (owner && path !== 'export' && !path.endsWith('/file') && !path.endsWith('/discard'))
+    throw new Error('请在保存这些内容的设备上操作。')
   const response = await fetch('/api/backup/' + path, {
     method: path.endsWith('/file') ? 'GET' : 'POST',
-    headers: { authorization },
+    headers: { authorization, 'x-workspace': owner },
     body,
     signal,
     cache: 'no-store',

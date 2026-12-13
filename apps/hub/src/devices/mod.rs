@@ -114,6 +114,9 @@ struct Peer {
     since: i64,
     #[serde(default)]
     manager: bool,
+    // Old manager grants did not mention archive exports.
+    #[serde(default)]
+    backup: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Host {
@@ -271,6 +274,9 @@ impl Links {
             .as_ref()
             .is_some_and(|host| !host.peers.is_empty())
     }
+    pub(crate) fn workspace_id(&self) -> Option<&str> {
+        self.active().map(|d| d.id.as_str())
+    }
     fn active(&self) -> Option<&Device> {
         self.config
             .remote
@@ -318,6 +324,13 @@ impl Links {
             .host
             .as_ref()
             .is_some_and(|host| host.peers.iter().any(|p| p.device.id == id && p.manager))
+    }
+    fn permits_backup(&self, id: &str) -> bool {
+        self.config.host.as_ref().is_some_and(|host| {
+            host.peers
+                .iter()
+                .any(|p| p.device.id == id && p.manager && p.backup)
+        })
     }
     fn authenticate(&mut self, key: &str) -> Option<String> {
         if self.server.is_none() || key.len() != 43 {

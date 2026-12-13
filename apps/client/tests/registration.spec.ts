@@ -1,4 +1,4 @@
-import { visitWorkspace } from './support'
+import { project, visitWorkspace } from './support'
 import { test, expect, nav, button, field, setup, dialog, noClipping, snap } from './support'
 import { openInvite } from './pairing'
 import type { Page, APIRequestContext } from '@playwright/test'
@@ -105,6 +105,50 @@ test('三种宽度可查看和取消服务器地址设置，普通连接不要�
     await expect(button(page, '关闭设备连接')).toHaveCount(0)
     await button(page, '关闭').click()
     await page.goto('about:blank')
+  }
+})
+
+test('主服务明确授权后手机能导出一个加密文件，不能远程恢复', async ({
+  page,
+  host,
+  peer,
+  browser,
+}) => {
+  test.setTimeout(45000)
+  await visitWorkspace(page, host.url)
+  await openInvite(page)
+  await button(page, '改用直接加入的连接码').click()
+  const manager = page.getByRole('checkbox', { name: '允许这台设备管理主服务' })
+  await expect(manager).not.toBeChecked()
+  await manager.check()
+  await expect(dialog(page)).toContainText('导出加密备份')
+  const created = page.waitForResponse(
+    (r) => r.url().endsWith('/api/devices') && r.request().postDataJSON()?.op === 'issue_code',
+  )
+  await button(page, '生成连接码').click()
+  const { code } = await (await created).json()
+  const phone = await browser.newPage({ viewport: { width: 340, height: 690 } })
+  try {
+    await phone.goto(peer.url)
+    await paste(phone, code, '备份手机')
+    await project(phone, '读书会')
+    await nav(phone)
+    await button(phone, '设置').click()
+    await button(phone, '本机与版本').click()
+    await button(phone, '导出备份').click()
+    await expect(dialog(phone)).toContainText('家里的电脑')
+    await noClipping(phone)
+    for (const name of ['备份密码', '再次输入密码'])
+      await phone.getByLabel(name, { exact: true }).fill('test backup 1527')
+    const waiting = phone.waitForEvent('download', { timeout: 12000 })
+    await button(phone, '保存加密备份').click()
+    const got = await waiting
+    expect(got.suggestedFilename()).toMatch(/\.pabackup$/)
+    expect(await got.failure()).toBeNull()
+    await button(phone, '从备份恢复').click()
+    await expect(dialog(phone)).toContainText('不会写入主服务')
+  } finally {
+    await phone.close()
   }
 })
 

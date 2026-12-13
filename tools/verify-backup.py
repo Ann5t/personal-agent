@@ -108,7 +108,7 @@ def populate(d):
     return a
 
 
-def verify(d):
+def verify(d, expected_local_draft="留在新机"):
     info = d.api("overview")
     assert not info["services"] and not info["attention"] and not info["busy"]
     assert len(info["spaces"]) == 2
@@ -117,7 +117,7 @@ def verify(d):
     old = records["考前记事"]
     assert old["parent"] == owner["id"] and old["archived"]
     assert not d.api("draft", space=owner["id"])["text"]
-    assert d.api("draft", space=None)["text"] == "留在新机"
+    assert d.api("draft", space=None)["text"] == expected_local_draft
     files = {f["name"]: f for f in d.api("files", space=owner["id"])}
     doc = files["课表.md"]
     assert [r["version"] for r in d.api("versions", id=doc["id"])] == [3, 2, 1]
@@ -131,7 +131,7 @@ def verify(d):
 
 
 def export(d):
-    ticket = call(d, "export", secret)["id"]
+    ticket = call(d, "export", secret, workspace=d.workspace)["id"]
     path = ticket + "/file"
     data = call(d, path, None)
     assert (
@@ -198,7 +198,28 @@ def roundtrip(home):
         old.manage("host", name="测试主设备", ip="127.0.0.1")
         linked.pair(old, "测试手机")
         call(linked, "export", secret, expect=(422,))
+        assert linked.api("overview")["remote_backup"] is False
+        call(linked, "export", secret, workspace=linked.workspace, expect=(422,))
         inspect(linked, data, expect=(422,))
+        manager = device("manager")
+        grant = old.manage("issue_code", manager=True)
+        assert manager.manage("join", code=grant["code"], name="备份手机")["waiting"]["preapproved"]
+        manager.workspace = manager.manage("poll")["active"]["id"]
+        assert manager.api("overview")["remote_backup"] is True
+        call(manager, "export", secret, expect=(422,))
+        call(manager, "export", secret, workspace="other", expect=(422,))
+        call(manager, "export", b"short", workspace=manager.workspace, expect=(422,))
+        remote = export(manager)
+        dest = device("restored-from-phone")
+        reviewed = inspect(dest, remote)
+        call(dest, reviewed["id"] + "/restore")
+        verify(dest, expected_local_draft="")
+        inspect(manager, data, expect=(422,))
+        stale = call(manager, "export", secret, workspace=manager.workspace)["id"]
+        manager.manage("switch", remote=False)
+        manager.workspace = ""
+        call(manager, stale + "/file", None, expect=(410,))
+        print("PASS: manager encrypted export to a fresh device, no remote restore or ordinary-device access")
         empty = device("shared-destination")
         empty.manage("host", name="空设备", ip="127.0.0.1")
         pending = inspect(empty, data)

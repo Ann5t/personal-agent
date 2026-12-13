@@ -31,6 +31,7 @@ pub(super) fn router(app: &Arc<App>) -> Router {
             post(members).layer(DefaultBodyLimit::max(1024)),
         )
         .route("/v1/command", post(command))
+        .route("/v1/backup", post(backup).layer(DefaultBodyLimit::max(512)))
         .route(
             "/v1/android-update",
             post(crate::mobile_update::supply).layer(DefaultBodyLimit::max(512)),
@@ -104,6 +105,7 @@ async fn request(
         preapproved,
         peer: Peer {
             manager,
+            backup: manager,
             device: input.device,
             digest: input.digest,
             since: now_ms(),
@@ -311,6 +313,40 @@ async fn work(
         == Some("1");
     server::result(app.worker_message(Some(secret), &input, accepts_data).await)
 }
+// Encrypted export only. No upload, restore, file name, ticket, model key or
+// pairing record can be requested through this route.
+async fn backup(
+    State(owner): State<Owner>,
+    headers: HeaderMap,
+    input: axum::body::Bytes,
+) -> Response {
+    let Some(app) = owner.upgrade() else {
+        return DENIED.into_response();
+    };
+    let authorized = |links: &mut super::Links| {
+        links
+            .authenticate(key(&headers))
+            .is_some_and(|id| links.permits_backup(&id))
+    };
+    if !authorized(&mut *app.links.lock().await) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let file = crate::backup::for_manager(&app, input).await;
+    if !authorized(&mut *app.links.lock().await) {
+        return DENIED.into_response();
+    }
+    match file {
+        Ok(file) => (
+            [
+                (axum::http::header::CONTENT_TYPE, "application/octet-stream"),
+                (axum::http::header::CACHE_CONTROL, "no-store"),
+            ],
+            file,
+        )
+            .into_response(),
+        Err(e) => server::result(Err(e)),
+    }
+}
 async fn command(
     State(owner): State<Owner>,
     headers: HeaderMap,
@@ -333,7 +369,8 @@ async fn command(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let output = match cmd {
+    let overview = matches!(cmd, Command::Overview);
+    let mut output = match cmd {
         Command::SetInbox { policy, generation } if !manager => app
             .db
             .configure_inbox(&policy, generation, false)
@@ -342,9 +379,14 @@ async fn command(
         Command::Preview { input } => app.preview(Some(key(&headers)), input).await,
         other => app.execute(other).await,
     };
-    if app.links.lock().await.authenticate(key(&headers)).is_none() {
+    let mut links = app.links.lock().await;
+    let Some(current) = links.authenticate(key(&headers)) else {
         return DENIED.into_response();
+    };
+    if overview && let Ok(value) = &mut output {
+        value["remote_backup"] = json!(links.permits_backup(&current));
     }
+    drop(links);
     server::result(output)
 }
 fn service_setting(cmd: &Command) -> bool {

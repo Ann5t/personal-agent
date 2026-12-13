@@ -211,6 +211,54 @@ pub(super) struct Channel {
     base: String,
 }
 impl Channel {
+    pub async fn backup(
+        &self,
+        password: zeroize::Zeroizing<Vec<u8>>,
+        secret: &str,
+    ) -> Result<Vec<u8>> {
+        use agent_storage::backup::MAX_BYTES;
+        let mut response = self
+            .client
+            .post(format!("{}/v1/backup", self.base))
+            .bearer_auth(secret)
+            .body(axum::body::Bytes::from_owner(password))
+            .timeout(std::time::Duration::from_secs(100))
+            .send()
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        let limit = match response.status() {
+            reqwest::StatusCode::OK => MAX_BYTES,
+            reqwest::StatusCode::UNAUTHORIZED => bail!(REVOKED),
+            reqwest::StatusCode::FORBIDDEN => bail!(Invalid(
+                "这台设备还没有导出权限，请在主服务上使用新版管理连接码重新添加。"
+            )),
+            reqwest::StatusCode::NOT_FOUND => bail!(Invalid("请先更新主服务，再导出备份。")),
+            _ => 2048,
+        };
+        let size = response.content_length().unwrap_or_default();
+        if size == 0 || size > limit as u64 {
+            bail!(UNAVAILABLE)
+        }
+        let mut bytes = Vec::with_capacity(size as usize);
+        while let Some(chunk) = response.chunk().await.map_err(|_| UNAVAILABLE)? {
+            if bytes.len() + chunk.len() > size as usize {
+                bail!(UNAVAILABLE)
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if !response.status().is_success() {
+            if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                && let Some(message) = json["error"].as_str().filter(|s| s.len() <= 900)
+            {
+                bail!(super::RemoteError(message.to_string()))
+            }
+            bail!(UNAVAILABLE)
+        }
+        if bytes.len() != size as usize || !bytes.starts_with(b"PABK") {
+            bail!(Invalid("备份文件不完整，请重新获取。"))
+        }
+        Ok(bytes)
+    }
     pub async fn android_update(
         &self,
         item: &crate::mobile_update::Request,

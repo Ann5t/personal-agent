@@ -16,6 +16,7 @@ const members = <T,>(action: string, id?: string) => api<T>({ op: 'members', act
 // The connection code is only kept in the view that generated it. In particular,
 // no device list or history response ever supplies a previous code.
 export function NewCode({ remote, close }: { remote: boolean; close: () => void }) {
+  const [manager, manage] = useState(false)
   const [issued, set] = useState<Code>()
   const [ended, finish] = useState(false)
   const [problem, report] = useState('')
@@ -27,7 +28,7 @@ export function NewCode({ remote, close }: { remote: boolean; close: () => void 
     run(async () => {
       const result = remote
         ? await members<Code>('issue')
-        : await deviceApi<Code>({ op: 'issue_code' })
+        : await deviceApi<Code>({ op: 'issue_code', manager })
       if (!live.current) {
         void cancel(result.id).catch(() => {})
         return
@@ -74,7 +75,7 @@ export function NewCode({ remote, close }: { remote: boolean; close: () => void 
   }, [issued, remote, ended])
   return (
     <>
-      <h3>添加设备</h3>
+      <h3>{manager ? '添加管理设备' : '添加设备'}</h3>
       {issued && !ended ? (
         <>
           <Invitation {...issued} quick />
@@ -98,6 +99,22 @@ export function NewCode({ remote, close }: { remote: boolean; close: () => void 
               ? '连接码已使用或已失效，返回可查看已加入的设备。'
               : '持码设备可以直接加入，查看和修改项目、使用模型并确认操作。请只交给自己的设备。'}
           </p>
+          {!remote && (
+            <>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={manager}
+                  disabled={busy}
+                  onChange={(e) => manage(e.target.checked)}
+                />
+                允许这台设备管理主服务
+              </label>
+              {manager && (
+                <p className="hint">可更改模型和搜索、导出加密备份、添加或移除普通设备。</p>
+              )}
+            </>
+          )}
           {!ended && <p className="hint">5 分钟内可用一次，生成后原来的码和邀请失效。</p>}
           <button className={ended ? 'quiet' : 'primary'} disabled={busy} onClick={create}>
             {busy ? <Busy /> : ended ? '重新生成' : '生成连接码'}

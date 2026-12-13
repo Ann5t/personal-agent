@@ -17,6 +17,35 @@ impl Connection {
 }
 
 impl App {
+    pub(crate) async fn client_backup(
+        &self,
+        headers: &HeaderMap,
+        password: zeroize::Zeroizing<Vec<u8>>,
+    ) -> Result<(Option<String>, Vec<u8>)> {
+        let Some(connection) = self
+            .route(headers)
+            .await
+            .map_err(|_| Invalid("当前工作空间已切换，未导出备份。"))?
+        else {
+            let db = self.db.clone();
+            let data = tokio::task::spawn_blocking(move || db.export_backup(&password)).await??;
+            return Ok((None, data));
+        };
+        if !connection.target.manager {
+            bail!(Invalid("只有获得备份权限的管理设备可以导出主服务数据。"));
+        }
+        let data = connection
+            .channel
+            .backup(password, &connection.target.secret)
+            .await?;
+        let Some(current) = self.route(headers).await? else {
+            bail!(STALE)
+        };
+        if current.target.secret != connection.target.secret || !current.target.manager {
+            bail!(STALE)
+        }
+        Ok((Some(current.target.host.id), data))
+    }
     pub(crate) async fn android_update(
         &self,
         headers: &HeaderMap,
@@ -40,7 +69,7 @@ impl App {
 
     async fn route(&self, headers: &HeaderMap) -> Result<Option<Connection>> {
         let state = self.links.lock().await;
-        let expected = state.active().map_or("", |device| device.id.as_str());
+        let expected = state.workspace_id().unwrap_or_default();
         let actual = headers
             .get("x-workspace")
             .map(|s| s.to_str().unwrap_or("!"))
