@@ -2,8 +2,8 @@ import { expect, test as base, type Page, type TestInfo } from '@playwright/test
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { access, mkdtemp, readFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { access, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 
 const bin =
@@ -27,7 +27,8 @@ type Mock = {
 }
 
 async function launchHost(use: (h: Host) => Promise<void>, testInfo: TestInfo) {
-  const data = await mkdtemp(join(process.env.PA_LAB || tmpdir(), 'pa-ui-'))
+  const lab = await realpath(process.env.PA_LAB || tmpdir())
+  const data = await mkdtemp(join(lab, 'pa-ui-'))
   let task: ReturnType<typeof spawn> | undefined
   let cycle = 0
   const host: Host = {
@@ -65,12 +66,23 @@ async function launchHost(use: (h: Host) => Promise<void>, testInfo: TestInfo) {
       }
     },
   }
-  await host.start()
   try {
+    await host.start()
     await use(host)
   } finally {
     await host.stop()
-    if (testInfo.status !== testInfo.expectedStatus) console.log('Test data in ' + data)
+    if (testInfo.status !== testInfo.expectedStatus || process.env.PA_KEEP_TEST_DATA === '1') {
+      console.log('Test data in ' + data)
+    } else {
+      // Only remove this fixture's own directory, after its child has exited.
+      if (
+        dirname(data) !== lab ||
+        !/^pa-ui-[A-Za-z0-9]{6}$/.test(basename(data)) ||
+        (await realpath(data)) !== data
+      )
+        throw new Error('Unexpected test directory')
+      await rm(data, { recursive: true, maxRetries: 5, retryDelay: 150 })
+    }
   }
 }
 export const test = base.extend<{ host: Host; peer: Host; provider: Mock }>({
