@@ -1,6 +1,5 @@
 #[cfg(target_os = "linux")]
 mod linux;
-pub(crate) mod releases;
 #[cfg(target_os = "linux")]
 mod terminal;
 #[cfg(windows)]

@@ -54,11 +54,18 @@ if [ "$mode" = --choose ]; then
     [ -t 0 ] && [ -t 1 ] || fail "请在交互终端运行安装文件。"
     if [ -f "$base/.owned" ]; then
         printf '\n个人助手已安装。继续会保留项目、设置和设备授权。\n'
-        printf '  1  更新或修复当前安装\n  2  管理已安装的版本\n  0  退出\n请选择 > '
+        printf '  1  更新或修复当前安装\n'
+        if [ -x "$installed" ] && [ -f "$base/install.sh" ]; then
+            printf '  2  管理已安装的版本\n'
+        else
+            printf '     选择 1 后即可用 ~/personal-agent 打开管理菜单。\n'
+        fi
+        printf '  0  退出\n请选择 > '
         IFS= read -r option || exit 0
         case "$option" in
             1) mode=--upgrade ;;
-            2) exec "$installed" --menu ;;
+            2) [ -x "$installed" ] && [ -f "$base/install.sh" ] || fail "旧版没有管理菜单，请先选择 1 更新。"
+               exec "$installed" --menu ;;
             0|'') exit 0 ;;
             *) fail "未进行更改。请重新选择菜单中的数字。" ;;
         esac

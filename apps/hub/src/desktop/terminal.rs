@@ -16,7 +16,7 @@ mod update;
 pub(super) const HELP: &str = "已安装的 Linux 版
   --menu              打开交互管理菜单（也可直接运行 ~/personal-agent）
   --update 文件.run   验证并安装更新，保留数据
-  --update            通过已登录的 GitHub CLI 检查并安装新版
+  --update            从 GitHub 发布页检查并安装新版
   --uninstall         卸载，默认保留数据
 后台服务（安装时选主服务或加入已有网络）
   --backup            备份到加密文件

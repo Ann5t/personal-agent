@@ -112,7 +112,6 @@ pub enum Command {
         uploads: Option<Vec<Upload>>,
     },
     Location,
-    #[cfg(not(target_os = "android"))]
     CheckUpdate,
     #[cfg(windows)]
     InstallUpdate {
@@ -233,14 +232,10 @@ impl App {
             return Err(Invalid("这台电脑暂时不能接收文件。请检查连接并更新执行端。").into());
         }
         match command {
-            #[cfg(not(target_os = "android"))]
-            CheckUpdate => Ok(json!(
-                tokio::task::spawn_blocking(crate::desktop::releases::latest).await??
-            )),
+            CheckUpdate => Ok(json!(crate::releases::latest().await?)),
             #[cfg(windows)]
             InstallUpdate { version } => {
-                tokio::task::spawn_blocking(move || crate::desktop::releases::install(&version))
-                    .await??;
+                crate::releases::install(&version).await?;
                 Ok(Value::Null)
             }
             Chatgpt { input } => self.plan_action(None, input).await,
@@ -404,7 +399,6 @@ fn local(db: &Store, command: Command) -> Result<Value> {
             pages,
         } => to_value(db.index_pdf(&id, version, &digest, &pages)?),
         Location => to_value(db.location().parent()),
-        #[cfg(not(target_os = "android"))]
         CheckUpdate => unreachable!("updates do not use the store"),
         #[cfg(windows)]
         InstallUpdate { .. } => unreachable!("updates do not use the store"),

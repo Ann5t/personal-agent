@@ -80,6 +80,17 @@ pub(crate) async fn download(
     if !valid(&item) {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    // Only a direct action from the Android client can select a public
+    // release. Never switch download sources when a paired host goes away.
+    #[cfg(target_os = "android")]
+    if headers.get("x-workspace").is_some_and(|id| id == "github") {
+        return match crate::releases::download(&item.version).await {
+            Ok(data) if agent_domain::digest(&data) == item.digest => {
+                (HEADERS, data).into_response()
+            }
+            _ => StatusCode::BAD_GATEWAY.into_response(),
+        };
+    }
     match app.android_update(&headers, &item).await {
         Ok(data) => (HEADERS, data).into_response(),
         Err(_) => StatusCode::BAD_GATEWAY.into_response(),

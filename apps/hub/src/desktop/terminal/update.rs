@@ -71,15 +71,19 @@ pub(super) fn install(path: &OsStr) -> Result<()> {
 }
 
 pub(super) fn online() -> Result<()> {
-    use crate::desktop::releases;
+    use crate::releases;
     println!("正在检查个人助手的发布版本…");
-    let version = releases::latest()?;
+    let runtime = crate::runtime()?;
+    let version = runtime.block_on(releases::latest())?.version;
     if releases::numeric(&version) <= releases::numeric(agent_protocol::VERSION) {
         println!("未发现更新，当前版本 {}。", agent_protocol::VERSION);
         return Ok(());
     }
     println!("发现 {version}。正在下载对应本机架构的安装包…");
-    apply(releases::download(&version)?, Some(&version))
+    apply(
+        runtime.block_on(releases::download(&version))?,
+        Some(&version),
+    )
 }
 
 fn apply(package: Vec<u8>, expected: Option<&str>) -> Result<()> {

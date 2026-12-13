@@ -45,6 +45,51 @@ test('只接收当前主服务明确提供的较新安卓包，按数值比较�
     expect(androidInstaller({ ...client, android_update: { ...offer, ...data } })).toBeNull()
 })
 
+test('未配对的安卓按需从公开发布页检查更新，点击安装才取包', async ({ page, host }) => {
+  let checks = 0
+  const release = { version: offer.version, android: offer }
+  expect(androidInstaller(client, release)?.owner).toBe(owner.id)
+  expect(
+    androidInstaller({ ...client, linked: undefined }, { ...release, version: '0.12.1' }),
+  ).toBeNull()
+  await page.setViewportSize({ width: 320, height: 636 })
+  await page.addInitScript(() => {
+    const w = window as unknown as { PersonalAgent: Record<string, unknown>; calls: unknown[][] }
+    w.calls = []
+    w.PersonalAgent = {
+      ready: () => {},
+      watching: () => false,
+      androidUpdate: (...args: unknown[]) => w.calls.push(args),
+    }
+  })
+  await page.route('**/api', async (r) => {
+    const op = r.request().postDataJSON().op
+    if (op === 'check_update') {
+      checks++
+      return r.fulfill({ json: release })
+    }
+    if (op !== 'overview') return r.continue()
+    const res = await r.fetch()
+    return r.fulfill({
+      response: res,
+      json: { ...(await res.json()), platform: 'android', version: client.version },
+    })
+  })
+  const calls = () => page.evaluate(() => (window as unknown as { calls: unknown[][] }).calls)
+  await page.goto(host.url)
+  await button(page, '本机与版本').click()
+  await expect(button(page, '检查更新')).toBeInViewport()
+  expect(checks).toBe(0)
+  await button(page, '检查更新').click()
+  await expect(button(page, '下载并安装')).toBeInViewport()
+  await expect(page.getByText('发现新版 0.12.0')).toBeVisible()
+  expect(checks).toBe(1)
+  expect(await calls()).toEqual([])
+  await noClipping(page)
+  await button(page, '下载并安装').click()
+  expect(await calls()).toEqual([['github', offer.version, offer.digest, offer.size]])
+})
+
 test('手机在设置按需取包，退出、失败和保存都保留聊天草稿', async ({ page, host }) => {
   // The shell callbacks here are a test double. Package and signature checks
   // are exercised separately with an installed APK.

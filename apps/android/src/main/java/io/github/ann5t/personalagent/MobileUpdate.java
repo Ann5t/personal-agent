@@ -58,7 +58,7 @@ final class MobileUpdate {
             status.accept("busy");
             return;
         }
-        if (workspace == null || !workspace.matches("[a-f0-9-]{36}") ||
+        if (workspace == null || !(workspace.equals("github") || workspace.matches("[a-f0-9-]{36}")) ||
                 version == null || !version.matches(NUMBER + "[.]" + NUMBER + "[.]" + NUMBER) ||
                 digest == null || !digest.matches("[a-f0-9]{64}") || size < 1 || size > LIMIT) {
             finish("invalid");
@@ -93,7 +93,7 @@ final class MobileUpdate {
             c.setRequestProperty("X-Workspace", workspace);
             c.setInstanceFollowRedirects(false);
             c.setConnectTimeout(3000);
-            c.setReadTimeout(50000);
+            c.setReadTimeout(workspace.equals("github") ? 215000 : 50000);
             if (c.getResponseCode() != 200 || c.getContentLength() != size) throw new IOException();
             MessageDigest sha = MessageDigest.getInstance("SHA-256");
             try (InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(file)) {

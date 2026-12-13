@@ -72,10 +72,11 @@ transfer() {
 }
 update() {
     printf '\n当前版本  '; "$app" --version
-    printf '  1  在线检查并更新（需 gh 已登录）\n  2  使用已下载的 .run 安装包\n  0  返回\n'
+    printf '  1  从 GitHub 检查并更新\n  2  使用已下载的 .run 安装包\n  0  返回\n'
     read_choice '请选择'
     case "$choice" in
-        1) run "$app" --update; pause; return ;;
+        1) if "$app" --update; then pause; exec "$app" --menu; fi
+           pause; return ;;
         2) ;;
         *) return ;;
     esac
@@ -86,7 +87,7 @@ update() {
         '') return ;;
         '~/'*) choice="$HOME/${choice#??}" ;;
     esac
-    if "$app" --update "$choice"; then exit 0; fi
+    if "$app" --update "$choice"; then pause; exec "$app" --menu; fi
     pause
 }
 uninstall() {
