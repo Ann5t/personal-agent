@@ -211,10 +211,7 @@ async fn invoke(
     choice: &Choice,
     prompt: Prompt,
 ) -> std::result::Result<Reply, String> {
-    let key = app
-        .db
-        .credential(service)
-        .map_err(|_| "模型服务发生变化，未继续发送。".to_owned())?;
+    let key = app.model_key(service).await?;
     if !app.db.goal_live(id, rev).unwrap_or(false) {
         return Err("要求已变化，未发送。".into());
     }

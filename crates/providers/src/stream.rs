@@ -64,7 +64,7 @@ impl Decoder {
         }
         for item in events {
             if item == "[DONE]" {
-                if api != Api::Responses {
+                if !api.responses() {
                     self.done = true;
                 }
                 break;
@@ -176,7 +176,7 @@ impl Decoder {
         if !body["error"].is_null() {
             return Err(Fault::Rejected);
         }
-        if api == Api::Responses {
+        if api.responses() {
             if !stream {
                 match body["status"].as_str() {
                     Some("failed" | "cancelled") => return Err(Fault::Rejected),

@@ -53,6 +53,7 @@ pub struct Choice {
 pub enum Api {
     Chat,
     Responses,
+    Chatgpt,
     Deepseek,
     DeepseekSearch,
     Brave,
@@ -72,7 +73,13 @@ impl Api {
         !self.is_model() || self == Self::Deepseek
     }
     pub fn is_model(self) -> bool {
-        matches!(self, Self::Chat | Self::Responses | Self::Deepseek)
+        matches!(
+            self,
+            Self::Chat | Self::Responses | Self::Deepseek | Self::Chatgpt
+        )
+    }
+    pub fn responses(self) -> bool {
+        matches!(self, Self::Responses | Self::Chatgpt)
     }
 }
 
@@ -305,6 +312,8 @@ pub struct Overview {
     pub project_notes: bool,
     #[serde(default)]
     pub extended_search: bool,
+    #[serde(default)]
+    pub chatgpt: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trash: Option<std::collections::BTreeMap<String, i64>>,
     #[serde(default)]

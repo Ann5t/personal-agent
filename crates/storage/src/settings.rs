@@ -1,13 +1,20 @@
 use crate::{Store, decode, encode, read_pref, set_pref};
 use agent_domain::{self as rules, Invalid};
-use agent_protocol::{Choice, Service, ServiceInput, new_id, now_ms};
+use agent_protocol::{Api, Choice, Service, ServiceInput, new_id, now_ms};
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 use zeroize::Zeroizing;
 
 pub(crate) fn services(db: &Connection) -> Result<Vec<Service>> {
     let mut stmt = db.prepare("SELECT config FROM services ORDER BY created,rowid")?;
-    let rows = stmt.query_map([], |r| decode(r.get(0)?))?;
+    let rows = stmt.query_map([], |r| {
+        let mut s: Service = decode(r.get(0)?)?;
+        if s.api != Api::Chatgpt && rules::openai_endpoint(&s.endpoint) {
+            // Keep a removable record only. Never route a turn to an old API key.
+            s.models.clear();
+        }
+        Ok(s)
+    })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -27,13 +34,35 @@ pub(crate) fn service_at(db: &Connection, id: &str) -> Result<Option<(Service, V
 
 impl Store {
     pub fn configure(&self, input: ServiceInput) -> Result<Service> {
+        if input.service.api == Api::Chatgpt {
+            bail!(rules::USE_CHATGPT)
+        }
+        self.persist_provider(input, false)
+    }
+
+    // Only the verified OAuth exchange can call this. No command accepts a
+    // serialized grant or opaque bearer from a client.
+    pub fn save_chatgpt(&self, service: Service, grant: String) -> Result<Service> {
+        if service.api != Api::Chatgpt || service.endpoint != rules::CHATGPT_API || grant.is_empty()
+        {
+            bail!(rules::USE_CHATGPT)
+        }
+        self.persist_provider(
+            ServiceInput {
+                service,
+                key: Some(grant),
+            },
+            true,
+        )
+    }
+
+    fn persist_provider(&self, input: ServiceInput, plan: bool) -> Result<Service> {
         let mut service = input.service;
         rules::service(&mut service)?;
         let new_key = input.key.map(Zeroizing::new);
-        if new_key
-            .as_ref()
-            .is_some_and(|k| k.len() > 8192 || k.chars().any(char::is_control))
-        {
+        if new_key.as_ref().is_some_and(|k| {
+            k.len() > (if plan { 131072 } else { 8192 }) || k.chars().any(char::is_control)
+        }) {
             bail!(Invalid("密钥格式不正确，请重新粘贴。"))
         }
         self.write(|db| {
@@ -54,8 +83,13 @@ impl Store {
                 ));
             }
             service.id = id.clone();
+            let label = if plan {
+                format!("chatgpt:{id}")
+            } else {
+                id.clone()
+            };
             let sealed = match new_key {
-                Some(key) => self.vault.seal(&id, key.trim())?,
+                Some(key) => self.vault.seal(&label, key.trim())?,
                 None => prev.map(|(_, bytes)| bytes).unwrap_or_default(),
             };
             service.has_key = !sealed.is_empty();
@@ -65,7 +99,15 @@ impl Store {
                 params![id, encode(&service)?, sealed, now_ms()],
             )?;
             let global = defaults(db)?;
-            if let Some(model) = service.models.first().filter(|_| global.service.is_empty()) {
+            let replaces_key = plan
+                && service_at(db, &global.service)?.is_some_and(|(s, _)| {
+                    s.api != Api::Chatgpt && rules::openai_endpoint(&s.endpoint)
+                });
+            if let Some(model) = service
+                .models
+                .first()
+                .filter(|_| global.service.is_empty() || replaces_key)
+            {
                 let choice = Choice {
                     service: id,
                     model: model.id.clone(),
@@ -78,7 +120,18 @@ impl Store {
     }
 
     pub fn remove_service(&self, id: &str) -> Result<()> {
+        self.forget_service(id, false)
+    }
+    pub fn forget_chatgpt(&self, id: &str) -> Result<()> {
+        self.forget_service(id, true)
+    }
+    fn forget_service(&self, id: &str, plan: bool) -> Result<()> {
         self.write(|db| {
+            if let Some((service, _)) = service_at(db, id)?
+                && (service.api == Api::Chatgpt) != plan
+            {
+                bail!(Invalid("请在 ChatGPT 登录页退出账号。"))
+            }
             if db.execute("DELETE FROM services WHERE id=?1", [id])? == 0 {
                 bail!(Invalid("服务已移除。"));
             }
@@ -108,11 +161,35 @@ impl Store {
     }
 
     pub fn credential(&self, service: &Service) -> Result<Zeroizing<String>> {
+        if service.api == Api::Chatgpt || rules::openai_endpoint(&service.endpoint) {
+            bail!(rules::USE_CHATGPT)
+        }
         let db = self.lock()?;
         let (current, sealed) = service_at(&db, &service.id)?.ok_or(Invalid("服务已移除。"))?;
         if &current != service {
             bail!(Invalid("服务配置有变动，请重新确认。"));
         }
         self.vault.open(&current.id, sealed)
+    }
+
+    pub fn chatgpt_grant(&self, id: &str) -> Result<(Service, Zeroizing<String>)> {
+        let db = self.lock()?;
+        let (service, sealed) = service_at(&db, id)?.ok_or(Invalid("ChatGPT 登录已移除。"))?;
+        if service.api != Api::Chatgpt || service.endpoint != rules::CHATGPT_API {
+            bail!(rules::USE_CHATGPT)
+        }
+        let raw = self.vault.open(&format!("chatgpt:{id}"), sealed)?;
+        Ok((service, raw))
+    }
+
+    pub fn chatgpt_host(&self) -> Result<String> {
+        self.write(|db| {
+            if let Some(id) = read_pref::<String>(db, "chatgpt.host")? {
+                return Ok(id);
+            }
+            let id = format!("urn:uuid:{}", new_id());
+            set_pref(db, "chatgpt.host", &id)?;
+            Ok(id)
+        })
     }
 }

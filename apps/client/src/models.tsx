@@ -1,6 +1,7 @@
 import { TransferLink } from './backup'
 import { Installation } from './installation'
 import { GoalChoice } from './goal-choice'
+import { ChatGPT, Usage, legacyOpenAI } from './chatgpt'
 import { useState } from 'react'
 import { WebSource, WebSettings, WebChoice, deepseekSource } from './web-sources'
 import { Devices } from './devices'
@@ -42,7 +43,7 @@ import {
 
 const entries = [
   { key: 'deepseek', name: 'DeepSeek', url: 'https://api.deepseek.com', api: 'deepseek' },
-  { key: 'openai', name: 'OpenAI', url: 'https://api.openai.com/v1', api: 'responses' },
+  { key: 'plan', name: 'ChatGPT', url: 'https://api.openai.com/v1', api: 'chatgpt' },
   { key: 'custom', name: '其他服务', url: '', api: 'chat' },
 ] as const
 const blankModel = (id: string): Model => ({
@@ -152,11 +153,13 @@ export function Connect({ service, previous }: { service?: Service; previous: bo
   const filtered = catalog.filter((m) =>
     (m.id + ' ' + m.name).toLowerCase().includes(query.trim().toLowerCase()),
   )
+  const plan = entry.key === 'plan' || (!!service && legacyOpenAI(service))
+  const blocked = !plan && !builtin && legacyOpenAI({ api: protocol, endpoint })
   return (
     <>
       <Header title={service ? '管理模型服务' : '接入模型'} previous={previous} />
       <div className="panel-scroll form-pane">
-        {info.linked && (
+        {info.linked && !plan && (
           <p className="hint">
             模型设置和密钥将发送到“{info.linked.name}”并保存在那里，所有已连接的设备都能使用。
           </p>
@@ -175,214 +178,228 @@ export function Connect({ service, previous }: { service?: Service; previous: bo
             ))}
           </div>
         )}
-        {(!builtin || !!service) && (
-          <label>
-            服务名称
-            <input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="例如，家里的模型"
-            />
-          </label>
-        )}
-        {!builtin && !service && (
+        {plan ? (
+          <ChatGPT service={service} />
+        ) : (
           <>
-            <label>
-              接口类型
-              <select
-                value={protocol}
-                onChange={(e) => {
-                  setProtocol(e.target.value as Api)
-                  setModels([])
-                  setCatalog([])
-                }}
-              >
-                <option value="chat">Chat Completions 兼容</option>
-                <option value="responses">Responses 兼容</option>
-              </select>
-            </label>
-            <label>
-              服务地址
-              <input
-                value={endpoint}
-                onChange={(e) => {
-                  setEndpoint(e.target.value)
-                  setCatalog([])
-                }}
-                type="url"
-                inputMode="url"
-                placeholder="https://example.com/v1"
-                autoCapitalize="none"
-                autoComplete="off"
-                spellCheck={false}
-              />
-            </label>
-          </>
-        )}
-        <label>
-          API 密钥
-          <input
-            type="password"
-            aria-label="API 密钥"
-            value={secret}
-            readOnly={busy}
-            onChange={(e) => {
-              setSecret(e.target.value)
-              setCatalog([])
-            }}
-            placeholder={
-              existing?.has_key
-                ? shared
-                  ? '已沿用搜索密钥'
-                  : '留空保留原密钥'
-                : builtin
-                  ? '粘贴服务商提供的密钥'
-                  : '无需密钥时可留空'
-            }
-            autoComplete="off"
-            autoCapitalize="none"
-            spellCheck={false}
-          />
-          {(builtin || !!service) && <small>{shared?.endpoint || endpoint}</small>}
-          {entry.key === 'deepseek' && (
-            <small>
-              {shared
-                ? '已接入搜索，直接读取模型列表即可。更换密钥会同时更新搜索。'
-                : '与 DeepSeek 搜索共用密钥。'}
-            </small>
-          )}
-        </label>
-        {!catalog.length && (
-          <div className="actions">
-            <button
-              className={models.length || manual ? 'quiet' : 'primary'}
-              onClick={discover}
-              disabled={busy}
-            >
-              {busy ? <Busy /> : '读取模型列表'}
-            </button>
-            {!manual && (
-              <button
-                className="quiet"
-                onClick={() => {
-                  setManual(true)
-                  setError('')
-                }}
-              >
-                添加模型 ID
-              </button>
+            {(!builtin || !!service) && (
+              <label>
+                服务名称
+                <input
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="例如，家里的模型"
+                />
+              </label>
             )}
-          </div>
-        )}
-        {catalog.length > 0 && (
-          <section className="catalog">
-            <div className="section-top">
-              <h3>选择模型</h3>
-              <button className="quiet" onClick={() => setManual(!manual)}>
-                {manual ? '收起模型 ID' : '添加模型 ID'}
-              </button>
-            </div>
-            {catalog.length > 5 && (
-              <SearchField value={query} onChange={setQuery} label="搜索模型" />
-            )}
-            <div className="options">
-              {filtered.slice(0, 100).map((m) => (
-                <Row
-                  key={m.id}
-                  aria-pressed={selected.includes(m.id)}
-                  onClick={() => toggle(m)}
-                  tail={selected.includes(m.id) ? <Check /> : undefined}
-                >
-                  {m.name}
-                </Row>
-              ))}
-              {!filtered.length && <p className="hint">未找到，可以添加完整的模型 ID。</p>}
-              {filtered.length > 100 && <p className="hint">输入名称可查找其余模型。</p>}
-            </div>
-          </section>
-        )}
-        {manual && (
-          <label>
-            模型 ID
-            <div className="inline-input">
-              <input
-                value={custom}
-                onChange={(e) => setCustom(e.target.value)}
-                placeholder="服务商提供的完整标识"
-                autoCapitalize="none"
-                autoComplete="off"
-                spellCheck={false}
-              />
-              <Icon
-                label="添加模型"
-                disabled={!custom.trim() || selected.includes(custom.trim())}
-                onClick={() => {
-                  toggle(blankModel(custom.trim()))
-                  setCustom('')
-                }}
-              >
-                <Plus />
-              </Icon>
-            </div>
-            <small>适用于无法读取列表的服务。首次发消息时验证。</small>
-          </label>
-        )}
-        {models.length > 0 && (
-          <div className="stack">
-            <h3>已选模型</h3>
-            {models.map((m) => (
-              <ModelFields
-                key={m.id}
-                model={m}
-                protocol={protocol}
-                remove={() => toggle(m)}
-                set={(updated) =>
-                  setModels((prev) => prev.map((other) => (other.id === m.id ? updated : other)))
-                }
-              />
-            ))}
-          </div>
-        )}
-        {service && !shared && (
-          <div className="remove">
-            {confirm ? (
+            {!builtin && !service && (
               <>
-                <BackStep onBack={() => ask(false)} />
-                <p>
-                  {service.api === 'deepseek' ? '模型和搜索会一并移除。' : ''}
-                  删除后会移除保存的密钥。原有对话和文件仍然保留。
-                </p>
-                <div className="actions">
-                  <button className="quiet" onClick={() => ask(false)}>
-                    取消
-                  </button>
-                  <button
-                    className="danger"
-                    disabled={busy}
-                    onClick={() =>
-                      run(async () => {
-                        await api({ op: 'remove_service', id: service.id })
-                        await refresh()
-                        popPanel()
-                        notice('已移除服务')
-                      })
-                    }
+                <label>
+                  接口类型
+                  <select
+                    value={protocol}
+                    onChange={(e) => {
+                      setProtocol(e.target.value as Api)
+                      setModels([])
+                      setCatalog([])
+                    }}
                   >
-                    确认移除
+                    <option value="chat">Chat Completions 兼容</option>
+                    <option value="responses">Responses 兼容</option>
+                  </select>
+                </label>
+                <label>
+                  服务地址
+                  <input
+                    value={endpoint}
+                    onChange={(e) => {
+                      setEndpoint(e.target.value)
+                      setCatalog([])
+                    }}
+                    type="url"
+                    inputMode="url"
+                    placeholder="https://example.com/v1"
+                    autoCapitalize="none"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </label>
+              </>
+            )}
+            {blocked ? (
+              <p role="alert" className="hint">
+                OpenAI 请在上方选择 ChatGPT 登录。
+              </p>
+            ) : (
+              <label>
+                API 密钥
+                <input
+                  type="password"
+                  aria-label="API 密钥"
+                  value={secret}
+                  readOnly={busy}
+                  onChange={(e) => {
+                    setSecret(e.target.value)
+                    setCatalog([])
+                  }}
+                  placeholder={
+                    existing?.has_key
+                      ? shared
+                        ? '已沿用搜索密钥'
+                        : '留空保留原密钥'
+                      : builtin
+                        ? '粘贴服务商提供的密钥'
+                        : '无需密钥时可留空'
+                  }
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                />
+                {(builtin || !!service) && <small>{shared?.endpoint || endpoint}</small>}
+                {entry.key === 'deepseek' && (
+                  <small>
+                    {shared
+                      ? '已接入搜索，直接读取模型列表即可。更换密钥会同时更新搜索。'
+                      : '与 DeepSeek 搜索共用密钥。'}
+                  </small>
+                )}
+              </label>
+            )}
+            {!blocked && !catalog.length && (
+              <div className="actions">
+                <button
+                  className={models.length || manual ? 'quiet' : 'primary'}
+                  onClick={discover}
+                  disabled={busy}
+                >
+                  {busy ? <Busy /> : '读取模型列表'}
+                </button>
+                {!manual && (
+                  <button
+                    className="quiet"
+                    onClick={() => {
+                      setManual(true)
+                      setError('')
+                    }}
+                  >
+                    添加模型 ID
+                  </button>
+                )}
+              </div>
+            )}
+            {catalog.length > 0 && (
+              <section className="catalog">
+                <div className="section-top">
+                  <h3>选择模型</h3>
+                  <button className="quiet" onClick={() => setManual(!manual)}>
+                    {manual ? '收起模型 ID' : '添加模型 ID'}
                   </button>
                 </div>
-              </>
-            ) : (
-              <button className="quiet danger" onClick={() => ask(true)}>
-                <Trash2 />
-                移除服务
-              </button>
+                {catalog.length > 5 && (
+                  <SearchField value={query} onChange={setQuery} label="搜索模型" />
+                )}
+                <div className="options">
+                  {filtered.slice(0, 100).map((m) => (
+                    <Row
+                      key={m.id}
+                      aria-pressed={selected.includes(m.id)}
+                      onClick={() => toggle(m)}
+                      tail={selected.includes(m.id) ? <Check /> : undefined}
+                    >
+                      {m.name}
+                    </Row>
+                  ))}
+                  {!filtered.length && <p className="hint">未找到，可以添加完整的模型 ID。</p>}
+                  {filtered.length > 100 && <p className="hint">输入名称可查找其余模型。</p>}
+                </div>
+              </section>
             )}
-          </div>
+            {manual && (
+              <label>
+                模型 ID
+                <div className="inline-input">
+                  <input
+                    value={custom}
+                    onChange={(e) => setCustom(e.target.value)}
+                    placeholder="服务商提供的完整标识"
+                    autoCapitalize="none"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  <Icon
+                    label="添加模型"
+                    disabled={!custom.trim() || selected.includes(custom.trim())}
+                    onClick={() => {
+                      toggle(blankModel(custom.trim()))
+                      setCustom('')
+                    }}
+                  >
+                    <Plus />
+                  </Icon>
+                </div>
+                <small>适用于无法读取列表的服务。首次发消息时验证。</small>
+              </label>
+            )}
+            {models.length > 0 && (
+              <div className="stack">
+                <h3>已选模型</h3>
+                {models.map((m) => (
+                  <ModelFields
+                    key={m.id}
+                    model={m}
+                    protocol={protocol}
+                    remove={() => toggle(m)}
+                    set={(updated) =>
+                      setModels((prev) =>
+                        prev.map((other) => (other.id === m.id ? updated : other)),
+                      )
+                    }
+                  />
+                ))}
+              </div>
+            )}
+            {service && !shared && (
+              <div className="remove">
+                {confirm ? (
+                  <>
+                    <BackStep onBack={() => ask(false)} />
+                    <p>
+                      {service.api === 'deepseek' ? '模型和搜索会一并移除。' : ''}
+                      删除后会移除保存的密钥。原有对话和文件仍然保留。
+                    </p>
+                    <div className="actions">
+                      <button className="quiet" onClick={() => ask(false)}>
+                        取消
+                      </button>
+                      <button
+                        className="danger"
+                        disabled={busy}
+                        onClick={() =>
+                          run(async () => {
+                            await api({ op: 'remove_service', id: service.id })
+                            await refresh()
+                            popPanel()
+                            notice('已移除服务')
+                          })
+                        }
+                      >
+                        确认移除
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <button className="quiet danger" onClick={() => ask(true)}>
+                    <Trash2 />
+                    移除服务
+                  </button>
+                )}
+              </div>
+            )}
+            <Problem text={error} />
+          </>
         )}
-        <Problem text={error} />
       </div>
-      {(!!models.length || !!catalog.length || manual) && (
+      {!blocked && !plan && (!!models.length || !!catalog.length || manual) && (
         <footer className="panel-foot">
           <button
             className="primary"
@@ -667,6 +684,7 @@ export function ModelPicker({
                 </div>
               </section>
             )}
+            {service?.api === 'chatgpt' && <Usage />}
             {which === 'message' && <GoalChoice />}
             {changingService && (
               <p className="hint" role="note">
@@ -716,7 +734,7 @@ export function ModelPicker({
 
 export function ModelButton() {
   const { choice, info, showPicker, ready, draft } = useSession()
-  const { model } = lookup(info, choice)
+  const { model, service } = lookup(info, choice)
   return (
     <button
       type="button"
@@ -727,6 +745,7 @@ export function ModelButton() {
     >
       <span>
         {draft.goal ? '持续推进 · ' : ''}
+        {service?.api === 'chatgpt' ? 'ChatGPT · ' : ''}
         {model?.name || (choice.model ? '切换模型' : '选择模型')}
         {choice.effort ? ' · ' + (intensity[choice.effort] || choice.effort) : ''}
       </span>
@@ -814,6 +833,16 @@ export function Settings({
               )}
               <div>
                 {info.services.some((s) => s.models.length > 0) && <h4>模型服务</h4>}
+                {info.services.filter(legacyOpenAI).map((s) => (
+                  <Row
+                    key={s.id}
+                    icon={<Server />}
+                    tail={<ChevronRight />}
+                    onClick={() => panel({ view: 'connect', service: s })}
+                  >
+                    OpenAI 旧配置<small>已停用，可移除</small>
+                  </Row>
+                ))}
                 {info.extended_search &&
                   info.services.filter(deepseekSource).map((s) => (
                     <Row
@@ -827,7 +856,7 @@ export function Settings({
                     </Row>
                   ))}
                 {info.services
-                  .filter((s) => s.models.length)
+                  .filter((s) => s.models.length && !legacyOpenAI(s))
                   .map((s) => (
                     <Row
                       key={s.id}

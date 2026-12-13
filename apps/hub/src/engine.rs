@@ -105,7 +105,7 @@ impl App {
         let mut proposals = vec![];
         turn.prompt.targets = self.targets().await;
         let mut body = String::new();
-        match self.db.credential(&turn.service) {
+        match self.model_key(&turn.service).await {
             Ok(key) => {
                 let mut last = Instant::now() - Duration::from_secs(1);
                 let stream =
@@ -153,7 +153,7 @@ impl App {
                     Err(e) => turn.details.error = e.to_string(),
                 }
             }
-            Err(_) => turn.details.error = "无法读取服务凭据，请核对接入设置。".into(),
+            Err(message) => turn.details.error = message,
         }
         match self
             .db

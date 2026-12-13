@@ -80,9 +80,35 @@ pub fn same_credentials(old: &Service, new: &Service) -> bool {
                 )))
 }
 
+pub const CHATGPT_API: &str = "https://api.openai.com/v1";
+pub const USE_CHATGPT: Invalid =
+    Invalid("OpenAI 请使用 ChatGPT 登录。其他厂商和自建接口可在“其他服务”中添加。");
+pub fn openai_endpoint(endpoint: &str) -> bool {
+    url::Url::parse(endpoint)
+        .ok()
+        .and_then(|u| {
+            u.host_str().map(|host| {
+                matches!(
+                    host.trim_end_matches('.'),
+                    "api.openai.com" | "auth.openai.com" | "chatgpt.com"
+                )
+            })
+        })
+        .unwrap_or_default()
+}
+pub fn check_provider(api: Api, endpoint: &str) -> Result<()> {
+    if (api == Api::Chatgpt && endpoint != CHATGPT_API)
+        || (api != Api::Chatgpt && openai_endpoint(endpoint))
+    {
+        return Err(USE_CHATGPT);
+    }
+    Ok(())
+}
+
 pub fn service(input: &mut Service) -> Result<()> {
     input.name = label(&input.name)?;
     input.endpoint = endpoint(&input.endpoint)?;
+    check_provider(input.api, &input.endpoint)?;
     if input.api.is_model() && input.models.is_empty() {
         return Err(Invalid("请选择或输入一个模型。"));
     }
@@ -113,7 +139,9 @@ pub fn service(input: &mut Service) -> Result<()> {
         {
             return Err(Invalid("请选择接口支持的思考强度。"));
         }
-        if model.native_search && !matches!(input.api, Api::Responses | Api::Deepseek) {
+        if model.native_search
+            && !matches!(input.api, Api::Responses | Api::Deepseek | Api::Chatgpt)
+        {
             return Err(Invalid("当前接口没有提供可调用的内置搜索。"));
         }
     }
@@ -128,6 +156,7 @@ pub fn check_choice<'a>(
         .iter()
         .find(|s| s.id == choice.service && s.api.is_model())
         .ok_or(Invalid("请先接入一个模型，再发送消息。"))?;
+    check_provider(service.api, &service.endpoint)?;
     let model = service
         .models
         .iter()

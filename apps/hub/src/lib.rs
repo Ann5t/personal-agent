@@ -2,6 +2,7 @@
 #[cfg(target_os = "android")]
 mod android;
 mod backup;
+mod chatgpt;
 mod commands;
 #[cfg(not(target_os = "android"))]
 pub mod desktop;
@@ -25,6 +26,7 @@ use tokio::{net::TcpListener, sync::watch};
 
 #[derive(Clone)]
 pub struct App {
+    plan: Arc<chatgpt::Plan>,
     transfers: Arc<backup::Transfers>,
     links: Arc<tokio::sync::Mutex<devices::Links>>,
     db: Store,
@@ -62,6 +64,7 @@ impl App {
         let db = Store::with_secret(dir, key)?;
         let (clock, _) = watch::channel(db.revision()?);
         Ok(App {
+            plan: Arc::new(chatgpt::Plan::new()?),
             transfers: Arc::default(),
             links: Arc::new(tokio::sync::Mutex::new(devices::Links::load(&db)?)),
             db,

@@ -820,3 +820,44 @@ img.preview {
 .removed-file .quiet svg {
   width: 16px;
 }
+.plan-login {
+  padding: 12px 0;
+  line-height: 1.6;
+}
+.plan-login p {
+  margin: 0;
+}
+.plan-login-link,
+.plan-usage a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
+}
+.plan-login-link {
+  background: #171717;
+  color: white;
+  padding: 11px 15px;
+  justify-content: center;
+  font-size: 16px;
+  min-height: 46px;
+  border-radius: 12px;
+}
+.plan-login-link svg,
+.plan-usage svg {
+  width: 15px;
+  height: 15px;
+}
+.plan-usage {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: 14px;
+}
+.plan-usage a {
+  color: var(--accent);
+  min-height: 38px;
+}

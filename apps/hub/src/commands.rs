@@ -11,6 +11,9 @@ use serde_json::{Value, json, to_value};
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Overview,
+    Chatgpt {
+        input: crate::chatgpt::Action,
+    },
     Preview {
         input: crate::devices::preview::Request,
     },
@@ -217,6 +220,7 @@ impl App {
             return Err(Invalid("这台电脑暂时不能接收文件。请检查连接并更新执行端。").into());
         }
         match command {
+            Chatgpt { input } => self.plan_action(None, input).await,
             Thumbnail { id, version } => {
                 let bytes = crate::thumbnail::read(db, id, version).await?;
                 Ok(json!(bytes.map(|preview| STANDARD.encode(preview))))
@@ -264,6 +268,11 @@ impl App {
             }
             Discover { mut input } => {
                 input.service.endpoint = rules::endpoint(&input.service.endpoint)?;
+                if input.service.api == agent_protocol::Api::Chatgpt
+                    || rules::openai_endpoint(&input.service.endpoint)
+                {
+                    return Err(rules::USE_CHATGPT.into());
+                }
                 let key = match input.key {
                     Some(s) => zeroize::Zeroizing::new(s),
                     None if input.service.id.is_empty() => zeroize::Zeroizing::new(String::new()),
@@ -461,7 +470,12 @@ fn local(db: &Store, command: Command) -> Result<Value> {
             revise,
         } => to_value(db.keep_result(&id, &fingerprint, revise)?),
         Mark { id, known } => to_value(db.mark(&id, known)?),
-        Discover { .. } | Send { .. } | RetrySearch { .. } | Targets | ProposeRun { .. } => {
+        Chatgpt { .. }
+        | Discover { .. }
+        | Send { .. }
+        | RetrySearch { .. }
+        | Targets
+        | ProposeRun { .. } => {
             unreachable!("network commands are handled separately")
         }
     };

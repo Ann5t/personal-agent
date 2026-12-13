@@ -2,6 +2,7 @@ import type { Limits, Progress, WorkerModel } from './goal-state'
 export type Mode = 'off' | 'model' | 'multiple'
 export type Api =
   | 'chat'
+  | 'chatgpt'
   | 'responses'
   | 'deepseek'
   | 'brave'
@@ -129,6 +130,7 @@ export type Overview = {
   page_preview?: boolean
   project_notes?: boolean
   extended_search?: boolean
+  chatgpt?: boolean
   trash?: Record<string, number>
   data_runs?: boolean
   continuous?: boolean

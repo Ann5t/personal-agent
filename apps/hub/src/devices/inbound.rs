@@ -318,12 +318,13 @@ async fn command(
         return DENIED.into_response();
     };
     // Authorization is checked again after any potentially slow upload.
-    let manager = {
+    let (actor, manager) = {
         let mut links = app.links.lock().await;
         let Some(id) = links.authenticate(key(&headers)) else {
             return DENIED.into_response();
         };
-        links.manager(&id)
+        let manager = links.manager(&id);
+        (id, manager)
     };
     if !allowed(&cmd)
         && !(manager && (service_setting(&cmd) || matches!(cmd, Command::PurgeFile { .. })))
@@ -331,6 +332,7 @@ async fn command(
         return StatusCode::FORBIDDEN.into_response();
     }
     let output = match cmd {
+        Command::Chatgpt { input } => app.plan_action(Some(actor), input).await,
         Command::Preview { input } => app.preview(Some(key(&headers)), input).await,
         other => app.execute(other).await,
     };
@@ -343,7 +345,11 @@ fn service_setting(cmd: &Command) -> bool {
     use Command::*;
     matches!(
         cmd,
-        Configure { .. } | Discover { .. } | RemoveService { .. } | Defaults { .. }
+        Chatgpt { .. }
+            | Configure { .. }
+            | Discover { .. }
+            | RemoveService { .. }
+            | Defaults { .. }
     )
 }
 #[derive(Deserialize)]

@@ -313,7 +313,7 @@ impl Links {
               "addresses":networks.local,"public_interfaces":networks.public,"default_port":network::DEFAULT_PORT,
               "platform":std::env::consts::OS,"architecture":std::env::consts::ARCH,"version":VERSION})
     }
-    fn manager(&self, id: &str) -> bool {
+    pub(crate) fn manager(&self, id: &str) -> bool {
         self.config
             .host
             .as_ref()

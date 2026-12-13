@@ -166,6 +166,7 @@ impl Store {
             shared_reading: true,
             project_notes: true,
             extended_search: true,
+            chatgpt: true,
             trash: Some(trash::counts(&db)?),
             page_preview: true,
             continuous: true,

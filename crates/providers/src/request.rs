@@ -3,13 +3,13 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 pub fn build(api: Api, choice: &Choice, prompt: &Prompt) -> Value {
-    let responses = api == Api::Responses;
+    let responses = api.responses();
     let mut messages: Vec<_> = prompt
         .history
         .iter()
         .map(|(role, text)| json!({"role":role,"content":text}))
         .collect();
-    if !prompt.instructions.is_empty() {
+    if !prompt.instructions.is_empty() && api != Api::Chatgpt {
         messages.insert(0, json!({"role":"system","content":prompt.instructions}));
     }
     let mut input = String::new();
@@ -79,6 +79,18 @@ pub fn build(api: Api, choice: &Choice, prompt: &Prompt) -> Value {
         }
     }
     super::tools::attach(&mut body, responses, &prompt.targets);
+    if api == Api::Chatgpt {
+        if !prompt.instructions.is_empty() {
+            body["instructions"] = json!(prompt.instructions)
+        }
+        if let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut) {
+            for tool in tools {
+                if tool["type"] == "function" {
+                    *tool = json!({"type":"namespace","name":"workspace","description":"向用户提出在自己的设备上执行操作的请求。","tools":[tool.take()]});
+                }
+            }
+        }
+    }
     body
 }
 
@@ -106,6 +118,13 @@ mod tests {
                 .all(|v| v["type"] == "message" && v["content"].is_string())
         );
         assert_eq!(items[2]["role"], "assistant");
+        let plan = build(Api::Chatgpt, &Choice::default(), &prompt);
+        assert_eq!(plan["instructions"], "核对资料");
+        assert_eq!(plan["input"][0]["role"], "user");
+        assert_eq!(plan["input"][1]["role"], "assistant");
+        assert_eq!(plan["store"], false);
+        assert_eq!(plan["stream"], true);
+        assert!(plan.get("previous_response_id").is_none());
         let chat = build(Api::Chat, &Choice::default(), &prompt);
         assert!(
             chat["messages"]

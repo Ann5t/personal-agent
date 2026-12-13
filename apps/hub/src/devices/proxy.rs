@@ -111,7 +111,7 @@ impl App {
             }
             // Ordinary devices must not transmit credentials, even to a host
             // which requests them. The original local grant is authoritative.
-            "remove_service" | "configure" | "discover" | "defaults"
+            "remove_service" | "configure" | "discover" | "defaults" | "chatgpt" | "purge_file"
                 if !connection.target.manager =>
             {
                 bail!(Invalid(

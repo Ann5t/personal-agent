@@ -29,6 +29,10 @@ pub enum Fault {
     NotFound,
     #[error("服务额度不足或请求过于频繁，请稍后再试。")]
     Busy,
+    #[error("ChatGPT 方案的额度或频率已受限，请在 ChatGPT 用量设置中查看。")]
+    PlanLimit,
+    #[error("ChatGPT 授权无效或当前不可用。请在模型设置中核对账号并重新登录。")]
+    SignIn,
     #[error("服务拒绝了请求，请核对模型和所选功能。")]
     Rejected,
     #[error("连接已中断或输出未完成，已保留收到的部分。")]
@@ -105,7 +109,10 @@ impl Transport {
 
     pub async fn discover(&self, service: &Service, key: &str) -> Result<Vec<Model>> {
         let base = agent_domain::endpoint(&service.endpoint).map_err(|_| Fault::Connect)?;
-        if !service.api.is_model() {
+        if !service.api.is_model()
+            || service.api == Api::Chatgpt
+            || agent_domain::openai_endpoint(&base)
+        {
             return Err(Fault::NoCatalog);
         }
         let req = self
@@ -133,15 +140,22 @@ impl Transport {
         let base = agent_domain::endpoint(&service.endpoint).map_err(|_| Fault::Connect)?;
         let route = match service.api {
             Api::Chat | Api::Deepseek => "chat/completions",
-            Api::Responses => "responses",
+            Api::Responses | Api::Chatgpt => "responses",
             _ => return Err(Fault::Format),
         };
+        agent_domain::check_provider(service.api, &base).map_err(|_| Fault::SignIn)?;
         let req = self.0.post(format!("{base}/{route}")).json(&request::build(
             service.api,
             choice,
             prompt,
         ));
-        let mut response = checked(auth(req, key)).await?;
+        let mut response = checked(auth(req, key))
+            .await
+            .map_err(|e| match (service.api, e) {
+                (Api::Chatgpt, Fault::Busy) => Fault::PlanLimit,
+                (Api::Chatgpt, Fault::Unauthorized) => Fault::SignIn,
+                (_, other) => other,
+            })?;
         let is_json = response
             .headers()
             .get("content-type")

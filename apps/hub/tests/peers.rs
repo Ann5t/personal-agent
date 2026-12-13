@@ -212,6 +212,23 @@ async fn one_code_one_device_manager_grant_is_explicit_and_revocable() {
             .contains("private-setting-must-stay-on-host")
     );
     join_with_code(&mut guest, &host, false).await;
+    assert!(
+        !guest
+            .call("api", json!({"op":"chatgpt_login"}))
+            .await
+            .0
+            .is_success()
+    );
+    assert!(
+        !guest
+            .call(
+                "api",
+                json!({"op":"chatgpt","input":{"action":"models","id":"anything"}})
+            )
+            .await
+            .0
+            .is_success()
+    );
     let info = guest.data(json!({"op":"overview"})).await;
     assert_eq!(info["services"][0]["name"], "自己的模型");
     assert!(
