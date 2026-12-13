@@ -253,6 +253,11 @@ export type Panel =
   | { view: 'ongoing'; purpose?: 'status' | 'pause' }
   | { view: 'inbox'; focus?: string; archived?: boolean; before?: [number, string] }
   | { view: 'inboxSettings' }
+  | {
+      view: 'noticePdf'
+      notice: string
+      file: { id: string; name: string; digest: string; url: string; size: number }
+    }
   | { view: 'progress'; id?: string }
   | { view: 'runCode'; message: string; code: string }
   | { view: 'executor' }

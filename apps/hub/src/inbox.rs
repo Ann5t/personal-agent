@@ -7,6 +7,8 @@ use anyhow::Result;
 use std::{sync::Weak, time::Duration};
 use tokio::task::JoinSet;
 
+mod download;
+
 pub(super) fn launch(owner: Weak<App>) {
     tokio::spawn(async move {
         loop {
@@ -54,7 +56,9 @@ impl App {
         // notification we allow per topic in a rolling day.
         answers.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.service.id.cmp(&b.0.service.id)));
         for (job, results, _) in answers {
-            self.db.finish_follow(&job, results)?;
+            if let Some(notice) = self.db.deliver_follow(&job, results)? {
+                self.start_notice_download(notice);
+            }
         }
         self.changed();
         Ok(count)

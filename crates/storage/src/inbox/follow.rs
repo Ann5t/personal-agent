@@ -232,6 +232,14 @@ impl Store {
         request: &FollowUp,
         results: std::result::Result<Vec<Citation>, String>,
     ) -> Result<bool> {
+        Ok(self.deliver_follow(request, results)?.is_some())
+    }
+
+    pub fn deliver_follow(
+        &self,
+        request: &FollowUp,
+        results: std::result::Result<Vec<Citation>, String>,
+    ) -> Result<Option<super::NoticeDownload>> {
         self.write(|db| {
             let permitted = allowed(db, request)?;
             let state = if !permitted {
@@ -246,10 +254,10 @@ impl Store {
                 params![state, request.id],
             )?;
             if changed == 0 || !permitted {
-                return Ok(false);
+                return Ok(None);
             }
             let Ok(hits) = results else {
-                return Ok(false);
+                return Ok(None);
             };
             let mut ranked = hits
                 .into_iter()
@@ -258,7 +266,7 @@ impl Store {
             ranked.sort_by_key(|c| {
                 std::cmp::Reverse(relevance(&request.terms, &c.title, &c.excerpt))
             });
-            let mut sent = false;
+            let mut sent = None;
             let recent: bool = db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM notices WHERE topic=?1 AND created>?2 AND url<>'')",
                 params![request.terms, request.started - rules::DAY],
@@ -276,7 +284,7 @@ impl Store {
                         params![request.started, key],
                     )?;
                 }
-                if sent || recent || !fresh {
+                if sent.is_some() || recent || !fresh {
                     continue;
                 }
                 if db.query_row(
@@ -290,11 +298,12 @@ impl Store {
                     web::citation(&c.url, &c.title, &c.excerpt).is_some(),
                     Invalid("搜索结果的网址不正确。")
                 );
+                let id = new_id();
                 db.execute(
                     "INSERT INTO notices(id,identity,anchor,topic,title,summary,url,via,created)
                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                     params![
-                        new_id(),
+                        id,
                         key,
                         request.anchor,
                         request.terms,
@@ -305,7 +314,12 @@ impl Store {
                         request.started
                     ],
                 )?;
-                sent = true;
+                sent = Some(super::NoticeDownload {
+                    id,
+                    url: c.url,
+                    title: c.title,
+                    generation: request.generation,
+                });
             }
             Ok(sent)
         })

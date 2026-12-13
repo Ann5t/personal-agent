@@ -201,6 +201,7 @@ pub(super) fn allowed(cmd: &Command) -> bool {
             | MuteTopic { .. }
             | InboxSignal
             | CheckInbox
+            | NoticePdf { .. }
             | Targets
             | ProposeRun { .. }
             | Decide { .. }

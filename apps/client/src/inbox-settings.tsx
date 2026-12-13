@@ -208,6 +208,22 @@ export function Preferences({ data, previous }: { data: Mailbox; previous: boole
                 <p className="hint">默认从开启后开始。归档或排除的项目和对话不参与。</p>
               </div>
             )}
+            {web && advanced && (
+              <div className="inbox-pref">
+                <label>
+                  <input
+                    type="checkbox"
+                    disabled={!manager}
+                    checked={!!p.offline_pdf}
+                    onChange={(e) => change({ offline_pdf: e.target.checked })}
+                  />
+                  提前下载通知里的 PDF
+                </label>
+                <p className="hint">
+                  主服务会访问原文，保留同站公开附件，最多 40 MB。关闭后清除缓存。
+                </p>
+              </div>
+            )}
             {web && (
               <div className="inbox-limit">
                 <label>

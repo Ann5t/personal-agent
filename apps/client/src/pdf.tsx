@@ -12,10 +12,14 @@ export default function Pdf({
   value,
   initial,
   onPage,
+  standalone = false,
 }: {
-  value: Content
+  value: Pick<Content, 'data' | 'text'> & {
+    document: Pick<Content['document'], 'id' | 'digest' | 'version'>
+  }
   initial: number
-  onPage: (n: number) => void
+  onPage?: (n: number) => void
+  standalone?: boolean
 }) {
   const { document: file, data } = value
   const [book, loaded] = useState<PDFDocumentProxy>()
@@ -47,10 +51,12 @@ export default function Pdf({
     }, 16000)
     Promise.all([
       task.promise,
-      cursor.load().catch(() => {
-        if (valid) warn('暂时无法读取上次的页码。')
-        return null
-      }),
+      standalone
+        ? null
+        : cursor.load().catch(() => {
+            if (valid) warn('暂时无法读取上次的页码。')
+            return null
+          }),
     ])
       .then(([doc, saved]) => {
         if (!valid) return
@@ -59,6 +65,7 @@ export default function Pdf({
         step(n)
         anchor.current = n
         loaded(doc)
+        if (standalone) return
         if (!value.text) {
           void indexPages(doc)
             .then(async (pages) => {
@@ -89,7 +96,7 @@ export default function Pdf({
       clearTimeout(watch)
       void task.destroy().catch(() => {})
     }
-  }, [data, cursor, initial])
+  }, [data, cursor, initial, standalone])
   useEffect(() => {
     const el = view.current
     if (!el || !book) return
@@ -104,7 +111,8 @@ export default function Pdf({
   useEffect(() => {
     if (!book) return
     setInput(String(number))
-    onPage(number)
+    onPage?.(number)
+    if (standalone) return
     if (anchor.current === number) return
     anchor.current = number
     void cursor
@@ -114,7 +122,7 @@ export default function Pdf({
         else warn((message) => (message.startsWith('另一台设备') ? '' : message))
       })
       .catch(() => warn('暂时无法保存阅读位置。'))
-  }, [book, number, cursor, onPage])
+  }, [book, number, cursor, onPage, standalone])
   useEffect(() => {
     const target = wrap.current
     if (!book || !target || !width) return
@@ -185,7 +193,9 @@ export default function Pdf({
   if (failed)
     return (
       <p className="hint" role="status">
-        无法预览这份 PDF。文件可能损坏或有密码，仍可下载原件。
+        {standalone
+          ? '无法预览这份 PDF。请打开原文查看。'
+          : '无法预览这份 PDF。文件可能损坏或有密码，仍可下载原件。'}
       </p>
     )
   if (!book)

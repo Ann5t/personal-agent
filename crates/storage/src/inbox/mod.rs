@@ -2,6 +2,8 @@
 //! receives the resulting inbox, never the service credentials or an open proxy.
 mod follow;
 mod interests;
+mod pdf;
+pub use pdf::NoticeDownload;
 mod related;
 pub use follow::FollowUp;
 
@@ -55,7 +57,9 @@ pub(crate) fn badge(db: &Connection, now: i64) -> Result<Badge> {
 }
 const SELECT: &str = "SELECT id,created,topic,title,summary,url,via,seen,archived,reply,
   scope,anchor,location,other,peer,related,topic IN (SELECT topic FROM inbox_muted),
-  url<>'' AND EXISTS(SELECT 1 FROM messages WHERE id=visible_notices.anchor AND role='user')
+  url<>'' AND EXISTS(SELECT 1 FROM messages WHERE id=visible_notices.anchor AND role='user'),
+  (SELECT json_group_array(json_object('id',f.id,'name',f.name,'url',f.url,'digest',f.digest,'size',length(f.body)))
+   FROM inbox_pdf f WHERE f.notice=visible_notices.id)
   FROM visible_notices";
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Notice> {
     let mut sources = vec![Origin {
@@ -84,6 +88,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Notice> {
         sources,
         muted: r.get(16)?,
         from_chat: r.get(17)?,
+        pdfs: crate::decode(r.get(18)?)?,
     })
 }
 fn notice(db: &Connection, id: &str) -> Result<Notice> {
@@ -110,6 +115,9 @@ pub(crate) fn forget_source(db: &Connection, id: &str) -> Result<()> {
         s.policy.discovery_source.clear();
         s.policy.discovery_history = false;
         s.policy.offline_pdf &= s.policy.web;
+        if !s.policy.offline_pdf {
+            db.execute("DELETE FROM inbox_pdf", [])?;
+        }
         s.discovery_from = i64::MAX;
         db.execute("DELETE FROM inbox_interests", [])?;
         set_pref(db, "inbox", &s)?;
@@ -205,6 +213,9 @@ impl Store {
             }
             if policy.web && (!old.policy.web || policy.history != old.policy.history) {
                 old.web_from = start;
+            }
+            if old.policy.offline_pdf && !policy.offline_pdf {
+                db.execute("DELETE FROM inbox_pdf", [])?;
             }
             old.policy = policy.clone();
             old.version += 1;

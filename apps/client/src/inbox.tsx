@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Ellipsis,
   ExternalLink,
+  FileText,
   Inbox as Tray,
   MessageCircle,
   Reply,
@@ -39,6 +40,7 @@ type Entry = {
   url: string
   via: string
   from_chat?: boolean
+  pdfs?: { id: string; name: string; size: number; url: string; digest: string }[]
   sources: Origin[]
   seen: boolean
   archived: boolean
@@ -254,7 +256,22 @@ function Letter({
             {new URL(item.url).hostname.replace(/^www\./, '')}
             <ExternalLink />
           </a>
-          <small className="news-check">来自{item.via}的检索摘要，详情请核对原文。</small>
+          {item.pdfs?.map((file) => (
+            <button
+              className="letter-pdf"
+              key={file.id}
+              onClick={() => panel({ view: 'noticePdf', notice: item.id, file })}
+            >
+              <FileText aria-hidden="true" />
+              <span>{file.name}</span>
+              <small>
+                {file.size < 1048576
+                  ? Math.max(1, Math.round(file.size / 1024)) + ' KB'
+                  : (file.size / 1048576).toFixed(1) + ' MB'}
+              </small>
+            </button>
+          ))}
+          <small className="news-check">{item.via} 检索摘要，详情以原文为准。</small>
         </>
       ) : (
         <div className="related-discussions">
@@ -268,7 +285,7 @@ function Letter({
       <div className="letter-why">
         <small>
           {item.from_chat
-            ? '根据你在“' + item.sources[0]?.title + '”提过的内容，查了“' + item.topic + '”'
+            ? '你在「' + item.sources[0]?.title + '」里提过'
             : web
               ? '你查过“' + item.topic + '”'
               : '这两段对话提到了同一件事'}

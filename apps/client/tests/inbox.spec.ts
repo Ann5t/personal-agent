@@ -12,6 +12,8 @@ import {
   project,
 } from './support'
 import type { Page } from '@playwright/test'
+import { createHash, randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 
 test.beforeEach(async ({ page }) => {
   page.setDefaultTimeout(6200)
@@ -79,8 +81,50 @@ test('随口提过的竞赛也可查新，能先看检索词或停止，私密�
     'https://event.example.org/news',
   )
   expect(provider.lookups).toEqual([{ source: 'engineContest', q: '星光杯 报名 通知' }])
+  // Simulate a completed background transfer in this disposable database.
+  // The separate Rust test runs the download pipeline with a fixture transport.
+  await button(page, '助手设置').click()
+  await page.getByRole('checkbox', { name: '提前下载通知里的 PDF' }).check()
+  const doc = await page.context().newPage()
+  await doc.setContent(
+    '<!doctype html><meta charset="utf-8"><h1>星光杯报名说明</h1><p>请通过组委会公布的官网提交材料。</p><h2 style="break-before:page">第二页</h2>',
+  )
+  const pdf = await doc.pdf({ format: 'A5' })
+  await doc.close()
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(join(host.data, 'assistant.sqlite3'))
+  try {
+    db.exec('PRAGMA busy_timeout=4000')
+    db.prepare('INSERT INTO inbox_pdf SELECT ?, id, ?, ?, ?, ? FROM notices WHERE url=?').run(
+      randomUUID(),
+      '报名说明.pdf',
+      'https://event.example.org/apply.pdf',
+      createHash('sha256').update(pdf).digest('hex'),
+      pdf,
+      'https://event.example.org/news',
+    )
+  } finally {
+    db.close()
+  }
+  await button(page, '保存').click()
+  await expect(dialog(page)).toContainText('报名说明.pdf')
   await noClipping(page)
   await snap(page, 'assistant-notice')
+  await dialog(page)
+    .getByRole('button', { name: /报名说明.pdf/ })
+    .click()
+  await expect(dialog(page).locator('.page-text')).toContainText('星光杯报名说明')
+  await noClipping(page)
+  await snap(page, 'assistant-pdf')
+  await button(page, '下一页').click()
+  await expect(dialog(page).locator('.page-text')).toContainText('第二页')
+  await page.keyboard.press('Escape')
+  await expect(dialog(page)).toContainText('关于星光杯报名的通知')
+  await button(page, '助手设置').click()
+  await page.getByRole('checkbox', { name: '提前下载通知里的 PDF' }).uncheck()
+  await button(page, '保存').click()
+  await expect(dialog(page)).not.toContainText('报名说明.pdf')
+  await expect(dialog(page)).toContainText('关于星光杯报名的通知')
 })
 test('手机只核实新链接，回复可取消，发出第一句才建对话，再移入项目', async ({
   page,

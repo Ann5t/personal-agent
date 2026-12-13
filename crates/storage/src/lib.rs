@@ -5,7 +5,7 @@ mod documents;
 mod goals;
 mod inbox;
 mod trash;
-pub use inbox::FollowUp;
+pub use inbox::{FollowUp, NoticeDownload};
 mod drafts;
 mod notes;
 mod reading;
@@ -53,6 +53,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("006_notes.sql"),
     include_str!("007_trash.sql"),
     include_str!("008_interests.sql"),
+    include_str!("009_inbox_pdf.sql"),
 ];
 
 impl Store {

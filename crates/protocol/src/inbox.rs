@@ -40,6 +40,15 @@ pub struct Origin {
     pub title: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoticePdf {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub size: usize,
+    pub digest: String,
+}
+pub const MAX_PDF: usize = 8 * 1024 * 1024;
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Notice {
     pub id: String,
     pub created: i64,
@@ -49,6 +58,7 @@ pub struct Notice {
     pub url: String,
     pub via: String,
     pub from_chat: bool,
+    pub pdfs: Vec<NoticePdf>,
     pub sources: Vec<Origin>,
     pub seen: bool,
     pub archived: bool,

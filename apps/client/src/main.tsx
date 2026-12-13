@@ -10,6 +10,7 @@ import { WebSource } from './web-sources'
 import { Permission } from './evidence'
 import { Discussion, Detail } from './messages'
 import { Inbox, InboxSettings } from './inbox'
+import { NoticePdf } from './notice-pdf'
 import { GoalView, Ongoing } from './goals'
 import { Composer } from './composer'
 import { ShareSheet } from './sharing'
@@ -50,6 +51,8 @@ function View({ page, previous, visible }: { page: Panel; previous: boolean; vis
       )
     case 'inboxSettings':
       return <InboxSettings previous={previous} />
+    case 'noticePdf':
+      return <NoticePdf {...page} previous={previous} />
     case 'goal':
       return <GoalView id={page.id} previous={previous} />
     case 'ongoing':

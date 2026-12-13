@@ -4,6 +4,7 @@ use crate::{Invalid, Result};
 use agent_protocol::inbox::Policy;
 use std::collections::BTreeSet;
 
+pub mod documents;
 pub mod interests;
 
 pub const DAY: i64 = 86_400_000;

@@ -50,6 +50,10 @@ pub enum Command {
         topic: String,
     },
     CheckInbox,
+    NoticePdf {
+        id: String,
+        notice: String,
+    },
     InboxSignal,
     Targets,
     RetrySearch {
@@ -364,6 +368,11 @@ fn local(db: &Store, command: Command) -> Result<Value> {
         ResumeTopic { topic } => to_value(db.resume_topic(&topic)?),
         MuteTopic { topic } => to_value(db.mute_topic(&topic)?),
         CheckInbox => unreachable!("scheduled outside the store"),
+        NoticePdf { id, notice } => {
+            use base64::Engine;
+            let data = db.notice_pdf(&notice, &id)?;
+            to_value(base64::engine::general_purpose::STANDARD.encode(data))
+        }
         Reading { key } => to_value(db.reading(&key)?),
         Cursor { key } => to_value(db.cursor(&key)?),
         SaveCursor {
