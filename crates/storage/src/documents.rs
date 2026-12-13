@@ -157,6 +157,53 @@ pub(crate) fn fetch(db: &Connection, id: &str, v: Option<i64>) -> Result<Content
 }
 
 impl Store {
+    /// Resolve the current source at both review and confirmation. Render a
+    /// frozen copy, never a user-supplied disk path or a URL.
+    pub fn preview_source(
+        &self,
+        source: &agent_protocol::preview::Source,
+    ) -> Result<(String, String)> {
+        use agent_protocol::preview::{PAGE_BYTES, Source};
+        use anyhow::ensure;
+        let db = self.lock()?;
+        const MISSING: Invalid = Invalid("网页已更新或来源不可用。请重新打开当前文件或回答。");
+        const LARGE: Invalid = Invalid("请使用 192 KB 以内的 UTF-8 单文件网页。");
+        let (title, html) = match source {
+            Source::Document { id, version } => {
+                let d = doc(&db, id, None)?;
+                let lower = d.name.to_ascii_lowercase();
+                ensure!(
+                    (lower.ends_with(".html") || lower.ends_with(".htm"))
+                        && d.version == *version
+                        && !spaces::get(&db, &d.space)?.archived,
+                    MISSING
+                );
+                ensure!(d.size <= PAGE_BYTES as i64, LARGE);
+                let content = fetch(&db, id, Some(*version))?;
+                (d.name, String::from_utf8(content.data).map_err(|_| LARGE)?)
+            }
+            Source::Answer { message, html } => {
+                ensure!(html.len() <= PAGE_BYTES, LARGE);
+                let body: String = db
+                    .query_row(
+                        "SELECT m.body FROM messages m JOIN spaces s ON s.id=m.space
+                  WHERE m.id=?1 AND m.role='assistant' AND m.phase='complete' AND s.archived=0",
+                        [message],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .ok_or(MISSING)?;
+                ensure!(body.replace("\r\n", "\n").contains(html), MISSING);
+                ("回答中的网页".into(), html.clone())
+            }
+        };
+        ensure!(
+            !html.trim().is_empty() && !html.contains('\0') && html.len() <= PAGE_BYTES,
+            LARGE
+        );
+        Ok((title, html))
+    }
+
     pub fn files(&self, space: Option<&str>) -> Result<Vec<Document>> {
         current(&*self.lock()?, space)
     }

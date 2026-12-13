@@ -14,6 +14,7 @@ import {
   ExternalLink,
 } from 'lucide-react'
 import { useSession } from './workspace'
+import { PreviewButton } from './preview'
 import { api, describe, download, uploads } from './api'
 import { Measurements } from './measurements'
 import { Busy, Empty, Header, Icon, Problem, Row, SearchField, useAction } from './primitives'
@@ -350,6 +351,9 @@ export function FileView({
               <span>{bytes(doc.size)}</span>
               {old && <span>第 {doc.version} 版</span>}
             </div>
+            {!old && latest && !scope?.archived && /\.html?$/i.test(doc.name) && (
+              <PreviewButton source={{ type: 'document', id, version: doc.version }} />
+            )}
             {value.origin && (
               <button className="quiet" onClick={() => go(doc.space, value.origin![0])}>
                 回到计算所在的回答

@@ -1,6 +1,7 @@
 //! Stable records shared by the local UI, the hub and paired devices.
 pub mod goals;
 pub mod inbox;
+pub mod preview;
 pub mod runs;
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -278,6 +279,8 @@ pub struct Sent {
 
 #[derive(Serialize, Deserialize)]
 pub struct Overview {
+    #[serde(default)]
+    pub page_preview: bool,
     #[serde(default)]
     pub project_notes: bool,
     #[serde(default)]

@@ -1,0 +1,524 @@
+import { useState, useEffect, useRef } from 'react'
+import { AppWindow, ChevronRight, RefreshCw } from 'lucide-react'
+import { api, deviceApi, describe } from './api'
+import { useSession } from './workspace'
+import { Header, Problem, Busy, Row, useAction } from './primitives'
+import { newRequest, type PageSource } from './schema'
+import './preview.css'
+
+export type PreviewStatus = { enabled: boolean; ready: boolean; problem: string | null }
+type Target = { code: string; name: string; platform: string }
+type Offer = { title: string; ticket: string; targets: Target[] }
+type Options = Offer | { active: string } | { other: { id: string; title: string; name: string } }
+type Frame = { image: string; width: number; height: number; overflow: boolean }
+type ScreenState = {
+  id: string
+  name: string
+  title: string
+  mine: boolean
+  held: boolean
+  busy: boolean
+  revision: number
+  number: number
+  frame: Frame | null
+}
+type Input =
+  | { action: 'tap'; x: number; y: number }
+  | { action: 'scroll'; x: number; y: number; dy: number }
+  | { action: 'size'; wide: boolean }
+type Change = { kind: 'take' | 'give' } | { kind: 'input'; operation: Input }
+
+const preview = <T,>(input: object, signal?: AbortSignal) =>
+  api<T>({ op: 'preview', input }, signal)
+
+export function PreviewButton({ source }: { source: PageSource }) {
+  const { info, panel } = useSession()
+  if (!info.page_preview) return null
+  const open = (
+    <button
+      className={source.type === 'answer' ? 'quiet' : 'subtle'}
+      onClick={() => panel({ view: 'preview', source })}
+    >
+      <AppWindow />
+      预览网页
+    </button>
+  )
+  return source.type === 'answer' ? (
+    <div className="code-action">
+      <span>HTML</span>
+      {open}
+    </div>
+  ) : (
+    open
+  )
+}
+
+export function PreviewEntry({ state }: { state?: PreviewStatus }) {
+  const { info, panel } = useSession()
+  if (!info.page_preview || info.platform === 'android') return null
+  return (
+    <Row
+      icon={<AppWindow />}
+      tail={<ChevronRight />}
+      onClick={() => panel({ view: 'allowPreview' })}
+    >
+      独立网页预览
+      {state?.enabled && (
+        <small>{state.ready ? '已开启' : state.problem ? '需要检查' : '检查中'}</small>
+      )}
+    </Row>
+  )
+}
+
+export function AllowPreview() {
+  const { info, back, notice } = useSession()
+  const [status, set] = useState<PreviewStatus>()
+  const open = useRef(false)
+  const { busy, error, run, setError } = useAction()
+  useEffect(() => {
+    open.current = true
+    const controller = new AbortController()
+    deviceApi<{ preview: PreviewStatus }>({ op: 'status' }, controller.signal)
+      .then((r) => set(r.preview))
+      .catch((e) => {
+        if (!controller.signal.aborted) setError(describe(e))
+      })
+    return () => {
+      open.current = false
+      controller.abort()
+    }
+  }, [setError])
+  const toggle = (enabled: boolean) =>
+    run(async () => {
+      await deviceApi({ op: 'preview', enabled, workspace: info.linked?.id || '' })
+      notice(enabled ? '可以在这台电脑上预览了' : '已关闭独立网页预览')
+      if (open.current) back()
+    })
+  return (
+    <>
+      <Header title="独立网页预览" previous />
+      <div className="panel-scroll stack">
+        <p>
+          在这台电脑上为单个网页打开临时浏览器。已配对的设备可以旁观或接管。不会使用你平时的浏览器账号。
+        </p>
+        <p className="hint">每次打开前都要确认。网页里的脚本会运行，请只选你信任的内容。</p>
+        {!status && !error && <Busy />}
+        <Problem text={error || status?.problem || ''} />
+        {status && (
+          <>
+            {(!status.enabled || status.problem) && (
+              <button className="primary" onClick={() => toggle(true)} disabled={busy}>
+                {busy ? '正在检查浏览器…' : status.problem ? '重新检查' : '在这台电脑开启'}
+              </button>
+            )}
+            {status.enabled && (
+              <button className="subtle" onClick={() => toggle(false)} disabled={busy}>
+                关闭本机预览
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    </>
+  )
+}
+
+type Props = { source: PageSource; visible: boolean; previous: boolean }
+
+export function PagePreview({ source, previous, visible }: Props) {
+  const { info, panel, back } = useSession()
+  const [options, setOptions] = useState<Options>()
+  const [selected, select] = useState('')
+  const [retry, refresh] = useState(0)
+  const { busy, error, run, setError } = useAction()
+  const active = options && 'active' in options ? options.active : null
+  const reload = () => {
+    setOptions(undefined)
+    select('')
+    setError('')
+    refresh((n) => n + 1)
+  }
+  useEffect(() => {
+    if (!visible || active) return
+    const controller = new AbortController()
+    setOptions(undefined)
+    setError('')
+    let timer = 0
+    const check = async () => {
+      try {
+        const result = await preview<Options>({ kind: 'options', source }, controller.signal)
+        if (controller.signal.aborted) return
+        setOptions(result)
+        if ('targets' in result) {
+          const devices = result.targets
+          select(devices.length === 1 ? devices[0].code : '')
+          // A desktop can take a moment to register after its browser test.
+          if (!devices.length) timer = window.setTimeout(check, 2200)
+        }
+      } catch (e) {
+        if (!controller.signal.aborted) setError(describe(e))
+      }
+    }
+    void check()
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+    }
+  }, [visible, active, retry, source, setError])
+  if (active) return <Screen id={active} visible={visible} previous={previous} reload={reload} />
+  const mobile = info.platform === 'android'
+  const offer = options && 'targets' in options ? options : null
+  const target = offer?.targets.find((t) => t.code === selected)
+  const begin = () =>
+    run(async () => {
+      if (!offer || !target) return
+      const result = await preview<{ active: string }>({
+        kind: 'begin',
+        source,
+        ticket: offer.ticket,
+        target: target.code,
+      })
+      setOptions(result)
+    })
+  return (
+    <>
+      <Header title="预览网页" previous={previous} />
+      <div className="panel-scroll stack preview-setup">
+        <Problem text={error} />
+        {!options && !error && <Busy />}
+        {options && 'other' in options && (
+          <>
+            <h3>{options.other.name} 正在预览</h3>
+            <p>{options.other.title}</p>
+            <p className="hint">一次可以打开一个网页。结束后，其他设备也会退出这次预览。</p>
+            <button
+              className="subtle"
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  await preview({ kind: 'end', id: options.other.id })
+                  reload()
+                })
+              }
+            >
+              结束上一个预览
+            </button>
+          </>
+        )}
+        {offer &&
+          (!offer.targets.length ? (
+            <>
+              <h3>还没有可用的电脑</h3>
+              <p>
+                {mobile && !info.linked
+                  ? '先把这部手机和电脑连接起来。'
+                  : '在电脑的「设置 → 我的设备」中开启「独立网页预览」，并保持应用运行。'}
+              </p>
+              {(!mobile || !info.linked) && (
+                <button
+                  className="subtle"
+                  onClick={() => panel({ view: mobile ? 'devices' : 'allowPreview' })}
+                >
+                  {mobile ? '连接我的电脑' : '在这台电脑上设置'}
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <h3>{offer.title}</h3>
+              {offer.targets.length === 1 ? (
+                <p>
+                  {target?.name === '这台电脑'
+                    ? '在这台电脑打开'
+                    : '在「' + target?.name + '」打开'}
+                </p>
+              ) : (
+                <label className="stack">
+                  运行位置
+                  <select value={selected} onChange={(e) => select(e.target.value)}>
+                    <option value="">选择一台电脑</option>
+                    {offer.targets.map((t) => (
+                      <option key={t.code} value={t.code}>
+                        {t.name} · {t.platform === 'windows' ? 'Windows' : 'Linux'}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <p>
+                只把这一份网页交给所选电脑。临时浏览器会运行页面内的脚本，不使用你的登录状态。请只打开可信内容。
+              </p>
+              <p className="hint">
+                外部资源受限。已连接的设备可以看画面、点按和滚动。无人查看 45 秒后关闭，最长 10
+                分钟。
+              </p>
+            </>
+          ))}
+        {(error || (offer && !offer.targets.length)) && (
+          <button className="quiet" disabled={busy} onClick={reload}>
+            <RefreshCw />
+            重新检查
+          </button>
+        )}
+      </div>
+      {!!offer?.targets.length && (
+        <footer className="panel-foot preview-buttons">
+          <button className="quiet" disabled={busy} onClick={back}>
+            取消
+          </button>
+          <button className="primary" disabled={busy || !target || !!error} onClick={begin}>
+            打开一次
+          </button>
+        </footer>
+      )}
+    </>
+  )
+}
+
+function Screen({
+  id,
+  visible,
+  previous,
+  reload,
+}: {
+  id: string
+  visible: boolean
+  previous: boolean
+  reload: () => void
+}) {
+  const { back } = useSession()
+  const [viewer] = useState(newRequest)
+  const [screen, setScreen] = useState<ScreenState>()
+  const [lost, disconnect] = useState('')
+  const [pending, wait] = useState(false)
+  const action = useRef(false)
+  const epoch = useRef(0)
+  const number = useRef(0)
+  const alive = useRef(false)
+  const apply = (next: ScreenState) => {
+    number.current = next.number
+    setScreen((old) => ({ ...next, frame: next.frame || old?.frame || null }))
+  }
+  useEffect(() => {
+    if (!visible || lost) return
+    let generation = 0
+    let live = true,
+      timer = 0
+    let request: AbortController | undefined
+    const tick = async () => {
+      if (!live || document.hidden) return
+      const cycle = generation
+      if (!action.current) {
+        const turn = epoch.current
+        const abort = new AbortController()
+        request = abort
+        const deadline = window.setTimeout(() => abort.abort(), 6500)
+        try {
+          const next = await preview<ScreenState>(
+            { kind: 'view', id, viewer, known: number.current },
+            abort.signal,
+          )
+          if (live && turn === epoch.current) apply(next)
+        } catch (e) {
+          if (live && turn === epoch.current) {
+            disconnect(abort.signal.aborted ? '连接超时。请重新检查画面。' : describe(e))
+            return
+          }
+        } finally {
+          clearTimeout(deadline)
+        }
+      }
+      if (live && !document.hidden && generation === cycle) timer = window.setTimeout(tick, 470)
+    }
+    const leave = () => {
+      alive.current = false
+      generation++
+      epoch.current++
+      request?.abort()
+      clearTimeout(timer)
+      void preview({ kind: 'leave', id, viewer }).catch(() => {})
+    }
+    const display = () => {
+      if (document.hidden) {
+        leave()
+        setScreen(undefined)
+        number.current = 0
+      } else {
+        alive.current = true
+        void tick()
+      }
+    }
+    document.addEventListener('visibilitychange', display)
+    display()
+    return () => {
+      live = false
+      document.removeEventListener('visibilitychange', display)
+      leave()
+    }
+  }, [id, viewer, visible, lost])
+  const control = async (change?: Change) => {
+    if (action.current || !alive.current || (!screen && change)) return
+    action.current = true
+    wait(true)
+    const turn = ++epoch.current
+    const abort = new AbortController()
+    const deadline = window.setTimeout(() => abort.abort(), 7000)
+    try {
+      if (!change) {
+        await preview({ kind: 'end', id }, abort.signal)
+        if (alive.current && turn === epoch.current) back()
+      } else {
+        const data = await preview<ScreenState>(
+          { kind: 'control', id, viewer, revision: screen!.revision, change },
+          abort.signal,
+        )
+        if (alive.current && turn === epoch.current) apply(data)
+      }
+    } catch (e) {
+      if (alive.current && turn === epoch.current)
+        disconnect(abort.signal.aborted ? '没有收到确认。操作不会自动重试。' : describe(e))
+    } finally {
+      clearTimeout(deadline)
+      action.current = false
+      wait(false)
+    }
+  }
+  const send = (operation: Input) => void control({ kind: 'input', operation })
+  const frame = screen?.frame
+  const held = screen?.held && !screen.mine
+  const locked = !!lost || pending || !!screen?.busy || !frame
+  const wide = frame && frame.width > 500
+  return (
+    <>
+      <Header title={screen?.name || '网页预览'} previous={previous} />
+      {lost ? (
+        <div className="panel-scroll stack">
+          <Problem text={lost} />
+          <button className="subtle" onClick={reload}>
+            重新查看
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="preview-line">
+            <span role="status">
+              {!frame
+                ? '正在打开网页…'
+                : screen?.mine
+                  ? '你在操作'
+                  : held
+                    ? '其他设备正在操作'
+                    : '正在旁观'}
+            </span>
+            {frame &&
+              (screen?.mine ? (
+                <button
+                  className="quiet"
+                  disabled={locked}
+                  aria-label={wide ? '切换到手机尺寸' : '切换到电脑尺寸'}
+                  onClick={() => send({ action: 'size', wide: !wide })}
+                >
+                  {wide ? '电脑尺寸' : '手机尺寸'}
+                  <RefreshCw />
+                </button>
+              ) : (
+                <span>{wide ? '电脑尺寸' : '手机尺寸'}</span>
+              ))}
+          </div>
+          <div className="frame-bed">
+            {frame ? (
+              <Viewport
+                frame={frame}
+                mine={!!screen?.mine}
+                enabled={!!screen?.mine && !locked}
+                send={send}
+              />
+            ) : (
+              <Busy />
+            )}
+          </div>
+          {frame && (
+            <div className="preview-feedback">
+              {frame.overflow
+                ? '页面超出当前宽度'
+                : screen?.mine
+                  ? '可点按或上下滑动'
+                  : '页面宽度合适'}{' '}
+              · {frame.width} × {frame.height}
+            </div>
+          )}
+          <footer className="panel-foot preview-buttons">
+            <button className="quiet" disabled={pending} onClick={() => control()}>
+              结束预览
+            </button>
+            <button
+              className="primary"
+              disabled={locked || held}
+              onClick={() => control({ kind: screen?.mine ? 'give' : 'take' })}
+            >
+              {screen?.mine ? '交还' : '接管'}
+            </button>
+          </footer>
+        </>
+      )}
+    </>
+  )
+}
+
+function Viewport({
+  frame,
+  mine,
+  enabled,
+  send,
+}: {
+  frame: Frame
+  mine: boolean
+  enabled: boolean
+  send: (op: Input) => void
+}) {
+  const start = useRef<{ id: number; x: number; y: number; image: string } | undefined>(undefined)
+  const point = (el: HTMLImageElement, x: number, y: number) => {
+    const r = el.getBoundingClientRect()
+    return {
+      x: Math.floor(((x - r.left) * frame.width) / r.width),
+      y: Math.floor(((y - r.top) * frame.height) / r.height),
+    }
+  }
+  const scroll = (x: number, y: number, delta: number) => {
+    const dy = Math.max(-700, Math.min(700, Math.round(delta)))
+    if (dy !== 0) send({ action: 'scroll', x, y, dy })
+  }
+  return (
+    <img
+      className={'remote-page' + (mine ? ' controlled' : '')}
+      alt="网页实时画面"
+      draggable={false}
+      src={'data:image/jpeg;base64,' + frame.image}
+      onPointerDown={(e) => {
+        if (!enabled || !e.isPrimary || e.button !== 0) return
+        e.currentTarget.setPointerCapture(e.pointerId)
+        start.current = { id: e.pointerId, x: e.clientX, y: e.clientY, image: frame.image }
+      }}
+      onPointerCancel={() => {
+        start.current = undefined
+      }}
+      onPointerUp={(e) => {
+        const p = start.current
+        if (!p || p.id !== e.pointerId) return
+        start.current = undefined
+        if (!enabled || p.image !== frame.image) return
+        const { x, y } = point(e.currentTarget, p.x, p.y)
+        if (x < 0 || y < 0 || x >= frame.width || y >= frame.height) return
+        const dy = p.y - e.clientY
+        if (Math.abs(dy) > 10)
+          scroll(x, y, (dy * frame.height) / e.currentTarget.getBoundingClientRect().height)
+        else if (Math.abs(p.x - e.clientX) < 10) send({ action: 'tap', x, y })
+      }}
+      onWheel={(e) => {
+        if (!enabled) return
+        const { x, y } = point(e.currentTarget, e.clientX, e.clientY)
+        scroll(x, y, e.deltaY * (e.deltaMode === 1 ? 30 : 1))
+      }}
+    />
+  )
+}

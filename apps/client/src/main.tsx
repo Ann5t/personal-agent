@@ -12,6 +12,7 @@ import { Inbox, InboxSettings } from './inbox'
 import { GoalView, Ongoing } from './goals'
 import { Composer } from './composer'
 import { FileView, Files, HistoryView } from './files'
+import { AllowPreview, PagePreview } from './preview'
 import { Busy, Sheet } from './primitives'
 import { Devices, ReturnLocal } from './devices'
 import './styles.css'
@@ -23,6 +24,10 @@ import { RunView, ManualRun, Executor } from './runs'
 
 function View({ page, previous, visible }: { page: Panel; previous: boolean; visible: boolean }) {
   switch (page.view) {
+    case 'preview':
+      return <PagePreview source={page.source} visible={visible} previous={previous} />
+    case 'allowPreview':
+      return <AllowPreview />
     case 'note':
       return <NoteEditor {...page} previous={previous} />
     case 'quote':
@@ -89,6 +94,7 @@ function View({ page, previous, visible }: { page: Panel; previous: boolean; vis
 
 function area(page: Panel) {
   switch (page.view) {
+    case 'allowPreview':
     case 'executor':
     case 'settings':
     case 'connect':

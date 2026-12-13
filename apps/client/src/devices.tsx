@@ -5,6 +5,7 @@ import { Busy, Header, Problem, Row, useAction } from './primitives'
 import { useSession } from './workspace'
 import { Invitation, Join } from './invitation'
 import './devices.css'
+import { PreviewEntry, type PreviewStatus } from './preview'
 import { ExecutorEntry, type ExecutorStatus } from './runs'
 
 type Descriptor = {
@@ -17,6 +18,7 @@ type Descriptor = {
 type Device = { device: Descriptor; online: boolean; since: number }
 type Approval = { device: Descriptor; digits: string; expires: number }
 type State = {
+  preview?: PreviewStatus
   executor?: ExecutorStatus
   platform: string
   active: Descriptor | null
@@ -457,7 +459,12 @@ export function Devices({ standalone = false }: { standalone?: boolean }) {
           !waiting &&
           !pending &&
           !invite &&
-          !ask && <ExecutorEntry state={data.executor} key={String(data.executor?.enabled)} />}
+          !ask && (
+            <>
+              <ExecutorEntry state={data.executor} key={String(data.executor?.enabled)} />
+              <PreviewEntry state={data.preview} />
+            </>
+          )}
       </div>
     </>
   )

@@ -2,6 +2,7 @@
 //! No user-provided executable, command-line arguments, environment or working path.
 #[cfg(target_os = "linux")]
 mod linux;
+pub mod preview;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

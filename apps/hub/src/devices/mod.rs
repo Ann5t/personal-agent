@@ -3,6 +3,7 @@
 mod control;
 mod inbound;
 mod jobs;
+pub(crate) mod preview;
 mod proxy;
 mod tls;
 #[cfg(not(target_os = "android"))]
@@ -129,6 +130,8 @@ struct Remote {
 #[derive(Clone, Serialize, Deserialize, Default)]
 struct Config {
     #[serde(default)]
+    page_preview: bool,
+    #[serde(default)]
     executor: Option<jobs::Binding>,
     host: Option<Host>,
     remote: Option<Remote>,
@@ -153,6 +156,7 @@ struct Connection {
     channel: tls::Channel,
 }
 pub(super) struct Links {
+    preview: preview::State,
     workers: jobs::Workers,
     config: Config,
     server: Option<tls::Server>,
@@ -182,6 +186,7 @@ impl Links {
             .transpose()?;
         Ok(Self {
             workers: jobs::Workers::default(),
+            preview: preview::State::default(),
             config,
             server: None,
             invite: None,
@@ -196,8 +201,15 @@ impl Links {
     fn commit(&mut self, db: &Store, mut config: Config) -> Result<()> {
         if config.selected != self.config.selected {
             config.executor = None;
+            config.page_preview = false;
         }
         db.save_device_settings(&config)?;
+        if self.config.page_preview && !config.page_preview {
+            self.stop_preview_worker();
+        }
+        if config.selected != self.config.selected {
+            self.preview = preview::State::default();
+        }
         if let Some(old) = self
             .config
             .executor
@@ -258,6 +270,7 @@ impl Links {
         let waiting=self.waiting.as_ref().map(|w|json!({"device":w.target.host,"digits":digits(&hash(&w.target.secret)),"expires":expiry(w.end)}));
         json!({"active":self.active(),"remote":self.config.remote.as_ref().map(|r|&r.host),
               "executor":self.executor_status(),
+              "preview":self.preview_status(),
               "host":host,"waiting":waiting,
               "addresses":tls::addresses(),"platform":std::env::consts::OS,"architecture":std::env::consts::ARCH,"version":VERSION})
     }

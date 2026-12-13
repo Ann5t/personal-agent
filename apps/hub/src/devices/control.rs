@@ -8,6 +8,7 @@ pub(crate) enum Action {
     Current,
     Status,
     Executor { enabled: bool, workspace: String },
+    Preview { enabled: bool, workspace: String },
     Host { name: String, ip: Ipv4Addr },
     Invite,
     CancelInvite,
@@ -31,6 +32,7 @@ impl Links {
         self.commit(&app.db, next)?;
         self.seen.remove(id);
         self.workers.active.remove(id);
+        self.preview.revoke(id);
         app.db.withdraw(id)?;
         app.changed();
         app.clock.send_modify(|_| {});
@@ -60,6 +62,10 @@ impl App {
         match action {
             Current => return Ok(json!({"active":links.active()})),
             Status => {}
+            Preview { enabled, workspace } => {
+                drop(links);
+                return self.set_preview(enabled, &workspace).await;
+            }
             Executor { enabled, workspace } => {
                 drop(links);
                 return self.set_executor(enabled, &workspace).await;
@@ -152,6 +158,7 @@ impl App {
                 links.cancel_invite();
                 links.server.take();
                 links.workers.active.clear();
+                links.preview.clear_sessions();
                 links.seen.clear();
                 links.host_problem = None;
             }

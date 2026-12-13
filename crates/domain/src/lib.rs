@@ -202,6 +202,7 @@ fn detect(name: &str, data: &[u8]) -> &'static str {
             | "log"
             | "xml"
             | "html"
+            | "htm"
             | "c"
             | "h"
             | "cpp"

@@ -17,7 +17,7 @@ use std::{
 };
 use windows_sys::Win32::System::{JobObjects::*, Threading::CREATE_NO_WINDOW};
 
-fn runtime() -> Result<PathBuf> {
+pub(super) fn runtime() -> Result<PathBuf> {
     let dir = env::current_exe()?
         .parent()
         .context("找不到安装位置。")?
@@ -42,6 +42,13 @@ pub(super) fn command(work: &std::path::Path) -> Result<Command> {
 
 /// The helper blocks on stdin before starting MXC. Only send input after the Job is in effect.
 pub(super) fn limit(child: &Child) -> io::Result<OwnedHandle> {
+    limit_job(child, 3, 256)
+}
+pub(super) fn limit_job(
+    child: &Child,
+    processes: u32,
+    megabytes: usize,
+) -> io::Result<OwnedHandle> {
     // SAFETY: unnamed job, no security descriptor. The non-null handle is owned exactly once.
     let raw = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
     if raw.is_null() {
@@ -52,8 +59,8 @@ pub(super) fn limit(child: &Child) -> io::Result<OwnedHandle> {
     info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS
         | JOB_OBJECT_LIMIT_JOB_MEMORY
         | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    info.BasicLimitInformation.ActiveProcessLimit = 3;
-    info.JobMemoryLimit = 256 * 1024 * 1024;
+    info.BasicLimitInformation.ActiveProcessLimit = processes;
+    info.JobMemoryLimit = megabytes * 1024 * 1024;
     // SAFETY: the job and process handles are valid for both calls, and the buffer matches the indicated class.
     unsafe {
         if SetInformationJobObject(

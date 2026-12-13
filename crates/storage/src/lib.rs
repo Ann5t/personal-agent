@@ -161,6 +161,7 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
         Ok(Overview {
             project_notes: true,
+            page_preview: true,
             continuous: true,
             data_runs: true,
             inbox: inbox::badge(&db, agent_protocol::now_ms())?,

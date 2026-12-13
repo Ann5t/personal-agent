@@ -2,6 +2,7 @@ import { memo } from 'react'
 import Markdown from 'react-markdown'
 import gfm from 'remark-gfm'
 import type { Citation } from './schema'
+import { PreviewButton } from './preview'
 import { CodeAction } from './runs'
 
 export function isWeb(url?: string): url is string {
@@ -73,6 +74,16 @@ export const Markup = memo(function Markup({
             const code = node?.children[0]
             const language = code?.type === 'element' ? String(code.properties.className) : ''
             const first = code?.type === 'element' ? code.children[0] : null
+            if (message && /^language-html?$/i.test(language) && first?.type === 'text') {
+              return (
+                <div className="python-block">
+                  <PreviewButton
+                    source={{ type: 'answer', message, html: first.value.replace(/\n$/, '') }}
+                  />
+                  <pre>{children}</pre>
+                </div>
+              )
+            }
             return message &&
               /^language-(py|python|python3)$/i.test(language) &&
               first?.type === 'text' ? (

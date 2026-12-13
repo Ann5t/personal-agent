@@ -11,6 +11,9 @@ use serde_json::{Value, json, to_value};
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Overview,
+    Preview {
+        input: crate::devices::preview::Request,
+    },
     Goal {
         message: String,
     },
@@ -184,6 +187,7 @@ impl App {
             return Err(Invalid("这台电脑暂时不能接收文件。请检查连接并更新执行端。").into());
         }
         match command {
+            Preview { input } => self.preview(None, input).await,
             AdjustGoal {
                 message,
                 revision,
@@ -293,6 +297,7 @@ fn local(db: &Store, command: Command) -> Result<Value> {
     use Command::*;
     let result = match command {
         Overview => to_value(db.overview()?),
+        Preview { .. } => unreachable!("preview is handled outside the store"),
         Goal { message } => to_value(db.goal(&message)?),
         AdjustGoal { .. } => unreachable!("control is handled by the scheduler"),
         InboxSignal => Ok(json!({"latest":db.inbox_signal()?})),

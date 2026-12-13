@@ -210,13 +210,15 @@ export const test = base.extend<{ host: Host; peer: Host; provider: Mock }>({
         if (question.includes('慢回答')) await new Promise((r) => setTimeout(r, 1300))
         const plot =
           'import csv, io\nrows = csv.reader(io.StringIO(input_data.decode("utf-8-sig")))\nnext(rows)\nprint("时间 (s),读数 (mV),两倍读数")\nfor t, value in rows:\n    print(t, value, float(value)*2, sep=",")'
-        const answer = question.includes('返回绘图代码')
-          ? '请选一份读数。\n\n```python\n' + plot + '\n```'
-          : question.includes('只要代码')
-            ? '试试下面的代码。\n\n```python\nprint(6 * 7)\n```'
-            : question.includes('七点')
-              ? '读书会在 **七点** 开始。'
-              : '已收到。请看[原文](https://example.org/info)。'
+        const answer = question.includes('给我单页示例')
+          ? '请先看这份网页。\n\n```html\n<h1>Weekday</h1><button>Monday</button>\n```'
+          : question.includes('返回绘图代码')
+            ? '请选一份读数。\n\n```python\n' + plot + '\n```'
+            : question.includes('只要代码')
+              ? '试试下面的代码。\n\n```python\nprint(6 * 7)\n```'
+              : question.includes('七点')
+                ? '读书会在 **七点** 开始。'
+                : '已收到。请看[原文](https://example.org/info)。'
         res.writeHead(200, { 'Content-Type': 'text/event-stream' })
         const write = (msg: unknown) => res.write('data: ' + JSON.stringify(msg) + '\n\n')
         if (

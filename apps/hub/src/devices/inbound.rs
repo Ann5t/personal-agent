@@ -163,6 +163,7 @@ pub(super) fn allowed(cmd: &Command) -> bool {
     matches!(
         cmd,
         Overview
+            | Preview { .. }
             | Goal { .. }
             | AdjustGoal { .. }
             | Inbox { .. }
@@ -226,7 +227,10 @@ async fn command(
     if app.links.lock().await.authenticate(key(&headers)).is_none() {
         return DENIED.into_response();
     }
-    let output = app.execute(cmd).await;
+    let output = match cmd {
+        Command::Preview { input } => app.preview(Some(key(&headers)), input).await,
+        other => app.execute(other).await,
+    };
     if app.links.lock().await.authenticate(key(&headers)).is_none() {
         return DENIED.into_response();
     }

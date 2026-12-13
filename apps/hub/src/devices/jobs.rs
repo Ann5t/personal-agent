@@ -260,6 +260,8 @@ impl App {
     }
 
     pub(crate) fn start_workers(self: &Arc<Self>) {
+        #[cfg(not(target_os = "android"))]
+        super::preview::launch(Arc::downgrade(self));
         let owner = Arc::downgrade(self);
         tokio::spawn(async move {
             loop {

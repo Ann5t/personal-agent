@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh">
+  <meta charset="utf-8" /><title>出发前</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f3f6f2;
+      font-family: system-ui, sans-serif;
+      color: #143833;
+    }
+    main {
+      margin: 15px auto;
+      max-width: 520px;
+      width: 92%;
+      box-shadow: 0 10px 20px #2a524709;
+      border-radius: 15px;
+      overflow: hidden;
+      background: white;
+    }
+    header {
+      background: #143c36;
+      color: #f8faf5;
+      padding: 24px;
+    }
+    small {
+      letter-spacing: 2px;
+      color: #c0d7cd;
+    }
+    h1 {
+      font: 700 35px Georgia;
+      margin: 26px 0 10px;
+    }
+    p {
+      margin: 0;
+    }
+    section {
+      padding: 18px 22px;
+    }
+    h2 {
+      font-size: 16px;
+      margin: 0 0 5px;
+    }
+    #count {
+      font-size: 14px;
+      color: #57726d;
+      margin: 0 0 10px;
+    }
+    label {
+      height: 55px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-top: 1px solid #e5ece8;
+      font-size: 16px;
+    }
+    input {
+      accent-color: #05765f;
+      width: 20px;
+      height: 20px;
+    }
+    footer {
+      font-size: 14px;
+      text-align: center;
+      color: #5a786c;
+    }
+  </style>
+  <main>
+    <header>
+      <small>行前准备　/　周六</small>
+      <h1>Pack light.</h1>
+      <p>带这些就出发。</p>
+    </header>
+    <section>
+      <h2>随身物品</h2>
+      <p id="count">已放入 1 / 3</p>
+      <label>充电器<input checked type="checkbox" /></label>
+      <label>折叠雨伞<input type="checkbox" /></label>
+      <label>水杯<input type="checkbox" /></label>
+    </section>
+  </main>
+  <footer>08:30 · 北门集合</footer>
+  <script>
+    document.addEventListener('change', () => {
+      document.getElementById('count').textContent =
+        '已放入 ' + document.querySelectorAll('input:checked').length + ' / 3'
+    })
+  </script>
+</html>

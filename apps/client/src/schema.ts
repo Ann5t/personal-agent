@@ -109,6 +109,7 @@ export type Content = {
   origin?: [string, string] | null
 }
 export type Overview = {
+  page_preview?: boolean
   project_notes?: boolean
   data_runs?: boolean
   continuous?: boolean
@@ -203,7 +204,13 @@ export type DeviceRun = {
   started: number | null
   stop_requested: number | null
 }
+export type PageSource =
+  | { type: 'answer'; message: string; html: string }
+  | { type: 'document'; id: string; version: number }
+
 export type Panel =
+  | { view: 'allowPreview' }
+  | { view: 'preview'; source: PageSource }
   | { view: 'quote'; text: string; from?: QuoteOrigin; draft: boolean }
   | { view: 'note'; message: string; space: string; text: string; original?: Doc }
   | { view: 'goal'; id: string }
