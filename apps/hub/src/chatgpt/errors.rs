@@ -36,8 +36,8 @@ impl Stage {
             (Self::Exchange, _, Some("invalid_client")) => {
                 "OpenAI 未接受这次应用注册。请重新接入 ChatGPT。"
             }
-            (_, _, Some("missing_originator")) => {
-                "OpenAI 提示缺少应用来源（Missing originator）。请确认主服务已更新并重新生成登录链接。"
+            (_, _, Some("missing_originator" | "invalid_authorize_request")) => {
+                "OpenAI 未接受这次登录请求，请关闭旧授权页，重新生成登录链接。"
             }
             (Self::Models, 403, Some("unsupported_country_region_territory")) => {
                 "读取模型被拒绝（HTTP 403）。OpenAI 不支持主服务所在的访问地区。"

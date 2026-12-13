@@ -2,7 +2,7 @@
 
 一套自己搭建的个人 AI 助手。选一台电脑或服务器保存对话、项目和资料，手机和其他电脑用连接码加入。出门后可以在手机上追问、看结果，也可以把一次计算交给指定的电脑。
 
-[下载 0.15.2 预览版](https://github.com/Ann5t/personal-agent/releases/tag/v0.15.2) · [更新和卸载](#更新和卸载) · [本版验收](docs/releases/0.15.2.md) · [能做哪些事](#现在可以用到哪一步)
+[下载 0.15.3 预览版](https://github.com/Ann5t/personal-agent/releases/tag/v0.15.3) · [更新和卸载](#更新和卸载) · [本版验收](docs/releases/0.15.3.md) · [能做哪些事](#现在可以用到哪一步)
 
 ## 从哪一步开始
 
@@ -13,9 +13,9 @@
 
 | 设备 | 安装包 | 步骤 |
 | --- | --- | --- |
-| 安卓 8.0 及以上 | [通用 APK](https://github.com/Ann5t/personal-agent/releases/download/v0.15.2/personal-agent-0.15.2-android.apk) | [安卓](#安卓) |
-| Windows | [x64 安装程序](https://github.com/Ann5t/personal-agent/releases/download/v0.15.2/personal-agent-0.15.2-windows-x64-setup.exe) · [ARM64 安装程序](https://github.com/Ann5t/personal-agent/releases/download/v0.15.2/personal-agent-0.15.2-windows-arm64-setup.exe) | [Windows](#windows) |
-| Linux 服务器或桌面 | [x64 单文件安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.15.2/personal-agent-0.15.2-linux-x64.run) · [ARM64 单文件安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.15.2/personal-agent-0.15.2-linux-arm64.run) | [Linux](#linux) |
+| 安卓 8.0 及以上 | [通用 APK](https://github.com/Ann5t/personal-agent/releases/download/v0.15.3/personal-agent-0.15.3-android.apk) | [安卓](#安卓) |
+| Windows | [x64 安装程序](https://github.com/Ann5t/personal-agent/releases/download/v0.15.3/personal-agent-0.15.3-windows-x64-setup.exe) · [ARM64 安装程序](https://github.com/Ann5t/personal-agent/releases/download/v0.15.3/personal-agent-0.15.3-windows-arm64-setup.exe) | [Windows](#windows) |
+| Linux 服务器或桌面 | [x64 单文件安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.15.3/personal-agent-0.15.3-linux-x64.run) · [ARM64 单文件安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.15.3/personal-agent-0.15.3-linux-arm64.run) | [Linux](#linux) |
 
 安装包公开下载，不需要 GitHub 账号或开发工具。名称和图标暂用占位。Windows ARM64 版已交叉构建，尚未在真机上运行。
 
@@ -36,17 +36,17 @@
 <details>
 <summary>怎么核对下载文件？Windows 免安装版怎么用？</summary>
 
-Windows 安装包没有商业代码签名。核对发布页的 [SHA256SUMS.txt](https://github.com/Ann5t/personal-agent/releases/download/v0.15.2/SHA256SUMS.txt) 与文件的 SHA-256。下例使用 x64，ARM64 请换对应文件名。结果不一致请停止安装。
+Windows 安装包没有商业代码签名。核对发布页的 [SHA256SUMS.txt](https://github.com/Ann5t/personal-agent/releases/download/v0.15.3/SHA256SUMS.txt) 与文件的 SHA-256。下例使用 x64，ARM64 请换对应文件名。结果不一致请停止安装。
 
 ```powershell
-Get-FileHash .\personal-agent-0.15.2-windows-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\personal-agent-0.15.3-windows-x64-setup.exe -Algorithm SHA256
 ```
 
 ```sh
-sha256sum personal-agent-0.15.2-linux-x64.run
+sha256sum personal-agent-0.15.3-linux-x64.run
 ```
 
-[发布页](https://github.com/Ann5t/personal-agent/releases/tag/v0.15.2)另有 Windows 免安装版。x64 可以运行单个 EXE。ARM64 请完整解压 ZIP，再打开里面的程序。要在这台电脑上使用内置隔离计算和网页预览，推荐安装版。
+[发布页](https://github.com/Ann5t/personal-agent/releases/tag/v0.15.3)另有 Windows 免安装版。x64 可以运行单个 EXE。ARM64 请完整解压 ZIP，再打开里面的程序。要在这台电脑上使用内置隔离计算和网页预览，推荐安装版。
 
 </details>
 
@@ -59,20 +59,20 @@ sha256sum personal-agent-0.15.2-linux-x64.run
 x64
 
 ```sh
-curl -fL -o personal-agent-0.15.2-linux-x64.run \
-  https://github.com/Ann5t/personal-agent/releases/download/v0.15.2/personal-agent-0.15.2-linux-x64.run &&
-sh personal-agent-0.15.2-linux-x64.run
+curl -fL -o personal-agent-0.15.3-linux-x64.run \
+  https://github.com/Ann5t/personal-agent/releases/download/v0.15.3/personal-agent-0.15.3-linux-x64.run &&
+sh personal-agent-0.15.3-linux-x64.run
 ```
 
 ARM64
 
 ```sh
-curl -fL -o personal-agent-0.15.2-linux-arm64.run \
-  https://github.com/Ann5t/personal-agent/releases/download/v0.15.2/personal-agent-0.15.2-linux-arm64.run &&
-sh personal-agent-0.15.2-linux-arm64.run
+curl -fL -o personal-agent-0.15.3-linux-arm64.run \
+  https://github.com/Ann5t/personal-agent/releases/download/v0.15.3/personal-agent-0.15.3-linux-arm64.run &&
+sh personal-agent-0.15.3-linux-arm64.run
 ```
 
-服务器下载慢时，可在电脑上先下载上表的文件。以 x64 为例，在 Windows 下载文件夹打开 PowerShell，替换用户名和 IP 后运行 `scp .\personal-agent-0.15.2-linux-x64.run user@服务器公网IP:~/`。再登录服务器运行上面的 `sh` 那一行。
+服务器下载慢时，可在电脑上先下载上表的文件。以 x64 为例，在 Windows 下载文件夹打开 PowerShell，替换用户名和 IP 后运行 `scp .\personal-agent-0.15.3-linux-x64.run user@服务器公网IP:~/`。再登录服务器运行上面的 `sh` 那一行。
 
 **按用途选择**。如果已安装过，选“更新或修复当前安装”即可，数据和配置保留。
 
@@ -98,6 +98,7 @@ sh personal-agent-0.15.2-linux-arm64.run
 | 查看当前地址、启动或暂停 | 2 → 1、2、3 |
 | 换地址或端口 | 2 → 4，先核对新地址。换好后用新码重连 |
 | 在执行电脑上启用或停用隔离计算 | 2 → 7 或 8 |
+| 使用 Clash 等本机代理，检测主服务网络，恢复默认网络 | 2 → 9，也可直接运行 `~/personal-agent --proxy` |
 | 保存加密文件、恢复到空设备 | 3 → 1 或 2 |
 | 在线更新、用本地安装包更新 | 4 → 1 或 2 |
 | 只卸载程序、重新开始 | 5 → 1 或 2 |
@@ -105,6 +106,12 @@ sh personal-agent-0.15.2-linux-arm64.run
 `0` 退出管理菜单，后台服务照常运行。桌面版的前两项用于打开或退出桌面服务，备份在图形设置里。如果主目录已有名为 `personal-agent` 的文件或目录，程序会保留它。此时用 `~/.local/bin/personal-agent`。这两个入口都不依赖 PATH。
 
 ### 主服务设置
+
+**如果服务器上已有 Clash 或 Mihomo**，首次安装或更新时，检测到本机代理会询问是否使用。选择 `y` 后，后台服务会保存自己的 HTTPS 代理设置，退出 SSH 或重启后仍然生效。直接回车保留默认网络。代理程序本身需要能持续运行。
+
+已经安装的设备可随时运行 `~/personal-agent --proxy`。选 `1` 使用检测到的代理。没检测到地址时，按提示填写本机的 HTTP 或混合端口。不要填控制端口、订阅链接、密码或仅支持 SOCKS 的端口。运行中的服务会在确认后短暂重启，其他应用的设置保持不变。
+
+选 `2` 从后台服务检测 OpenAI。授权与模型两个地址会分别显示是否选用本机代理、连接结果。如果只想撤销这项选择，选 `3` 恢复默认网络。检测不使用账号，不验证订阅额度。服务器可访问哪些服务，仍以网络、提供商支持地区和账号权限为准。
 
 | 终端提示 | 阿里云 ECS 举例 |
 | --- | --- |
@@ -119,13 +126,31 @@ sh personal-agent-0.15.2-linux-arm64.run
 - `18741` 是本机管理端口，**不要对公网开放**。客户端都连接主服务，彼此之间无需互开端口。
 
 <details>
+<summary>SSH 中的网络正常，主服务却连不上模型</summary>
+
+安装后的后台服务由 [systemd 用户实例](https://www.freedesktop.org/software/systemd/man/latest/environment.d.html)启动。SSH 终端里设置的变量不一定传给后台服务。先在 `~/personal-agent --proxy` 选 `2`，或在手机的 ChatGPT 登录页面点“检测主服务网络”。也可以在安装时用的 Linux 账号下运行下面这段，只查看主进程启动时的代理变量名，不显示代理地址和密码。
+
+```bash
+p=$(systemctl --user show personal-agent.service -p MainPID --value)
+if [ "${p:-0}" -gt 0 ] && [ -r "/proc/$p/environ" ]; then
+    tr '\0' '\n' < "/proc/$p/environ" | cut -d= -f1 | grep -iEx '(http|https|all|no)_proxy' || echo '未发现代理环境变量'
+else
+    echo '请确认主服务正在运行，并使用安装时的 Linux 账号'
+fi
+```
+
+ChatGPT 的两个接口都使用 HTTPS。HTTP 代理地址应由服务的 `HTTPS_PROXY` 或 `ALL_PROXY` 提供，也支持小写变量名。只有 `HTTP_PROXY` 不会代理 HTTPS 请求。`NO_PROXY` 命中的目标会绕过显式代理。变量只能说明程序拿到了哪些配置。若要确认实际路径，请在代理的连接记录里观察，同时点一次“检测主服务网络”，核对 `auth.openai.com` 和 `api.openai.com` 的新连接及匹配的规则。透明代理和系统路由需另行核实。无需开放新端口或提供登录信息。
+
+</details>
+
+<details>
 <summary>没有用户 systemd 或要从另一台电脑打开本机管理界面</summary>
 
-可在[发布页](https://github.com/Ann5t/personal-agent/releases/tag/v0.15.2)下载同架构的 `.tar.gz`，解压后在终端前台运行。x64 示例
+可在[发布页](https://github.com/Ann5t/personal-agent/releases/tag/v0.15.3)下载同架构的 `.tar.gz`，解压后在终端前台运行。x64 示例
 
 ```sh
 dir=$(mktemp -d "$HOME/personal-agent.XXXXXXXX") &&
-tar -xzf personal-agent-0.15.2-linux-x64.tar.gz -C "$dir" &&
+tar -xzf personal-agent-0.15.3-linux-x64.tar.gz -C "$dir" &&
 "$dir/personal-agent" --headless --port 18741
 ```
 
@@ -184,18 +209,18 @@ ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:18741:127.0.0.1:18741 user@服务�
 
 [使用 ChatGPT 套餐](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt)需要符合条件的账号及额外授权，可用模型和权限以账号为准。可在 [ChatGPT 用量](https://chatgpt.com/settings/usage)核对。不导入 ChatGPT 的聊天记录。接入其他服务可能另外收费。
 
-#### ChatGPT 登录后没有回到应用
+#### ChatGPT 登录遇到问题
 
-1. 先更新主服务，再更新发起登录的设备。如果之前看到 `Missing originator` 或 `missing field state`，请关闭旧授权页，从应用里生成新链接。在同一台设备的系统浏览器里完成授权。
-2. 看到“已收到登录结果”后，在安卓上点“返回个人助手”。浏览器不支持跳转时，手动切回应用即可。看到“已连接 ChatGPT”才表示模型列表也已就绪。
-3. 若应用还在等待，先看浏览器是否已确认授权。页面提示链接不完整或已用过时，回到应用核对状态，仍在等待就点“重新生成登录链接”。请勿转发登录网址、授权码或验证码。
-
-如果已经登录，按应用提示处理即可。
+1. 已连接其他主服务时，登录前可以点“检测主服务网络”。手机负责打开登录页，主服务负责验证授权、列出模型和发送请求。手机能打开浏览器，主服务也可能连不上 OpenAI。
+2. 如果浏览器提示 `Invalid authorize request`、`Missing originator` 或 `missing field state`，请先更新发起登录的客户端，关闭旧授权页，从应用里生成新链接。在同一台设备的系统浏览器完成授权。
+3. 安卓在打开授权页后会短暂保持回调可用。看到“已收到登录结果”后点“返回个人助手”。如果确认授权后浏览器一直转圈，请直接切回应用查看结果。看到“已连接 ChatGPT”才表示模型列表也已就绪。
+4. 若提示链接不完整或已用过，先切回应用核对结果。仍在等待时再点“重新生成登录链接”。请勿转发登录网址、授权码或验证码。
 
 | 应用提示 | 下一步 |
 | --- | --- |
 | 身份已验证，尚未授权使用套餐 | 点“授权使用 ChatGPT 套餐”，在浏览器核对账号、工作区和授权范围 |
 | 授权已保存，暂未更新模型列表 | 点“重新读取模型”，无需从头登录 |
+| OpenAI 不支持主服务所在的访问地区 | 先核对[服务支持地区](https://help.openai.com/en/articles/7947663-chatgpt-and-openai-api-supported-countries-and-territories)及主服务的实际网络环境。如果身处支持地区仍被拒绝，请联系 OpenAI 支持。重复登录无法改变这项限制 |
 | 请求被拒绝或连接超时 | 点“检测主服务网络”。检测只检查能否访问相关服务，不发送账号凭据，不消耗模型额度。能连通也可能受账号或服务限制 |
 
 ### 配置搜索

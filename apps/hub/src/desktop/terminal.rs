@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+mod proxy;
 mod transfer;
 mod update;
 pub(super) const HELP: &str = "已安装的 Linux 版
@@ -23,6 +24,7 @@ pub(super) const HELP: &str = "已安装的 Linux 版
   --restore           从备份恢复
   --setup-server      设置主服务网卡、地址和端口
   --change-address    先验证新地址，成功后才替换原连接
+  --proxy             设置本机 Clash 等代理，检测主服务网络
   --connection-code   为自己的另一台设备生成一次性连接码
   --client-access     在主服务设置已连接设备的权限
   --list-devices      查看设备名称、平台和编号
@@ -42,7 +44,7 @@ pub(super) fn manage() -> Result<bool> {
     let interactive = io::stdout().is_terminal() && io::stdin().is_terminal();
     if !(matches!(
         action.as_deref().and_then(|a| a.to_str()),
-        Some("--menu" | "--uninstall" | "--update")
+        Some("--menu" | "--uninstall" | "--update" | "--proxy" | "--offer-proxy")
     ) || action.is_none() && interactive)
     {
         return Ok(false);
@@ -67,6 +69,10 @@ pub(super) fn manage() -> Result<bool> {
         return Ok(true);
     }
     ensure!(args.next().is_none(), "菜单不接受其他参数。");
+    if mode == "--proxy" || mode == "--offer-proxy" {
+        proxy::configure(&app, mode == "--offer-proxy")?;
+        return Ok(true);
+    }
     let error = Command::new("/bin/sh")
         .args(["-c", include_str!("../../../../tools/linux/manager.sh")])
         .arg(app)
@@ -74,6 +80,15 @@ pub(super) fn manage() -> Result<bool> {
         .env("PA_VERSION", agent_protocol::VERSION)
         .exec();
     Err(error.into())
+}
+
+fn session_file() -> Result<PathBuf> {
+    Ok(
+        PathBuf::from(
+            env::var_os("XDG_RUNTIME_DIR").context("请以安装该服务的用户重新登录终端。")?,
+        )
+        .join("io.github.ann5t.personalagent/session"),
+    )
 }
 
 pub(super) fn handle() -> Result<bool> {
@@ -108,10 +123,7 @@ pub(super) fn handle() -> Result<bool> {
     };
     let file = match args.next().as_deref() {
         Some("--ready-file") => PathBuf::from(args.next().context("请填写启动文件路径。")?),
-        None => PathBuf::from(
-            env::var_os("XDG_RUNTIME_DIR").context("请以安装该服务的用户重新登录终端。")?,
-        )
-        .join("io.github.ann5t.personalagent/session"),
+        None => session_file()?,
         _ => bail!("请用 --help 查看用法。"),
     };
     ensure!(

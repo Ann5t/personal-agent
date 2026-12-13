@@ -12,7 +12,7 @@ async function start(page: Page) {
   expect(url.pathname).toBe('/api/accounts/authorize')
   expect(url.searchParams.get('scope')).toContain('chatgpt.tokens.use.direct')
   expect(url.searchParams.get('client_id')).toBe('dynamic_agent_client')
-  expect(url.searchParams.getAll('originator')).toEqual(['personal_agent'])
+  expect(url.searchParams.has('originator')).toBe(false)
   expect(url.searchParams.getAll('state')).toHaveLength(1)
   expect(url.searchParams.get('state')).toMatch(/^[A-Za-z0-9_-]{43}$/)
   expect(url.searchParams.get('agent_name_hint')).toBe('Personal Agent')
@@ -115,6 +115,51 @@ test('OpenAI 只有订阅登录。取消不变更账号，返回、切换和错�
     })
   ).json()
   expect(data.services).toEqual([])
+})
+
+test('从浏览器回到手机时保留主服务的原始拒绝原因，不重复领取结果', async ({ page, host }) => {
+  await page.setViewportSize({ width: 360, height: 740 })
+  const message = '授权请求被拒绝（HTTP 403）。OpenAI 不支持主服务所在的访问地区。'
+  let polls = 0
+  await page.route('**/api', async (route) => {
+    const body = route.request().postDataJSON()
+    if (body.op === 'overview') {
+      const response = await route.fetch()
+      const data = await response.json()
+      const linked = {
+        id: 'host',
+        name: '家里',
+        platform: 'linux',
+        architecture: 'x64',
+        version: '0.15.2',
+      }
+      return route.fulfill({ response, json: { ...data, linked } })
+    }
+    if (body.op === 'chatgpt_status') {
+      polls++
+      return route.fulfill({
+        json: {
+          status: 'error',
+          message: polls === 1 ? message : '这次 ChatGPT 登录已过期或取消，请重新登录。',
+        },
+      })
+    }
+    if (body.op === 'chatgpt' && body.input.action === 'check')
+      return route.fulfill({ json: { auth: '已读取签名公钥', models: '访问被拒绝（HTTP 403）' } })
+    return route.continue()
+  })
+  await visitWorkspace(page, host.url)
+  await start(page)
+  await expect(button(page, '检测主服务网络')).toBeVisible()
+  expect(polls).toBe(0)
+  await expect(dialog(page)).toContainText(message)
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await button(page, '检测主服务网络').click()
+  await expect(dialog(page)).toContainText('已读取签名公钥')
+  expect(polls).toBe(1)
+  await expect(dialog(page)).toContainText(message)
+  await expect(dialog(page)).not.toContainText('请更新并重启')
+  await noClipping(page)
 })
 
 test('已授权但模型列表被拒绝时，只重试读取。连接诊断不使用账号凭据', async ({ page, host }) => {

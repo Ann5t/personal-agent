@@ -25,6 +25,91 @@ use tempfile::tempdir;
 use url::Url;
 
 type Fields = HashMap<String, String>;
+
+#[test]
+fn only_documented_parameters_reach_the_browser() -> Result<()> {
+    let host = "urn:uuid:81f6c015-ee88-43fb-97a5-dd55908cb101";
+    for (client, consent) in [
+        (None, false),
+        (Some("oaiapp_test"), false),
+        (Some("oaiapp_test"), true),
+    ] {
+        let attempt = Attempt::new(1455, None, None, client.map(str::to_owned))?;
+        let clean = attempt.authorize(host, consent)?;
+        let url = Url::parse(&clean)?;
+        let fields: Fields = url.query_pairs().into_owned().collect();
+        assert_eq!(
+            fields.len(),
+            if client.is_none() || consent { 11 } else { 10 }
+        );
+        assert!(!fields.contains_key("originator"));
+        assert_eq!(fields.contains_key("agent_name_hint"), client.is_none());
+        assert_eq!(fields.contains_key("prompt"), consent);
+        let normalize = |raw: &str| oauth::browser_url(raw, 1455, &attempt.state);
+        assert_eq!(normalize(&clean)?, clean);
+        // Unknown extensions from a paired host cannot change the public request
+        // or smuggle login hints, credentials or a verifier into the browser.
+        let extra = format!(
+            "{clean}&originator=personal_agent&code_verifier=private&login_hint=ignored&other=ignore"
+        );
+        assert_eq!(normalize(&extra)?, clean);
+        for invalid in [
+            format!("{clean}&state={}", attempt.state),
+            format!("{clean}&redirect_uri=extra"),
+            format!("{clean}#fragment"),
+            clean.replace("auth.openai.com", "example.invalid"),
+            clean.replace("auth.openai.com", "user@auth.openai.com"),
+            clean.replace("127.0.0.1", "localhost"),
+            clean.replace("S256", "plain"),
+            clean.replace("code_challenge=", "absent="),
+            clean.replace(&attempt.state, "other"),
+        ] {
+            assert!(normalize(&invalid).is_err());
+        }
+        assert!(oauth::browser_url(&clean, 1456, &attempt.state).is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn network_check_only_reports_confirmed_region_denials() -> Result<()> {
+    let router = Router::new()
+        .route(
+            "/.well-known/jwks.json",
+            get(|headers: HeaderMap| async move {
+                assert!(!headers.contains_key("authorization"));
+                (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({"error":{
+                        "code":"unsupported_country_region_territory", "message":"private-context"
+                    }})),
+                )
+            }),
+        )
+        .route(
+            "/v1/models",
+            get(|headers: HeaderMap| async move {
+                assert!(!headers.contains_key("authorization"));
+                (
+                    StatusCode::FORBIDDEN,
+                    "private-context unsupported_country_region_territory",
+                )
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let api = OpenAI::fixture(format!("http://{}", listener.local_addr()?));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    let check = api.check().await;
+    server.abort();
+    assert_eq!(
+        check["auth"],
+        "OpenAI 不支持主服务所在的访问地区（HTTP 403）"
+    );
+    assert_eq!(check["models"], "访问被拒绝（HTTP 403）");
+    assert!(!check.to_string().contains("private-context"));
+    Ok(())
+}
+
 struct Mock {
     key: RsaKeyPair,
     jwks: Value,
@@ -100,7 +185,7 @@ fn identity_checks_signature_nonce_audience_and_time() {
 }
 
 async fn tokens(State(mock): State<Arc<Mock>>, headers: HeaderMap, body: String) -> Response {
-    assert_eq!(headers["originator"], "personal_agent");
+    assert!(!headers.contains_key("originator"));
     let v: Fields = url::form_urlencoded::parse(body.as_bytes())
         .into_owned()
         .collect();
@@ -121,6 +206,12 @@ async fn tokens(State(mock): State<Arc<Mock>>, headers: HeaderMap, body: String)
             "<html>do-not-forward-user-data</html>",
         )
             .into_response();
+    }
+    if v["code"] == "region-denied" {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":{"code":"unsupported_country_region_territory","message":"do-not-forward-user-data"}})),
+        ).into_response();
     }
     if v["code"] == "wrong-scope" {
         mock.release.notified().await;
@@ -153,7 +244,7 @@ async fn tokens(State(mock): State<Arc<Mock>>, headers: HeaderMap, body: String)
 }
 
 async fn list(State(mock): State<Arc<Mock>>, headers: HeaderMap) -> Response {
-    assert_eq!(headers["originator"], "personal_agent");
+    assert!(!headers.contains_key("originator"));
     if !headers.contains_key("authorization") {
         return (
             StatusCode::UNAUTHORIZED,
@@ -284,6 +375,7 @@ async fn full_loopback_pair_exchange_refresh_logout() -> Result<()> {
     let mut chosen = None::<String>;
     for code in [
         "token-denied",
+        "region-denied",
         "wrong-scope",
         "catalog-denied",
         "success",
@@ -300,7 +392,7 @@ async fn full_loopback_pair_exchange_refresh_logout() -> Result<()> {
         assert_eq!(q["ext_agent_host_id"], owner.db.chatgpt_host()?);
         assert_ne!(q["ext_agent_host_id"], phone.db.chatgpt_host()?);
         assert_eq!(q["code_challenge_method"], "S256");
-        assert_eq!(q["originator"], "personal_agent");
+        assert!(!q.contains_key("originator"));
         assert_eq!(
             q.get("prompt").map(String::as_str),
             (code == "catalog-denied").then_some("consent")
@@ -422,6 +514,12 @@ async fn full_loopback_pair_exchange_refresh_logout() -> Result<()> {
                         .contains("交换授权被拒绝（HTTP 403）")
                 );
                 assert!(owner.db.overview()?.services.is_empty());
+            } else if code == "region-denied" {
+                assert_eq!(
+                    status["message"],
+                    "授权请求被拒绝（HTTP 403）。OpenAI 不支持主服务所在的访问地区。"
+                );
+                assert!(owner.db.overview()?.services.is_empty());
             }
         }
         assert!(
@@ -469,6 +567,7 @@ async fn full_loopback_pair_exchange_refresh_logout() -> Result<()> {
     assert_eq!(
         *mock.calls.lock().unwrap(),
         [
+            "authorization_code",
             "authorization_code",
             "authorization_code",
             "authorization_code",

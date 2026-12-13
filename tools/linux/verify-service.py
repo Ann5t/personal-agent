@@ -17,8 +17,10 @@ import pty
 import re
 import select
 import shutil
+import socketserver
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 
@@ -251,6 +253,76 @@ def test(home):
         )
 
 
+def check_service_proxy(home):
+    """Real user unit and real ChatGPT checks, with a loopback CONNECT sink."""
+    package = home / "package"
+    package.mkdir()
+    for name in ("personal-agent", "install.sh", "CONTENTS.sha256", "mark.svg", "THIRD-PARTY.txt"):
+        shutil.copy(args.package / name, package / name)
+    entry = home / "personal-agent"
+    session = home / "run/io.github.ann5t.personalagent/session"
+    choice = home / "data/io.github.ann5t.personalagent/https-proxy.env"
+    observed = []
+
+    class Sink(socketserver.StreamRequestHandler):
+        def handle(self):
+            self.connection.settimeout(3)
+            request = self.rfile.readline(512).split()
+            if not request:  # TCP availability check before saving
+                return
+            if len(request) != 3 or request[0] != b"CONNECT":
+                observed.append(b"unexpected")
+                return
+            observed.append(request[1])
+            for _ in range(32):
+                if self.rfile.readline(4096) in (b"\r\n", b""):
+                    break
+            self.wfile.write(b"HTTP/1.1 502 Test only\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+
+    with isolated_user(home) as env, socketserver.ThreadingTCPServer(("127.0.0.1", 0), Sink) as proxy:
+        assert not subprocess.check_output(["ip", "route", "show", "default"]).strip()
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        try:
+            address = f"http://127.0.0.1:{proxy.server_address[1]}"
+            ssh = {**env, "HTTPS_PROXY": address, "https_proxy": address,
+                   "ALL_PROXY": "socks5://user:do-not-save@127.0.0.1:7891",
+                   "NO_PROXY": "localhost,internal.test"}
+            installer = package / "install.sh"
+            # Pressing Enter must leave the default unchanged and not start a probe.
+            output = terminal(ssh, [installer, "--server"], "\n主服务\n11.20.30.40\n\ny\n")
+            assert "主服务访问外部 HTTPS" in output and "<one-time code>" in output
+            assert "do-not-save" not in output and not observed
+            assert "HTTPS_PROXY" not in choice.read_text()
+            original = session.read_bytes()
+            terminal(ssh, [entry], "2\n9\n1\nn\n0\n0\n0\n")
+            assert original == session.read_bytes() and "HTTPS_PROXY" not in choice.read_text()
+            output = terminal(ssh, [entry], "2\n9\n1\ny\n2\n0\n0\n0\n")
+            assert output.count("选用本机代理") == 2 and "do-not-save" not in output
+            expected = [b"api.openai.com:443", b"auth.openai.com:443"]
+            assert sorted(observed) == expected
+            assert session.read_bytes() != original
+            assert choice.stat().st_mode & 0o777 == 0o600
+            settings = choice.read_text()
+            assert address in settings and "internal.test" in settings and "do-not-save" not in settings
+            # Restart from an environment with no proxy variables, as after logout.
+            output = terminal(env, [installer, "--upgrade"])
+            assert "主服务访问外部 HTTPS" not in output and choice.read_text() == settings
+            observed.clear()
+            status = local(session, "chatgpt", input={"action": "check"})
+            assert all("选用本机代理" in status[k] for k in ("auth", "models"))
+            assert sorted(observed) == expected and address not in str(status)
+            terminal(env, [entry, "--proxy"], "3\ny\n0\n")
+            assert "HTTPS_PROXY" not in choice.read_text()
+            observed.clear()
+            output = terminal(ssh, [entry, "--proxy"], "2\n0\n")
+            assert output.count("未指定代理") == 2 and not observed
+            terminal(env, [installer, "--uninstall"])
+            assert not choice.exists()
+            print("PASS: opt-in only, cancel, proxy CONNECTs, no credentials, upgrade, reset and uninstall.", flush=True)
+        finally:
+            proxy.shutdown()
+
+
 def check_existing(home, uninstall_first):
     previous = home / "installed version"
     previous.mkdir()
@@ -298,3 +370,6 @@ if args.previous:
 
 with tempfile.TemporaryDirectory(prefix="pa-service-", dir="/tmp") as tmp:
     test(Path(tmp))
+
+with tempfile.TemporaryDirectory(prefix="pa proxy ", dir="/tmp") as tmp:
+    check_service_proxy(Path(tmp))

@@ -29,6 +29,10 @@ else
     reset=no
 fi
 if [ -L "$base" ] || [ -L "$menu" ]; then fail "安装位置已有链接，原文件已保留。"; fi
+proxy=$base/https-proxy.env
+if [ -L "$proxy" ] || { [ -e "$proxy" ] && { [ ! -f "$proxy" ] || ! grep -Fxq "# $id https proxy" "$proxy"; }; }; then
+    fail "代理配置文件已被占用，原文件和服务已保留。"
+fi
 if [ -e "$base" ] && ! grep -Fxq "$id" "$base/.owned" 2>/dev/null; then
     fail "安装位置已有其他文件。原文件已保留。"
 fi
@@ -145,7 +149,7 @@ if [ "$mode" = --uninstall ]; then
         mv -T -- "$data/PersonalAgent" "$saved/PersonalAgent"
         printf '旧数据已移到 %s/PersonalAgent，请勿分享。\n' "$saved"
     fi
-    rm -f -- "$menu" "$installed" "$base/mark.svg" "$base/THIRD-PARTY.txt" "$base/install.sh" "$base/.owned"
+    rm -f -- "$menu" "$installed" "$base/mark.svg" "$base/THIRD-PARTY.txt" "$base/install.sh" "$base/.owned" "$base/https-proxy.env"
     rmdir -- "$base" 2>/dev/null || true
     printf '%s\n' '已卸载。对话、资料和设置仍保留在本机。'
     exit 0
@@ -208,6 +212,8 @@ UMask=0077
 RuntimeDirectory=$id
 RuntimeDirectoryMode=0700
 Environment="XDG_DATA_HOME=$escaped_data"
+EnvironmentFile=-$escaped_data/$id/https-proxy.env
+ExecStartPre=/usr/bin/mkdir -p -m 0700 "%t/$id"
 ExecStart="$exec_path" --headless --port 18741 --ready-file "%t/$id/session"
 Restart=on-failure
 RestartSec=5
@@ -219,6 +225,9 @@ EOF
     # The old database lock was held during replacement.
     exec 9<&-
     systemctl --user daemon-reload
+    if [ "$mode" = --server ] && [ ! -e "$base/https-proxy.env" ]; then
+        "$installed" --offer-proxy || printf '%s\n' '代理未设置。稍后可从“服务与网络”配置。'
+    fi
     systemctl --user enable --now personal-agent.service
     if [ "$(loginctl show-user "$(id -u)" -p Linger --value 2>/dev/null || true)" != yes ]; then
         printf '%s\n' '需要退出 SSH 后继续运行和开机启动时，执行 loginctl enable-linger "$USER"。'

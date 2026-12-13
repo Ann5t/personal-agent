@@ -63,6 +63,7 @@ public final class MainActivity extends Activity {
         emit("installationStatus", org.json.JSONObject.quote(state));
     });
     private boolean loaded;
+    private boolean waitingForLogin;
     private String pendingNotice;
     private MobileShare incoming;
     private static final int NOTIFICATIONS = 104;
@@ -182,9 +183,11 @@ public final class MainActivity extends Activity {
                 if (uri.toString().startsWith(origin)) return false;
                 if (request.isForMainFrame() && request.hasGesture() &&
                     ("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))) {
+                    waitingForLogin = LoginReturnService.begin(MainActivity.this, uri, origin);
                     try {
                         startActivity(new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE));
                     } catch (RuntimeException ignored) {
+                        endLoginWait();
                         toast("请先安装浏览器。");
                     }
                 }
@@ -245,6 +248,17 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onStart() { super.onStart(); visible = true; }
+
+    @Override protected void onResume() {
+        super.onResume();
+        endLoginWait();
+    }
+
+    private void endLoginWait() {
+        if (!waitingForLogin) return;
+        waitingForLogin = false;
+        stopService(new Intent(this, LoginReturnService.class));
+    }
 
     @Override protected void onStop() {
         visible = false;
@@ -564,6 +578,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onBackPressed() { back(); }
     @Override protected void onDestroy() {
+        endLoginWait();
         scannerVisible = false;
         if (scanRequest != null) { scanRequest.deny(); scanRequest = null; }
         update.discard();

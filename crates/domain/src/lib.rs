@@ -81,7 +81,6 @@ pub fn same_credentials(old: &Service, new: &Service) -> bool {
 }
 
 pub const CHATGPT_API: &str = "https://api.openai.com/v1";
-pub const CHATGPT_ORIGINATOR: &str = "personal_agent";
 pub const USE_CHATGPT: Invalid =
     Invalid("OpenAI 请使用 ChatGPT 登录。其他厂商和自建接口可在“其他服务”中添加。");
 pub fn openai_endpoint(endpoint: &str) -> bool {

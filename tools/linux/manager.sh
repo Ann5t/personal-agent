@@ -41,7 +41,7 @@ devices() {
 }
 network() {
     while :; do
-        printf '\n服务与网络\n  1  查看连接状态与地址\n  2  启动后台服务\n  3  暂停后台服务\n  4  更改主服务地址或端口\n  5  加入已有主服务\n  6  停止其他设备访问\n  7  启用本机隔离计算\n  8  停用本机隔离计算\n  0  返回\n'
+        printf '\n服务与网络\n  1  查看连接状态与地址\n  2  启动后台服务\n  3  暂停后台服务\n  4  更改主服务地址或端口\n  5  加入已有主服务\n  6  停止其他设备访问\n  7  启用本机隔离计算\n  8  停用本机隔离计算\n  9  Clash 与联网检测\n  0  返回\n'
         read_choice '请选择'
         case "$choice" in
             1) if online; then run "$app" --list-devices; fi
@@ -54,6 +54,7 @@ network() {
             6) if online; then run "$app" --stop-sharing; fi ;;
             7) if online; then run "$app" --enable-python; fi ;;
             8) if online; then run "$app" --disable-python; fi ;;
+            9) run "$app" --proxy; continue ;;
             0|'') return ;;
             *) continue ;;
         esac

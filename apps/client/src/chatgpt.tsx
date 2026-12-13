@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ExternalLink } from 'lucide-react'
 import { api, describe, localConnection } from './api'
-import { newer } from './installer'
 import { BackStep, Busy, Problem, useAction } from './primitives'
 import type { Service } from './schema'
 import { useSession } from './workspace'
@@ -55,7 +54,7 @@ function NetworkCheck({ remote }: { remote: boolean }) {
         <div role="status" className="hint">
           <p>auth.openai.com · {check.auth}</p>
           <p>api.openai.com · {check.models}</p>
-          <p>仅测试连接，未发送账号凭据或调用模型。</p>
+          <p>仅测试连接，未发送账号凭据或调用模型。能连通不代表能获得授权。</p>
         </div>
       )}
       <Problem text={error} />
@@ -116,7 +115,12 @@ export function ChatGPT({ service }: { service?: Service }) {
           }
           return
         }
-        if (state.status === 'error') throw Error(state.message || '请重新登录 ChatGPT。')
+        if (state.status === 'error') {
+          // The host returns a final result once. Resuming the WebView must
+          // not ask for it again and replace the real error with "expired".
+          id = ''
+          throw Error(state.message || '请重新登录 ChatGPT。')
+        }
         if (state.status === 'needs_models' || state.status === 'needs_consent') {
           id = ''
           set(undefined)
@@ -236,8 +240,6 @@ export function ChatGPT({ service }: { service?: Service }) {
       </section>
     )
   const here = info.linked?.name
-  const olderHost =
-    error && info.linked && newer(info.linked.version, info.version) ? info.linked : undefined
   return (
     <section className="stack plan-login">
       <h3>{existing?.name || '用 ChatGPT 登录'}</h3>
@@ -256,11 +258,6 @@ export function ChatGPT({ service }: { service?: Service }) {
         <p className="hint">使用符合条件的 ChatGPT 订阅额度。模型和可用功能取决于账号权限。</p>
       )}
       <Problem text={error || operationError || (needsModels ? pending?.message || '' : '')} />
-      {olderHost && (
-        <p className="hint">
-          主服务 {olderHost.version}，本机 {info.version}。请更新并重启主服务，保留原配对即可。
-        </p>
-      )}
       {verifying ? (
         <p role="status">
           <Busy />
@@ -287,7 +284,7 @@ export function ChatGPT({ service }: { service?: Service }) {
         </button>
       ) : opened ? (
         <>
-          <p role="status">正在等待浏览器返回。完成授权后请回到这里。</p>
+          <p role="status">正在等待浏览器返回。确认授权后若页面一直在加载，请直接切回个人助手。</p>
           <button className="quiet" onClick={restart}>
             重新生成登录链接
           </button>
@@ -312,7 +309,7 @@ export function ChatGPT({ service }: { service?: Service }) {
             重新准备登录链接
           </button>
         ))}
-      {!olderHost && !verifying && (error || operationError || needsModels || opened) && (
+      {!verifying && (here || error || operationError || needsModels || opened) && (
         <NetworkCheck remote={!!here} />
       )}
       {account && !opened && !verifying && (

@@ -54,42 +54,19 @@ impl App {
             });
             let output = self.client_action(headers, begin).await?;
             let attempt = output["attempt"].as_str().ok_or(SESSION)?;
-            let auth = url::Url::parse(output["url"].as_str().ok_or(SESSION)?)?;
-            if !auth
-                .query_pairs()
-                .filter(|(k, _)| k == "originator")
-                .map(|(_, v)| v)
-                .eq([agent_domain::CHATGPT_ORIGINATOR])
-            {
-                let _ = self
-                    .client_action(
-                        headers,
-                        json!({"op":"chatgpt","input":{"action":"cancel","state":attempt}}),
-                    )
-                    .await;
-                return Err(
-                    Invalid("登录链接缺少正确的应用来源，请先更新主服务并重新生成链接。").into(),
-                );
-            }
-            ensure!(
-                auth.scheme() == "https"
-                    && auth.host_str() == Some("auth.openai.com")
-                    && auth.port().is_none()
-                    && auth.username().is_empty()
-                    && auth.password().is_none()
-                    && auth.path() == "/api/accounts/authorize"
-                    && auth
-                        .query_pairs()
-                        .filter(|(k, _)| k == "redirect_uri")
-                        .map(|(_, v)| v.into_owned())
-                        .eq([format!("http://127.0.0.1:{port}/auth/callback")])
-                    && auth
-                        .query_pairs()
-                        .filter(|(k, _)| k == "state")
-                        .map(|(_, v)| v)
-                        .eq([attempt]),
-                SESSION
-            );
+            let url = match super::oauth::browser_url(
+                output["url"].as_str().unwrap_or_default(),
+                port,
+                attempt,
+            ) {
+                Ok(url) => url,
+                Err(error) => {
+                    let cancel =
+                        json!({"op":"chatgpt","input":{"action":"cancel","state":attempt}});
+                    let _ = self.client_action(headers, cancel).await;
+                    return Err(error);
+                }
+            };
             let mut local = self.plan.browser.lock().await;
             local.retain(|_, s| s.expires > now());
             ensure!(
@@ -106,7 +83,9 @@ impl App {
                     id: None,
                 },
             );
-            return Ok(output);
+            return Ok(
+                json!({"url":url,"attempt":attempt,"needs_consent":output["needs_consent"]}),
+            );
         }
         let state = command["attempt"].as_str().ok_or(SESSION)?;
         let mut local = self.plan.browser.lock().await;
@@ -165,9 +144,12 @@ impl App {
                 .await;
             Err(match error.as_str() {
                 "access_denied" => Invalid("未授予 ChatGPT 权限，原来的模型设置没有变化。"),
-                "missing_originator" => Invalid("OpenAI 提示缺少应用来源（Missing originator），请更新主服务后重新生成登录链接。"),
+                "missing_originator" | "invalid_authorize_request" => {
+                    Invalid("OpenAI 未接受这次登录请求，请关闭旧授权页，重新生成登录链接。")
+                }
                 _ => Invalid("浏览器未返回有效授权码，请重新生成登录链接。"),
-            }.into())
+            }
+            .into())
         } else {
             self.client_action(
                 &headers,

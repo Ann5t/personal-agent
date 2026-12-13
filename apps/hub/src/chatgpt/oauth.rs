@@ -3,7 +3,7 @@ use super::{
     errors::{self, Stage},
     identity, now,
 };
-use agent_domain::{CHATGPT_API, CHATGPT_ORIGINATOR, Invalid};
+use agent_domain::{CHATGPT_API, Invalid};
 use agent_protocol::Model;
 use anyhow::{Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
@@ -12,7 +12,10 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -24,6 +27,8 @@ const BAD_CATALOG: Invalid = Invalid("未能识别 ChatGPT 返回的模型列表
 const EXPIRED: Invalid = Invalid("ChatGPT 登录已失效。请在模型设置中重新登录。");
 const FORMAT: Invalid = Invalid("ChatGPT 返回的登录信息不完整，请重新登录。");
 pub(super) const NEW: &str = "dynamic_agent_client";
+const AUTHORIZE: &str = "https://auth.openai.com/api/accounts/authorize";
+const BAD_LOGIN: Invalid = Invalid("登录链接无效，请重新生成。");
 const SCOPE: &str = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 pub(super) fn random() -> Result<String> {
     let mut b = [0u8; 32];
@@ -36,6 +41,93 @@ pub(super) fn valid_client(s: &str) -> bool {
         && s != NEW
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+// The browser must see only the documented sign-in fields. OpenAI rejects
+// extra routing parameters such as originator on dynamic registration.
+struct Authorization<'a> {
+    client: &'a str,
+    redirect: &'a str,
+    host: &'a str,
+    state: &'a str,
+    nonce: &'a str,
+    challenge: &'a str,
+    consent: bool,
+}
+
+impl Authorization<'_> {
+    fn url(self) -> Result<String> {
+        let mut url = Url::parse(AUTHORIZE)?;
+        {
+            let mut q = url.query_pairs_mut();
+            q.append_pair("response_type", "code")
+                .append_pair("client_id", self.client)
+                .append_pair("redirect_uri", self.redirect)
+                .append_pair("resource", CHATGPT_API)
+                .append_pair("scope", SCOPE)
+                .append_pair("ext_agent_host_id", self.host)
+                .append_pair("state", self.state)
+                .append_pair("nonce", self.nonce)
+                .append_pair("code_challenge_method", "S256")
+                .append_pair("code_challenge", self.challenge);
+            if self.client == NEW {
+                q.append_pair("agent_name_hint", "Personal Agent");
+            } else if self.consent {
+                q.append_pair("prompt", "consent");
+            }
+        }
+        Ok(url.into())
+    }
+}
+
+// The paired host owns PKCE. The initiating device owns the callback and
+// reconstructs the browser URL instead of forwarding arbitrary host input.
+pub(super) fn browser_url(raw: &str, port: u16, state: &str) -> Result<String> {
+    let url = Url::parse(raw).map_err(|_| BAD_LOGIN)?;
+    ensure!(
+        &url[..url::Position::AfterPath] == AUTHORIZE && url.fragment().is_none(),
+        BAD_LOGIN
+    );
+    let mut fields = HashMap::new();
+    for (key, value) in url.query_pairs() {
+        ensure!(fields.insert(key, value).is_none(), BAD_LOGIN);
+    }
+    let field = |name: &str| {
+        fields
+            .get(name)
+            .map(|v| v.as_ref())
+            .filter(|v| !v.is_empty())
+            .ok_or(BAD_LOGIN)
+    };
+    let client = field("client_id")?;
+    let redirect = field("redirect_uri")?;
+    let nonce = field("nonce")?;
+    let challenge = field("code_challenge")?;
+    let consent = fields.get("prompt").is_some_and(|v| v == "consent");
+    ensure!(
+        (client == NEW || valid_client(client))
+            && field("response_type")? == "code"
+            && field("resource")? == CHATGPT_API
+            && field("scope")? == SCOPE
+            && field("state")? == state
+            && redirect == format!("http://127.0.0.1:{port}/auth/callback")
+            && field("code_challenge_method")? == "S256"
+            && [state, nonce, challenge]
+                .iter()
+                .all(|s| s.len() == 43 && B64.decode(s).is_ok())
+            && (!fields.contains_key("prompt") || (client != NEW && consent)),
+        BAD_LOGIN
+    );
+    Authorization {
+        client,
+        redirect,
+        host: field("ext_agent_host_id")?,
+        state,
+        nonce,
+        challenge,
+        consent,
+    }
+    .url()
 }
 
 pub(super) struct Attempt {
@@ -68,32 +160,16 @@ impl Attempt {
         })
     }
     pub fn authorize(&self, host: &str, consent: bool) -> Result<String> {
-        let mut url = Url::parse("https://auth.openai.com/api/accounts/authorize")?;
-        {
-            let mut q = url.query_pairs_mut();
-            q.append_pair("response_type", "code")
-                .append_pair("client_id", self.client.as_deref().unwrap_or(NEW))
-                .append_pair("originator", CHATGPT_ORIGINATOR)
-                .append_pair("redirect_uri", &self.redirect)
-                .append_pair("resource", CHATGPT_API)
-                .append_pair("scope", SCOPE)
-                .append_pair("ext_agent_host_id", host)
-                .append_pair("state", &self.state)
-                .append_pair("nonce", &self.nonce)
-                .append_pair("code_challenge_method", "S256")
-                .append_pair(
-                    "code_challenge",
-                    &B64.encode(Sha256::digest(self.verifier.as_bytes())),
-                );
-            // No token or login hint crosses the device boundary. The browser
-            // lets a returning user select the registered account.
-            if self.client.is_none() {
-                q.append_pair("agent_name_hint", "Personal Agent");
-            } else if consent {
-                q.append_pair("prompt", "consent");
-            }
+        Authorization {
+            client: self.client.as_deref().unwrap_or(NEW),
+            redirect: &self.redirect,
+            host,
+            state: &self.state,
+            nonce: &self.nonce,
+            challenge: &B64.encode(Sha256::digest(self.verifier.as_bytes())),
+            consent,
         }
-        Ok(url.into())
+        .url()
     }
     pub fn issued(&self, client: Option<String>) -> Result<String> {
         match (&self.client, client) {
@@ -193,6 +269,35 @@ pub(super) struct OpenAI {
     http: Client,
     issuer: String,
     api: String,
+    #[cfg(target_os = "linux")]
+    routes: [&'static str; 2],
+}
+
+// Use reqwest's own matcher when building the client. Only retain a label,
+// never a proxy address or credentials. A selected route is not proof that
+// the proxy reached its upstream or that the account can use the service.
+#[cfg(target_os = "linux")]
+fn proxy_route(
+    matcher: &hyper_util::client::proxy::matcher::Matcher,
+    url: &'static str,
+) -> &'static str {
+    let Some(proxy) = matcher.intercept(&hyper::Uri::from_static(url)) else {
+        return "未指定代理 · ";
+    };
+    let server = proxy.uri();
+    if !matches!(server.scheme_str(), Some("http" | "https")) {
+        return "代理类型不受支持 · ";
+    }
+    let host = server.host().unwrap_or_default().trim_matches(['[', ']']);
+    if host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|a| a.is_loopback())
+    {
+        "选用本机代理 · "
+    } else {
+        "选用环境代理 · "
+    }
 }
 async fn content(
     mut response: reqwest::Response,
@@ -225,7 +330,14 @@ async fn request(req: RequestBuilder, stage: Stage, limit: usize) -> Result<Zero
 }
 impl OpenAI {
     pub fn new() -> Result<Self> {
+        #[cfg(target_os = "linux")]
+        let matcher = hyper_util::client::proxy::matcher::Matcher::from_system();
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            routes: [
+                proxy_route(&matcher, AUTH),
+                proxy_route(&matcher, CHATGPT_API),
+            ],
             http: Client::builder()
                 .redirect(Policy::none())
                 .retry(reqwest::retry::never())
@@ -241,6 +353,8 @@ impl OpenAI {
     #[cfg(test)]
     pub(super) fn fixture(base: String) -> Self {
         Self {
+            #[cfg(target_os = "linux")]
+            routes: ["", ""],
             http: Client::builder()
                 .no_proxy()
                 .redirect(Policy::none())
@@ -253,16 +367,13 @@ impl OpenAI {
     fn token(&self) -> RequestBuilder {
         self.http
             .post(format!("{}/api/accounts/oauth/token", self.issuer))
-            .header("originator", CHATGPT_ORIGINATOR)
     }
     fn public_keys(&self) -> RequestBuilder {
         self.http
             .get(format!("{}/.well-known/jwks.json", self.issuer))
     }
     fn catalog_request(&self) -> RequestBuilder {
-        self.http
-            .get(format!("{}/models", self.api))
-            .header("originator", CHATGPT_ORIGINATOR)
+        self.http.get(format!("{}/models", self.api))
     }
     // Opt-in transport check from the selected host. No account, token,
     // URL from the client, inference request or untrusted body is involved.
@@ -274,6 +385,13 @@ impl OpenAI {
             };
             let status = response.status();
             if status == StatusCode::FORBIDDEN {
+                let raw = content(response, 32 * 1024, Stage::Keys)
+                    .await
+                    .unwrap_or_default();
+                let error = serde_json::from_slice(&raw).unwrap_or_default();
+                if errors::code(&error) == Some("unsupported_country_region_territory") {
+                    return "OpenAI 不支持主服务所在的访问地区（HTTP 403）".into();
+                }
                 return "访问被拒绝（HTTP 403）".into();
             }
             if status != StatusCode::OK && (keys || status != StatusCode::UNAUTHORIZED) {
@@ -297,6 +415,11 @@ impl OpenAI {
         let (auth, models) = tokio::join!(
             probe(self.public_keys(), true),
             probe(self.catalog_request(), false)
+        );
+        #[cfg(target_os = "linux")]
+        let (auth, models) = (
+            format!("{}{auth}", self.routes[0]),
+            format!("{}{models}", self.routes[1]),
         );
         serde_json::json!({"auth":auth,"models":models})
     }
