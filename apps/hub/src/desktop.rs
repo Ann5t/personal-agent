@@ -33,7 +33,7 @@ fn write_ready(path: &Path, url: &str) -> Result<()> {
 
 pub fn run() -> Result<()> {
     #[cfg(target_os = "linux")]
-    if terminal::handle()? {
+    if terminal::manage()? || terminal::handle()? {
         return Ok(());
     }
     let mut data: Option<PathBuf> = None;
@@ -51,6 +51,12 @@ pub fn run() -> Result<()> {
                 data = Some(PathBuf::from(args.next().context("请指定数据目录")?))
             }
             Some("--headless") => headless = true,
+            #[cfg(target_os = "linux")]
+            Some("--desktop") => {
+                if env::var_os("DISPLAY").is_none() && env::var_os("WAYLAND_DISPLAY").is_none() {
+                    bail!("没有图形桌面。请用安装包选择主服务或加入已有网络。")
+                }
+            }
             #[cfg(target_os = "linux")]
             Some("--stop") => stop = true,
             #[cfg(windows)]

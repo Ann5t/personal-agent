@@ -10,8 +10,8 @@ config=${XDG_CONFIG_HOME:-"$HOME/.config"}
 unit=$config/systemd/user/personal-agent.service
 mode=${1-}
 case "$mode" in
-    ''|--server|--connect|--uninstall) ;;
-    *) fail "用 ./install.sh 安装桌面版，--server 部署主服务，--connect 加入已有主服务，--uninstall 卸载。" ;;
+    ''|--choose|--desktop|--server|--connect|--upgrade|--uninstall|--reset) ;;
+    *) fail "运行 ./install.sh --choose 选择安装方式。安装后运行 ~/personal-agent 管理。" ;;
 esac
 [ "$#" -le 1 ] || fail "请只选一种安装方式。连接码在提示后粘贴。"
 case "$data" in /*) ;; *) fail "数据目录需要使用绝对路径。" ;; esac
@@ -20,7 +20,14 @@ if printf '%s' "$data" | LC_ALL=C grep -q '[[:cntrl:]]'; then fail "数据目录
 base=$data/$id
 menu=$data/applications/$id.desktop
 bin=$HOME/.local/bin/personal-agent
+shortcut=$HOME/personal-agent
 installed=$base/personal-agent
+if [ "$mode" = --reset ]; then
+    mode=--uninstall
+    reset=yes
+else
+    reset=no
+fi
 if [ -L "$base" ] || [ -L "$menu" ]; then fail "安装位置已有链接，原文件已保留。"; fi
 if [ -e "$base" ] && ! grep -Fxq "$id" "$base/.owned" 2>/dev/null; then
     fail "安装位置已有其他文件。原文件已保留。"
@@ -43,6 +50,44 @@ managed=false
 if [ -f "$unit" ] && [ ! -L "$unit" ] && grep -Fxq "# $id" "$unit"; then
     managed=true
 fi
+if [ "$mode" = --choose ]; then
+    [ -t 0 ] && [ -t 1 ] || fail "请在交互终端运行安装文件。"
+    if [ -f "$base/.owned" ]; then
+        printf '\n个人助手已安装。继续会保留项目、设置和设备授权。\n'
+        printf '  1  更新或修复当前安装\n  2  管理已安装的版本\n  0  退出\n请选择 > '
+        IFS= read -r option || exit 0
+        case "$option" in
+            1) mode=--upgrade ;;
+            2) exec "$installed" --menu ;;
+            0|'') exit 0 ;;
+            *) fail "未进行更改。请重新选择菜单中的数字。" ;;
+        esac
+    else
+        printf '\n个人助手  ·  选择这台设备的用途\n\n'
+        printf '  1  作为主服务，保存项目，供手机和电脑连接\n'
+        printf '  2  加入已有主服务，从另一台设备领取工作\n'
+        printf '  3  使用桌面版，在本机浏览器中打开\n'
+        printf '  0  退出\n请选择 > '
+        IFS= read -r option || exit 0
+        case "$option" in
+            1) mode=--server ;;
+            2) mode=--connect ;;
+            3) mode=--desktop ;;
+            0|'') exit 0 ;;
+            *) fail "未进行更改。请重新选择菜单中的数字。" ;;
+        esac
+    fi
+fi
+upgrade=false
+if [ "$mode" = --upgrade ]; then
+    [ -f "$base/.owned" ] || fail "未找到以前的安装，请先运行安装文件。"
+    upgrade=true
+    if "$managed"; then mode=--server; else mode=--desktop; fi
+fi
+if [ "$mode" = --desktop ]; then mode=; fi
+if [ "$mode" != --uninstall ] && { [ -e "$bin" ] || [ -L "$bin" ]; } && [ "$(readlink "$bin" || true)" != "$installed" ]; then
+    fail "命令位置已被其他程序占用，原文件已保留。"
+fi
 case "$mode" in
     --server|--connect)
         [ -t 0 ] && [ -t 1 ] || fail "请在交互终端执行，连接码不会写到日志。"
@@ -56,9 +101,6 @@ case "$mode" in
         if ! "$managed" && systemctl --user cat personal-agent.service >/dev/null 2>&1; then
             fail "已有同名服务，请先核对其来源。"
         fi
-        if { [ -e "$bin" ] || [ -L "$bin" ]; } && [ "$(readlink "$bin" || true)" != "$installed" ]; then
-            fail "命令位置已被其他程序占用，原文件已保留。"
-        fi
         mkdir -p -- "$config/systemd/user"
         ;;
     '')
@@ -66,6 +108,14 @@ case "$mode" in
         ;;
 esac
 
+if [ "$reset" = yes ]; then
+    [ -t 0 ] && [ -t 1 ] || fail "需要本人在终端确认。"
+    [ -f "$base/.owned" ] && [ -f "$data/PersonalAgent/assistant.sqlite3" ] && [ ! -L "$data/PersonalAgent" ] || fail "未找到可安全移走的个人助手数据。"
+    printf '这会移走所有记录、设置和授权。重新安装将从头设置。旧数据连同本机密钥放在原目录旁，请妥善保管。\n'
+    printf '输入 RESET 确认，直接回车取消 > '
+    IFS= read -r answer || exit 0
+    [ "$answer" = RESET ] || { printf '已取消。\n'; exit 0; }
+fi
 if "$managed"; then
     systemctl --user stop personal-agent.service || fail "请先停止后台服务。"
 fi
@@ -82,7 +132,13 @@ if [ "$mode" = --uninstall ]; then
         systemctl --user daemon-reload
     fi
     if [ "$(readlink "$bin" || true)" = "$installed" ]; then rm -f -- "$bin"; fi
-    rm -f -- "$menu" "$installed" "$base/mark.svg" "$base/THIRD-PARTY.txt" "$base/.owned"
+    if [ "$(readlink "$shortcut" || true)" = "$installed" ]; then rm -f -- "$shortcut"; fi
+    if [ "$reset" = yes ]; then
+        saved=$(mktemp -d "$data/PersonalAgent.saved.XXXXXXXX")
+        mv -T -- "$data/PersonalAgent" "$saved/PersonalAgent"
+        printf '旧数据已移到 %s/PersonalAgent，请勿分享。\n' "$saved"
+    fi
+    rm -f -- "$menu" "$installed" "$base/mark.svg" "$base/THIRD-PARTY.txt" "$base/install.sh" "$base/.owned"
     rmdir -- "$base" 2>/dev/null || true
     printf '%s\n' '已卸载。对话、资料和设置仍保留在本机。'
     exit 0
@@ -91,11 +147,12 @@ mkdir -p -- "$base" "$data/applications" "$HOME/.local/bin"
 printf '%s\n' "$id" >"$base/.owned"
 stage=$(mktemp -d "$base/.stage.XXXXXXXX")
 cleanup() {
-    rm -f -- "$stage/personal-agent" "$stage/mark.svg" "$stage/THIRD-PARTY.txt" "$stage/menu"
+    rm -f -- "$stage/personal-agent" "$stage/mark.svg" "$stage/THIRD-PARTY.txt" "$stage/install.sh" "$stage/menu"
     rmdir -- "$stage" || true
 }
 trap cleanup EXIT
 install -m 755 personal-agent "$stage/personal-agent"
+install -m 700 install.sh "$stage/install.sh"
 install -m 644 mark.svg THIRD-PARTY.txt "$stage/"
 exec_path=$(printf '%s' "$installed" | sed 's/%/%%/g')
 cat >"$stage/menu" <<EOF
@@ -117,9 +174,16 @@ EOF
 chmod 644 "$stage/menu"
 mv -fT -- "$stage/mark.svg" "$base/mark.svg"
 mv -fT -- "$stage/THIRD-PARTY.txt" "$base/THIRD-PARTY.txt"
+mv -fT -- "$stage/install.sh" "$base/install.sh"
 mv -fT -- "$stage/menu" "$menu"
 mv -fT -- "$stage/personal-agent" "$installed"
 if [ ! -e "$bin" ] && [ ! -L "$bin" ]; then ln -s "$installed" "$bin"; fi
+if [ ! -e "$shortcut" ] && [ ! -L "$shortcut" ]; then
+    ln -sT -- "$installed" "$shortcut" || true
+fi
+entry='~/.local/bin/personal-agent'
+if [ "$(readlink "$shortcut" || true)" = "$installed" ]; then entry='~/personal-agent'; fi
+printf '\n管理入口  %s\n可在终端发码、更新、备份和卸载，无需保留安装包。\n' "$entry"
 
 if [ "$mode" = --server ] || [ "$mode" = --connect ]; then
     # RuntimeDirectory is private and systemd removes the ephemeral local URL on stop.
@@ -152,7 +216,10 @@ EOF
     if [ "$(loginctl show-user "$(id -u)" -p Linger --value 2>/dev/null || true)" != yes ]; then
         printf '%s\n' '需要退出 SSH 后继续运行和开机启动时，执行 loginctl enable-linger "$USER"。'
     fi
-    if [ "$mode" = --server ]; then
+    if "$upgrade"; then
+        printf '已更新后台服务，原有配置已保留。\n'
+        "$installed" --list-devices
+    elif [ "$mode" = --server ]; then
         "$installed" --setup-server
     else
         "$installed" --join

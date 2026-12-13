@@ -8,6 +8,8 @@ Intended for a Linux x64 CI machine with systemd, run as root.
 from __future__ import annotations
 
 import argparse
+import json
+import urllib.request
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -22,6 +24,7 @@ import uuid
 
 parser = argparse.ArgumentParser()
 parser.add_argument("package", type=Path)
+parser.add_argument("--installer", type=Path)
 args = parser.parse_args()
 if not __debug__ or os.geteuid() or not hasattr(os, "setns"):
     raise SystemExit("Use Python 3.12+ as root in a Linux test VM, without -O.")
@@ -141,6 +144,15 @@ def terminal(env, command, inputs="", expected=True):
             proc.wait(timeout=5)
 
 
+def local(session, op, **values):
+    url, token = session.read_text().split("#")
+    req = urllib.request.Request(url + "api", json.dumps(dict(op=op, **values)).encode(), {
+        "Content-Type": "application/json", "Authorization": "Bearer " + token,
+    })
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10) as response:
+        return json.load(response)
+
+
 def test(home):
     package = home / "package"
     package.mkdir()
@@ -160,6 +172,10 @@ def test(home):
         assert "<one-time code>" in output
         assert (session.stat().st_mode & 0o777) == 0o600
         assert db.exists() and unit.exists()
+        entry = home / "personal-agent"
+        assert entry.resolve() == exe.resolve() and shutil.which("personal-agent", path=env["PATH"]) is None
+        assert "备份与恢复" in terminal(env, [entry], "0\n")
+        assert "<one-time code>" in terminal(env, [entry], "1\n1\n\n0\n0\n")
         assert "PA1|" not in unit.read_text()
         assert "11.20.30.40:18443" in terminal(env, [exe, "--list-devices"])
         assert "<one-time code>" in terminal(env, [exe, "--connection-code"])
@@ -177,6 +193,37 @@ def test(home):
         upgraded = terminal(env, [installer, "--server"])
         assert "<one-time code>" not in upgraded
         assert session.read_bytes() != old_session
+        assert "沿用原主服务设置" in upgraded
+        project = local(session, "create", kind="project", title="一台服务器的测试")
+        pw = "temporary-12345"
+        backup = home / "my project.pabackup"
+        terminal(env, [entry, "--backup"], f"{backup}\n{pw}\n{pw}\n")
+        assert backup.stat().st_mode & 0o077 == 0
+        assert project["id"].encode() not in backup.read_bytes()
+        assert "取消" in terminal(env, [entry, "--uninstall"], "2\nn\n")
+        assert db.exists() and session.exists()
+        if args.installer:
+            package_file = home / "upgrade with spaces.run"
+            payload = args.installer.read_bytes()
+            package_file.write_bytes(payload[:-1] + bytes([payload[-1] ^ 1]))
+            old = session.read_bytes()
+            assert "签名" in terminal(env, [entry, "--update", package_file], expected=False)
+            assert session.read_bytes() == old
+            package_file.write_bytes(payload)
+            terminal(env, [entry, "--update", package_file], "y\n")
+            assert local(session, "overview")["spaces"][0]["id"] == project["id"]
+            assert not list(home.glob(".personal-agent-setup.*"))
+        terminal(env, [entry, "--uninstall"], "1\ny\n")
+        assert db.exists() and not entry.is_symlink() and not unit.exists()
+        terminal(env, [installer, "--server"])
+        assert local(session, "overview")["spaces"][0]["id"] == project["id"]
+        terminal(env, [entry, "--uninstall"], "2\nRESET\n")
+        assert not db.exists() and len(list((home / "data").glob("PersonalAgent.saved.*"))) == 1
+        terminal(env, [installer, "--choose"], "1\n主服务\n11.20.30.40\n\ny\n")
+        assert not local(session, "overview")["spaces"]
+        terminal(env, [entry, "--restore"], f"{backup}\n{pw}\ny\n")
+        assert local(session, "overview")["spaces"][0]["title"] == project["title"]
+        print("PASS: menu, cancellation, portable encrypted backup, reinstall, reset and restore.",flush=True)
         assert "11.20.30.40:18443" in terminal(env, [exe, "--list-devices"])
         assert "已停止" in terminal(env, [exe, "--stop-sharing"], "y\n")
         assert "已关闭" in terminal(env, [exe, "--list-devices"])

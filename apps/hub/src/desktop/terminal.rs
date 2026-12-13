@@ -11,7 +11,15 @@ use std::{
     time::Duration,
 };
 
-pub(super) const HELP: &str = "后台服务（安装时选 ./install.sh --server 或 --connect）
+mod transfer;
+mod update;
+pub(super) const HELP: &str = "已安装的 Linux 版
+  --menu              打开交互管理菜单（也可直接运行 ~/personal-agent）
+  --update 文件.run   验证并安装更新，保留数据
+  --uninstall         卸载，默认保留数据
+后台服务（安装时选主服务或加入已有网络）
+  --backup            备份到加密文件
+  --restore           从备份恢复
   --setup-server      设置主服务网卡、地址和端口
   --manager-code      为自己的管理设备生成一次性连接码
   --connection-code   为普通设备生成一次性连接码
@@ -25,6 +33,43 @@ pub(super) const HELP: &str = "后台服务（安装时选 ./install.sh --server
 const START: &str = "无法联系后台服务。请用 systemctl --user status personal-agent 查看状态。";
 const REJECTED: &str = "主服务未接受本次操作。";
 
+pub(super) fn manage() -> Result<bool> {
+    use std::{os::unix::process::CommandExt, process::Command};
+    let mut args = env::args_os().skip(1);
+    let action = args.next();
+    let interactive = io::stdout().is_terminal() && io::stdin().is_terminal();
+    if !(matches!(
+        action.as_deref().and_then(|a| a.to_str()),
+        Some("--menu" | "--uninstall" | "--update")
+    ) || action.is_none() && interactive)
+    {
+        return Ok(false);
+    }
+    let app = env::current_exe()?;
+    if !app.with_file_name(".owned").is_file() || !app.with_file_name("install.sh").is_file() {
+        if action.is_none() {
+            return Ok(false);
+        }
+        bail!("请运行已安装的 ~/.local/bin/personal-agent 管理本机。")
+    }
+    ensure!(interactive, "请在交互终端中管理个人助手。");
+    let mode = action.unwrap_or_else(|| "--menu".into());
+    if mode == "--update" {
+        let file = args.next().context("请提供 .run 安装包路径。")?;
+        ensure!(args.next().is_none(), "仅能提供一个安装包。");
+        update::install(&file)?;
+        return Ok(true);
+    }
+    ensure!(args.next().is_none(), "菜单不接受其他参数。");
+    let error = Command::new("/bin/sh")
+        .args(["-c", include_str!("../../../../tools/linux/manager.sh")])
+        .arg(app)
+        .arg(mode)
+        .env("PA_VERSION", agent_protocol::VERSION)
+        .exec();
+    Err(error.into())
+}
+
 pub(super) fn handle() -> Result<bool> {
     let mut args = env::args().skip(1);
     let Some(op) = args.next() else {
@@ -33,6 +78,8 @@ pub(super) fn handle() -> Result<bool> {
     if !matches!(
         op.as_str(),
         "--setup-server"
+            | "--backup"
+            | "--restore"
             | "--manager-code"
             | "--connection-code"
             | "--list-devices"
@@ -142,6 +189,8 @@ impl Local {
         let host = &state["host"];
         match op {
             "--setup-server" => self.setup(&state).await?,
+            "--backup" => self.backup().await?,
+            "--restore" => self.restore().await?,
             "--connection-code" | "--manager-code" => self.issue(op == "--manager-code").await?,
             "--join" => self.join(&state).await?,
             "--list-devices" => {
@@ -199,7 +248,7 @@ impl Local {
             "--stop-sharing" => {
                 if confirm("关闭设备连接？已连接的设备将离线。")? {
                     self.api(json!({"op":"shutdown"})).await?;
-                    println!("已停止。运行 personal-agent --setup-server 可重新设置。")
+                    println!("已停止。运行 ~/.local/bin/personal-agent --setup-server 可重新设置。")
                 }
             }
             "--enable-python" | "--disable-python" => {
@@ -225,9 +274,18 @@ impl Local {
         ensure!(state["active"].is_null(), "当前已连接其他主服务。");
         let host = &state["host"];
         if host["enabled"] == true {
+            let address = host["endpoint"]
+                .as_str()
+                .or_else(|| host["address"].as_str())
+                .unwrap_or("未设置");
+            println!("安装完成，已沿用原主服务设置。设备地址 {address}");
+            if let Some(problem) = host["problem"].as_str() {
+                println!("连接服务需要处理  {problem}")
+            }
             println!(
-                "这台主服务已经过设置。新增设备请用 personal-agent --connection-code，修改地址前请先用 --stop-sharing。"
+                "管理设备请用 ~/.local/bin/personal-agent --manager-code。普通设备请用 ~/.local/bin/personal-agent --connection-code。"
             );
+            println!("更改地址请从管理菜单选择“服务与网络”。");
             return Ok(());
         }
         let mut ips = Vec::new();
@@ -328,7 +386,7 @@ impl Local {
             let status = self.api(json!({"op":"poll"})).await?;
             if let Some(name) = status["active"]["name"].as_str() {
                 println!(
-                    "已连接到“{name}”。要开启隔离计算，请运行 personal-agent --enable-python。"
+                    "已连接到“{name}”。要开启隔离计算，请运行 ~/.local/bin/personal-agent --enable-python。"
                 );
                 return Ok(());
             }

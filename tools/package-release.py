@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import struct
+import subprocess
 import tarfile
 import zipfile
 
@@ -108,6 +109,9 @@ for arch, relative, machine in [
         meta.size, meta.mode = len(manifest), 0o644
         archive.addfile(meta, io.BytesIO(manifest))
     assets.append(package)
+if os.getenv("PA_SIGNING_PATH"):
+    subprocess.run(["node", str(ROOT / "tools/linux/package.mjs"), str(out)], check=True)
+    assets.extend(out / f"{name}-linux-{arch}.run" for arch in ("x64", "arm64"))
 if args.notices:
     copy(args.notices, "THIRD-PARTY.txt")
 sums = "".join(f"{digest(asset)}  {asset.name}\n" for asset in assets)
