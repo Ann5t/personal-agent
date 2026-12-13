@@ -2,7 +2,7 @@ import { TransferLink } from './backup'
 import { Installation } from './installation'
 import { GoalChoice } from './goal-choice'
 import { useState } from 'react'
-import { WebSource, WebSettings, WebChoice } from './web-sources'
+import { WebSource, WebSettings, WebChoice, deepseekSource } from './web-sources'
 import { Devices } from './devices'
 import {
   Check,
@@ -53,14 +53,20 @@ const blankModel = (id: string): Model => ({
   images: false,
 })
 const findEntry = (s?: Service) =>
-  s ? entries.find((t) => t.api === s.api && s.endpoint === t.url) || entries[2] : entries[0]
+  s
+    ? deepseekSource(s)
+      ? entries[0]
+      : entries.find((t) => t.api === s.api && s.endpoint === t.url) || entries[2]
+    : entries[0]
 
 export function Connect({ service, previous }: { service?: Service; previous: boolean }) {
   const { popPanel, info, refresh, notice } = useSession()
   const [entry, setEntry] = useState<(typeof entries)[number]>(findEntry(service))
   const [name, setName] = useState(service?.name || entry.name)
   const [endpoint, setEndpoint] = useState<string>(service?.endpoint || entry.url)
-  const [protocol, setProtocol] = useState<Api>(service?.api || entry.api)
+  const [protocol, setProtocol] = useState<Api>(
+    service && deepseekSource(service) ? 'deepseek' : service?.api || entry.api,
+  )
   const [secret, setSecret] = useState('')
   const [models, setModels] = useState<Model[]>(service?.models || [])
   const [catalog, setCatalog] = useState<Model[]>([])
@@ -69,9 +75,24 @@ export function Connect({ service, previous }: { service?: Service; previous: bo
   const [custom, setCustom] = useState('')
   const [confirm, ask] = useState(false)
   const { busy, error, setError, run } = useAction()
+  const shared =
+    entry.key === 'deepseek' && info.extended_search
+      ? service
+        ? deepseekSource(service)
+          ? service
+          : undefined
+        : info.services.find(deepseekSource)
+      : undefined
+  const existing = shared || service
   const input = {
-    service: { id: service?.id || '', name: name.trim(), api: protocol, endpoint, models },
-    key: service && !secret ? null : secret.trim(),
+    service: {
+      id: existing?.id || '',
+      name: name.trim(),
+      api: protocol,
+      endpoint: shared?.endpoint || endpoint,
+      models,
+    },
+    key: existing && !secret ? null : secret.trim(),
   }
   const builtin = entry.key !== 'custom'
   function choose(e: typeof entry) {
@@ -91,7 +112,7 @@ export function Connect({ service, previous }: { service?: Service; previous: bo
   function discover() {
     void run(async () => {
       if (!endpoint.trim()) throw new Error('请先填写服务地址。')
-      if (builtin && !secret.trim() && !service?.has_key) throw new Error('请先粘贴 API 密钥。')
+      if (builtin && !secret.trim() && !existing?.has_key) throw new Error('请先粘贴 API 密钥。')
       const result = await api<Model[]>({ op: 'discover', input })
       setCatalog(result)
       setQuery('')
@@ -108,7 +129,7 @@ export function Connect({ service, previous }: { service?: Service; previous: bo
   function save() {
     void run(async () => {
       if (!endpoint.trim()) throw new Error('请填写服务地址。')
-      if (builtin && !secret.trim() && !service?.has_key) throw new Error('请先粘贴 API 密钥。')
+      if (builtin && !secret.trim() && !existing?.has_key) throw new Error('请先粘贴 API 密钥。')
       const list =
         manual && custom.trim() && !selected.includes(custom.trim())
           ? [...models, blankModel(custom.trim())]
@@ -210,8 +231,10 @@ export function Connect({ service, previous }: { service?: Service; previous: bo
               setCatalog([])
             }}
             placeholder={
-              service?.has_key
-                ? '留空保留原密钥'
+              existing?.has_key
+                ? shared
+                  ? '已沿用搜索密钥'
+                  : '留空保留原密钥'
                 : builtin
                   ? '粘贴服务商提供的密钥'
                   : '无需密钥时可留空'
@@ -220,7 +243,14 @@ export function Connect({ service, previous }: { service?: Service; previous: bo
             autoCapitalize="none"
             spellCheck={false}
           />
-          {(builtin || !!service) && <small>{endpoint}</small>}
+          {(builtin || !!service) && <small>{shared?.endpoint || endpoint}</small>}
+          {entry.key === 'deepseek' && (
+            <small>
+              {shared
+                ? '已接入搜索，直接读取模型列表即可。更换密钥会同时更新搜索。'
+                : '与 DeepSeek 搜索共用密钥。'}
+            </small>
+          )}
         </label>
         {!catalog.length && (
           <div className="actions">
@@ -313,12 +343,15 @@ export function Connect({ service, previous }: { service?: Service; previous: bo
             ))}
           </div>
         )}
-        {service && (
+        {service && !shared && (
           <div className="remove">
             {confirm ? (
               <>
                 <BackStep onBack={() => ask(false)} />
-                <p>删除后会移除本机保存的密钥。原有对话和文件仍然保留。</p>
+                <p>
+                  {service.api === 'deepseek' ? '模型和搜索会一并移除。' : ''}
+                  删除后会移除保存的密钥。原有对话和文件仍然保留。
+                </p>
                 <div className="actions">
                   <button className="quiet" onClick={() => ask(false)}>
                     取消
@@ -510,7 +543,9 @@ export function ModelPicker({
           inside={(s) => {
             if (s) {
               const keep = value.sources.filter((id) => info.services.some((row) => row.id === id))
-              if (keep.length < 6) choose({ ...value, web: 'multiple', sources: [...keep, s.id] })
+              if (keep.includes(s.id)) choose({ ...value, web: 'multiple', sources: keep })
+              else if (keep.length < 6)
+                choose({ ...value, web: 'multiple', sources: [...keep, s.id] })
               else notice('已保存。一次最多选六家，请先取消一个来源。')
             }
             showSource(false)
@@ -779,6 +814,18 @@ export function Settings({
               )}
               <div>
                 {info.services.some((s) => s.models.length > 0) && <h4>模型服务</h4>}
+                {info.extended_search &&
+                  info.services.filter(deepseekSource).map((s) => (
+                    <Row
+                      key={s.id}
+                      icon={<Server />}
+                      tail={<ChevronRight />}
+                      onClick={() => panel({ view: 'connect', service: s })}
+                    >
+                      {s.name}
+                      <small>已沿用搜索密钥，选择模型</small>
+                    </Row>
+                  ))}
                 {info.services
                   .filter((s) => s.models.length)
                   .map((s) => (

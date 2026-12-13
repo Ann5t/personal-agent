@@ -275,8 +275,7 @@ impl App {
                             .into_iter()
                             .find(|s| {
                                 s.id == input.service.id
-                                    && s.api == input.service.api
-                                    && s.endpoint == input.service.endpoint
+                                    && rules::same_credentials(s, &input.service)
                             })
                             .ok_or(Invalid("接口地址已改变，请添加新服务。"))?;
                         db.credential(&existing)?

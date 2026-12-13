@@ -47,7 +47,7 @@ impl Store {
                 bail!(Invalid("接入已移除，请重新添加。"));
             }
             if let Some((old, _)) = &prev
-                && (old.endpoint != service.endpoint || old.api != service.api)
+                && !rules::same_credentials(old, &service)
             {
                 bail!(Invalid(
                     "如需更换服务地址或接口，请单独添加，原来的对话不会自动改用新地址。"

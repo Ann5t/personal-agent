@@ -66,6 +66,20 @@ pub fn endpoint(input: &str) -> Result<String> {
     Ok(base.trim_end_matches('/').to_string())
 }
 
+/// An existing credential must never be moved to another site. The only
+/// protocol upgrade is from the official DeepSeek search endpoint to its
+/// combined model/search service on that exact same endpoint.
+pub fn same_credentials(old: &Service, new: &Service) -> bool {
+    old.endpoint == new.endpoint
+        && (old.api == new.api
+            || (old.api == Api::DeepseekSearch
+                && new.api == Api::Deepseek
+                && matches!(
+                    old.endpoint.as_str(),
+                    "https://api.deepseek.com" | "https://api.deepseek.com/v1"
+                )))
+}
+
 pub fn service(input: &mut Service) -> Result<()> {
     input.name = label(&input.name)?;
     input.endpoint = endpoint(&input.endpoint)?;

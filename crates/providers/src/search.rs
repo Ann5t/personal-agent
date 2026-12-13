@@ -19,6 +19,18 @@ fn results(api: Api, value: &Value) -> Result<Vec<Citation>> {
             return Ok(vec![]);
         }
         &value["web"]["results"]
+    } else if api == Api::Firecrawl {
+        if value["success"] == false {
+            return Err(Fault::Rejected);
+        }
+        &value["data"]["web"]
+    } else if api == Api::Bocha {
+        if !value["code"].is_null() && value["code"] != 200 && value["code"] != "200" {
+            return Err(Fault::Rejected);
+        }
+        &value["data"]["webPages"]["value"]
+    } else if api == Api::YouCom {
+        &value["results"]["web"]
     } else {
         &value["results"]
     };
@@ -32,17 +44,36 @@ fn results(api: Api, value: &Value) -> Result<Vec<Citation>> {
         return Err(Fault::Unavailable);
     }
     let mut out = vec![];
-    let field = match api {
-        Api::Brave => "description",
-        Api::Deepseek | Api::DeepseekSearch => "snippet",
-        Api::Searxng | Api::Tavily => "content",
+    let fields: &[&str] = match api {
+        Api::Brave | Api::Firecrawl => &["description"],
+        Api::Deepseek | Api::DeepseekSearch | Api::Perplexity => &["snippet"],
+        Api::Searxng | Api::Tavily => &["content"],
+        Api::Exa => &["highlights", "text"],
+        Api::Bocha => &["summary", "snippet"],
+        Api::YouCom => &["snippets", "description", "highlights"],
+        Api::CustomSearch => &["snippet", "content", "description"],
         _ => return Err(Fault::Format),
     };
     for row in rows.iter().take(80) {
+        let excerpt = fields
+            .iter()
+            .find_map(|&field| {
+                let v = if api == Api::YouCom && field == "highlights" {
+                    &row["contents"][field]
+                } else {
+                    &row[field]
+                };
+                v.as_str()
+                    .or_else(|| v.as_array()?.iter().find_map(Value::as_str))
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or_default();
         if let Some(link) = web::citation(
             row["url"].as_str().unwrap_or_default(),
-            row["title"].as_str().unwrap_or_default(),
-            row[field].as_str().unwrap_or_default(),
+            row[if api == Api::Bocha { "name" } else { "title" }]
+                .as_str()
+                .unwrap_or_default(),
+            excerpt,
         ) {
             web::merge(&mut out, link);
         }
@@ -68,6 +99,17 @@ impl Transport {
                 .form(&[("q",query.as_str()),("format","json")]),key),
             Api::Tavily=>auth(self.0.post(format!("{base}/search"))
                 .json(&json!({"query":query,"max_results":MAX_HITS,"search_depth":"basic","include_answer":false})),key),
+            Api::Perplexity=>auth(self.0.post(format!("{base}/search"))
+                .json(&json!({"query":query,"max_results":MAX_HITS})),key),
+            Api::Exa=>self.0.post(format!("{base}/search")).header("x-api-key",key)
+                .json(&json!({"query":query,"numResults":MAX_HITS,"contents":{"highlights":true}})),
+            Api::Bocha=>auth(self.0.post(format!("{base}/web-search"))
+                .json(&json!({"query":query,"count":MAX_HITS,"summary":true})),key),
+            Api::YouCom=>self.0.post(format!("{base}/search")).header("X-API-Key",key)
+                .json(&json!({"query":query,"count":MAX_HITS})),
+            Api::Firecrawl=>auth(self.0.post(format!("{base}/search"))
+                .json(&json!({"query":query,"limit":MAX_HITS,"sources":[{"type":"web"}]})),key),
+            Api::CustomSearch=>auth(self.0.post(base).json(&json!({"query":query,"max_results":MAX_HITS})),key),
             Api::Deepseek | Api::DeepseekSearch=>{
                 let root=base.strip_suffix("/v1").unwrap_or(&base);
                 auth(self.0.post(format!("{root}/v1/tools/search"))

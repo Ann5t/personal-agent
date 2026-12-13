@@ -9,8 +9,18 @@ const providers = [
   { api: 'deepseek_search', name: 'DeepSeek', endpoint: 'https://api.deepseek.com' },
   { api: 'brave', name: 'Brave Search', endpoint: 'https://api.search.brave.com/res/v1' },
   { api: 'tavily', name: 'Tavily', endpoint: 'https://api.tavily.com' },
+  { api: 'perplexity', name: 'Perplexity', endpoint: 'https://api.perplexity.ai' },
+  { api: 'exa', name: 'Exa', endpoint: 'https://api.exa.ai' },
+  { api: 'bocha', name: '博查', endpoint: 'https://api.bochaai.com/v1' },
+  { api: 'you_com', name: 'You.com', endpoint: 'https://ydc-index.io/v1' },
+  { api: 'firecrawl', name: 'Firecrawl', endpoint: 'https://api.firecrawl.dev/v2' },
   { api: 'searxng', name: 'SearXNG', endpoint: '' },
+  { api: 'custom_search', name: '自定义接入', endpoint: '' },
 ] as const
+const original = new Set(['deepseek_search', 'brave', 'tavily', 'searxng'])
+export const deepseekSource = (s: Service) =>
+  s.api === 'deepseek_search' &&
+  ['https://api.deepseek.com', 'https://api.deepseek.com/v1'].includes(s.endpoint)
 export const searchable = (s: Service) =>
   s.api === 'deepseek' || providers.some((p) => p.api === s.api)
 
@@ -38,7 +48,13 @@ export function WebSettings() {
               }
             >
               {s.name}
-              <small>{s.api === 'deepseek' ? '沿用模型密钥' : new URL(s.endpoint).hostname}</small>
+              <small>
+                {s.api === 'deepseek'
+                  ? '与模型共用密钥'
+                  : deepseekSource(s)
+                    ? '已可用于接入模型'
+                    : new URL(s.endpoint).hostname}
+              </small>
             </Row>
           ),
         )}
@@ -73,12 +89,17 @@ export function WebSource({
     service?.api || (info.services.some((s) => s.api === 'deepseek') ? 'brave' : 'deepseek_search'),
   )
   const template = providers.find((t) => t.api === kind)!
+  const [format, selectFormat] = useState<Api>('custom_search')
+  const actual = kind === 'custom_search' && !service ? format : kind
   const [address, changeAddress] = useState(service?.endpoint || '')
   const [secret, changeSecret] = useState('')
   const [label, name] = useState(service?.name || '')
   const [confirm, remove] = useState(false)
   const { busy, error, run, setError } = useAction()
-  const custom = kind === 'searxng'
+  const custom =
+    kind === 'searxng' ||
+    kind === 'custom_search' ||
+    (!!service && service.endpoint !== template.endpoint)
   const same =
     !service &&
     !custom &&
@@ -91,12 +112,16 @@ export function WebSource({
     void run(async () => {
       const endpoint =
         service?.endpoint ||
-        (custom ? address.trim().replace(/\/search\/?$/, '') : template.endpoint)
-      if (!endpoint) throw Error('请填写 SearXNG 实例的地址。')
+        (custom
+          ? actual === 'searxng'
+            ? address.trim().replace(/\/search\/?$/, '')
+            : address.trim()
+          : template.endpoint)
+      if (!endpoint) throw Error('请填写服务地址。')
       if (!custom && !secret.trim() && !service?.has_key) throw Error('请粘贴搜索服务的 API 密钥。')
       const display = label.trim() || (custom ? new URL(endpoint).hostname : template.name)
       const input = {
-        service: { id: service?.id || '', name: display, endpoint, api: kind, models: [] },
+        service: { id: service?.id || '', name: display, endpoint, api: actual, models: [] },
         key: service && !secret ? null : secret.trim(),
       }
       const saved = await api<Service>({ op: 'configure', input })
@@ -135,26 +160,61 @@ export function WebSource({
               disabled={busy}
               onChange={(e) => {
                 pick(e.target.value as Api)
+                selectFormat('custom_search')
                 changeSecret('')
                 changeAddress('')
                 name('')
                 setError('')
               }}
             >
-              {providers.map((p) => (
-                <option key={p.api} value={p.api}>
-                  {p.name}
-                </option>
-              ))}
+              {providers
+                .filter((p) => info.extended_search || original.has(p.api))
+                .map((p) => (
+                  <option key={p.api} value={p.api}>
+                    {p.name}
+                  </option>
+                ))}
             </select>
           </label>
         ) : (
           <p>{template.name}</p>
         )}
         {same ? (
-          <p>已经接入 {same.name}。在模型选择里点“多源搜索”即可使用。</p>
+          <>
+            <p>已经接入 {same.name}。在模型选择里点“多源搜索”即可使用。</p>
+            {inside && (
+              <button className="primary" onClick={() => inside(same)}>
+                使用已有来源
+              </button>
+            )}
+          </>
         ) : (
           <>
+            {kind === 'deepseek_search' && !custom && info.extended_search && (
+              <p className="hint">与 DeepSeek 模型共用密钥。接入后在模型设置里选择要用的模型。</p>
+            )}
+            {kind === 'custom_search' && !service && (
+              <label>
+                兼容格式
+                <select
+                  value={format}
+                  onChange={(e) => {
+                    selectFormat(e.target.value as Api)
+                    changeSecret('')
+                    changeAddress('')
+                  }}
+                >
+                  <option value="custom_search">通用 JSON（POST）</option>
+                  {providers
+                    .filter((p) => p.api !== 'custom_search')
+                    .map((p) => (
+                      <option value={p.api} key={p.api}>
+                        {p.name}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            )}
             {(service || custom) && (
               <label>
                 显示名称
@@ -175,9 +235,19 @@ export function WebSource({
                   autoComplete="off"
                   value={address}
                   onChange={(e) => changeAddress(e.target.value)}
-                  placeholder="https://search.example.org"
+                  placeholder={
+                    actual === 'custom_search'
+                      ? 'https://search.example.org/api/search'
+                      : 'https://search.example.org'
+                  }
                 />
-                <small>实例需要允许 JSON 格式的结果。</small>
+                <small>
+                  {actual === 'searxng'
+                    ? '实例需要允许 JSON 格式的结果。'
+                    : actual === 'custom_search'
+                      ? '填写完整接口地址。发送 query、max_results，读取 results 中的 title、url 和 snippet。密钥按 Bearer 发送。'
+                      : '填写兼容服务的基础地址。只给受信任的地址提供该服务专用的密钥。'}
+                </small>
               </label>
             )}
             <label>

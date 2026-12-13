@@ -1,7 +1,19 @@
 import type { Limits, Progress, WorkerModel } from './goal-state'
 export type Mode = 'off' | 'model' | 'multiple'
 export type Api =
-  'chat' | 'responses' | 'deepseek' | 'brave' | 'searxng' | 'tavily' | 'deepseek_search'
+  | 'chat'
+  | 'responses'
+  | 'deepseek'
+  | 'brave'
+  | 'searxng'
+  | 'tavily'
+  | 'deepseek_search'
+  | 'perplexity'
+  | 'exa'
+  | 'bocha'
+  | 'you_com'
+  | 'firecrawl'
+  | 'custom_search'
 export type Model = {
   id: string
   name: string
@@ -116,6 +128,7 @@ export type Overview = {
   shared_reading?: boolean
   page_preview?: boolean
   project_notes?: boolean
+  extended_search?: boolean
   trash?: Record<string, number>
   data_runs?: boolean
   continuous?: boolean

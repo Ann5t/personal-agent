@@ -64,6 +64,43 @@ fn upload(name: &str, data: &str, shared: bool) -> Upload {
 }
 
 #[test]
+fn only_an_official_deepseek_search_registration_can_be_extended_in_place() {
+    let dir = tempdir().unwrap();
+    let db = Store::open(dir.path()).unwrap();
+    let make = |url: &str| {
+        db.configure(ServiceInput {
+            service: Service {
+                id: String::new(),
+                name: "共享".into(),
+                api: Api::DeepseekSearch,
+                endpoint: url.into(),
+                models: vec![],
+                has_key: false,
+            },
+            key: Some("for-test".into()),
+        })
+        .unwrap()
+    };
+    let mut service = make("https://api.deepseek.com");
+    let id = service.id.clone();
+    let extend = |mut service: Service| {
+        service.api = Api::Deepseek;
+        service.models.push(Model {
+            id: "demo".into(),
+            ..Model::default()
+        });
+        db.configure(ServiceInput { service, key: None })
+    };
+    assert!(extend(make("https://other.invalid")).is_err());
+    service.endpoint = "https://api.deepseek.com.other.invalid".into();
+    assert!(extend(service.clone()).is_err());
+    service.endpoint = "https://api.deepseek.com".into();
+    let upgraded = extend(service).unwrap();
+    assert_eq!(upgraded.id, id);
+    assert_eq!(db.credential(&upgraded).unwrap().as_str(), "for-test");
+}
+
+#[test]
 fn start_offline_keep_original_and_use_project_only() {
     let dir = tempdir().unwrap();
     let db = Store::open(dir.path()).unwrap();

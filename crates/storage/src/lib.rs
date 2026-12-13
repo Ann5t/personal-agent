@@ -165,6 +165,7 @@ impl Store {
         Ok(Overview {
             shared_reading: true,
             project_notes: true,
+            extended_search: true,
             trash: Some(trash::counts(&db)?),
             page_preview: true,
             continuous: true,

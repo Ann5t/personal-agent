@@ -58,6 +58,12 @@ pub enum Api {
     Brave,
     Searxng,
     Tavily,
+    Perplexity,
+    Exa,
+    Bocha,
+    YouCom,
+    Firecrawl,
+    CustomSearch,
 }
 
 impl Api {
@@ -297,6 +303,8 @@ pub struct Overview {
     pub page_preview: bool,
     #[serde(default)]
     pub project_notes: bool,
+    #[serde(default)]
+    pub extended_search: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trash: Option<std::collections::BTreeMap<String, i64>>,
     #[serde(default)]
