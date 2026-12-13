@@ -79,6 +79,104 @@ fn policy() -> Policy {
 }
 
 #[test]
+fn follow_a_public_competition_not_a_conversation() {
+    let dir = tempdir().unwrap();
+    let db = Store::open(dir.path()).unwrap();
+    let (choice, source) = setup(&db);
+    let project = db.create_space(SpaceKind::Project, "私密项目名").unwrap();
+    ask(
+        &db,
+        &choice,
+        &project.id,
+        "我想参加星河杯，想了解报名方式。",
+        None,
+    );
+    ask(&db, &choice, &project.id, "远山杯邀请，内部资料", None);
+    let mut p = Policy {
+        web: true,
+        history: true,
+        quiet_end: 0,
+        quiet_start: 0,
+        ..Policy::initial()
+    };
+    db.set_inbox(&p, 0).unwrap();
+    assert_eq!(db.inbox(false, None).unwrap().topics, 0);
+    p.discovery_source = source.clone();
+    p.discovery_history = true;
+    p.web = false;
+    assert!(db.configure_inbox(&p, 1, false).is_err());
+    p.discovery_source = choice.service.clone();
+    assert!(db.set_inbox(&p, 1).is_err());
+    p.discovery_source = source;
+    db.set_inbox(&p, 1).unwrap();
+    let queries = db.inbox(false, None).unwrap().upcoming;
+    assert_eq!(queries, ["星河杯 报名 通知"]);
+    let now = now_ms() + 1;
+    assert!(db.reserve_inbox(now, false).unwrap().is_empty());
+    let job = db
+        .reserve_inbox(now + 65 * DAY, false)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(job.terms, "星河杯 报名 通知");
+    let rows = vec![
+        citation("noise", "星河杯往届回顾"),
+        citation("past", "2017年星河杯报名通知"),
+        citation("different", "太阳杯报名通知"),
+        citation("current", "关于星河杯的最新报名通知"),
+    ];
+    assert!(db.finish_follow(&job, Ok(rows)).unwrap());
+    let items = db.inbox(false, None).unwrap().notices;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].url, "https://library.example.org/current");
+    assert!(items[0].from_chat);
+    assert_eq!(items[0].sources[0].space, project.id);
+    assert!(db.reserve_inbox(now + 181 * DAY, false).unwrap().is_empty());
+    db.allow_inbox(&project.id, false).unwrap();
+    assert!(db.inbox(false, None).unwrap().notices.is_empty());
+}
+
+#[test]
+fn exclude_before_delivery_cancel_source_and_stop_specific_terms() {
+    let dir = tempdir().unwrap();
+    let db = Store::open(dir.path()).unwrap();
+    let (choice, source) = setup(&db);
+    let here = db.create_space(SpaceKind::Project, "这里").unwrap();
+    let other = db.create_space(SpaceKind::Project, "那里").unwrap();
+    ask(&db, &choice, &here.id, "之前参加过星辰杯", None);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let p = Policy {
+        discovery_source: source.clone(),
+        ..Policy::initial()
+    };
+    db.set_inbox(&p, 0).unwrap();
+    assert_eq!(db.inbox(false, None).unwrap().topics, 0);
+    ask(&db, &choice, &here.id, "现在打算参加日光杯", None);
+    ask(&db, &choice, &other.id, "我想参加深空杯", None);
+    assert_eq!(db.inbox(false, None).unwrap().topics, 2);
+    db.mute_topic("深空杯 报名 通知").unwrap();
+    assert!(db.mute_topic("虚构").is_err());
+    let mut jobs = db.reserve_inbox(now_ms() + 1, true).unwrap();
+    assert_eq!(jobs.len(), 1);
+    let job = jobs.pop().unwrap();
+    assert_eq!(job.terms, "日光杯 报名 通知");
+    assert!(db.can_follow(&job).unwrap());
+    db.allow_inbox(&here.id, false).unwrap();
+    assert!(!db.can_follow(&job).unwrap());
+    assert!(
+        !db.finish_follow(&job, Ok(vec![citation("res", "日光杯报名通知")]))
+            .unwrap()
+    );
+    db.resume_topic("深空杯 报名 通知").unwrap();
+    assert_eq!(db.inbox(false, None).unwrap().topics, 1);
+    let job = db.reserve_inbox(now_ms() + 1, true).unwrap().pop().unwrap();
+    db.remove_service(&source).unwrap();
+    assert!(!db.can_follow(&job).unwrap());
+    assert!(!db.inbox(false, None).unwrap().policy.discovery());
+    assert!(db.inbox(false, None).unwrap().notices.is_empty());
+}
+
+#[test]
 fn opt_in_budget_duplicate_claims_and_check_on_delivery() {
     let dir = tempdir().unwrap();
     let db = Store::open(dir.path()).unwrap();

@@ -52,6 +52,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("005_results.sql"),
     include_str!("006_notes.sql"),
     include_str!("007_trash.sql"),
+    include_str!("008_interests.sql"),
 ];
 
 impl Store {

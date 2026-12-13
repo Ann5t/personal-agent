@@ -201,6 +201,15 @@
 .inbox-limit select {
   width: auto;
 }
+.inbox-pref .discovery-destination {
+  margin-top: 10px;
+  justify-content: space-between;
+}
+.discovery-destination select {
+  max-width: 68%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
 .access-confirm,
 .follow-now {
   padding: 14px;

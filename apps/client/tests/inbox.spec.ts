@@ -27,6 +27,61 @@ async function say(page: Page, text: string) {
   await button(page, '发送').click()
   await expect(page.locator('main article.assistant .markup').last()).toBeVisible()
 }
+
+test('随口提过的竞赛也可查新，能先看检索词或停止，私密内容留在原讨论里', async ({
+  page,
+  host,
+  provider,
+}) => {
+  test.setTimeout(40000)
+  await page.setViewportSize({ width: 360, height: 740 })
+  await visitWorkspace(page, host.url)
+  await setup(page, provider.url)
+  await project(page, '研究计划')
+  await say(page, '今天讨论光纤，还想问问星光杯。我的安排还没定下来。')
+  await say(page, '另外，按内部要求准备深空杯。')
+  await openInbox(page)
+  await button(page, '助手设置').click()
+  await expect(page.getByRole('checkbox', { name: '留意聊天里提过的事' })).not.toBeChecked()
+  await button(page, '接入搜索来源').click()
+  await page.getByRole('combobox', { name: '搜索服务' }).selectOption('searxng')
+  await page.getByLabel('显示名称').fill('公开搜索')
+  await page.getByLabel('服务地址').fill(provider.url + '/engineContest')
+  await button(page, '保存').click()
+  await page.getByRole('checkbox', { name: '留意聊天里提过的事' }).check()
+  await expect(page.getByRole('combobox', { name: '查新用的搜索来源' })).toContainText('公开搜索')
+  await page.getByRole('checkbox', { name: /过去 180 天/ }).check()
+  await noClipping(page)
+  await snap(page, 'assistant-interests')
+  await button(page, '保存').click()
+  await button(page, '助手设置').click()
+  await page.getByText('跟进中的话题').click()
+  await expect(dialog(page)).toContainText('星光杯 报名 通知')
+  await expect(dialog(page)).not.toContainText('深空杯')
+  await dialog(page)
+    .getByRole('button', { name: /星光杯.*停止/ })
+    .click()
+  await expect(button(page, '现在查一次')).toHaveCount(0)
+  await page.getByText('不再跟进的话题').click()
+  await dialog(page)
+    .getByRole('button', { name: /星光杯.*恢复/ })
+    .click()
+  expect(provider.lookups).toEqual([])
+  await button(page, '现在查一次').click()
+  await expect(dialog(page)).toContainText('已用 1/3 次')
+  await button(page, '返回').click()
+  await expect(dialog(page)).toContainText('关于星光杯报名的通知')
+  await expect(dialog(page)).not.toContainText('2020年')
+  await expect(dialog(page)).not.toContainText('星海杯')
+  await expect(dialog(page)).toContainText('研究计划')
+  await expect(dialog(page).getByRole('link')).toHaveAttribute(
+    'href',
+    'https://event.example.org/news',
+  )
+  expect(provider.lookups).toEqual([{ source: 'engineContest', q: '星光杯 报名 通知' }])
+  await noClipping(page)
+  await snap(page, 'assistant-notice')
+})
 test('手机只核实新链接，回复可取消，发出第一句才建对话，再移入项目', async ({
   page,
   host,

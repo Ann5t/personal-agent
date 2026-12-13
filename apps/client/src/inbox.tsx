@@ -21,6 +21,9 @@ export type Policy = {
   local: boolean
   web: boolean
   history: boolean
+  discovery_source?: string
+  discovery_history?: boolean
+  offline_pdf?: boolean
   offset_minutes: number
   daily: number
   quiet_start: number
@@ -35,6 +38,7 @@ type Entry = {
   summary: string
   url: string
   via: string
+  from_chat?: boolean
   sources: Origin[]
   seen: boolean
   archived: boolean
@@ -45,6 +49,7 @@ export type Mailbox = {
   policy: Policy
   generation: number
   topics: number
+  upcoming?: string[]
   calls: number
   failed: number
   last: number | null
@@ -261,7 +266,13 @@ function Letter({
         </div>
       )}
       <div className="letter-why">
-        <small>{web ? '你查过“' + item.topic + '”' : '只在本机比较了共同话题'}</small>
+        <small>
+          {item.from_chat
+            ? '根据你在“' + item.sources[0]?.title + '”提过的内容，查了“' + item.topic + '”'
+            : web
+              ? '你查过“' + item.topic + '”'
+              : '这两段对话提到了同一件事'}
+        </small>
         {item.reply ? (
           <Icon label="打开回复对话" onClick={() => go(item.reply!)}>
             <MessageCircle />
@@ -355,7 +366,7 @@ export function Inbox({
   const { data, error } = useInbox(archived, focus, visible, before)
   const [draft, write] = useState('')
   const prefs = () => panel({ view: 'inboxSettings' })
-  const recent = data && (data.policy.web || data.policy.local)
+  const recent = data && (data.policy.web || data.policy.local || !!data.policy.discovery_source)
   return (
     <>
       <Header
@@ -386,10 +397,14 @@ export function Inbox({
               <>
                 <p>
                   {recent
-                    ? data.policy.web && !data.topics
-                      ? '试着用多源搜索查一次公开信息。'
-                      : '有新的出处或相关讨论时会出现在这里。'
-                    : '可以在本机找出相关讨论，也可以跟进你查过的公开信息。'}
+                    ? data.policy.discovery_source && !data.topics
+                      ? '聊到想参加的比赛或关注的产品时，助手会留意相关消息。'
+                      : data.policy.web && !data.topics
+                        ? '试着用多源搜索查一次公开信息。'
+                        : '有新的出处或相关讨论时会出现在这里。'
+                    : data.policy.discovery_source !== undefined
+                      ? '聊过的比赛开始报名、关注的产品有了优惠，助手可以帮你留意。'
+                      : '可以在本机找出相关讨论，也可以跟进你查过的公开信息。'}
                 </p>
                 <button className="subtle" onClick={prefs}>
                   {recent ? '查看助手设置' : '选择要开启的帮助'}

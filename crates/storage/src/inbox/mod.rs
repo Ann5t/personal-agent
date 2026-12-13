@@ -1,6 +1,7 @@
 //! Local suggestions are derived from their original messages. A paired client
 //! receives the resulting inbox, never the service credentials or an open proxy.
 mod follow;
+mod interests;
 mod related;
 pub use follow::FollowUp;
 
@@ -21,6 +22,11 @@ struct Settings {
     version: i64,
     local_from: i64,
     web_from: i64,
+    #[serde(default = "disabled")]
+    discovery_from: i64,
+}
+fn disabled() -> i64 {
+    i64::MAX
 }
 fn settings(db: &Connection) -> Result<Settings> {
     Ok(read_pref(db, "inbox")?.unwrap_or_else(|| Settings {
@@ -28,6 +34,7 @@ fn settings(db: &Connection) -> Result<Settings> {
         version: 0,
         local_from: i64::MAX,
         web_from: i64::MAX,
+        discovery_from: i64::MAX,
     }))
 }
 fn list(db: &Connection, sql: &str) -> Result<Vec<String>> {
@@ -42,12 +49,14 @@ pub(crate) fn badge(db: &Connection, now: i64) -> Result<Badge> {
         unread:db.query_row("SELECT count(*) FROM visible_notices WHERE archived=0 AND seen=0",[],|r|r.get::<_,i64>(0))? as usize,
         latest:db.query_row("SELECT id FROM visible_notices WHERE archived=0 AND seen=0 ORDER BY created DESC,id DESC LIMIT 1",[],|r|r.get(0)).optional()?,
         quiet:rules::quiet(&p,now),
-        enabled:p.local||p.web,
+        enabled:p.local||p.network(),
         excluded:list(db,"SELECT space FROM inbox_excluded")?,
     })
 }
-const SELECT:&str="SELECT id,created,topic,title,summary,url,via,seen,archived,reply,
-  scope,anchor,location,other,peer,related,topic IN (SELECT topic FROM inbox_muted) FROM visible_notices";
+const SELECT: &str = "SELECT id,created,topic,title,summary,url,via,seen,archived,reply,
+  scope,anchor,location,other,peer,related,topic IN (SELECT topic FROM inbox_muted),
+  url<>'' AND EXISTS(SELECT 1 FROM messages WHERE id=visible_notices.anchor AND role='user')
+  FROM visible_notices";
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Notice> {
     let mut sources = vec![Origin {
         space: r.get(10)?,
@@ -74,6 +83,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Notice> {
         reply: r.get(9)?,
         sources,
         muted: r.get(16)?,
+        from_chat: r.get(17)?,
     })
 }
 fn notice(db: &Connection, id: &str) -> Result<Notice> {
@@ -86,6 +96,23 @@ pub(crate) fn relate(db: &Connection, message: &str) -> Result<()> {
     let p = settings(db)?;
     if p.policy.local {
         related::match_new(db, &p, message)?;
+    }
+    if p.policy.discovery() {
+        interests::add(db, message)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn forget_source(db: &Connection, id: &str) -> Result<()> {
+    let mut s = settings(db)?;
+    if s.policy.discovery_source == id {
+        s.version += 1;
+        s.policy.discovery_source.clear();
+        s.policy.discovery_history = false;
+        s.policy.offline_pdf &= s.policy.web;
+        s.discovery_from = i64::MAX;
+        db.execute("DELETE FROM inbox_interests", [])?;
+        set_pref(db, "inbox", &s)?;
     }
     Ok(())
 }
@@ -132,11 +159,12 @@ impl Store {
             notices.insert(0, notice(&db, id)?);
         }
         let (calls, failed, last) = follow::usage(&db, now)?;
-        let topics = follow::topics(&db, &s, now, true)?.len();
+        let topics = follow::topics(&db, &s, now, true)?;
         Ok(Inbox {
             policy: s.policy,
             generation: s.version,
-            topics,
+            topics: topics.len(),
+            upcoming: topics.into_iter().map(|t| t.text).collect(),
             calls,
             notices,
             before,
@@ -146,6 +174,9 @@ impl Store {
         })
     }
     pub fn set_inbox(&self, policy: &Policy, generation: i64) -> Result<()> {
+        self.configure_inbox(policy, generation, true)
+    }
+    pub fn configure_inbox(&self, policy: &Policy, generation: i64, manager: bool) -> Result<()> {
         rules::validate(policy)?;
         self.write(|db| {
             let mut old = settings(db)?;
@@ -154,6 +185,14 @@ impl Store {
                 Invalid("助手设置已经变更，请重新打开后再试。")
             );
             let now = now_ms();
+            ensure!(
+                manager
+                    || (policy.discovery_source == old.policy.discovery_source
+                        && policy.discovery_history == old.policy.discovery_history
+                        && !(policy.offline_pdf && !old.policy.offline_pdf)),
+                Invalid("请在主服务或管理设备上设置主动搜索和 PDF 预取。")
+            );
+            interests::configure(db, &mut old, policy, now)?;
             let start = if policy.history {
                 now - rules::WINDOW
             } else {
@@ -190,6 +229,7 @@ impl Store {
                 s.version+=1;
                 set_pref(db,"inbox",&s)?;
                 if !allow {
+                    db.execute("DELETE FROM inbox_interests WHERE anchor IN (SELECT m.id FROM messages m JOIN spaces s ON m.space=s.id WHERE s.id=?1 OR s.parent=?1)",[space])?;
                     db.execute("DELETE FROM notices WHERE anchor IN (SELECT m.id FROM messages m JOIN spaces s ON m.space=s.id WHERE s.id=?1 OR s.parent=?1)
                         OR peer IN (SELECT m.id FROM messages m JOIN spaces s ON m.space=s.id WHERE s.id=?1 OR s.parent=?1)",[space])?;
                 }
@@ -241,6 +281,22 @@ impl Store {
                 s.version += 1;
                 set_pref(db, "inbox", &s)?;
             }
+            Ok(())
+        })
+    }
+
+    pub fn mute_topic(&self, topic: &str) -> Result<()> {
+        self.write(|db| {
+            let mut s = settings(db)?;
+            ensure!(
+                follow::topics(db, &s, now_ms(), true)?
+                    .iter()
+                    .any(|t| t.text == topic),
+                Invalid("这个话题已经停止跟进。")
+            );
+            db.execute("INSERT OR IGNORE INTO inbox_muted VALUES(?1)", [topic])?;
+            s.version += 1;
+            set_pref(db, "inbox", &s)?;
             Ok(())
         })
     }

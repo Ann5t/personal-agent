@@ -46,6 +46,9 @@ pub enum Command {
     ResumeTopic {
         topic: String,
     },
+    MuteTopic {
+        topic: String,
+    },
     CheckInbox,
     InboxSignal,
     Targets,
@@ -359,6 +362,7 @@ fn local(db: &Store, command: Command) -> Result<Value> {
         AllowInbox { space, allow } => to_value(db.allow_inbox(&space, allow)?),
         Notice { id, action } => to_value(db.notice_action(&id, action)?),
         ResumeTopic { topic } => to_value(db.resume_topic(&topic)?),
+        MuteTopic { topic } => to_value(db.mute_topic(&topic)?),
         CheckInbox => unreachable!("scheduled outside the store"),
         Reading { key } => to_value(db.reading(&key)?),
         Cursor { key } => to_value(db.cursor(&key)?),

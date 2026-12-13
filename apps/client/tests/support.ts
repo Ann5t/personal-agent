@@ -103,6 +103,30 @@ export const test = base.extend<{ host: Host; peer: Host; additional: Host; prov
           return
         }
         lookups.push({ source, q: args.get('q') })
+        if (source === 'engineContest') {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(
+            JSON.stringify({
+              results: [
+                {
+                  title: '星海杯报名通知',
+                  url: 'https://other.example.org/a',
+                  content: '提到了星光杯',
+                },
+                {
+                  title: '2020年星光杯报名通知',
+                  url: 'https://event.example.org/past',
+                  content: '历年资料',
+                },
+                {
+                  title: '关于星光杯报名的通知',
+                  url: 'https://event.example.org/news',
+                  content: '组委会公布了新的报名时间。',
+                },
+              ],
+            }),
+          )
+          return
+        }
         if (source === 'engineB' && lookups.filter((s) => s.source === source).length === 1) {
           res.writeHead(504).end('private-server-error')
           return

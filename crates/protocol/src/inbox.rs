@@ -8,12 +8,22 @@ pub struct Policy {
     pub local: bool,
     pub web: bool,
     pub history: bool,
+    /// A separate, explicit opt-in. Empty means no topics from chat may leave this device.
+    pub discovery_source: String,
+    pub discovery_history: bool,
+    pub offline_pdf: bool,
     pub offset_minutes: i32,
     pub daily: u8,
     pub quiet_start: u8,
     pub quiet_end: u8,
 }
 impl Policy {
+    pub fn discovery(&self) -> bool {
+        !self.discovery_source.is_empty()
+    }
+    pub fn network(&self) -> bool {
+        self.web || self.discovery()
+    }
     pub fn initial() -> Self {
         Self {
             daily: 3,
@@ -38,6 +48,7 @@ pub struct Notice {
     pub summary: String,
     pub url: String,
     pub via: String,
+    pub from_chat: bool,
     pub sources: Vec<Origin>,
     pub seen: bool,
     pub archived: bool,
@@ -57,6 +68,7 @@ pub struct Inbox {
     pub policy: Policy,
     pub generation: i64,
     pub topics: usize,
+    pub upcoming: Vec<String>,
     pub calls: usize,
     pub notices: Vec<Notice>,
     pub before: Option<(i64, String)>,

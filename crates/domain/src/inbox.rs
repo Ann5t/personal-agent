@@ -4,9 +4,18 @@ use crate::{Invalid, Result};
 use agent_protocol::inbox::Policy;
 use std::collections::BTreeSet;
 
+pub mod interests;
+
 pub const DAY: i64 = 86_400_000;
 pub const WINDOW: i64 = 30 * DAY;
+pub const INTEREST_WINDOW: i64 = 180 * DAY;
 pub fn validate(p: &Policy) -> Result<()> {
+    if (!p.network() && p.offline_pdf)
+        || (!p.discovery() && p.discovery_history)
+        || p.discovery_source.len() > 96
+    {
+        return Err(Invalid("请先选择助手可以使用的搜索来源。"));
+    }
     if !(-720..=840).contains(&p.offset_minutes)
         || !(1..=24).contains(&p.daily)
         || p.quiet_start > 23

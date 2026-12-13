@@ -198,6 +198,7 @@ pub(super) fn allowed(cmd: &Command) -> bool {
             | AllowInbox { .. }
             | Notice { .. }
             | ResumeTopic { .. }
+            | MuteTopic { .. }
             | InboxSignal
             | CheckInbox
             | Targets
@@ -332,6 +333,10 @@ async fn command(
         return StatusCode::FORBIDDEN.into_response();
     }
     let output = match cmd {
+        Command::SetInbox { policy, generation } if !manager => app
+            .db
+            .configure_inbox(&policy, generation, false)
+            .map(|()| serde_json::Value::Null),
         Command::Chatgpt { input } => app.plan_action(Some(actor), input).await,
         Command::Preview { input } => app.preview(Some(key(&headers)), input).await,
         other => app.execute(other).await,

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from './api'
-import { date } from './schema'
+import { canConfigure, date } from './schema'
+import { searchable } from './web-sources'
 import { useSession } from './workspace'
 import { Busy, Header, Problem, Row, useAction } from './primitives'
 import type { Mailbox, Policy } from './inbox'
@@ -76,10 +77,23 @@ export function Preferences({ data, previous }: { data: Mailbox; previous: boole
   const { run, error, busy } = useAction()
   const [report, update] = useState('')
   const dirty = JSON.stringify(p) !== JSON.stringify(data.policy)
-  const enabled = p.local || p.web
+  const discovery = !!p.discovery_source
+  const web = p.web || discovery
+  const enabled = p.local || web
+  const manager = canConfigure(info)
+  const sources = info.services.filter(searchable)
+  const advanced = p.discovery_source !== undefined
   const zone = -new Date().getTimezoneOffset()
   const change = (fields: Partial<Policy>) =>
-    set((prev) => ({ ...prev, ...fields, offset_minutes: zone }))
+    set((prev) => {
+      const next = { ...prev, ...fields, offset_minutes: zone }
+      if (advanced && !next.discovery_source) {
+        next.discovery_history = false
+      }
+      if (advanced && !next.web && !next.discovery_source) next.offline_pdf = false
+      if (!next.web && !next.local) next.history = false
+      return next
+    })
   const save = () =>
     run(async () => {
       await api({ op: 'set_inbox', policy: p, generation: data.generation })
@@ -101,6 +115,62 @@ export function Preferences({ data, previous }: { data: Mailbox; previous: boole
     <>
       <Header title="助手设置" previous={previous} />
       <div className="panel-scroll stack inbox-prefs">
+        {advanced && (
+          <div className="inbox-pref">
+            <label>
+              <input
+                type="checkbox"
+                disabled={!manager || !sources.length}
+                checked={discovery}
+                onChange={(e) =>
+                  change({ discovery_source: e.target.checked ? sources[0].id : '' })
+                }
+              />
+              留意聊天里提过的事
+            </label>
+            <p className="hint">
+              例如，随口提过一场比赛，开始报名时提醒你。
+              {!manager ? '请在主服务或管理设备上设置。' : ''}
+            </p>
+            {manager && !sources.length && (
+              <button className="subtle" onClick={() => panel({ view: 'webSource' })}>
+                接入搜索来源
+              </button>
+            )}
+            {discovery && (
+              <>
+                <label className="discovery-destination">
+                  查新用
+                  <select
+                    aria-label="查新用的搜索来源"
+                    disabled={!manager}
+                    value={p.discovery_source}
+                    onChange={(e) => change({ discovery_source: e.target.value })}
+                  >
+                    {sources.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <p className="hint">
+                  在{info.linked?.name || '本机'}
+                  从你的消息中提取活动、招聘单位或商品名，向所选来源发送简短检索词。可能产生费用。
+                </p>
+                <label>
+                  <input
+                    type="checkbox"
+                    disabled={!manager}
+                    checked={!!p.discovery_history}
+                    onChange={(e) => change({ discovery_history: e.target.checked })}
+                  />
+                  也看看过去 180 天的聊天
+                </label>
+              </>
+            )}
+          </div>
+        )}
         <div className="inbox-pref">
           <label>
             <input
@@ -110,7 +180,7 @@ export function Preferences({ data, previous }: { data: Mailbox; previous: boole
             />
             发现相关讨论
           </label>
-          <p className="hint">只在{info.linked?.name || '本机'}比较不同对话里重复出现的话题。</p>
+          <p className="hint">两段对话提到同一个问题时，帮你找回另一段。无需联网。</p>
         </div>
         <div className="inbox-pref">
           <label>
@@ -121,22 +191,24 @@ export function Preferences({ data, previous }: { data: Mailbox; previous: boole
             />
             跟进公开搜索
           </label>
-          <p className="hint">用多源搜索时核对过的检索词，向原来的来源查新。可能产生搜索费用。</p>
+          <p className="hint">重复你在多源搜索中确认过的查询，有新网页时提醒你。可能产生费用。</p>
         </div>
         {enabled && (
           <>
-            <div className="inbox-pref">
-              <label>
-                <input
-                  type="checkbox"
-                  checked={p.history}
-                  onChange={(e) => change({ history: e.target.checked })}
-                />
-                包括开启前 30 天的讨论
-              </label>
-              <p className="hint">默认从开启后开始。归档或排除的项目和对话不参与。</p>
-            </div>
-            {p.web && (
+            {(p.local || p.web) && (
+              <div className="inbox-pref">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={p.history}
+                    onChange={(e) => change({ history: e.target.checked })}
+                  />
+                  包括开启前 30 天的讨论
+                </label>
+                <p className="hint">默认从开启后开始。归档或排除的项目和对话不参与。</p>
+              </div>
+            )}
+            {web && (
               <div className="inbox-limit">
                 <label>
                   每 24 小时最多查询
@@ -180,17 +252,44 @@ export function Preferences({ data, previous }: { data: Mailbox; previous: boole
             </details>
           </>
         )}
-        {p.web && !dirty && (
+        {web && !dirty && (
           <section className="follow-now">
+            {data.upcoming?.length ? (
+              <details className="inbox-schedule">
+                <summary>
+                  跟进中的话题<span>{data.topics} 个</span>
+                </summary>
+                {data.upcoming.map((topic) => (
+                  <Row
+                    key={topic}
+                    disabled={busy}
+                    tail={<span>停止</span>}
+                    onClick={() =>
+                      run(async () => {
+                        await api({ op: 'mute_topic', topic })
+                        await refresh()
+                        notice('已停止跟进，可在下方恢复')
+                      })
+                    }
+                  >
+                    {topic}
+                  </Row>
+                ))}
+              </details>
+            ) : null}
             <p>
-              可跟进 {data.topics} 个话题 · 已用 {data.calls}/{p.daily} 次
+              已用 {data.calls}/{p.daily} 次
             </p>
             {!!data.failed && (
               <p className="hint">最近 24 小时有 {data.failed} 次未成功。请核对原搜索来源。</p>
             )}
             {!!data.last && <p className="hint">上次查询 {date(data.last)}</p>}
             {!data.topics ? (
-              <p className="hint">用多源搜索核对一次公开检索词后，助手才能跟进。</p>
+              <p className="hint">
+                {discovery
+                  ? '还没有发现合适的话题。归档或已排除的对话不会参与。'
+                  : '用多源搜索核对一次公开检索词后，助手才能跟进。'}
+              </p>
             ) : (
               data.calls < p.daily && (
                 <button className="subtle" disabled={busy} onClick={check}>
@@ -254,7 +353,8 @@ export function Preferences({ data, previous }: { data: Mailbox; previous: boole
         {info.linked && (
           <p className="hint">发现设置保存在{info.linked.name}，主服务运行时才会检查。</p>
         )}
-        {!info.linked &&
+        {!advanced &&
+          !info.linked &&
           p.web &&
           !info.services.some((s) => !s.models.length || s.api === 'deepseek') && (
             <Row onClick={() => panel({ view: 'webSource' })}>接入搜索来源</Row>

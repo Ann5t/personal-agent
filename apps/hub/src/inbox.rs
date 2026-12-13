@@ -1,6 +1,6 @@
 //! Low-frequency housekeeping belongs to the owner of the persistent data.
 //! Clients do not schedule duplicate requests. No polling of public services
-//! unless the user has opted in and there is an eligible, reviewed query.
+//! without consent to reviewed queries or a separate opt-in for public interests.
 use crate::App;
 use agent_protocol::now_ms;
 use anyhow::Result;

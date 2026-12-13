@@ -135,6 +135,7 @@ impl Store {
             if db.execute("DELETE FROM services WHERE id=?1", [id])? == 0 {
                 bail!(Invalid("服务已移除。"));
             }
+            crate::inbox::forget_source(db, id)?;
             let defaults = defaults(db)?;
             if defaults.service == id {
                 set_pref(db, "defaults", &Choice::default())?;

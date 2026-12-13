@@ -1,7 +1,8 @@
-//! Follow only a query the person previously reviewed and sent. There is no
-//! path from local overlap, a generated summary or a model output to a query.
+//! Follow previously reviewed terms, or a locally extracted public name only
+//! when a separate destination has explicitly been enabled for that purpose.
 use super::{
-    Connection, Details, Result, Settings, Store, new_id, now_ms, params, rules, settings, web,
+    Connection, Details, Result, Settings, Store, interests, new_id, now_ms, params, rules,
+    settings, web,
 };
 use agent_domain::{Invalid, digest, relevance};
 use agent_protocol::{Citation, Service, WebMode};
@@ -16,10 +17,12 @@ pub struct FollowUp {
     generation: i64,
     started: i64,
     previous: BTreeSet<String>,
+    from_chat: bool,
 }
 pub(super) struct Topic {
     anchor: String,
-    text: String,
+    pub(super) text: String,
+    from_chat: bool,
     sources: Vec<String>,
     previous: BTreeSet<String>,
 }
@@ -28,6 +31,8 @@ impl FollowUp {
         !c.url.is_empty()
             && !self.previous.contains(&web::identity(&c.url))
             && rules::viable(&c.title, &c.excerpt)
+            && (!self.from_chat
+                || rules::interests::matches(&self.terms, &c.title, &c.excerpt, self.started))
     }
     pub fn best_match(&self, hits: &[Citation]) -> usize {
         hits.iter()
@@ -39,7 +44,7 @@ impl FollowUp {
 }
 
 pub(super) fn topics(db: &Connection, s: &Settings, now: i64, manual: bool) -> Result<Vec<Topic>> {
-    if !s.policy.web {
+    if !s.policy.network() {
         return Ok(vec![]);
     }
     let mut stmt=db.prepare(
@@ -56,7 +61,12 @@ pub(super) fn topics(db: &Connection, s: &Settings, now: i64, manual: bool) -> R
             .iter()
             .any(|s| s.api.independent_search() && s.id == *id)
     };
-    for row in stmt.query_map([s.web_from.max(now - rules::WINDOW)], |r| {
+    let since = if s.policy.web {
+        s.web_from.max(now - rules::WINDOW)
+    } else {
+        i64::MAX
+    };
+    for row in stmt.query_map([since], |r| {
         Ok((
             r.get(0)?,
             crate::decode::<Details>(r.get(1)?)?,
@@ -94,8 +104,23 @@ pub(super) fn topics(db: &Connection, s: &Settings, now: i64, manual: bool) -> R
             work.push(Topic {
                 anchor,
                 text: d.public_query,
+                from_chat: false,
                 sources,
                 previous: prior.by_ref().collect(),
+            });
+        }
+    }
+    if s.policy.discovery() && available(&s.policy.discovery_source) {
+        for (anchor, text) in interests::visible(db, s, now, manual)? {
+            if work.iter().any(|t| t.text == text) || same_day.contains(&text) {
+                continue;
+            }
+            work.push(Topic {
+                anchor,
+                text,
+                from_chat: true,
+                sources: vec![s.policy.discovery_source.clone()],
+                previous: BTreeSet::new(),
             });
         }
     }
@@ -138,7 +163,7 @@ impl Store {
     pub fn reserve_inbox(&self, now: i64, manual: bool) -> Result<Vec<FollowUp>> {
         self.write(|db| {
             let s = settings(db)?;
-            if !s.policy.web || (!manual && rules::quiet(&s.policy, now)) {
+            if !s.policy.network() || (!manual && rules::quiet(&s.policy, now)) {
                 return Ok(vec![]);
             }
             let (used, _, _) = usage(db, now)?;
@@ -156,6 +181,9 @@ impl Store {
                 "DELETE FROM inbox_visited WHERE observed<?1",
                 [now - 35 * rules::DAY],
             )?;
+            if s.policy.discovery(){
+                db.execute("DELETE FROM inbox_interests WHERE anchor IN (SELECT id FROM messages WHERE created<?1)",[interests::since(&s,now)])?;
+            }
             let mut topics = topics(db, &s, now, manual)?;
             rotate(db, &mut topics)?;
             // Spread the first requests across topics before adding more search engines.
@@ -178,6 +206,7 @@ impl Store {
                             id,
                             service,
                             terms: topic.text.clone(),
+                            from_chat:topic.from_chat,
                             anchor: topic.anchor.clone(),
                             generation: s.version,
                             started: now,
@@ -285,14 +314,32 @@ impl Store {
 
 fn allowed(db: &Connection, request: &FollowUp) -> Result<bool> {
     let s = settings(db)?;
-    if !s.policy.web || s.version != request.generation {
+    if !s.policy.network() || s.version != request.generation {
         return Ok(false);
     }
     let Some((same, _)) = crate::settings::service_at(db, &request.service.id)? else {
         return Ok(false);
     };
+    let since = if request.from_chat {
+        if !s.policy.discovery()
+            || s.policy.discovery_source != request.service.id
+            || !db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM inbox_interests WHERE anchor=?1 AND term=?2)",
+                params![request.anchor, request.terms],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Ok(false);
+        }
+        interests::since(&s, now_ms())
+    } else {
+        if !s.policy.web {
+            return Ok(false);
+        }
+        s.web_from.max(now_ms() - rules::WINDOW)
+    };
     Ok(same==request.service && db.query_row(
         "SELECT EXISTS(SELECT 1 FROM messages m JOIN assistant_spaces s ON s.id=m.space
           WHERE m.id=?1 AND m.created>=?2 AND NOT EXISTS(SELECT 1 FROM inbox_muted WHERE topic=?3))",
-        params![request.anchor,s.web_from.max(now_ms()-rules::WINDOW),request.terms],|r|r.get::<_,bool>(0))?)
+        params![request.anchor,since,request.terms],|r|r.get::<_,bool>(0))?)
 }
