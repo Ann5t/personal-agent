@@ -16,11 +16,13 @@ mod update;
 pub(super) const HELP: &str = "已安装的 Linux 版
   --menu              打开交互管理菜单（也可直接运行 ~/personal-agent）
   --update 文件.run   验证并安装更新，保留数据
+  --update            通过已登录的 GitHub CLI 检查并安装新版
   --uninstall         卸载，默认保留数据
 后台服务（安装时选主服务或加入已有网络）
   --backup            备份到加密文件
   --restore           从备份恢复
   --setup-server      设置主服务网卡、地址和端口
+  --change-address    先验证新地址，成功后才替换原连接
   --manager-code      为自己的管理设备生成一次性连接码
   --connection-code   为普通设备生成一次性连接码
   --list-devices      查看设备名称、权限和编号
@@ -55,9 +57,13 @@ pub(super) fn manage() -> Result<bool> {
     ensure!(interactive, "请在交互终端中管理个人助手。");
     let mode = action.unwrap_or_else(|| "--menu".into());
     if mode == "--update" {
-        let file = args.next().context("请提供 .run 安装包路径。")?;
+        let file = args.next();
         ensure!(args.next().is_none(), "仅能提供一个安装包。");
-        update::install(&file)?;
+        if let Some(file) = file {
+            update::install(&file)?;
+        } else {
+            update::online()?;
+        }
         return Ok(true);
     }
     ensure!(args.next().is_none(), "菜单不接受其他参数。");
@@ -78,6 +84,7 @@ pub(super) fn handle() -> Result<bool> {
     if !matches!(
         op.as_str(),
         "--setup-server"
+            | "--change-address"
             | "--backup"
             | "--restore"
             | "--manager-code"
@@ -188,7 +195,9 @@ impl Local {
         let state = self.api(json!({"op":"status"})).await?;
         let host = &state["host"];
         match op {
-            "--setup-server" => self.setup(&state).await?,
+            "--setup-server" | "--change-address" => {
+                self.setup(&state, op == "--change-address").await?
+            }
             "--backup" => self.backup().await?,
             "--restore" => self.restore().await?,
             "--connection-code" | "--manager-code" => self.issue(op == "--manager-code").await?,
@@ -270,10 +279,19 @@ impl Local {
         Ok(())
     }
 
-    async fn setup(&self, state: &Value) -> Result<()> {
+    async fn setup(&self, state: &Value, replace: bool) -> Result<()> {
         ensure!(state["active"].is_null(), "当前已连接其他主服务。");
         let host = &state["host"];
-        if host["enabled"] == true {
+        let replacing = replace && host["enabled"] == true;
+        let before = host["endpoint"]
+            .as_str()
+            .or_else(|| host["address"].as_str());
+        if replacing {
+            println!(
+                "当前连接地址 {}。确认前原地址继续工作。改地址后，其他设备需要用新连接码重新接入。",
+                before.context(START)?
+            );
+        } else if host["enabled"] == true {
             let address = host["endpoint"]
                 .as_str()
                 .or_else(|| host["address"].as_str())
@@ -317,19 +335,29 @@ impl Local {
             *ips.get(n.wrapping_sub(1)).context("没有这个网卡编号。")?
         };
         println!("本机网卡 {ip}。在云服务器上填公网 IPv4，在同一局域网或专网内直接回车。");
-        let contact = ask("其他设备连接的 IP", &ip.to_string())?
+        let previous = before.and_then(|item| item.parse::<SocketAddrV4>().ok());
+        let default_ip = previous.map_or(ip, |s| *s.ip());
+        let default_port = previous.map_or_else(
+            || state["default_port"].to_string(),
+            |s| s.port().to_string(),
+        );
+        let contact = ask("其他设备连接的 IP", &default_ip.to_string())?
             .parse::<Ipv4Addr>()
             .context("请填 IPv4 地址。")?;
-        let port = ask("设备 TCP 端口", &state["default_port"].to_string())?
+        let port = ask("设备 TCP 端口", &default_port)?
             .parse::<u16>()
             .context("请填 1024 到 65535 之间的端口。")?;
         let endpoint = SocketAddrV4::new(contact, port);
         println!("主服务将在 {ip}:{port} 接收设备连接，其他设备使用 {endpoint}。");
-        if !confirm("确认开启并生成管理连接码？")? {
+        if !confirm(if replacing {
+            "确认更改并生成管理连接码？"
+        } else {
+            "确认开启并生成管理连接码？"
+        })? {
             println!("已取消，未生成连接码。");
             return Ok(());
         }
-        self.api(json!({"op":"host","name":name,"ip":ip,"endpoint":endpoint}))
+        self.api(json!({"op":"host","name":name,"ip":ip,"endpoint":endpoint,"replacing":if replacing {before}else{None}}))
             .await?;
         println!("请确保设备可以访问 TCP {port}。管理页面仅限本机，不要开放管理端口。");
         self.issue(true).await

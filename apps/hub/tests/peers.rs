@@ -75,6 +75,36 @@ impl Device {
 }
 
 #[tokio::test]
+async fn busy_port_and_stale_address_keep_the_old_server_and_paired_phone() {
+    let host = Device::open().await;
+    let mut phone = Device::open().await;
+    host.host().await;
+    phone.connect(&host).await;
+    let before = host.devices(json!({"op":"status"})).await;
+    let ip = before["host"]["address"].as_str().unwrap();
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = occupied.local_addr().unwrap().to_string();
+    for (endpoint, replacing) in [(&target[..], ip), (ip, "127.0.0.1:1024")] {
+        let (status,_)=host.call("api/devices",json!({"op":"host","name":"新地址","ip":"127.0.0.1","endpoint":endpoint,"replacing":replacing})).await;
+        assert!(!status.is_success());
+        let state = host.devices(json!({"op":"status"})).await;
+        assert_eq!(state["host"]["address"], ip);
+        assert_eq!(state["host"]["enabled"], true);
+        assert_eq!(
+            state["host"]["peers"][0]["device"],
+            before["host"]["peers"][0]["device"]
+        );
+        assert!(!phone.data(json!({"op":"overview"})).await["linked"].is_null());
+    }
+    host.devices(
+        json!({"op":"host","name":"原地址改名","ip":"127.0.0.1","endpoint":ip,"replacing":ip}),
+    )
+    .await;
+    assert!(!phone.data(json!({"op":"overview"})).await["linked"].is_null());
+    host.devices(json!({"op":"shutdown"})).await;
+}
+
+#[tokio::test]
 async fn approval_scopes_drafts_and_revocation() {
     let host = Device::open().await;
     let mut client = Device::open().await;

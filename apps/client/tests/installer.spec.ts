@@ -84,7 +84,7 @@ test('手机在设置按需取包，退出、失败和保存都保留聊天草�
   await nav(page)
   await button(page, '设置').click()
   await button(page, '更新本机').click()
-  const download = button(page, '从电脑获取安装包')
+  const download = button(page, '下载并安装')
   const capture = () =>
     page.evaluate(() => (window as unknown as { captures: unknown[][] }).captures)
   await expect(download).toBeInViewport()
@@ -93,7 +93,7 @@ test('手机在设置按需取包，退出、失败和保存都保留聊天草�
   await snap(page, 'installer')
   expect(await capture()).toHaveLength(0)
   for (const [code, phrase] of [
-    ['cancelled', '取消保存'],
+    ['cancelled', '已取消'],
     ['failed', '获取失败'],
     ['invalid', '未保存'],
     ['saved', '已保存'],

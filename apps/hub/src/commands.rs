@@ -112,6 +112,12 @@ pub enum Command {
         uploads: Option<Vec<Upload>>,
     },
     Location,
+    #[cfg(not(target_os = "android"))]
+    CheckUpdate,
+    #[cfg(windows)]
+    InstallUpdate {
+        version: String,
+    },
     Create {
         kind: SpaceKind,
         title: String,
@@ -227,6 +233,16 @@ impl App {
             return Err(Invalid("这台电脑暂时不能接收文件。请检查连接并更新执行端。").into());
         }
         match command {
+            #[cfg(not(target_os = "android"))]
+            CheckUpdate => Ok(json!(
+                tokio::task::spawn_blocking(crate::desktop::releases::latest).await??
+            )),
+            #[cfg(windows)]
+            InstallUpdate { version } => {
+                tokio::task::spawn_blocking(move || crate::desktop::releases::install(&version))
+                    .await??;
+                Ok(Value::Null)
+            }
             Chatgpt { input } => self.plan_action(None, input).await,
             Thumbnail { id, version } => {
                 let bytes = crate::thumbnail::read(db, id, version).await?;
@@ -388,6 +404,10 @@ fn local(db: &Store, command: Command) -> Result<Value> {
             pages,
         } => to_value(db.index_pdf(&id, version, &digest, &pages)?),
         Location => to_value(db.location().parent()),
+        #[cfg(not(target_os = "android"))]
+        CheckUpdate => unreachable!("updates do not use the store"),
+        #[cfg(windows)]
+        InstallUpdate { .. } => unreachable!("updates do not use the store"),
         Draft { space } => {
             let mut value = to_value(db.draft(space.as_deref())?)?;
             value["uploads"] = to_value(db.draft_files(space.as_deref())?)?;

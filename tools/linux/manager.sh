@@ -49,10 +49,7 @@ network() {
             2) run service start ;;
             3) read_choice '会中断当前连接，确认暂停？[y/N]'
                case "$choice" in y|Y|是) run service stop ;; esac ;;
-            4) if online; then
-                   printf '先关闭设备连接再重新设置。中途退出后可重新选本项继续。\n'
-                   if "$app" --stop-sharing; then run "$app" --setup-server; fi
-               fi ;;
+            4) if online; then run "$app" --change-address; fi ;;
             5) if online; then run "$app" --join; fi ;;
             6) if online; then run "$app" --stop-sharing; fi ;;
             7) if online; then run "$app" --enable-python; fi ;;
@@ -75,6 +72,13 @@ transfer() {
 }
 update() {
     printf '\n当前版本  '; "$app" --version
+    printf '  1  在线检查并更新（需 gh 已登录）\n  2  使用已下载的 .run 安装包\n  0  返回\n'
+    read_choice '请选择'
+    case "$choice" in
+        1) run "$app" --update; pause; return ;;
+        2) ;;
+        *) return ;;
+    esac
     printf '下载对应架构的 .run 安装包后，填入文件路径。升级保留配置与项目。\n'
     printf 'https://github.com/Ann5t/personal-agent/releases\n'
     read_choice '安装包路径，回车返回'

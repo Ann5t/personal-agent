@@ -178,6 +178,14 @@ def test(home):
         assert "<one-time code>" in terminal(env, [entry], "1\n1\n\n0\n0\n")
         assert "PA1|" not in unit.read_text()
         assert "11.20.30.40:18443" in terminal(env, [exe, "--list-devices"])
+        assert "在线检查并更新" in terminal(env, [entry], "4\n0\n0\n")
+        assert "取消" in terminal(env, [entry], "2\n4\n\n11.20.30.55\n18444\nn\n\n0\n0\n")
+        assert "11.20.30.40:18443" in terminal(env, [exe, "--list-devices"])
+        terminal(env, [exe, "--change-address"], "\n11.20.30.56\n43\ny\n", expected=False)
+        assert "11.20.30.40:18443" in terminal(env, [exe, "--list-devices"])
+        assert "<one-time code>" in terminal(env, [exe, "--change-address"], "\n11.20.30.56\n18443\ny\n")
+        assert "11.20.30.56:18443" in terminal(env, [exe, "--list-devices"])
+        assert "<one-time code>" in terminal(env, [exe, "--change-address"], "\n11.20.30.40\n18443\ny\n")
         assert "<one-time code>" in terminal(env, [exe, "--connection-code"])
         print(
             "PASS: user service, own private namespace, terminal setup, initial and subsequent codes.",

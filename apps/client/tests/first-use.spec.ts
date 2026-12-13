@@ -26,7 +26,8 @@ test('只想检查版本的人能在设置找到本机的升级办法，不会�
     'href',
     'https://github.com/Ann5t/personal-agent/releases',
   )
-  await expect(page.getByText(/运行 .*安装包即可升级|解压后运行/)).toBeVisible()
+  await expect(button(page, '检查更新')).toBeVisible()
+  await expect(page.getByText(/运行 .*安装包即可升级|选 4 更新/)).toBeVisible()
   expect(external).toEqual([])
   await noClipping(page)
   await snap(page, 'update-help')

@@ -20,6 +20,7 @@ pub(crate) enum Action {
         name: String,
         ip: Ipv4Addr,
         endpoint: Option<String>,
+        replacing: Option<SocketAddrV4>,
     },
     Invite,
     IssueCode {
@@ -165,13 +166,24 @@ impl App {
                 drop(links);
                 return self.set_executor(enabled, &workspace).await;
             }
-            Host { name, ip, endpoint } => {
+            Host {
+                name,
+                ip,
+                endpoint,
+                replacing,
+            } => {
                 if links.config.selected || links.waiting.is_some() {
                     bail!(BUSY)
                 }
-                if links.server.is_some() {
-                    bail!(Invalid("本机已开放连接。"))
+                let previous = links
+                    .config
+                    .host
+                    .as_ref()
+                    .filter(|_| links.server.is_some());
+                if previous.map(|h| h.endpoint.unwrap_or(h.address)) != replacing {
+                    bail!(Invalid("当前连接地址已改变，请检查后再试。"))
                 }
+                let old_address = previous.map(|h| h.address);
                 let endpoint = endpoint
                     .map(|s| s.trim().parse::<SocketAddrV4>())
                     .transpose()
@@ -193,20 +205,34 @@ impl App {
                     (tls::Identity::create()?, vec![], 0)
                 };
                 let port = endpoint.map_or(port, |addr| addr.port());
-                let listener = identity.listen(ip, port, endpoint).await?;
+                // Keep the old listener alive until both the new bind and
+                // the configuration write have succeeded. An advertised
+                // address change alone does not require a port rebind.
+                let bind = SocketAddrV4::new(ip, port);
+                let listener = if old_address == Some(bind) {
+                    network::check(&network::interfaces(), ip, port, endpoint)?;
+                    None
+                } else {
+                    Some(identity.listen(ip, port, endpoint).await?)
+                };
                 if let Some(binding) = next.executor.as_mut() {
                     binding.target.name = device.name.clone();
                 }
                 next.host = Some(super::Host {
                     device,
-                    address: listener.address,
+                    address: listener.as_ref().map_or(bind, |l| l.address),
                     endpoint,
                     identity,
                     peers,
                     enabled: true,
                 });
                 links.commit(&self.db, next)?;
-                links.server = Some(listener.serve(inbound::router(self)));
+                if replacing.is_some() {
+                    links.cancel_invite();
+                }
+                if let Some(listener) = listener {
+                    links.server = Some(listener.serve(inbound::router(self)));
+                }
                 links.host_problem = None;
             }
             Invite => return links.issue(Grant::Review, None),

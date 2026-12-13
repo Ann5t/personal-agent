@@ -78,7 +78,9 @@ pub fn window(dir: &Path, url: &str, check: bool) -> Result<()> {
             NewWindowResponse::Deny
         })
         .with_ipc_handler(move |request| {
-            if check && request.body() == "ready" {
+            if (check && request.body() == "ready")
+                || (!check && request.body() == "installer-opened")
+            {
                 let _ = proxy.send_event(());
             }
         })
@@ -97,8 +99,10 @@ pub fn window(dir: &Path, url: &str, check: bool) -> Result<()> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => *flow = ControlFlow::Exit,
-            Event::UserEvent(()) if check => {
-                println!("UI ready");
+            Event::UserEvent(()) => {
+                if check {
+                    println!("UI ready");
+                }
                 *flow = ControlFlow::Exit;
             }
             _ if check && Instant::now() >= deadline => std::process::exit(3),

@@ -431,6 +431,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (code == MobileUpdate.ALLOW) {
+            update.afterSettings();
+            return;
+        }
         if (code == MobileUpdate.SAVE) {
             update.save(result == RESULT_OK && data != null && externalDocument(data.getData()) ? data.getData() : null);
             return;

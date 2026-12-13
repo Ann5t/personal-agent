@@ -6,6 +6,7 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <application
         android:allowBackup="false"
         android:extractNativeLibs="true"
@@ -35,6 +36,7 @@
         </activity>
         <service android:name=".InboxJob" android:permission="android.permission.BIND_JOB_SERVICE"
             android:exported="true" />
+        <receiver android:name=".InstallResult" android:exported="false" />
         <provider
             android:name=".CaptureProvider"
             android:authorities="io.github.ann5t.personalagent.capture"

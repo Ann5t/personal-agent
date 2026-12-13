@@ -4,6 +4,7 @@ RequestExecutionLevel user
 SetCompressor zlib
 CRCCheck force
 !include "LogicLib.nsh"
+!include "FileFunc.nsh"
 !include "x64.nsh"
 !include "${PAYLOAD}/runtime.nsh"
 
@@ -62,10 +63,21 @@ Function .onInit
     ${EndIf}
     StrCpy $Upgrade 1
     ${If} ${FileExists} "$INSTDIR\app\personal-agent.exe"
+      StrCpy $2 0
+      ${GetParameters} $1
+      ${If} $1 == "/FROMAPP"
+        StrCpy $2 60
+      ${EndIf}
+      checkRunning:
       ; Request exclusive access without changing the existing executable.
       System::Call 'kernel32::CreateFileW(w "$INSTDIR\app\personal-agent.exe", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r0'
       ${If} $0 P= -1
-        MessageBox MB_OK|MB_ICONSTOP "请先退出个人助手再更新。对话和资料会保留。" /SD IDOK
+        ${If} $2 > 0
+          IntOp $2 $2 - 1
+          Sleep 150
+          Goto checkRunning
+        ${EndIf}
+        MessageBox MB_RETRYCANCEL|MB_ICONSTOP "请退出个人助手，再点“重试”。对话和资料会保留。" /SD IDCANCEL IDRETRY checkRunning
         SetErrorLevel 13
         Abort
       ${EndIf}
@@ -75,7 +87,7 @@ Function .onInit
   IfFileExists "$INSTDIR\previous\*.*" occupied
   IfFileExists "$INSTDIR\incoming\*.*" occupied
   ${If} $Upgrade = 1
-    MessageBox MB_OKCANCEL|MB_ICONINFORMATION "将个人助手更新到 ${VERSION} 并打开。$\r$\n请先退出应用。设置和对话会保留。" /SD IDOK IDOK ready
+    MessageBox MB_OKCANCEL|MB_ICONINFORMATION "将个人助手更新到 ${VERSION} 并打开。$\r$\n设置、对话和资料会保留。" /SD IDOK IDOK ready
   ${Else}
     MessageBox MB_OKCANCEL|MB_ICONINFORMATION "为当前用户安装个人助手 ${VERSION} 并打开。$\r$\n以后可以从开始菜单启动。" /SD IDOK IDOK ready
   ${EndIf}

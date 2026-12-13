@@ -29,11 +29,16 @@ export function androidInstaller(
 }
 
 export const installationMessages: Record<string, string> = {
-  loading: '正在从电脑获取并核对安装包…',
+  loading: '正在从主服务获取并校验安装包…',
+  permission: '请在系统中确认安装权限，或选择仅保存安装包。',
+  installing: '等待系统确认安装…',
+  updated: '已完成更新。',
+  opened: '安装程序已打开。请按提示完成更新。',
+  saving: '请选择保存位置。',
   busy: '正在处理上一次下载。',
   saved: '已保存。请在系统文件中点开安装包完成更新。',
-  cancelled: '已取消保存',
-  invalid: '安装包与本机的应用不匹配，未保存。',
-  failed: '获取失败，请确认电脑在线并重新打开设置。',
+  cancelled: '已取消，本机版本未改变。',
+  invalid: '安装包与本机的应用不匹配，未保存或安装。',
+  failed: '获取失败，请确认主服务在线后重试。',
   write_error: '未能保存，请换个位置再试。',
 }

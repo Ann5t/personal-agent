@@ -61,6 +61,11 @@ impl App {
         };
         let server = &connection.target.host.id;
         match body["op"].as_str().unwrap_or_default() {
+            "check_update" | "install_update" => {
+                return self
+                    .execute(serde_json::from_value(body).map_err(|_| INVALID)?)
+                    .await;
+            }
             "members" => {
                 if !connection.target.manager {
                     bail!(Invalid("请在管理设备上添加或移除其他设备。"))
