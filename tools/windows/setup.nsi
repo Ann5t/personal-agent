@@ -63,11 +63,15 @@ Function .onInit
     ${EndIf}
     StrCpy $Upgrade 1
     ${If} ${FileExists} "$INSTDIR\app\personal-agent.exe"
-      StrCpy $2 0
+      ; File scanning can hold the image briefly even after the process exited.
+      StrCpy $2 16
       ${GetParameters} $1
-      ${If} $1 == "/FROMAPP"
+      ClearErrors
+      ${GetOptions} $1 "/FROMAPP" $0
+      ${IfNot} ${Errors}
         StrCpy $2 60
       ${EndIf}
+      ClearErrors
       checkRunning:
       ; Request exclusive access without changing the existing executable.
       System::Call 'kernel32::CreateFileW(w "$INSTDIR\app\personal-agent.exe", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r0'
@@ -129,9 +133,16 @@ Section
   IfErrors fail
   SetOutPath "$INSTDIR"
   ${If} $Upgrade = 1
+    StrCpy $2 16
+    replaceReady:
     ClearErrors
     Rename "$INSTDIR\app" "$INSTDIR\previous"
-    IfErrors fail
+    ${If} ${Errors}
+      IntOp $2 $2 - 1
+      IntCmp $2 0 fail fail
+      Sleep 150
+      Goto replaceReady
+    ${EndIf}
   ${EndIf}
   ClearErrors
   Rename "$INSTDIR\incoming" "$INSTDIR\app"
@@ -183,9 +194,16 @@ Section "Uninstall"
   MessageBox MB_OKCANCEL|MB_ICONQUESTION "要卸载个人助手吗？本机资料、对话和设置会保留。" /SD IDOK IDOK +2
   Abort
   SetOutPath "$TEMP"
+  StrCpy $2 16
+  removeReady:
   ClearErrors
   Delete "$INSTDIR\personal-agent.exe"
   ${If} ${Errors}
+    ${If} $2 > 0
+      IntOp $2 $2 - 1
+      Sleep 150
+      Goto removeReady
+    ${EndIf}
     MessageBox MB_OK|MB_ICONSTOP "请先退出个人助手再卸载。" /SD IDOK
     SetErrorLevel 13
     Abort

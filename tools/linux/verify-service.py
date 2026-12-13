@@ -178,7 +178,8 @@ def test(home):
         assert "<one-time code>" in terminal(env, [entry], "1\n1\n\n0\n0\n")
         assert "PA1|" not in unit.read_text()
         assert "11.20.30.40:18443" in terminal(env, [exe, "--list-devices"])
-        assert "在线检查并更新" in terminal(env, [entry], "4\n0\n0\n")
+        options = terminal(env, [entry], "4\n0\n0\n")
+        assert "从 GitHub 检查并更新" in options and ".run 安装包" in options
         assert "取消" in terminal(env, [entry], "2\n4\n\n11.20.30.55\n18444\nn\n\n0\n0\n")
         assert "11.20.30.40:18443" in terminal(env, [exe, "--list-devices"])
         terminal(env, [exe, "--change-address"], "\n11.20.30.56\n43\ny\n", expected=False)
@@ -218,7 +219,11 @@ def test(home):
             assert "签名" in terminal(env, [entry, "--update", package_file], expected=False)
             assert session.read_bytes() == old
             package_file.write_bytes(payload)
-            terminal(env, [entry, "--update", package_file], "y\n")
+            cancel = terminal(env, [entry], f"4\n2\n{package_file}\nn\n\n0\n")
+            assert "已取消" in cancel and session.read_bytes() == old
+            done = terminal(env, [entry], f"4\n2\n{package_file}\ny\n\n0\n")
+            assert "已更新后台服务" in done and "退出菜单" in done
+            assert session.read_bytes() != old
             assert local(session, "overview")["spaces"][0]["id"] == project["id"]
             assert not list(home.glob(".personal-agent-setup.*"))
         terminal(env, [entry, "--uninstall"], "1\ny\n")

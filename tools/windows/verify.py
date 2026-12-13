@@ -44,6 +44,9 @@ with tempfile.TemporaryDirectory(prefix="pa-setup-") as scratch:
     def install(packages):
         assert home in base.resolve().parents
         run(installer(packages), f"/D={base}")
+        check_files(packages)
+
+    def check_files(packages):
         assert "Desktop=0" in (app / "install.ini").read_text()
         assert not (base / "previous").exists() and not (base / "incoming").exists()
         assert sha(exe) == sha(packages / f"personal-agent-{packages.name}-windows-x64.exe")
@@ -71,6 +74,27 @@ with tempfile.TemporaryDirectory(prefix="pa-setup-") as scratch:
         process.terminate()
         process.wait(timeout=10)
     install(args.packages)
+    # The app launches the updater first, then closes after returning the
+    # response. Hold the image past the normal manual install retry window.
+    ready.unlink(missing_ok=True)
+    with subprocess.Popen([str(exe), "--headless", "--data-dir", str(home / "data"),
+                           "--ready-file", str(ready)], creationflags=subprocess.CREATE_NO_WINDOW) as process:
+        try:
+            for _ in range(160):
+                if ready.is_file():
+                    break
+                time.sleep(.05)
+            assert ready.is_file()
+            updater = subprocess.Popen(
+                f'"{installer(args.packages).resolve()}" /S /FROMAPP /D={base}',
+                creationflags=subprocess.CREATE_NO_WINDOW)
+            time.sleep(3.3)
+            assert updater.poll() is None and process.poll() is None
+        finally:
+            process.terminate()
+            process.wait(timeout=10)
+    assert updater.wait(timeout=60) == 0
+    check_files(args.packages)
     assert keep.read_text() == "untouched"
     assert home in app.resolve().parents
     run(app / "uninstall.exe", f"_?={app}")
@@ -78,4 +102,4 @@ with tempfile.TemporaryDirectory(prefix="pa-setup-") as scratch:
     assert not (app / "runtime").exists()
     assert keep.read_text() == "untouched" and sentinel.read_bytes() == b"not ours"
     assert (home / "data/assistant.sqlite3").exists()
-    print("OK: silent install, busy refusal, upgrade, exact payload, uninstall and preservation")
+    print("OK: silent install, busy refusal, upgrade, app handoff, exact payload, uninstall and preservation")
