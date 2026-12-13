@@ -17,6 +17,9 @@ parser.add_argument(
     "--port", type=int, required=True, choices=range(1, 65536), metavar="PORT"
 )
 parser.add_argument("--api", choices=["chat", "responses"], default="chat")
+parser.add_argument(
+    "--recheck", action="store_true", help="Follow up by asking for the original sentence."
+)
 args = parser.parse_args()
 
 
@@ -42,9 +45,10 @@ def exercise(device):
         shared=True,
     )
     doc = device.api("upload", space=space, files=[file])[0]
-    for i, question in enumerate(
-        ["周六志愿服务的签到地点是几号房间？只回答房间号。", "那要几点到？请简短回答。"]
-    ):
+    questions = ["周六志愿服务的签到地点是几号房间？只回答房间号。", "那要几点到？请简短回答。"]
+    if args.recheck:
+        questions.append("请引用通知里含有集合时间的完整原文，不要推算。")
+    for i, question in enumerate(questions):
         answer = device.api(
             "send",
             input=dict(
@@ -71,9 +75,10 @@ def exercise(device):
         print("Reply", i + 1, "updates", len(seen), repr(msg["body"][:230]), flush=True)
     device.stop()
     device.start()
-    assert len(device.api("thread", id=space)["messages"]) == 4
+    assert len(device.api("thread", id=space)["messages"]) == 2 * len(questions)
     print(
-        "PASS: discovery, two turns, source excerpt and restart. Check the answers against 407 and 09:15 separately."
+        f"PASS: discovery, {len(questions)} turns, source excerpt and restart. "
+        "Check the answers against 407 and 09:15 separately."
     )
 
 

@@ -455,7 +455,12 @@ export function ModelPicker({
   const choose = (next: Choice) => {
     setValue(next)
     if (which === 'message')
-      update({ choice: JSON.stringify(next) === JSON.stringify(base) ? null : next })
+      update({
+        choice: JSON.stringify(next) === JSON.stringify(base) ? null : next,
+        ...(next.model !== value.model || next.service !== value.service
+          ? { worker: undefined }
+          : {}),
+      })
   }
   if (addSource)
     return (
@@ -599,7 +604,7 @@ export function ModelPicker({
               <button
                 className="quiet"
                 onClick={() => {
-                  update({ choice: null })
+                  update({ choice: null, worker: undefined })
                   close()
                 }}
               >

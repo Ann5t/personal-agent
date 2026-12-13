@@ -249,6 +249,8 @@ pub struct Upload {
 #[serde(deny_unknown_fields)]
 pub struct Send {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<goals::Worker>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<goals::Limits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
@@ -375,6 +377,8 @@ pub struct Prompt {
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Draft {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker: Option<goals::Worker>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub goal: Option<goals::Limits>,
     pub request: String,

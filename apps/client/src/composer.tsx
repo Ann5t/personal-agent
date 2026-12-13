@@ -208,6 +208,25 @@ export function Composer({
       notice('请先升级主服务，或在模型选择里关闭持续推进。')
       return
     }
+    if (draft.goal && draft.worker) {
+      const { service, model } = lookup(info, choice)
+      const worker = service?.models.find((m) => m.id === draft.worker?.model)
+      if (
+        !info.worker_models ||
+        !worker ||
+        worker.id === model?.id ||
+        draft.worker.service !== service?.id
+      ) {
+        showPicker('message')
+        notice('请重新选择分工模型，或沿用当前模型。')
+        return
+      }
+      if (hasPhoto && model?.images && !worker.images) {
+        showPicker('message')
+        notice('请为分工选择能看图的模型。')
+        return
+      }
+    }
     if (!lookup(info, choice).model) {
       if (info.linked && !info.services.some((s) => s.models.length)) {
         notice('请在' + info.linked.name + '上接入模型。')
@@ -240,6 +259,7 @@ export function Composer({
             ...(draft.quote_from ? { quote_from: draft.quote_from } : {}),
             allow_service: allow && base.service !== choice.service,
             ...(draft.goal ? { goal: draft.goal } : {}),
+            ...(draft.goal && draft.worker ? { worker: draft.worker } : {}),
             ...(publicQuery ? { public_query: publicQuery } : {}),
           },
         })

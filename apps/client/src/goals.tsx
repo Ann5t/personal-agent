@@ -174,6 +174,13 @@ export function GoalView({ id, previous }: { id: string; previous: boolean }) {
       </>
     )
   const p = goal.progress
+  const delegated = p.worker
+  const workerLabel =
+    delegated &&
+    (info.services
+      .find((s) => s.id === delegated.service)
+      ?.models.find((m) => m.id === delegated.model)?.name ||
+      delegated.model)
   const closed = p.state === 'done' || p.state === 'stopped'
   const live = p.state === 'working' || p.state === 'waiting'
   const pending = thread?.runs?.filter((r) => r.ticket.message === id) || []
@@ -210,6 +217,9 @@ export function GoalView({ id, previous }: { id: string; previous: boolean }) {
           {p.sources > 0 ? ' · 独立搜索 ' + p.sources + ' 家' : ''}
           {live && <> · {date(p.deadline)} 前结束本轮</>}
         </div>
+        {workerLabel && goal.steps.some((s) => s.role === 'contributor') && (
+          <p className="hint">分工模型 · {workerLabel}</p>
+        )}
         {goal.guidance.length > 0 && (
           <div className="updates">
             {goal.guidance.map((n) => (

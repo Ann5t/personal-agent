@@ -313,6 +313,7 @@ fn local(db: &Store, command: Command) -> Result<Value> {
     use Command::*;
     let result = match command {
         Overview => to_value(db.overview()?).map(|mut view| {
+            view["worker_models"] = json!(true);
             view["thumbnails"] = json!(true);
             if let Some(offer) = crate::mobile_update::offer() {
                 view["android_update"] = json!(offer);

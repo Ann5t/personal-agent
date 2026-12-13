@@ -2,6 +2,7 @@
 //! extra calls, time, a different service or access to a device.
 use crate::{Invalid, Result};
 use agent_protocol::goals::{Goal, Limits, Progress, Role, State, Step, StepState};
+use agent_protocol::{Choice, Service, goals::Worker};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -15,6 +16,35 @@ pub const NO_PLAN: &str = "模型没有给出可用的回答或下一步，已�
 pub const RESTART: &str = "主服务曾中断。在途调用可能已计费，未自动重发。";
 pub const STALE: Invalid = Invalid("这项工作的要求或状态已变化，请查看最新进度。");
 
+pub fn contributor(
+    service: &Service,
+    primary: &Choice,
+    selected: Option<&Worker>,
+    with_images: bool,
+) -> Result<Choice> {
+    let Some(worker) = selected else {
+        return Ok(primary.clone());
+    };
+    if worker.service != primary.service || service.id != worker.service {
+        return Err(Invalid("分工模型必须来自本次对话的同一服务，请重新选择。"));
+    }
+    let model = service
+        .models
+        .iter()
+        .find(|model| model.id == worker.model)
+        .ok_or(Invalid("分工模型不可用，请在持续推进里重新选择。"))?;
+    if with_images && !model.images {
+        return Err(Invalid("本条带有图片，请为分工选择能看图的模型。"));
+    }
+    // A different model has its own default effort. Never copy incompatible
+    // thinking settings, enabled search tools, or independent source IDs.
+    Ok(Choice {
+        service: worker.service.clone(),
+        model: worker.model.clone(),
+        ..Choice::default()
+    })
+}
+
 pub fn validate(limits: Limits) -> Result<()> {
     if !matches!(limits.calls, 3 | 6 | 10 | 16) || !matches!(limits.minutes, 5 | 15 | 30 | 60) {
         return Err(Invalid("请重新选择本轮的调用上限和时间。"));
@@ -24,6 +54,7 @@ pub fn validate(limits: Limits) -> Result<()> {
 pub fn begin(limits: Limits, now: i64, sources: usize) -> Result<Progress> {
     validate(limits)?;
     Ok(Progress {
+        worker: None,
         revision: 1,
         state: State::Working,
         label: if sources > 0 {
@@ -174,6 +205,47 @@ pub fn stalled(goal: &Goal, from: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn contributor_checks_attachments_and_does_not_copy_incompatible_tools() {
+        use agent_protocol::{Api, Model, WebMode};
+        let main = Choice {
+            service: "one".into(),
+            model: "lead".into(),
+            web: WebMode::Multiple,
+            effort: "high".into(),
+            sources: vec!["research".into()],
+        };
+        let mut service = Service {
+            id: main.service.clone(),
+            endpoint: "http://127.0.0.1:8090".into(),
+            name: "localhost".into(),
+            api: Api::Chat,
+            models: vec![Model {
+                id: "helper".into(),
+                ..Model::default()
+            }],
+            has_key: false,
+        };
+        let helper = Worker {
+            service: main.service.clone(),
+            model: "helper".into(),
+        };
+        assert_eq!(contributor(&service, &main, None, false).unwrap(), main);
+        assert!(contributor(&service, &main, Some(&helper), true).is_err());
+        service.models[0].images = true;
+        let active = contributor(&service, &main, Some(&helper), true).unwrap();
+        assert_eq!(
+            active,
+            Choice {
+                service: helper.service.clone(),
+                model: helper.model.clone(),
+                ..Choice::default()
+            }
+        );
+        service.id = "another".into();
+        assert!(contributor(&service, &main, Some(&helper), false).is_err());
+    }
+
     fn goal() -> Goal {
         Goal {
             title: "规划".into(),

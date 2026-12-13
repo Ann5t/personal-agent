@@ -1,4 +1,4 @@
-import type { Limits, Progress } from './goal-state'
+import type { Limits, Progress, WorkerModel } from './goal-state'
 export type Mode = 'off' | 'model' | 'multiple'
 export type Api =
   'chat' | 'responses' | 'deepseek' | 'brave' | 'searxng' | 'tavily' | 'deepseek_search'
@@ -110,6 +110,7 @@ export type Content = {
   origin?: [string, string] | null
 }
 export type Overview = {
+  worker_models?: boolean
   thumbnails?: boolean
   android_update?: { version: string; digest: string; size: number }
   shared_reading?: boolean
@@ -162,6 +163,7 @@ export type Reading = {
   paragraph?: { index: number; height: number; offset: number }
 }
 export type Draft = {
+  worker?: WorkerModel
   quote_from?: QuoteOrigin
   goal?: Limits | null
   request: string

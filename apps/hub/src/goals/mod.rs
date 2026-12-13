@@ -132,6 +132,17 @@ impl Driver<'_> {
         }
     }
     async fn parallel(&self, inputs: &GoalInputs, tasks: &[String]) -> Result<bool> {
+        let selected = inputs
+            .details
+            .progress
+            .as_ref()
+            .and_then(|p| p.worker.as_ref());
+        let worker = rules::contributor(
+            &inputs.service,
+            &inputs.details.choice,
+            selected,
+            !inputs.prompt.images.is_empty(),
+        )?;
         let db = &self.app.db;
         let Some(start) = db.reserve_steps(self.id, self.rev, tasks)? else {
             return Ok(false);
@@ -145,7 +156,7 @@ impl Driver<'_> {
             let prompt = prompts::prepare(inputs, &state, Some(task));
             let app = self.app.clone();
             let service = inputs.service.clone();
-            let choice = inputs.details.choice.clone();
+            let choice = worker.clone();
             let (id, rev) = (self.id.to_owned(), self.rev);
             calls.spawn(async move {
                 (

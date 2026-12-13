@@ -1,7 +1,9 @@
 import type { Thread } from './schema'
 
 export type Limits = { calls: number; minutes: number }
+export type WorkerModel = { service: string; model: string }
 export type Progress = {
+  worker?: WorkerModel
   used: number
   limits: Limits
   deadline: number

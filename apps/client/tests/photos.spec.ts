@@ -184,3 +184,34 @@ test('小图取不到时仍能点文件名打开原图，旧主服务不发起�
   await expect(page.locator('.file-link')).toHaveCount(2)
   expect(thumbs).toBe(n)
 })
+
+test('主模型能读图，但分工模型不能时提醒改选，禁止发送并保留照片和文字', async ({
+  page,
+  host,
+  provider,
+}) => {
+  await page.setViewportSize({ width: 360, height: 680 })
+  await page.goto(host.url)
+  await setup(page, provider.url)
+  const pictures = await samples(page)
+  const choose = page.waitForEvent('filechooser')
+  await button(page, '添加附件').click()
+  await (await choose).setFiles(pictures[0])
+  await button(page, '换模型').click()
+  await dialog(page)
+    .getByRole('button', { name: /长名称用于/ })
+    .click()
+  await field(page).fill('如何描述图片里的颜色？')
+  await button(page, '选择本条消息的模型和联网').click()
+  await page.getByRole('checkbox', { name: '持续推进' }).check()
+  await page.getByLabel('分工时用').selectOption('reader')
+  await button(page, '关闭选择').click()
+  await button(page, '发送').click()
+  await expect(page.getByText('请为分工选择能看图的模型。')).toBeVisible()
+  await expect(page.getByLabel('分工时用')).toHaveValue('reader')
+  await page.getByLabel('分工时用').selectOption('')
+  await button(page, '关闭选择').click()
+  await expect(field(page)).toHaveValue('如何描述图片里的颜色？')
+  await expect(button(page, '预览 街景-1.png')).toBeVisible()
+  expect(provider.calls).toHaveLength(0)
+})

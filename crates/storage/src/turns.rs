@@ -376,11 +376,27 @@ impl Store {
             }
             let attached = insert_uploads(db, &space, &files)?;
             let mut prompt = context(db, &space, send, &attached, model.images)?;
+            if let Some(worker) = &send.worker {
+                if send.goal.is_none() {
+                    bail!(Invalid("请先开启持续推进，再选择分工模型。"));
+                }
+                rules::goals::contributor(
+                    service,
+                    &send.choice,
+                    Some(worker),
+                    !prompt.images.is_empty(),
+                )?;
+            }
             prompt.native_search = rules::web::native(&send.choice, model);
             let mut details = Details {
                 progress: send
                     .goal
-                    .map(|limits| rules::goals::begin(limits, now_ms(), searches.len()))
+                    .map(|limits| {
+                        rules::goals::begin(limits, now_ms(), searches.len()).map(|mut p| {
+                            p.worker = send.worker.clone();
+                            p
+                        })
+                    })
                     .transpose()?,
                 choice: send.choice.clone(),
                 service_name: service.name.clone(),

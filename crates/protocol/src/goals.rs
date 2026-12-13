@@ -9,6 +9,15 @@ pub struct Limits {
     pub minutes: u16,
 }
 
+/// An optional model on the *same* configured service. The service ID is
+/// explicit so a stale draft cannot silently switch providers.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Worker {
+    pub service: String,
+    pub model: String,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
@@ -29,6 +38,8 @@ impl State {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Progress {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<Worker>,
     pub revision: i64,
     pub state: State,
     pub label: String,
