@@ -25,7 +25,10 @@ import uuid
 parser = argparse.ArgumentParser()
 parser.add_argument("package", type=Path)
 parser.add_argument("--installer", type=Path)
+parser.add_argument("--previous", type=Path, help="Unpacked previous release for real upgrade tests")
 args = parser.parse_args()
+if args.previous and not args.installer:
+    parser.error("--previous requires the new .run file via --installer")
 if not __debug__ or os.geteuid() or not hasattr(os, "setns"):
     raise SystemExit("Use Python 3.12+ as root in a Linux test VM, without -O.")
 
@@ -247,6 +250,43 @@ def test(home):
             flush=True,
         )
 
+
+def check_existing(home, uninstall_first):
+    previous = home / "installed version"
+    previous.mkdir()
+    for name in ("personal-agent", "install.sh", "CONTENTS.sha256", "mark.svg", "THIRD-PARTY.txt"):
+        shutil.copy(args.previous / name, previous / name)
+    current = home / "new installer.run"
+    shutil.copyfile(args.installer, current)
+    with isolated_user(home) as env:
+        assert not shutil.which("personal-agent", path=env["PATH"])
+        old = previous / "install.sh"
+        session = home / "run/io.github.ann5t.personalagent/session"
+        terminal(env, [old, "--server"], "临时主服务\n11.20.30.40\n\ny\n")
+        before = local(session, "create", kind="project", title="原有项目")
+        if uninstall_first:
+            terminal(env, [old, "--uninstall"])
+            assert not session.exists()
+        # Start the same single file a user downloads, without flags or editing PATH.
+        result = terminal(env, ["/bin/sh", current], "1\n")
+        assert ("沿用原主服务设置" if uninstall_first else "已更新后台服务") in result
+        assert "<one-time code>" not in result
+        entry = home / "personal-agent"
+        assert entry.read_bytes() == (args.package / "personal-agent").read_bytes()
+        output = terminal(env, [entry], "1\n1\n\n2\n\n0\n0\n")
+        assert output.count("<one-time code>") == 2
+        assert "11.20.30.40:18443" in terminal(env, [entry], "2\n1\n\n0\n0\n")
+        assert local(session, "overview")["spaces"][0]["id"] == before["id"]
+        terminal(env, [entry], "5\n1\ny\n")
+        assert not entry.exists() and not session.exists()
+        print("PASS: previous release", "reinstall" if uninstall_first else "upgrade",
+              "preserved data, address, both codes via menu without PATH", flush=True)
+
+
+if args.previous:
+    for remove in (False, True):
+        with tempfile.TemporaryDirectory(prefix="pa-reinstall-", dir="/tmp") as tmp:
+            check_existing(Path(tmp), remove)
 
 with tempfile.TemporaryDirectory(prefix="pa-service-", dir="/tmp") as tmp:
     test(Path(tmp))
