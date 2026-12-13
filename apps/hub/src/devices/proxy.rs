@@ -50,13 +50,26 @@ impl App {
         }
         Ok(state.connection())
     }
-    pub(crate) async fn client_action(&self, headers: &HeaderMap, body: Value) -> Result<Value> {
+    pub(crate) async fn client_action(
+        &self,
+        headers: &HeaderMap,
+        mut body: Value,
+    ) -> Result<Value> {
         let Some(connection) = self.route(headers).await? else {
             let input = serde_json::from_value(body).map_err(|_| INVALID)?;
             return self.execute(input).await;
         };
         let server = &connection.target.host.id;
         match body["op"].as_str().unwrap_or_default() {
+            "members" => {
+                if !connection.target.manager {
+                    bail!(Invalid("请在管理设备上添加或移除其他设备。"))
+                }
+                body.as_object_mut().ok_or(INVALID)?.remove("op");
+                let result = connection.send("/v1/members", &body).await?;
+                self.route(headers).await?;
+                return Ok(result);
+            }
             "draft" | "save_draft" | "reading" | "bookmark" | "location" => {
                 let action = serde_json::from_value(body).map_err(|_| INVALID)?;
                 let db = self.db.clone();
@@ -96,8 +109,11 @@ impl App {
                 })
                 .await?;
             }
-            // Do not even transmit a new model credential to the other machine.
-            "remove_service" | "configure" | "discover" | "defaults" => {
+            // Ordinary devices must not transmit credentials, even to a host
+            // which requests them. The original local grant is authoritative.
+            "remove_service" | "configure" | "discover" | "defaults"
+                if !connection.target.manager =>
+            {
                 bail!(Invalid(
                     "模型服务和全局默认选择请在主服务所在的电脑上更改。"
                 ))
@@ -115,6 +131,7 @@ impl App {
         }
         if body["op"] == "overview" {
             result["linked"] = json!(connection.target.host);
+            result["linked"]["manager"] = json!(connection.target.manager);
             // The original invitation describes the host on pairing day. Use
             // the live service version when its executable has been updated.
             result["linked"]["version"] = result["version"].clone();

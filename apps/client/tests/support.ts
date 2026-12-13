@@ -85,9 +85,10 @@ async function launchHost(use: (h: Host) => Promise<void>, testInfo: TestInfo) {
     }
   }
 }
-export const test = base.extend<{ host: Host; peer: Host; provider: Mock }>({
+export const test = base.extend<{ host: Host; peer: Host; additional: Host; provider: Mock }>({
   host: async ({}, use, testInfo) => launchHost(use, testInfo),
   peer: async ({}, use, testInfo) => launchHost(use, testInfo),
+  additional: async ({}, use, testInfo) => launchHost(use, testInfo),
   provider: async ({}, use) => {
     const calls: Record<string, unknown>[] = []
     const lookups: Mock['lookups'] = []

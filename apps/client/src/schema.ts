@@ -126,7 +126,14 @@ export type Overview = {
     excluded: string[]
   }
   attention?: string[]
-  linked?: { id: string; name: string; platform: string; architecture: string; version: string }
+  linked?: {
+    id: string
+    name: string
+    platform: string
+    architecture: string
+    version: string
+    manager?: boolean
+  }
   version: string
   protocol: number
   platform: string
@@ -250,6 +257,8 @@ export const preset = (s: Service, m: Model): Choice => ({
   service: s.id,
   model: m.id,
 })
+export const canConfigure = (info: Overview) => !info.linked || info.linked.manager === true
+
 export function lookup(info: Overview, choice: Choice) {
   const service = info.services.find((s) => s.id === choice.service)
   const model = service?.models.find((m) => m.id === choice.model)

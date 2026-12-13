@@ -13,7 +13,7 @@ import {
   Plus,
   Square,
 } from 'lucide-react'
-import { active, date, intensity, modeLabels, type Message } from './schema'
+import { active, canConfigure, date, intensity, modeLabels, type Message } from './schema'
 import { api, describe } from './api'
 import { useSession } from './workspace'
 import { Busy, Empty, Header, Icon, Problem, Row, useAction } from './primitives'
@@ -53,12 +53,16 @@ function Welcome() {
               助手有 {info.inbox.unread} 条新消息
             </button>
           )}
-          {!connected && info.linked && (
-            <p>请在{info.linked.name}上接入模型。这里可以先整理资料。</p>
+          {!connected && !canConfigure(info) && (
+            <p>请在主服务或管理设备上接入模型。这里可以先整理资料。</p>
           )}
-          {!connected && !info.linked && (
+          {!connected && canConfigure(info) && (
             <>
-              <p>接入自己的模型，或先在本机整理资料。</p>
+              <p>
+                {info.linked
+                  ? '已连接到“' + info.linked.name + '”，可以为它接入模型。'
+                  : '接入自己的模型，或先在本机整理资料。'}
+              </p>
               <button className="primary" onClick={() => panel({ view: 'connect' })}>
                 <Plus />
                 接入模型
@@ -66,9 +70,11 @@ function Welcome() {
               <button className="quiet" onClick={() => panel({ view: 'create' })}>
                 先创建项目
               </button>
-              <button className="quiet" onClick={() => panel({ view: 'devices' })}>
-                连接我的电脑
-              </button>
+              {!info.linked && (
+                <button className="quiet" onClick={() => panel({ view: 'devices' })}>
+                  连接电脑或服务器
+                </button>
+              )}
             </>
           )}
         </>
@@ -83,7 +89,7 @@ function Welcome() {
           ))}
         </div>
       )}
-      {!connected && project && !info.linked && (
+      {!connected && project && canConfigure(info) && (
         <button className="quiet" onClick={() => panel({ view: 'connect' })}>
           接入模型
         </button>

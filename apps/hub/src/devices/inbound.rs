@@ -1,6 +1,6 @@
 //! Routes reachable through the dedicated HTTPS listener. No local UI assets,
-//! installation management, drafts, invitations, or key configuration here.
-use super::{App, Device, MAX_PEERS, PROTOCOL, Peer, Pending, hash};
+//! installation management, drafts, or local credentials are served here.
+use super::{App, Device, Grant, MAX_PEERS, PROTOCOL, Peer, Pending, hash};
 use crate::{commands::Command, server};
 use agent_protocol::now_ms;
 use axum::{
@@ -26,6 +26,10 @@ const GONE: StatusCode = StatusCode::GONE;
 pub(super) fn router(app: &Arc<App>) -> Router {
     let handle = Arc::downgrade(app);
     let trusted = Router::new()
+        .route(
+            "/v1/members",
+            post(members).layer(DefaultBodyLimit::max(1024)),
+        )
         .route("/v1/command", post(command))
         .route(
             "/v1/android-update",
@@ -88,9 +92,18 @@ async fn request(
         return Err(GONE);
     }
     let end = ticket.end;
+    let grant = ticket.grant;
+    let id = ticket.id.clone();
+    let issuer = ticket.issuer.clone();
+    let manager = grant == Grant::Manage;
+    let preapproved = grant != Grant::Review;
     links.invite = None;
     links.pending = Some(Pending {
+        ticket: id,
+        issuer,
+        preapproved,
         peer: Peer {
+            manager,
             device: input.device,
             digest: input.digest,
             since: now_ms(),
@@ -98,7 +111,7 @@ async fn request(
         end,
     });
     Ok(Json(
-        json!({"owner":profile,"seconds":end.saturating_duration_since(Instant::now()).as_secs().max(1)}),
+        json!({"owner":profile,"manager":manager,"preapproved":preapproved,"seconds":end.saturating_duration_since(Instant::now()).as_secs().max(1)}),
     ))
 }
 fn key(headers: &HeaderMap) -> &str {
@@ -119,11 +132,20 @@ async fn approval(
     if links.authenticate(key).is_some() {
         return Ok(Json(true));
     }
-    if links
-        .pending
-        .as_ref()
-        .is_some_and(|p| bool::from(p.peer.digest.ct_eq(&hash(key))))
+    if key.len() == 43
+        && links
+            .pending
+            .as_ref()
+            .is_some_and(|p| bool::from(p.peer.digest.ct_eq(&hash(key))))
     {
+        // Do not register an orphan if the first request never reached its
+        // client. Only the holder of the newly generated device key can finish.
+        if links.pending.as_ref().is_some_and(|p| p.preapproved) {
+            links
+                .accept_pending(&app.db)
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            return Ok(Json(true));
+        }
         return Ok(Json(false));
     }
     Err(GONE)
@@ -132,10 +154,11 @@ async fn leave(State(owner): State<Owner>, headers: HeaderMap) -> Result<Json<bo
     let app = owner.upgrade().ok_or(GONE)?;
     let mut links = app.links.lock().await;
     let key = key(&headers);
-    if links
-        .pending
-        .as_ref()
-        .is_some_and(|p| bool::from(p.peer.digest.ct_eq(&hash(key))))
+    if key.len() == 43
+        && links
+            .pending
+            .as_ref()
+            .is_some_and(|p| bool::from(p.peer.digest.ct_eq(&hash(key))))
     {
         links.pending = None;
         return Ok(Json(true));
@@ -204,6 +227,70 @@ pub(super) fn allowed(cmd: &Command) -> bool {
             | Mark { .. }
     )
 }
+
+// A linked manager can grant regular membership. The ability to make
+// another manager, re-bind the listener or use a local API never travels.
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Members {
+    List {},
+    Issue {},
+    Cancel { id: String },
+    Remove { id: String },
+}
+
+async fn members(
+    State(owner): State<Owner>,
+    headers: HeaderMap,
+    Json(input): Json<Members>,
+) -> Response {
+    let Some(app) = owner.upgrade() else {
+        return DENIED.into_response();
+    };
+    let mut links = app.links.lock().await;
+    links.expire();
+    let Some(caller) = links.authenticate(key(&headers)) else {
+        return DENIED.into_response();
+    };
+    if !links.manager(&caller) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match input {
+        Members::List {} => {
+            let state = links.snapshot();
+            let peers: Vec<_> = state["host"]["peers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|p| p["manager"] == false)
+                .collect();
+            Json(json!({"peers":peers,"code_id":links.code_id()})).into_response()
+        }
+        Members::Issue {} => server::result(links.issue(Grant::Join, Some(caller))),
+        Members::Cancel { id } => {
+            let issuer = links
+                .invite
+                .as_ref()
+                .and_then(|ticket| ticket.issuer.as_ref())
+                .or_else(|| links.pending.as_ref().and_then(|p| p.issuer.as_ref()));
+            if issuer == Some(&caller) && links.code_id() == Some(&id) {
+                links.cancel_invite();
+            }
+            Json(true).into_response()
+        }
+        Members::Remove { id } => {
+            if !links
+                .config
+                .host
+                .as_ref()
+                .is_some_and(|h| h.peers.iter().any(|p| p.device.id == id && !p.manager))
+            {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            server::result(links.remove(&app, &id).map(|_| json!(true)))
+        }
+    }
+}
 async fn work(
     State(owner): State<Owner>,
     headers: HeaderMap,
@@ -227,12 +314,16 @@ async fn command(
     let Some(app) = owner.upgrade() else {
         return DENIED.into_response();
     };
-    if !allowed(&cmd) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
     // Authorization is checked again after any potentially slow upload.
-    if app.links.lock().await.authenticate(key(&headers)).is_none() {
-        return DENIED.into_response();
+    let manager = {
+        let mut links = app.links.lock().await;
+        let Some(id) = links.authenticate(key(&headers)) else {
+            return DENIED.into_response();
+        };
+        links.manager(&id)
+    };
+    if !allowed(&cmd) && !(manager && service_setting(&cmd)) {
+        return StatusCode::FORBIDDEN.into_response();
     }
     let output = match cmd {
         Command::Preview { input } => app.preview(Some(key(&headers)), input).await,
@@ -242,6 +333,13 @@ async fn command(
         return DENIED.into_response();
     }
     server::result(output)
+}
+fn service_setting(cmd: &Command) -> bool {
+    use Command::*;
+    matches!(
+        cmd,
+        Configure { .. } | Discover { .. } | RemoveService { .. } | Defaults { .. }
+    )
 }
 #[derive(Deserialize)]
 struct After {

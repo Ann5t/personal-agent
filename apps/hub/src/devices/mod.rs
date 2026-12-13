@@ -1,8 +1,9 @@
-//! Device management runs on the authenticated local endpoint only.
-//! A paired client can access conversations, never manage the host's identity.
+//! A host owns its identity and grants each device separate credentials.
+//! Only an explicitly designated manager can edit services from a client.
 mod control;
 mod inbound;
 mod jobs;
+mod network;
 pub(crate) mod preview;
 mod proxy;
 mod tls;
@@ -111,14 +112,23 @@ struct Peer {
     device: Device,
     digest: [u8; 32],
     since: i64,
+    #[serde(default)]
+    manager: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Host {
     device: Device,
     address: SocketAddrV4,
+    #[serde(default)]
+    endpoint: Option<SocketAddrV4>,
     identity: tls::Identity,
     peers: Vec<Peer>,
     enabled: bool,
+}
+impl Host {
+    fn contact(&self) -> tls::Contact {
+        self.identity.contact(self.endpoint.unwrap_or(self.address))
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Remote {
@@ -126,6 +136,8 @@ struct Remote {
     host: Device,
     me: Device,
     secret: String,
+    #[serde(default)]
+    manager: bool,
 }
 #[derive(Clone, Serialize, Deserialize, Default)]
 struct Config {
@@ -138,14 +150,27 @@ struct Config {
     selected: bool,
 }
 struct Ticket {
+    id: String,
+    issuer: Option<String>,
     digest: [u8; 32],
     end: Instant,
+    grant: Grant,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Grant {
+    Review,
+    Join,
+    Manage,
 }
 struct Pending {
+    ticket: String,
+    issuer: Option<String>,
     peer: Peer,
     end: Instant,
+    preapproved: bool,
 }
 struct Waiting {
+    preapproved: bool,
     target: Remote,
     channel: tls::Channel,
     end: Instant,
@@ -267,20 +292,29 @@ impl Links {
         let host=self.config.host.as_ref().map(|h|{
             let peers=h.peers.iter().map(|p|{
                 let elapsed=self.seen.get(&p.device.id).map(Instant::elapsed);
-                json!({"device":p.device,"since":p.since,"online":self.server.is_some()&&elapsed.is_some_and(|v|v<Duration::from_secs(35))})
+                json!({"device":p.device,"since":p.since,"manager":p.manager,"online":self.server.is_some()&&elapsed.is_some_and(|v|v<Duration::from_secs(35))})
             }).collect::<Vec<_>>();
-            json!({"enabled":self.server.is_some(),"device":h.device,"address":h.address,
+            json!({"enabled":self.server.is_some(),"device":h.device,"address":h.address,"endpoint":h.endpoint,
             "problem":self.host_problem,"peers":peers,
-            "expires":self.invite.as_ref().map(|t|expiry(t.end)),
-            "pending":self.pending.as_ref().map(|p|json!({"device":p.peer.device,
+            "expires":self.invite.as_ref().filter(|t|t.grant==Grant::Review).map(|t|expiry(t.end)),
+            "code_id":self.code_id(),
+            "pending":self.pending.as_ref().filter(|p|!p.preapproved).map(|p|json!({"device":p.peer.device,
                 "digits":digits(&p.peer.digest),"expires":expiry(p.end)}))})
         });
-        let waiting=self.waiting.as_ref().map(|w|json!({"device":w.target.host,"digits":digits(&hash(&w.target.secret)),"expires":expiry(w.end)}));
+        let waiting=self.waiting.as_ref().map(|w|json!({"device":w.target.host,"digits":digits(&hash(&w.target.secret)),"expires":expiry(w.end),"preapproved":w.preapproved}));
+        let networks = network::interfaces();
         json!({"active":self.active(),"remote":self.config.remote.as_ref().map(|r|&r.host),
               "executor":self.executor_status(),
               "preview":self.preview_status(),
               "host":host,"waiting":waiting,
-              "addresses":tls::addresses(),"platform":std::env::consts::OS,"architecture":std::env::consts::ARCH,"version":VERSION})
+              "addresses":networks.local,"public_interfaces":networks.public,"default_port":network::DEFAULT_PORT,
+              "platform":std::env::consts::OS,"architecture":std::env::consts::ARCH,"version":VERSION})
+    }
+    fn manager(&self, id: &str) -> bool {
+        self.config
+            .host
+            .as_ref()
+            .is_some_and(|host| host.peers.iter().any(|p| p.device.id == id && p.manager))
     }
     fn authenticate(&mut self, key: &str) -> Option<String> {
         if self.server.is_none() || key.len() != 43 {
@@ -312,7 +346,11 @@ impl App {
         else {
             return;
         };
-        match h.identity.listen(*h.address.ip(), h.address.port()).await {
+        match h
+            .identity
+            .listen(*h.address.ip(), h.address.port(), h.endpoint)
+            .await
+        {
             Ok(listener) => links.server = Some(listener.serve(inbound::router(self))),
             Err(_) => {
                 links.host_problem = Some("原网络地址不可用，请重新打开连接或选择地址。".into())

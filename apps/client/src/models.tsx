@@ -18,6 +18,7 @@ import {
 import { api } from './api'
 import {
   intensity,
+  canConfigure,
   lookup,
   preset,
   type Api,
@@ -123,6 +124,11 @@ export function Connect({ service, previous }: { service?: Service; previous: bo
     <>
       <Header title={service ? '管理模型服务' : '接入模型'} previous={previous} />
       <div className="panel-scroll form-pane">
+        {info.linked && (
+          <p className="hint">
+            模型设置和密钥将发送到“{info.linked.name}”并保存在那里，所有已连接的设备都能使用。
+          </p>
+        )}
         {!service && (
           <div className="segments" aria-label="模型来源">
             {entries.map((e) => (
@@ -529,7 +535,7 @@ export function ModelPicker({
                 </section>
               )
             })}
-            {!info.linked && (
+            {canConfigure(info) && (
               <Row
                 icon={<Plus />}
                 onClick={() => {
@@ -652,7 +658,7 @@ export function ModelButton() {
       onClick={() =>
         info.services.some((s) => s.models.length)
           ? showPicker('message')
-          : panel({ view: info.linked ? 'settings' : 'connect' })
+          : panel({ view: canConfigure(info) ? 'connect' : 'settings' })
       }
     >
       <span>
@@ -671,7 +677,7 @@ export function ModelButton() {
 export function Settings({ previous }: { previous: boolean }) {
   const { info, showPicker, panel } = useSession()
   const [tab, setTab] = useState<'models' | 'about' | 'devices' | 'web'>(
-    info.linked ? 'devices' : 'models',
+    canConfigure(info) ? 'models' : 'devices',
   )
   const [loc, setLoc] = useState('')
   const { model, service } = lookup(info, info.defaults)
@@ -699,10 +705,10 @@ export function Settings({ previous }: { previous: boolean }) {
             <WebSettings />
           ) : tab === 'devices' ? (
             <Devices onUpdate={() => setTab('about')} />
-          ) : tab === 'models' && info.linked ? (
+          ) : tab === 'models' && info.linked && !canConfigure(info) ? (
             <>
               <h3>{info.linked.name}的模型</h3>
-              <p className="hint">输入框旁可以切换模型。请在这台电脑上管理模型服务和密钥。</p>
+              <p className="hint">输入框旁可以切换模型。请在主服务或管理设备上更改模型设置。</p>
               {info.services
                 .filter((s) => s.models.length)
                 .map((s) => (
@@ -718,6 +724,7 @@ export function Settings({ previous }: { previous: boolean }) {
             <>
               {info.services.some((s) => s.models.length > 0) && (
                 <section>
+                  {info.linked && <p className="hint">正在管理“{info.linked.name}”上的模型。</p>}
                   <h4>新对话和项目的默认选择</h4>
                   <Row tail={<ChevronRight />} onClick={() => showPicker('default')}>
                     {model?.name || '选择模型'}

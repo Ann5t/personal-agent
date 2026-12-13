@@ -176,3 +176,206 @@ async fn rejected_or_consumed_invitations_grant_no_access() {
     assert!(a.devices(json!({"op":"status"})).await["active"].is_null());
     host.devices(json!({"op":"shutdown"})).await;
 }
+
+async fn join_with_code(client: &mut Device, host: &Device, manager: bool) {
+    let issued = host
+        .devices(json!({"op":"issue_code","manager":manager}))
+        .await;
+    let snap = client
+        .devices(json!({"op":"join","code":issued["code"],"name":"新设备"}))
+        .await;
+    assert!(snap["waiting"]["preapproved"] == true);
+    let h = host.devices(json!({"op":"status"})).await;
+    assert!(h["host"]["pending"].is_null());
+    assert_eq!(h["host"]["code_id"], issued["id"]);
+    let joined = client.devices(json!({"op":"poll"})).await;
+    client.scope = joined["active"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        client.data(json!({"op":"overview"})).await["linked"]["manager"],
+        manager
+    );
+    assert!(host.devices(json!({"op":"status"})).await["host"]["code_id"].is_null());
+}
+
+#[tokio::test]
+async fn one_code_one_device_manager_grant_is_explicit_and_revocable() {
+    let host = Device::open().await;
+    let mut manager = Device::open().await;
+    let mut guest = Device::open().await;
+    host.host().await;
+    join_with_code(&mut manager, &host, true).await;
+    let configure = json!({"op":"configure","input":{"service":{"name":"自己的模型","api":"chat","endpoint":"https://example.invalid/v1","models":[{"id":"model-id"}]},"key":"private-setting-must-stay-on-host"}});
+    let saved = manager.data(configure.clone()).await;
+    assert!(
+        !saved
+            .to_string()
+            .contains("private-setting-must-stay-on-host")
+    );
+    join_with_code(&mut guest, &host, false).await;
+    let info = guest.data(json!({"op":"overview"})).await;
+    assert_eq!(info["services"][0]["name"], "自己的模型");
+    assert!(
+        !info
+            .to_string()
+            .contains("private-setting-must-stay-on-host")
+    );
+    assert!(!guest.call("api", configure.clone()).await.0.is_success());
+    let status = host.devices(json!({"op":"status"})).await;
+    let peers = status["host"]["peers"].as_array().unwrap();
+    assert_eq!(peers.len(), 2);
+    assert_eq!(peers[0]["manager"], true);
+    assert_eq!(peers[1]["manager"], false);
+    host.devices(json!({"op":"remove","id":peers[0]["device"]["id"]}))
+        .await;
+    assert!(!manager.call("api", configure).await.0.is_success());
+    assert!(
+        guest
+            .call("api", json!({"op":"overview"}))
+            .await
+            .0
+            .is_success()
+    );
+    host.devices(json!({"op":"shutdown"})).await;
+}
+
+#[tokio::test]
+async fn single_use_code_supports_revocation_and_cannot_be_replayed() {
+    let host = Device::open().await;
+    let a = Device::open().await;
+    let b = Device::open().await;
+    host.host().await;
+    let make = || host.devices(json!({"op":"issue_code"}));
+    let old = make().await;
+    let new = make().await;
+    host.devices(json!({"op":"cancel_code","id":old["id"]}))
+        .await;
+    let join = |t: &Value| json!({"op":"join","name":"设备","code":t["code"]});
+    assert!(!a.call("api/devices", join(&old)).await.0.is_success());
+    let (a1, b1) = tokio::join!(
+        a.call("api/devices", join(&new)),
+        b.call("api/devices", join(&new))
+    );
+    assert_ne!(a1.0.is_success(), b1.0.is_success());
+    let (winner, loser) = if a1.0.is_success() {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    assert!(winner.devices(json!({"op":"poll"})).await["active"].is_object());
+    assert!(!loser.call("api/devices", join(&new)).await.0.is_success());
+    let next = make().await;
+    let snap = loser.devices(join(&next)).await;
+    assert!(snap["waiting"]["preapproved"] == true);
+    host.devices(json!({"op":"cancel_code","id":next["id"]}))
+        .await;
+    assert!(
+        !loser
+            .call("api/devices", json!({"op":"poll"}))
+            .await
+            .0
+            .is_success()
+    );
+    let status = host.devices(json!({"op":"status"})).await;
+    assert_eq!(status["host"]["peers"].as_array().unwrap().len(), 1);
+    host.devices(json!({"op":"shutdown"})).await;
+}
+
+#[tokio::test]
+async fn explicit_ports_do_not_enable_wildcard_listeners_or_unconfirmed_internet_contact() {
+    let host = Device::open().await;
+    for (ip, endpoint) in [
+        ("0.0.0.0", "10.2.3.4:18443"),
+        ("127.0.0.1", "10.2.3.4:18443"),
+        ("127.0.0.1", "127.0.0.1:443"),
+        ("127.0.0.1", "https://example.com:10009"),
+    ] {
+        let (status, _) = host
+            .call(
+                "api/devices",
+                json!({"op":"host","name":"主机","ip":ip,"endpoint":endpoint}),
+            )
+            .await;
+        assert!(!status.is_success());
+    }
+    host.host().await;
+    let invite = host.invite().await;
+    let other = Device::open().await;
+    let code = invite.as_str().unwrap().replace("127.0.0.1", "11.20.30.40");
+    for confirmed in [Value::Null, json!("127.0.0.1:18443")] {
+        let (status, data) = other
+            .call(
+                "api/devices",
+                json!({"op":"join","name":"设备","code":code,"confirmed":confirmed}),
+            )
+            .await;
+        assert!(!status.is_success());
+        assert!(data["error"].as_str().unwrap().contains("核对"));
+    }
+    host.devices(json!({"op":"shutdown"})).await;
+}
+
+#[tokio::test]
+async fn manager_can_register_and_revoke_a_regular_device_but_cannot_delegate_management() {
+    let host = Device::open().await;
+    host.host().await;
+    let mut manager = Device::open().await;
+    let mut guest = Device::open().await;
+    let third = Device::open().await;
+    join_with_code(&mut manager, &host, true).await;
+    let issue = json!({"op":"members","action":"issue"});
+    let code = manager.data(issue.clone()).await;
+    let more = json!({"op":"members","action":"list"});
+    assert_eq!(manager.data(more.clone()).await["code_id"], code["id"]);
+    guest
+        .devices(json!({"op":"join","name":"家中电脑","code":code["code"]}))
+        .await;
+    guest.scope = guest.devices(json!({"op":"poll"})).await["active"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!guest.call("api", issue.clone()).await.0.is_success());
+    assert_eq!(
+        guest.data(json!({"op":"overview"})).await["linked"]["manager"],
+        false
+    );
+    let devices = manager.data(more.clone()).await;
+    assert_eq!(devices["peers"].as_array().unwrap().len(), 1);
+    assert_eq!(devices["peers"][0]["device"]["name"], "家中电脑");
+    let owner =
+        host.devices(json!({"op":"status"})).await["host"]["peers"][0]["device"]["id"].clone();
+    let remove = |id: &Value| json!({"op":"members","action":"remove","id":id});
+    assert!(!manager.call("api", remove(&owner)).await.0.is_success());
+    assert!(
+        !manager
+            .call(
+                "api",
+                json!({"op":"members","action":"issue","manager":true})
+            )
+            .await
+            .0
+            .is_success()
+    );
+    manager
+        .data(remove(&devices["peers"][0]["device"]["id"]))
+        .await;
+    assert!(
+        !guest
+            .call("api", json!({"op":"overview"}))
+            .await
+            .0
+            .is_success()
+    );
+    let second_code = manager.data(issue).await;
+    host.devices(json!({"op":"remove","id":owner})).await;
+    assert!(
+        !third
+            .call(
+                "api/devices",
+                json!({"op":"join","name":"撤销前的码","code":second_code["code"]})
+            )
+            .await
+            .0
+            .is_success()
+    );
+    host.devices(json!({"op":"shutdown"})).await;
+}

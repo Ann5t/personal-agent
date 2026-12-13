@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { ChevronRight, ChevronLeft, Globe, Plus, Trash2, X } from 'lucide-react'
 import { api } from './api'
 import { Busy, Header, Icon, Problem, Row, useAction } from './primitives'
-import { modeLabels, type Api, type Choice, type Service } from './schema'
+import { canConfigure, modeLabels, type Api, type Choice, type Service } from './schema'
 import { useSession } from './workspace'
 
 const providers = [
@@ -22,7 +22,7 @@ export function WebSettings() {
       <section>
         <h4>独立搜索</h4>
         {services.map((s) =>
-          info.linked ? (
+          !canConfigure(info) ? (
             <p key={s.id}>{s.name}</p>
           ) : (
             <Row
@@ -42,14 +42,17 @@ export function WebSettings() {
             </Row>
           ),
         )}
-        {!info.linked && (
+        {canConfigure(info) && (
           <Row icon={<Plus />} onClick={() => panel({ view: 'webSource' })}>
             接入搜索来源
           </Row>
         )}
       </section>
       <p className="hint">
-        {info.linked ? '请在' + info.linked.name + '上管理搜索服务。' : ''}
+        {info.linked &&
+          (canConfigure(info)
+            ? '正在管理“' + info.linked.name + '”上的搜索来源。'
+            : '请在主服务或管理设备上更改搜索设置。')}
         点输入框旁的模型名，选择联网范围。独立搜索只接收你核对过的检索词。
       </p>
     </>
@@ -118,6 +121,11 @@ export function WebSource({
         <Header title={service ? '管理搜索来源' : '接入搜索来源'} previous={previous} />
       )}
       <div className="panel-scroll form-pane">
+        {info.linked && (
+          <p className="hint">
+            搜索设置和密钥将发送到“{info.linked.name}”并保存在那里，所有已连接的设备都能使用。
+          </p>
+        )}
         {!service ? (
           <label>
             搜索服务
@@ -253,8 +261,8 @@ export function WebChoice({
   const unlisted = selected.length !== value.sources.length
   function move(web: Choice['web']) {
     if (web === 'multiple' && !sources.length) {
-      if (info.linked) {
-        notice('请先在' + info.linked.name + '上接入独立搜索来源。')
+      if (!canConfigure(info)) {
+        notice('请先在主服务或管理设备上接入独立搜索来源。')
         return
       }
       add()
@@ -312,7 +320,7 @@ export function WebChoice({
               <span>{s.name}</span>
             </label>
           ))}
-          {!info.linked && (
+          {canConfigure(info) && (
             <Row
               icon={<Plus />}
               onClick={() => {

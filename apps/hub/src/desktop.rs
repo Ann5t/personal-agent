@@ -1,5 +1,7 @@
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod terminal;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -30,6 +32,10 @@ fn write_ready(path: &Path, url: &str) -> Result<()> {
 }
 
 pub fn run() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if terminal::handle()? {
+        return Ok(());
+    }
     let mut data: Option<PathBuf> = None;
     let mut headless = false;
     #[cfg(target_os = "linux")]
@@ -73,7 +79,10 @@ pub fn run() -> Result<()> {
                     "personal-agent [--data-dir PATH] [--port PORT] [--headless] [--ready-file PATH]\n默认在本机打开窗口。启动文件包含本次会话的私密本机地址，请妥善保管。"
                 );
                 #[cfg(target_os = "linux")]
-                println!("再次打开会在浏览器恢复界面。加 --stop 退出桌面服务。");
+                println!(
+                    "再次打开会在浏览器恢复界面。加 --stop 退出桌面服务。\n{}",
+                    terminal::HELP
+                );
                 return Ok(());
             }
             _ => bail!("未知启动参数。请用 --help 查看。"),

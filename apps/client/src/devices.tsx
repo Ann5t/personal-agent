@@ -5,6 +5,7 @@ import { deviceApi, describe } from './api'
 import { Busy, Header, Problem, Row, useAction } from './primitives'
 import { useSession } from './workspace'
 import { Invitation, Join } from './invitation'
+import { ManagedDevices, NewCode } from './registration'
 import './devices.css'
 import { PreviewEntry, type PreviewStatus } from './preview'
 import { ExecutorEntry, type ExecutorStatus } from './runs'
@@ -16,8 +17,8 @@ type Descriptor = {
   platform: string
   architecture: string
 }
-type Device = { device: Descriptor; online: boolean; since: number }
-type Approval = { device: Descriptor; digits: string; expires: number }
+type Device = { device: Descriptor; online: boolean; since: number; manager?: boolean }
+type Approval = { device: Descriptor; digits: string; expires: number; preapproved?: boolean }
 type State = {
   preview?: PreviewStatus
   executor?: ExecutorStatus
@@ -25,10 +26,13 @@ type State = {
   active: Descriptor | null
   remote: Descriptor | null
   addresses: string[]
+  public_interfaces: string[]
+  default_port: number
   waiting: Approval | null
   host: null | {
     enabled: boolean
     address: string
+    endpoint: string | null
     device: Descriptor
     problem: string | null
     peers: Device[]
@@ -90,9 +94,12 @@ export function Devices({
 }) {
   const { info, saveAll, notice } = useSession()
   const [data, set] = useState<State>()
-  const [view, select] = useState<'home' | 'host' | 'join'>(standalone ? 'join' : 'home')
+  const [view, select] = useState<'home' | 'host' | 'join' | 'code'>(standalone ? 'join' : 'home')
   const [name, edit] = useState(localName(info.platform))
   const [ip, choose] = useState('')
+  const [custom, customize] = useState(false)
+  const [destination, address] = useState('')
+  const [port, setPort] = useState('')
   const [invite, display] = useState<Invite>()
   const [selected, inspect] = useState('')
   const [ask, confirm] = useState(false)
@@ -183,13 +190,23 @@ export function Devices({
     if (next === 'host' && data) {
       edit(host?.device.name || localName(info.platform))
       const old = host?.address.split(':')[0] || ''
-      choose(data.addresses.includes(old) ? old : data.addresses[0])
+      const available = [...data.addresses, ...data.public_interfaces]
+      choose(available.includes(old) ? old : data.addresses[0])
+      customize(!!host?.endpoint)
+      const [target, fixed] = host?.endpoint?.split(':') || []
+      address(target || '')
+      setPort(fixed || String(data.default_port))
     }
   }
   const createInvite = () =>
     perform(async () => {
       if (!host?.enabled) {
-        const state = await act({ op: 'host', name, ip })
+        const state = await act({
+          op: 'host',
+          name,
+          ip,
+          endpoint: custom ? destination.trim() + ':' + port.trim() : undefined,
+        })
         update(state)
       }
       const invitation = await deviceApi<Invite>({ op: 'invite' })
@@ -197,15 +214,26 @@ export function Devices({
       display(invitation)
       select('home')
     })
-  const join = (code: string) =>
+  const join = (code: string, confirmed?: string) =>
     perform(async () => {
       await saveAll()
-      const state = await act({ op: 'join', code, name })
+      const state = await act({ op: 'join', code, name, confirmed })
       update(state)
     })
   const errorView = <Problem text={error || issue} />
   let content
   if (!data) content = <Busy />
+  else if (waiting?.preapproved)
+    content = (
+      <>
+        <p>
+          <Busy /> 正在加入“{waiting.device.name}”…
+        </p>
+        <button className="quiet" onClick={() => action({ op: 'cancel_join' })}>
+          取消连接
+        </button>
+      </>
+    )
   else if (waiting)
     content = (
       <>
@@ -255,11 +283,25 @@ export function Devices({
         </div>
       </>
     )
+  else if (view === 'code') content = <NewCode remote={!!active} close={() => show('home')} />
   else if (invite)
     content = (
       <>
         <h3>用另一台设备扫码</h3>
+        {host?.endpoint && <p className="hint">主服务地址 {host.endpoint}</p>}
         <Invitation {...invite} />
+        <button
+          className="quiet"
+          disabled={busy}
+          onClick={() =>
+            perform(async () => {
+              update(await act({ op: 'cancel_invite' }))
+              show('code')
+            })
+          }
+        >
+          改用直接加入的连接码
+        </button>
         <button className="quiet" onClick={() => action({ op: 'cancel_invite' })}>
           取消邀请
         </button>
@@ -269,6 +311,7 @@ export function Devices({
     content = (
       <>
         <DeviceName device={active && info.linked ? info.linked : data.remote} />
+        {active && info.linked?.manager && <ManagedDevices add={() => show('code')} />}
         {active &&
           info.linked &&
           info.linked.version !== info.version &&
@@ -328,7 +371,7 @@ export function Devices({
   else if (view === 'join' && !host?.enabled)
     content = (
       <>
-        {!standalone && <h3>连接我的电脑</h3>}
+        {!standalone && <h3>连接电脑或服务器</h3>}
         <Join name={name} editName={edit} join={join} pending={busy} android={onMobile} />
         {!standalone && (
           <button className="quiet" onClick={() => show('home')}>
@@ -348,19 +391,67 @@ export function Devices({
         <label>
           使用的网络
           <select value={ip} onChange={(e) => choose(e.target.value)}>
-            {data.addresses.map((s) => (
+            {[...data.addresses, ...(custom ? data.public_interfaces : [])].map((s) => (
               <option key={s} value={s}>
                 {s === '127.0.0.1' ? '仅本机测试' : s}
               </option>
             ))}
           </select>
         </label>
+        <label className="device-custom">
+          <input
+            type="checkbox"
+            checked={custom}
+            onChange={(e) => {
+              customize(e.target.checked)
+              if (!e.target.checked && !data.addresses.includes(ip)) choose(data.addresses[0])
+              if (e.target.checked && ip === '127.0.0.1' && data.public_interfaces.length) {
+                choose(data.public_interfaces[0])
+                address(data.public_interfaces[0])
+              }
+            }}
+          />
+          使用公网 IP 或固定端口
+        </label>
+        {custom && (
+          <div className="device-endpoint">
+            <label>
+              其他设备连接的 IP
+              <input
+                inputMode="decimal"
+                placeholder="公网 IPv4"
+                value={destination}
+                onChange={(e) => address(e.target.value)}
+                autoComplete="off"
+                autoCapitalize="none"
+                maxLength={15}
+              />
+            </label>
+            <label>
+              设备端口
+              <input
+                inputMode="numeric"
+                maxLength={5}
+                value={port}
+                onChange={(e) => setPort(e.target.value)}
+              />
+            </label>
+          </div>
+        )}
         <p className="hint">
           {ip === '127.0.0.1'
             ? '此选项供本机测试，其他电脑和手机无法直接访问。'
-            : '选择手机能访问的局域网或专网地址。只有你确认的设备才能读取和修改这里的内容。'}
+            : custom
+              ? '云服务器请填公网 IPv4，只需让设备能访问这个 TCP 端口。管理页仍仅限本机。'
+              : '选择手机和电脑可以访问的局域网或专网地址。'}
         </p>
-        <button className="primary" disabled={busy || !name.trim() || !ip} onClick={createInvite}>
+        <button
+          className="primary"
+          disabled={
+            busy || !name.trim() || !ip || (custom && (!destination.trim() || !port.trim()))
+          }
+          onClick={createInvite}
+        >
           开启连接并生成邀请
         </button>
         <button className="quiet" onClick={() => show('home')}>
@@ -374,6 +465,7 @@ export function Devices({
         <DeviceName device={peer.device} />
         <p className="hint">
           {peer.online ? '在线' : '离线'} · {new Date(peer.since).toLocaleDateString('zh-CN')} 加入
+          {peer.manager ? ' · 管理设备' : ''}
         </p>
         {ask ? (
           <>
@@ -406,7 +498,7 @@ export function Devices({
       <>
         <div>
           <h3>{host.device.name}</h3>
-          <p className="hint">{host.address} · 已开放连接</p>
+          <p className="hint">{host.endpoint || host.address} · 已开放连接</p>
         </div>
         <button className="subtle" disabled={busy} onClick={createInvite}>
           <Plus />
@@ -459,13 +551,13 @@ export function Devices({
           </>
         )}
         <Row icon={<Link2 />} tail={<ArrowRight />} onClick={() => show('join')}>
-          连接我的电脑
+          连接电脑或服务器
         </Row>
       </>
     )
   return (
     <>
-      {standalone && <Header title="连接我的电脑" />}
+      {standalone && <Header title="连接电脑或服务器" />}
       <div className={(standalone ? 'panel-scroll ' : '') + 'stack device-flow'}>
         {errorView}
         {content}

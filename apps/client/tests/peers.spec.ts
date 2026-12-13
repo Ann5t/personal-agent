@@ -41,7 +41,7 @@ test('窄屏和缩放图片都能读取同一邀请，错误图片不会发起�
       // Intercept before TLS to reuse this same image for the entire size matrix.
       await route.fulfill({ status: 422, json: { error: '停止在核对前 ' + submitted } })
     })
-    await button(mobile, '连接我的电脑').click()
+    await button(mobile, '连接电脑或服务器').click()
     await mobile.getByLabel('本机名称').fill('外出手机')
     const choose = async (buffer: Buffer) => {
       const waiting = mobile.waitForEvent('filechooser')
@@ -122,7 +122,7 @@ test('外出后用手机继续电脑上的项目，自动同步对话，保留�
     await button(owner, '确认移除').click()
     await expect(phone.getByText(/已被移除/)).toBeVisible({ timeout: 14000 })
     await button(phone, '返回本机').click()
-    await expect(button(phone, '连接我的电脑')).toBeVisible()
+    await expect(button(phone, '连接电脑或服务器')).toBeVisible()
     await nav(phone)
     await expect(phone.getByText('共同学习')).toHaveCount(0)
   } finally {

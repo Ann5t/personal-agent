@@ -2,9 +2,17 @@ import { readImage } from './invite-image'
 import { useRef, useState } from 'react'
 import { Camera, Copy, Image as ImageIcon } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
-import { Problem, useAction } from './primitives'
+import { Busy, Problem, useAction } from './primitives'
 
-export function Invitation({ code, expires }: { code: string; expires: number }) {
+export function Invitation({
+  code,
+  expires,
+  quick = false,
+}: {
+  code: string
+  expires: number
+  quick?: boolean
+}) {
   const [copied, set] = useState(false)
   const [manual, show] = useState(false)
   const copy = async () => {
@@ -34,7 +42,7 @@ export function Invitation({ code, expires }: { code: string; expires: number })
         />
       </div>
       <p className="hint">
-        请用手机里的个人助手扫码。邀请在{' '}
+        {quick ? '可直接加入，请只交给自己的设备。连接码在 ' : '请用手机里的个人助手扫码。邀请在 '}
         {new Date(expires).toLocaleTimeString('zh-CN', {
           hour: '2-digit',
           minute: '2-digit',
@@ -44,14 +52,14 @@ export function Invitation({ code, expires }: { code: string; expires: number })
       </p>
       <button className="subtle" onClick={copy}>
         <Copy />
-        {copied ? '已复制邀请' : '复制邀请'}
+        {copied ? '已复制' : quick ? '复制连接码' : '复制邀请'}
       </button>
       {manual && (
         <label>
           请手动复制
           <textarea
             readOnly
-            aria-label="一次性邀请"
+            aria-label={quick ? '一次性连接码' : '一次性邀请'}
             value={code}
             onFocus={(e) => e.currentTarget.select()}
           />
@@ -59,6 +67,14 @@ export function Invitation({ code, expires }: { code: string; expires: number })
       )}
     </>
   )
+}
+
+// Always show the destination before connecting to an internet address.
+// The native host parses and validates the entire invitation independently.
+function destination(value: string) {
+  return /^PA1\|((?:[0-9]{1,3}\.){3}[0-9]{1,3}:[0-9]{1,5})\|[A-Za-z0-9_-]{120,1600}\|[A-Za-z0-9_-]{43}$/.exec(
+    value.trim(),
+  )?.[1]
 }
 
 export function Join({
@@ -70,27 +86,47 @@ export function Join({
 }: {
   name: string
   editName: (s: string) => void
-  join: (code: string) => void
+  join: (code: string, confirmed?: string) => void
   pending: boolean
   android: boolean
 }) {
-  const { run, busy, error } = useAction()
+  const { run, busy, error, setError } = useAction()
   const camera = useRef<HTMLInputElement>(null)
   const picker = useRef<HTMLInputElement>(null)
-  const [paste, show] = useState(false)
   const [code, fill] = useState('')
+  const target = destination(code)
   function read(el: HTMLInputElement) {
     const file = el.files?.[0]
     if (!file) return
     el.value = ''
-    void run(async () => join(await readImage(file)))
+    void run(async () => {
+      const raw = await readImage(file)
+      const to = destination(raw)
+      if (!to) throw Error('未识别到完整的连接码。')
+      // Private LAN invitations keep the existing scan-and-verify flow.
+      if (
+        /^(?:127\.0\.0\.1:|10\.|192\.168\.|172\.(?:1[6-9]|2[0-9]|3[01])\.|100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)/.test(
+          to,
+        )
+      ) {
+        fill('')
+        join(raw)
+      } else {
+        fill(raw)
+      }
+    })
   }
+  const disabled = pending || busy || !name.trim()
   return (
     <>
-      <p>在电脑的设置里打开“我的设备”，点“添加设备”。两台设备需要在同一网络或专网。</p>
       <label>
         本机名称
-        <input maxLength={40} value={name} onChange={(e) => editName(e.target.value)} />
+        <input
+          maxLength={40}
+          value={name}
+          onChange={(e) => editName(e.target.value)}
+          disabled={busy || pending}
+        />
       </label>
       <input
         hidden
@@ -101,53 +137,51 @@ export function Join({
         onChange={(e) => read(e.target)}
       />
       <input hidden type="file" ref={picker} accept="image/*" onChange={(e) => read(e.target)} />
-      {paste || !android ? (
-        <>
-          <label>
-            粘贴邀请
-            <textarea
-              rows={2}
-              placeholder="粘贴电脑上复制的邀请"
-              maxLength={2048}
-              autoComplete="off"
-              spellCheck={false}
-              value={code}
-              onChange={(e) => fill(e.target.value)}
-            />
-          </label>
-          <button
-            className="primary"
-            disabled={!name.trim() || !code.trim() || busy || pending}
-            onClick={() => join(code.trim())}
-          >
-            申请连接
-          </button>
-        </>
-      ) : null}
-      {android && (
-        <button
-          className={paste ? 'quiet' : 'primary'}
-          disabled={pending || busy || !name.trim()}
-          onClick={() => camera.current?.click()}
-        >
-          <Camera />
-          拍摄二维码
-        </button>
+      <label>
+        连接码
+        <textarea
+          aria-label="连接码"
+          rows={2}
+          placeholder="粘贴主服务生成的整行连接码"
+          maxLength={2048}
+          spellCheck={false}
+          autoComplete="off"
+          autoCapitalize="none"
+          value={code}
+          disabled={pending || busy}
+          onChange={(e) => {
+            fill(e.target.value)
+            setError('')
+          }}
+        />
+      </label>
+      {target ? (
+        <p className="hint">
+          请核对主服务地址 <bdi>{target}</bdi>
+        </p>
+      ) : code.trim() ? (
+        <Problem text="请粘贴完整的连接码。" />
+      ) : (
+        <p className="hint">只使用自己的连接码。也可以在另一台设备的“我的设备”里添加。</p>
       )}
+      <button
+        className="primary"
+        disabled={disabled || !target}
+        onClick={() => join(code.trim(), target)}
+      >
+        {pending ? <Busy /> : '连接'}
+      </button>
       <div className="join-options">
-        <button
-          className="quiet"
-          disabled={busy || pending || !name.trim()}
-          onClick={() => picker.current?.click()}
-        >
+        {android && (
+          <button className="quiet" disabled={disabled} onClick={() => camera.current?.click()}>
+            <Camera />
+            拍摄二维码
+          </button>
+        )}
+        <button className="quiet" disabled={disabled} onClick={() => picker.current?.click()}>
           <ImageIcon />
           {busy ? '正在识别…' : '从图片识别'}
         </button>
-        {android && !paste && (
-          <button className="quiet" onClick={() => show(true)}>
-            粘贴邀请
-          </button>
-        )}
       </div>
       <Problem text={error} />
     </>

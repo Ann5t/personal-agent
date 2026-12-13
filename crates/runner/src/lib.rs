@@ -165,6 +165,9 @@ pub fn probe() -> Result<String> {
         &format!(
             r#"import os, sys, sysconfig, statistics
 assert sys.flags.isolated and sys.flags.no_site and statistics.mean([1, 3]) == 2
+if sys.platform == 'linux':
+    import resource
+    assert resource.getrlimit(resource.RLIMIT_NPROC) == (5, 5)
 assert not set(os.environ) - {{'PATH','HOME','LOCALAPPDATA','SYSTEMROOT','TEMP','TMP','WINDIR','LC_CTYPE','PWD'}}
 try:
     open({path:?}, 'rb')

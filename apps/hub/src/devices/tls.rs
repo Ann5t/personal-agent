@@ -1,5 +1,6 @@
 //! The one-time invitation carries an explicit trust anchor. No OS root, HTTP
 //! fallback, redirects, proxy, or DNS lookup is involved in peer traffic.
+use super::network;
 use agent_domain::Invalid;
 use anyhow::{Context, Result, bail};
 use axum::Router;
@@ -32,36 +33,8 @@ use tokio_rustls::{
 const NAME: &str = "peer.personal-agent.invalid";
 const BAD_INVITE: Invalid = Invalid("邀请不完整。请重新扫码，或完整粘贴电脑上的邀请。");
 pub(super) const UNAVAILABLE: Invalid =
-    Invalid("连不上主服务。请检查电脑是否开机，两台设备是否在同一网络或专网。");
+    Invalid("连不上主服务。请检查主服务是否运行，设备能否访问它的地址和端口。");
 pub(super) const REVOKED: Invalid = Invalid("此设备已被移除或授权失效。请返回本机后重新连接。");
-
-fn private(ip: Ipv4Addr) -> bool {
-    ip.is_private()
-        || ip == Ipv4Addr::LOCALHOST
-        || (ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]))
-}
-
-pub(super) fn addresses() -> Vec<Ipv4Addr> {
-    #[cfg(not(target_os = "android"))]
-    {
-        let mut ips = if_addrs::get_if_addrs()
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|i| match i.ip() {
-                std::net::IpAddr::V4(ip) if private(ip) && !ip.is_loopback() => Some(ip),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        ips.sort();
-        ips.dedup();
-        ips.push(Ipv4Addr::LOCALHOST);
-        ips
-    }
-    #[cfg(target_os = "android")]
-    {
-        Vec::new()
-    }
-}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Identity {
@@ -82,10 +55,16 @@ impl Identity {
             certificate: self.certificate.clone(),
         }
     }
-    pub async fn listen(&self, ip: Ipv4Addr, port: u16) -> Result<Listener> {
-        if !addresses().contains(&ip) {
-            bail!(Invalid("请选择本机的局域网或专网地址。"))
-        }
+    pub fn same_host(&self, contact: &Contact) -> bool {
+        self.certificate == contact.certificate
+    }
+    pub async fn listen(
+        &self,
+        ip: Ipv4Addr,
+        port: u16,
+        endpoint: Option<SocketAddrV4>,
+    ) -> Result<Listener> {
+        network::check(&network::interfaces(), ip, port, endpoint)?;
         // Keep a single provider across the six native builds. This pairing protocol
         // uses conventional TLS 1.3 and does not claim hybrid post-quantum exchange.
         #[expect(
@@ -102,7 +81,7 @@ impl Identity {
             )?;
         let listener = TcpListener::bind(SocketAddrV4::new(ip, port))
             .await
-            .map_err(|_| Invalid("无法在这个地址开放连接。请检查网络或重新选择地址。"))?;
+            .map_err(|_| Invalid("无法在这个地址开放连接。请确认网卡可用，设备端口未被占用。"))?;
         let port = listener.local_addr()?.port();
         Ok(Listener {
             socket: listener,
@@ -173,7 +152,7 @@ impl Contact {
         let address = fields
             .next()
             .and_then(|s| s.parse::<SocketAddrV4>().ok())
-            .filter(|addr| private(*addr.ip()) && addr.port() >= 1024)
+            .filter(|addr| network::valid(*addr))
             .ok_or(BAD_INVITE)?;
         let certificate = fields
             .next()
@@ -197,7 +176,7 @@ impl Contact {
         ))
     }
     pub fn open(&self) -> Result<Channel> {
-        if !private(*self.address.ip()) || self.address.port() < 1024 {
+        if !network::valid(self.address) {
             bail!(BAD_INVITE)
         }
         let cert = reqwest::Certificate::from_der(
@@ -324,13 +303,17 @@ impl Channel {
 mod tests {
     use super::*;
     #[test]
-    fn only_explicit_private_addresses_and_valid_invites() {
+    fn accepts_explicit_device_addresses_but_not_special_use_invites() {
         let own = Identity::create().unwrap();
-        assert!(private(Ipv4Addr::new(100, 64, 12, 13)));
+        assert!(network::valid(SocketAddrV4::new(
+            Ipv4Addr::new(100, 64, 12, 13),
+            18443
+        )));
         let code = own
             .contact(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 18400))
             .code(&BASE64.encode([5; 32]));
         assert!(Contact::parse(&code).is_ok());
+        assert!(Contact::parse(&code.replace("127.0.0.1", "11.20.30.40")).is_ok());
         for host in [
             "0.0.0.0",
             "198.51.100.1",
@@ -345,7 +328,7 @@ mod tests {
     #[tokio::test]
     async fn certificate_from_another_invitation_is_rejected() {
         let owner = Identity::create().unwrap();
-        let server = owner.listen(Ipv4Addr::LOCALHOST, 0).await.unwrap();
+        let server = owner.listen(Ipv4Addr::LOCALHOST, 0, None).await.unwrap();
         let wrong = Identity::create().unwrap().contact(server.address);
         let correct = owner.contact(server.address);
         let _listener =

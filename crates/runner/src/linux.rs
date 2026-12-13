@@ -22,7 +22,6 @@ pub(super) fn command() -> Result<Command> {
         "/usr/bin/prlimit",
         "--cpu=20:20",
         "--as=268435456:268435456",
-        "--nproc=5:5",
         "--nofile=64:64",
         "--fsize=8388608:8388608",
         "--core=0:0",
@@ -61,6 +60,9 @@ pub(super) fn command() -> Result<Command> {
     }
     cmd.arg("--ro-bind").arg(executable).args([
         "/usr/bin/python3",
+        "--ro-bind",
+        "/usr/bin/prlimit",
+        "/usr/bin/prlimit",
         "--dir",
         "/dev",
         "--dev-bind",
@@ -84,6 +86,12 @@ pub(super) fn command() -> Result<Command> {
         "/usr/bin",
         "--chdir",
         "/tmp",
+        "--",
+        // RLIMIT_NPROC also counts the user's existing threads. Set the
+        // unchanged hard cap after bwrap has created its helper processes
+        // and before it execs the interpreter. A failure cannot run the task.
+        "/usr/bin/prlimit",
+        "--nproc=5:5",
         "--",
         "/usr/bin/python3",
         "-I",

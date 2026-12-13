@@ -219,7 +219,7 @@ export function PagePreview({ source, previous, visible }: Props) {
                   className="subtle"
                   onClick={() => panel({ view: mobile ? 'devices' : 'allowPreview' })}
                 >
-                  {mobile ? '连接我的电脑' : '在这台电脑上设置'}
+                  {mobile ? '连接电脑或服务器' : '在这台电脑上设置'}
                 </button>
               )}
             </>

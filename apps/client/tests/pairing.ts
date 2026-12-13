@@ -10,7 +10,7 @@ export async function openInvite(owner: Page) {
   await expect(owner.locator('.qr svg')).toBeVisible()
 }
 export async function scan(owner: Page, mobile: Page) {
-  await button(mobile, '连接我的电脑').click()
+  await button(mobile, '连接电脑或服务器').click()
   await mobile.getByLabel('本机名称').fill('路上的手机')
   const buffer = await owner.locator('.qr').screenshot()
   const chooser = mobile.waitForEvent('filechooser')

@@ -65,6 +65,26 @@
 .device-flow label {
   min-width: 0;
 }
+.device-flow label.device-custom {
+  display: flex;
+  gap: 10px;
+  flex-direction: row;
+  min-height: 44px;
+  align-items: center;
+  cursor: pointer;
+}
+.device-endpoint {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 86px;
+  gap: 12px;
+}
+.device-endpoint input {
+  min-width: 0;
+  width: 100%;
+}
+.device-flow textarea {
+  overflow-wrap: anywhere;
+}
 .device-flow .actions {
   flex-wrap: wrap;
   justify-content: flex-end;
