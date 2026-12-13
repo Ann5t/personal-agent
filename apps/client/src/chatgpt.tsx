@@ -37,10 +37,11 @@ export function ChatGPT({ service }: { service?: Service }) {
   const [verifying, verify] = useState(false)
   const [opened, open] = useState(false)
   const [confirm, ask] = useState(false)
+  const [disconnected, disconnect] = useState(false)
   const { run, busy, error: operationError } = useAction()
   const latest = useRef({ refresh, notice, popPanel })
   latest.current = { refresh, notice, popPanel }
-  const enabled = !!info.chatgpt && !legacy
+  const enabled = !!info.chatgpt && !legacy && !disconnected
   useEffect(() => {
     if (!enabled) return
     let live = true,
@@ -120,7 +121,7 @@ export function ChatGPT({ service }: { service?: Service }) {
       await refresh()
       if (!revoked) {
         ask(false)
-        report('本机已退出，未确认远端撤销。请到 ChatGPT 设置中断开此应用。')
+        disconnect(true)
         return
       }
       popPanel()
@@ -128,6 +129,18 @@ export function ChatGPT({ service }: { service?: Service }) {
     })
   }
   if (!info.chatgpt) return <p className="hint">请先更新主服务，再使用 ChatGPT 登录。</p>
+  if (disconnected)
+    return (
+      <section className="stack">
+        <p role="alert">
+          已从{info.linked?.name || '本机'}移除授权。暂时无法确认 OpenAI 已撤销授权，请在 ChatGPT
+          设置中检查并断开此应用。
+        </p>
+        <button className="primary" onClick={() => popPanel()}>
+          返回模型设置
+        </button>
+      </section>
+    )
   if (confirm)
     return (
       <section className="stack">

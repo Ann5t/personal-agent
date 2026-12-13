@@ -322,10 +322,11 @@ input[type='range'] {
 }
 .levels button {
   min-width: 28px;
-  min-height: 34px;
+  min-height: 42px;
 }
 .levels button[aria-pressed='true'] {
   font-weight: 600;
+  color: var(--accent);
 }
 .settings-body {
   display: flex;

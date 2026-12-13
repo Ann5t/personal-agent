@@ -61,6 +61,7 @@ export function Scanner({
           failed()
           return
         }
+        let missed = 0
         const frame = () => {
           if (!live) return
           try {
@@ -79,7 +80,8 @@ export function Scanner({
                   return
                 }
                 tell('请扫描个人助手提供的二维码')
-              }
+                missed = 0
+              } else if (++missed === 10) tell('让二维码完整放进框内，四周留出白边。')
             }
             timer = window.setTimeout(frame, 210)
           } catch {

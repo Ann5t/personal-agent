@@ -509,7 +509,7 @@ export function ModelPicker({
   const [query, setQuery] = useState('')
   const { run, busy, error } = useAction()
   const close = () => showPicker(null)
-  const levels = model?.effort || []
+  const levels = model?.effort.length ? ['', ...model.effort] : []
   const changingService = which === 'space' && !!base.service && base.service !== value.service
   const title =
     which === 'message'
@@ -656,9 +656,7 @@ export function ModelPicker({
               <section className="rule">
                 <div className="section-top">
                   <span>思考强度</span>
-                  <button className="quiet" onClick={() => choose({ ...value, effort: '' })}>
-                    {intensity[value.effort] || '模型默认'}
-                  </button>
+                  <span>{intensity[value.effort] || '模型默认'}</span>
                 </div>
                 {levels.length > 1 && (
                   <input
@@ -672,15 +670,18 @@ export function ModelPicker({
                   />
                 )}
                 <div className="levels">
-                  {levels.map((e) => (
-                    <button
-                      key={e}
-                      aria-pressed={e === value.effort}
-                      onClick={() => choose({ ...value, effort: e })}
-                    >
-                      {intensity[e] || e}
-                    </button>
-                  ))}
+                  {levels.map(
+                    (e, i) =>
+                      (levels.length <= 6 || i === 0 || i === levels.length - 1) && (
+                        <button
+                          key={e}
+                          aria-pressed={e === value.effort}
+                          onClick={() => choose({ ...value, effort: e })}
+                        >
+                          {intensity[e] || e || '默认'}
+                        </button>
+                      ),
+                  )}
                 </div>
               </section>
             )}
