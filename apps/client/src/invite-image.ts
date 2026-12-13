@@ -66,9 +66,20 @@ function resample(source: ImageData) {
 
 export async function readImage(file: File) {
   if (file.size > 20 * 1024 * 1024) throw new Error('请选择较小的二维码图片。')
-  const image = await createImageBitmap(file).catch(() => {
-    throw new Error('无法读取图片。请重新选择或粘贴邀请。')
-  })
+  let image: ImageBitmap
+  try {
+    image = await createImageBitmap(file)
+  } catch {
+    // Android photo pickers may hand WebView a reference before the image
+    // is ready. Retry once from a snapshot of the same selected file.
+    try {
+      await new Promise((resolve) => window.setTimeout(resolve, 200))
+      const copy = new Blob([await file.arrayBuffer()], { type: file.type })
+      image = await createImageBitmap(copy)
+    } catch {
+      throw new Error('无法读取图片。请重新选择或粘贴连接码。')
+    }
+  }
   try {
     const canvas = document.createElement('canvas')
     const pen = canvas.getContext('2d', { willReadFrequently: true })

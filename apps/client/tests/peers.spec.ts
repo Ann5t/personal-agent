@@ -52,6 +52,14 @@ test('窄屏和缩放图片都能读取同一邀请，错误图片不会发起�
     await choose(await page.locator('.panel-head').last().screenshot())
     await expect(mobile.getByRole('alert')).toContainText('未识别到邀请')
     expect(submitted).toBe(0)
+    await mobile.evaluate(() => {
+      const decode = window.createImageBitmap.bind(window)
+      window.createImageBitmap = ((image: ImageBitmapSource) => {
+        window.createImageBitmap = decode
+        if (image instanceof File) return Promise.reject(new DOMException('NotReadableError'))
+        return decode(image)
+      }) as typeof window.createImageBitmap
+    })
     let count = 0
     for (const width of [315, 220, 262, 280, 298, 320, 362]) {
       await qr.evaluate((el, width) => {
