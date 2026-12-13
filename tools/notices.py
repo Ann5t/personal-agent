@@ -1,4 +1,4 @@
-"""Collect versions, sources and upstream license notices for a private build."""
+"""Collect versions, sources and upstream license notices for a release build."""
 from __future__ import annotations
 
 import argparse

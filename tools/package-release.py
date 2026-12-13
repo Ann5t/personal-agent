@@ -35,6 +35,11 @@ if b"/assets/index-" not in index or not __debug__:
 def check_ui(data: bytes, name: str) -> None:
     if index not in data:
         raise ValueError(f"{name} was compiled with a different client bundle")
+    # Rust panic locations can retain developer directories even after stripping.
+    # Check the native payloads before archiving, not only the outer APK or ZIP.
+    for prefix in (b":\\Users\\", b":/Users/", b"/.cargo/registry/src/", b"\\.cargo\\registry\\src\\"):
+        if prefix in data or prefix.decode("ascii").encode("utf-16le") in data:
+            raise ValueError(f"{name} contains a build user path. Use the release build scripts.")
     if name not in ("arm64-v8a", "x86_64") and apk_payload not in data:
         raise ValueError(f"{name} must embed the signed APK from this release via PA_ANDROID_PACKAGE")
 

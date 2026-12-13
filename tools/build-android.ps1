@@ -44,13 +44,13 @@ foreach ($pair in @('aarch64-linux-android:arm64-v8a','x86_64-linux-android:x86_
         $tag = 'CARGO_TARGET_' + $variable.ToUpperInvariant()
         $flags = "--target=$($triple)26"
         [Environment]::SetEnvironmentVariable("$($tag)_LINKER", "$llvm\clang.exe")
-        [Environment]::SetEnvironmentVariable("$($tag)_RUSTFLAGS", "-C link-arg=$flags -C link-arg=-Wl,-z,max-page-size=16384")
         [Environment]::SetEnvironmentVariable("AR_$variable", "$llvm\llvm-ar.exe")
         [Environment]::SetEnvironmentVariable("CC_$variable", "$llvm\clang.exe")
         [Environment]::SetEnvironmentVariable("CXX_$variable", "$llvm\clang++.exe")
         [Environment]::SetEnvironmentVariable("CFLAGS_$variable", $flags)
         [Environment]::SetEnvironmentVariable("CXXFLAGS_$variable", $flags)
-        cargo build -p agent-hub --lib --locked --release --target $triple
+        & "$PSScriptRoot\release-rust.ps1" -Target $triple -Selection @('-p','agent-hub','--lib') `
+            -ExtraFlags @('-C',"link-arg=$flags",'-C','link-arg=-Wl,-z,max-page-size=16384')
     }
     Copy-Item -LiteralPath "$target\$triple\release\libagent_hub.so" -Destination $destination
     $segments = & "$llvm\llvm-readelf.exe" -lW "$destination\libagent_hub.so" | Select-String '^\s*LOAD '

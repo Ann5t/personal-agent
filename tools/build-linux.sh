@@ -8,6 +8,11 @@ if [[ ! -s apps/client/dist/index.html ]]; then
     exit 1
 fi
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+printf -v CARGO_ENCODED_RUSTFLAGS '%s\x1f%s\x1f%s' \
+    "--remap-path-prefix=$PWD=/source" \
+    "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" \
+    "--remap-path-prefix=$CARGO_TARGET_DIR=/build"
+export CARGO_ENCODED_RUSTFLAGS
 export ZIG="${ZIG:-zig}"
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER="${QEMU:-qemu-aarch64}"
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
