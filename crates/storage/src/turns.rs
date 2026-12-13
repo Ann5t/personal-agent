@@ -267,6 +267,12 @@ fn context(
                 preferred,
             );
             citation.page = page;
+            // Preserve a short piece of the exact version and page we sent,
+            // never consult a newer file when the reader opens the evidence.
+            if !rules::pages::is_page(name) && !part.trim().is_empty() {
+                let (sample, _) = rules::excerpt(&part, query, 112, false, None);
+                citation.excerpt = sample.trim().to_string();
+            }
             remaining = remaining.saturating_sub(part.chars().count());
             part
         } else if doc.mime.starts_with("image/") && images && i < forced {

@@ -308,7 +308,11 @@ export function Detail({ message, previous }: { message: Message; previous: bool
                   }
                 >
                   {c.title}
-                  <small>第 {c.version} 版</small>
+                  <small>
+                    第 {c.version} 版{c.page ? ' · 第 ' + c.page + ' 页' : ''}
+                    {c.excerpt ? ' · 资料节选' : ''}
+                  </small>
+                  {c.excerpt && <span className="source-excerpt">{c.excerpt}</span>}
                 </Row>
               ) : null,
             )}

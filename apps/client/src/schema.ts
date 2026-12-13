@@ -102,6 +102,7 @@ export type Revision = {
 }
 export type NumericTable = { headers: string[]; rows: string[][] }
 export type Content = {
+  readable?: [string, string] | null
   document: Doc
   text: string
   data: string | null

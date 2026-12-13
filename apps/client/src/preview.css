@@ -66,8 +66,55 @@
 .preview-feedback {
   color: var(--muted);
   font-size: 13px;
-  padding: 9px 16px 5px;
+  padding: 0 12px 0 16px;
+  min-height: 38px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  container-type: inline-size;
   line-height: 20px;
+}
+.preview-feedback .quiet {
+  gap: 5px;
+  white-space: nowrap;
+  flex: none;
+}
+.preview-feedback .quiet svg {
+  width: 17px;
+  height: 17px;
+}
+@container (max-width:342px) {
+  .preview-dimensions {
+    display: none;
+  }
+}
+.frame-bed.zoomed {
+  overflow: auto;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+  justify-content: flex-start;
+  align-items: flex-start;
+  touch-action: none;
+}
+.frame-bed.zoomed::-webkit-scrollbar {
+  display: none;
+}
+.frame-bed.zoomed .remote-page {
+  max-width: none;
+  max-height: none;
+  flex: none;
+  margin: auto;
+  cursor: grab;
+  touch-action: none;
+}
+.frame-bed.zoomed .remote-page:active {
+  cursor: grabbing;
+}
+.page-excerpt {
+  white-space: pre-line;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
 }
 @media (min-width: 1080px) {
   .layer.side:has(.frame-bed) {
@@ -82,6 +129,15 @@
     min-height: 34px;
   }
   .preview-feedback {
+    min-height: 32px;
+  }
+  .preview-feedback .quiet {
+    min-height: 32px;
+  }
+  .preview-feedback:not(:has(button)) {
+    display: none;
+  }
+  .preview-dimensions {
     display: none;
   }
   .panel-foot.preview-buttons {

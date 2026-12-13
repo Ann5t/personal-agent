@@ -365,7 +365,20 @@ export function FileView({
                 回到原回答 <ExternalLink />
               </button>
             )}
-            {value.table && value.table.rows.length >= 2 ? (
+            {value.readable ? (
+              <>
+                {value.readable[0] && <h3>{value.readable[0]}</h3>}
+                {value.readable[1] ? (
+                  <p className="page-excerpt">{value.readable[1]}</p>
+                ) : (
+                  <p className="hint">这份网页没有可直接阅读的正文。</p>
+                )}
+                <details key={doc.digest}>
+                  <summary>查看源代码</summary>
+                  <Preview value={value} />
+                </details>
+              </>
+            ) : value.table && value.table.rows.length >= 2 ? (
               <>
                 <Measurements key={doc.digest} table={value.table} />
                 <details>

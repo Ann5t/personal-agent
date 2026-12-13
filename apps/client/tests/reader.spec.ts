@@ -46,6 +46,7 @@ test('手机上打开两页中英手册，看完第 2 页返回，草稿和阅�
   await sendQuestion(page)
   expect(JSON.stringify(provider.calls[0])).toContain('活动在晚上七点开始')
   await button(page, '查看依据').click()
+  await expect(dialog(page).locator('.source-excerpt').first()).toContainText('活动在晚上七点开始')
   await dialog(page)
     .getByText(/共读手册/)
     .first()

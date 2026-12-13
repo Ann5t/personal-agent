@@ -26,7 +26,9 @@ const INFO:&str="SELECT d.id,d.space,d.name,r.mime,length(r.content),d.shared,r.
 fn row(r: &Row<'_>) -> rusqlite::Result<Document> {
     let name: String = r.get(2)?;
     let text: String = r.get(8)?;
-    let brief = if name.to_ascii_lowercase().ends_with(".csv") {
+    let brief = if rules::pages::is_page(&name) {
+        Some(rules::pages::card(&text))
+    } else if name.to_ascii_lowercase().ends_with(".csv") {
         rules::tables::summary(&text)
     } else {
         None

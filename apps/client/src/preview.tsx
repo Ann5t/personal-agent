@@ -1,5 +1,5 @@
-import { useState, useEffect, useRef } from 'react'
-import { AppWindow, ChevronRight, RefreshCw } from 'lucide-react'
+import { useState, useEffect, useRef, useLayoutEffect } from 'react'
+import { AppWindow, ChevronRight, RefreshCw, ZoomIn, ZoomOut } from 'lucide-react'
 import { api, deviceApi, describe } from './api'
 import { useSession } from './workspace'
 import { Header, Problem, Busy, Row, useAction } from './primitives'
@@ -425,26 +425,17 @@ function Screen({
                 <span>{wide ? '电脑尺寸' : '手机尺寸'}</span>
               ))}
           </div>
-          <div className="frame-bed">
-            {frame ? (
-              <Viewport
-                frame={frame}
-                mine={!!screen?.mine}
-                enabled={!!screen?.mine && !locked}
-                send={send}
-              />
-            ) : (
+          {frame ? (
+            <Viewport
+              key={frame.width}
+              frame={frame}
+              mine={!!screen?.mine}
+              enabled={!!screen?.mine && !locked}
+              send={send}
+            />
+          ) : (
+            <div className="frame-bed">
               <Busy />
-            )}
-          </div>
-          {frame && (
-            <div className="preview-feedback">
-              {frame.overflow
-                ? '页面超出当前宽度'
-                : screen?.mine
-                  ? '可点按或上下滑动'
-                  : '页面宽度合适'}{' '}
-              · {frame.width} × {frame.height}
             </div>
           )}
           <footer className="panel-foot preview-buttons">
@@ -476,7 +467,55 @@ function Viewport({
   enabled: boolean
   send: (op: Input) => void
 }) {
-  const start = useRef<{ id: number; x: number; y: number; image: string } | undefined>(undefined)
+  const [zoomed, zoom] = useState(false)
+  const [zoomable, setZoomable] = useState(frame.width > 500)
+  const area = useRef<HTMLDivElement>(null)
+  const picture = useRef<HTMLImageElement>(null)
+  const pinch = useRef<{ span: number; width: number; u: number; v: number } | undefined>(undefined)
+  const start = useRef<
+    | {
+        id: number
+        x: number
+        y: number
+        image: string
+        left: number
+        top: number
+        drag: boolean
+        mayTap: boolean
+      }
+    | undefined
+  >(undefined)
+  useLayoutEffect(() => {
+    const el = area.current
+    if (!el) return
+    const resize = () => {
+      const small = frame.width > el.clientWidth * 1.16 || frame.height > el.clientHeight * 1.16
+      setZoomable(small)
+      if (!small) zoom(false)
+    }
+    resize()
+    const watch = new ResizeObserver(resize)
+    watch.observe(el)
+    return () => watch.disconnect()
+  }, [frame.width, frame.height])
+  useLayoutEffect(() => {
+    const el = area.current
+    const img = picture.current
+    if (!el || !img) return
+    start.current = undefined
+    pinch.current = undefined
+    // A common centred page occupies half a wide viewport. Begin by fitting
+    // that column, then let the reader zoom further around their fingers.
+    img.style.width = zoomed
+      ? Math.min(frame.width, Math.max(560, (el.clientWidth - 18) * 1.94)) + 'px'
+      : ''
+    el.scrollLeft = zoomed ? (el.scrollWidth - el.clientWidth) / 2 : 0
+    el.scrollTop = 0
+  }, [zoomed, frame.width])
+  useEffect(() => {
+    start.current = undefined
+  }, [mine])
+
   const point = (el: HTMLImageElement, x: number, y: number) => {
     const r = el.getBoundingClientRect()
     return {
@@ -489,36 +528,143 @@ function Viewport({
     if (dy !== 0) send({ action: 'scroll', x, y, dy })
   }
   return (
-    <img
-      className={'remote-page' + (mine ? ' controlled' : '')}
-      alt="网页实时画面"
-      draggable={false}
-      src={'data:image/jpeg;base64,' + frame.image}
-      onPointerDown={(e) => {
-        if (!enabled || !e.isPrimary || e.button !== 0) return
-        e.currentTarget.setPointerCapture(e.pointerId)
-        start.current = { id: e.pointerId, x: e.clientX, y: e.clientY, image: frame.image }
-      }}
-      onPointerCancel={() => {
-        start.current = undefined
-      }}
-      onPointerUp={(e) => {
-        const p = start.current
-        if (!p || p.id !== e.pointerId) return
-        start.current = undefined
-        if (!enabled || p.image !== frame.image) return
-        const { x, y } = point(e.currentTarget, p.x, p.y)
-        if (x < 0 || y < 0 || x >= frame.width || y >= frame.height) return
-        const dy = p.y - e.clientY
-        if (Math.abs(dy) > 10)
-          scroll(x, y, (dy * frame.height) / e.currentTarget.getBoundingClientRect().height)
-        else if (Math.abs(p.x - e.clientX) < 10) send({ action: 'tap', x, y })
-      }}
-      onWheel={(e) => {
-        if (!enabled) return
-        const { x, y } = point(e.currentTarget, e.clientX, e.clientY)
-        scroll(x, y, e.deltaY * (e.deltaMode === 1 ? 30 : 1))
-      }}
-    />
+    <>
+      <div
+        className={'frame-bed' + (zoomed ? ' zoomed' : '')}
+        ref={area}
+        onTouchStart={(e) => {
+          if (e.touches.length > 1) start.current = undefined
+          if (!zoomed || e.touches.length !== 2 || !picture.current) return
+          e.stopPropagation()
+          const [a, b] = [e.touches[0], e.touches[1]]
+          const r = picture.current.getBoundingClientRect()
+          pinch.current = {
+            span: Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)),
+            width: r.width,
+            u: ((a.clientX + b.clientX) / 2 - r.left) / r.width,
+            v: ((a.clientY + b.clientY) / 2 - r.top) / r.height,
+          }
+        }}
+        onTouchMove={(e) => {
+          const img = picture.current,
+            g = pinch.current
+          if (!zoomed || e.touches.length !== 2 || !img || !g) return
+          e.stopPropagation()
+          const [a, b] = [e.touches[0], e.touches[1]]
+          const factor = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) / g.span
+          img.style.width =
+            Math.min(
+              frame.width * 2,
+              Math.max(Math.min(e.currentTarget.clientWidth - 18, frame.width), factor * g.width),
+            ) + 'px'
+          const r = img.getBoundingClientRect()
+          e.currentTarget.scrollLeft += r.left + r.width * g.u - (a.clientX + b.clientX) / 2
+          e.currentTarget.scrollTop += r.top + r.height * g.v - (a.clientY + b.clientY) / 2
+        }}
+        onTouchCancel={() => {
+          pinch.current = undefined
+          start.current = undefined
+        }}
+        onTouchEnd={(e) => {
+          if (e.touches.length < 2) pinch.current = undefined
+          if (zoomed || mine) e.stopPropagation()
+        }}
+      >
+        <img
+          ref={picture}
+          width={frame.width}
+          height={frame.height}
+          className={'remote-page' + (mine ? ' controlled' : '')}
+          alt="网页实时画面"
+          draggable={false}
+          src={'data:image/jpeg;base64,' + frame.image}
+          onPointerDown={(e) => {
+            if (!e.isPrimary) start.current = undefined
+            if ((!enabled && !zoomed) || !e.isPrimary || e.button !== 0 || !area.current) return
+            e.currentTarget.setPointerCapture(e.pointerId)
+            start.current = {
+              id: e.pointerId,
+              x: e.clientX,
+              y: e.clientY,
+              image: frame.image,
+              left: area.current.scrollLeft,
+              top: area.current.scrollTop,
+              drag: false,
+              mayTap: enabled,
+            }
+          }}
+          onPointerMove={(e) => {
+            const p = start.current,
+              el = area.current
+            if (!p || e.pointerId !== p.id || !el) return
+            const dx = p.x - e.clientX,
+              dy = p.y - e.clientY
+            if (Math.hypot(dx, dy) > 8) p.drag = true
+            if (zoomed && p.drag) {
+              el.scrollLeft = p.left + dx
+              el.scrollTop = p.top + dy
+            }
+          }}
+          onPointerCancel={() => {
+            start.current = undefined
+          }}
+          onPointerUp={(e) => {
+            const p = start.current
+            if (!p || p.id !== e.pointerId) return
+            start.current = undefined
+            if (
+              !enabled ||
+              !p.mayTap ||
+              p.image !== frame.image ||
+              (zoomed && (p.drag || Math.hypot(p.x - e.clientX, p.y - e.clientY) > 8))
+            )
+              return
+            const { x, y } = point(e.currentTarget, p.x, p.y)
+            if (x < 0 || y < 0 || x >= frame.width || y >= frame.height) return
+            const dy = p.y - e.clientY
+            if (Math.abs(dy) > 10)
+              scroll(x, y, (dy * frame.height) / e.currentTarget.getBoundingClientRect().height)
+            else if (!p.drag && Math.abs(p.x - e.clientX) < 10) send({ action: 'tap', x, y })
+          }}
+          onWheel={(e) => {
+            if (!enabled || zoomed) return
+            const { x, y } = point(e.currentTarget, e.clientX, e.clientY)
+            scroll(x, y, e.deltaY * (e.deltaMode === 1 ? 30 : 1))
+          }}
+        />
+      </div>
+      <div className="preview-feedback">
+        <span>
+          {zoomed
+            ? mine
+              ? '拖动查看，点按操作'
+              : '拖动查看'
+            : frame.overflow
+              ? '页面超出当前宽度'
+              : mine
+                ? '可点按或上下滑动'
+                : '页面宽度合适'}
+          <span className="preview-dimensions">
+            {' '}
+            · {frame.width} × {frame.height}
+          </span>
+        </span>
+        {zoomable && (
+          <button className="quiet" onClick={() => zoom((z) => !z)}>
+            {zoomed ? (
+              <>
+                <ZoomOut />
+                适应屏幕
+              </>
+            ) : (
+              <>
+                <ZoomIn />
+                放大画面
+              </>
+            )}
+          </button>
+        )}
+      </div>
+    </>
   )
 }

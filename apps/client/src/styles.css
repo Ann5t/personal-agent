@@ -305,6 +305,15 @@ button[aria-pressed='true'],
   -webkit-box-orient: vertical;
   margin-top: 3px;
 }
+.source-excerpt {
+  display: block;
+  color: #354a46;
+  font-size: 15px;
+  line-height: 1.65;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  margin-top: 6px;
+}
 .row-group,
 .section-top,
 .inline-input,

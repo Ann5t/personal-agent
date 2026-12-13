@@ -49,6 +49,11 @@ pub fn build(api: Api, choice: &Choice, prompt: &Prompt) -> Value {
     messages.push(json!({"role":"user","content":content}));
     let mut body = json!({"model": choice.model,"stream":true});
     if responses {
+        // Explicit item types keep prior assistant messages unambiguous for
+        // compatible local Responses servers. Chat Completions has no such field.
+        for message in &mut messages {
+            message["type"] = json!("message");
+        }
         body["input"] = Value::Array(messages);
         body["store"] = json!(false);
         if !choice.effort.is_empty() {
@@ -80,6 +85,36 @@ pub fn build(api: Api, choice: &Choice, prompt: &Prompt) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_responses_turn_has_an_explicit_item_type() {
+        use agent_protocol::Role;
+        let prompt = Prompt {
+            instructions: "核对资料".into(),
+            history: vec![
+                (Role::User, "哪里？".into()),
+                (Role::Assistant, "二楼。".into()),
+            ],
+            question: "几点？".into(),
+            ..Default::default()
+        };
+        let body = build(Api::Responses, &Choice::default(), &prompt);
+        let items = body["input"].as_array().unwrap();
+        assert_eq!(items.len(), 4);
+        assert!(
+            items
+                .iter()
+                .all(|v| v["type"] == "message" && v["content"].is_string())
+        );
+        assert_eq!(items[2]["role"], "assistant");
+        let chat = build(Api::Chat, &Choice::default(), &prompt);
+        assert!(
+            chat["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v.get("type").is_none())
+        );
+    }
     #[test]
     fn cannot_leak_model_state_or_send_internal_ids() {
         let choice = Choice {

@@ -356,8 +356,13 @@ fn local(db: &Store, command: Command) -> Result<Value> {
                 None
             };
             let origin = db.result_origin(&id, content.document.version)?;
+            let readable = if download {
+                None
+            } else {
+                rules::pages::readable(&content.document.name, &content.text)
+            };
             return Ok(
-                json!({"document":content.document,"text":content.text,"data":data,"table":table,"origin":origin}),
+                json!({"document":content.document,"text":content.text,"data":data,"table":table,"origin":origin,"readable":readable}),
             );
         }
         Upload { space, files } => to_value(db.upload(&space, &rules::prepare(&files)?)?),

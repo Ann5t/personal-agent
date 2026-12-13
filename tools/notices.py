@@ -56,6 +56,12 @@ def record(path: Path, name: str, license_id: str, source: str):
             key = "flatbuffers" if name.startswith("flatbuffers") else "tracelogging"
             source_license = repo / f"tools/notices/{key}.LICENSE"
             texts.setdefault(source_license.read_text("utf-8").strip(), []).append(name)
+        elif name == "selectors 0.41.0":
+            # Upstream lib.rs references the Mozilla license instead of
+            # shipping a copy. The unmodified crate is available at this URL.
+            references.append("selectors 0.41.0 source  |  https://crates.io/api/v1/crates/selectors/0.41.0/download")
+            notice = repo / "tools/notices/MPL-2.0.LICENSE"
+            texts.setdefault(notice.read_text("utf-8").strip(), []).append(name)
         elif name.startswith("jni-sys-macros "):
             license_text = next(cargo.glob("*/jni-sys-0.4.*/LICENSE-MIT")).read_text(encoding="utf-8").strip()
             texts.setdefault(license_text, []).append(name)
