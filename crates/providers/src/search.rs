@@ -36,18 +36,22 @@ fn results(api: Api, value: &Value) -> Result<Vec<Citation>> {
     };
     let rows = raw.as_array().ok_or(Fault::Format)?;
     if rows.is_empty()
-        && api == Api::Searxng
+        && matches!(api, Api::Searxng | Api::Duckduckgo)
         && value["unresponsive_engines"]
             .as_array()
             .is_some_and(|a| !a.is_empty())
     {
-        return Err(Fault::Unavailable);
+        return Err(if api == Api::Duckduckgo {
+            Fault::Duckduckgo
+        } else {
+            Fault::Unavailable
+        });
     }
     let mut out = vec![];
     let fields: &[&str] = match api {
         Api::Brave | Api::Firecrawl => &["description"],
         Api::Deepseek | Api::DeepseekSearch | Api::Perplexity => &["snippet"],
-        Api::Searxng | Api::Tavily => &["content"],
+        Api::Searxng | Api::Duckduckgo | Api::Tavily => &["content"],
         Api::Exa => &["highlights", "text"],
         Api::Bocha => &["summary", "snippet"],
         Api::YouCom => &["snippets", "description", "highlights"],
@@ -55,6 +59,15 @@ fn results(api: Api, value: &Value) -> Result<Vec<Citation>> {
         _ => return Err(Fault::Format),
     };
     for row in rows.iter().take(80) {
+        // Instances can fall back to their default engines when a requested engine is missing.
+        if api == Api::Duckduckgo
+            && row["engine"] != "duckduckgo"
+            && !row["engines"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|engine| engine == "duckduckgo"))
+        {
+            continue;
+        }
         let excerpt = fields
             .iter()
             .find_map(|&field| {
@@ -82,6 +95,9 @@ fn results(api: Api, value: &Value) -> Result<Vec<Citation>> {
         }
     }
     if out.is_empty() && !rows.is_empty() {
+        if api == Api::Duckduckgo {
+            return Err(Fault::Duckduckgo);
+        }
         return Err(Fault::Format);
     }
     Ok(out)
@@ -97,6 +113,13 @@ impl Transport {
                 .json(&json!({"q":query,"count":MAX_HITS,"text_decorations":false})),
             Api::Searxng=>auth(self.0.post(format!("{base}/search"))
                 .form(&[("q",query.as_str()),("format","json")]),key),
+            Api::Duckduckgo=>{
+                if query.split_whitespace().any(|word| word.starts_with('!')) {
+                    return Err(Fault::EngineOverride);
+                }
+                auth(self.0.post(format!("{base}/search"))
+                    .form(&[("q",query.as_str()),("format","json"),("engines","duckduckgo")]),key)
+            },
             Api::Tavily=>auth(self.0.post(format!("{base}/search"))
                 .json(&json!({"query":query,"max_results":MAX_HITS,"search_depth":"basic","include_answer":false})),key),
             Api::Perplexity=>auth(self.0.post(format!("{base}/search"))
@@ -124,16 +147,40 @@ impl Transport {
         )
         .await?;
         let data = limited(response, 2 * 1024 * 1024).await?;
-        results(
-            service.api,
-            &serde_json::from_slice(&data).map_err(|_| Fault::Format)?,
-        )
+        let parsed = serde_json::from_slice(&data).map_err(|_| {
+            if service.api == Api::Duckduckgo {
+                Fault::Duckduckgo
+            } else {
+                Fault::Format
+            }
+        })?;
+        results(service.api, &parsed)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn duckduckgo_does_not_mislabel_fallbacks() {
+        let other = json!({"url":"https://other.example/", "engine":"other"});
+        for response in [
+            json!({"results":[other]}),
+            json!({"results":[{"url":"https://anonymous.example/"}]}),
+            json!({"results":[], "unresponsive_engines":[["duckduckgo", "timeout"]]}),
+        ] {
+            assert!(matches!(
+                results(Api::Duckduckgo, &response),
+                Err(Fault::Duckduckgo)
+            ));
+        }
+        let links = results(Api::Duckduckgo, &json!({"results":[
+            other, {"url":"https://match.example/a","engine":"duckduckgo","content":"first"},
+            {"url":"https://match.example/b","engines":["other","duckduckgo"],"content":"second"}
+        ]})).unwrap();
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[1].excerpt, "second");
+    }
     #[test]
     fn errors_are_not_empty_results() {
         assert!(

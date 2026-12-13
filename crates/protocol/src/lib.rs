@@ -58,6 +58,7 @@ pub enum Api {
     DeepseekSearch,
     Brave,
     Searxng,
+    Duckduckgo,
     Tavily,
     Perplexity,
     Exa,

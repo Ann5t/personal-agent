@@ -308,7 +308,10 @@ async fn full_loopback_pair_exchange_refresh_logout() -> Result<()> {
         let entry = entry?;
         // Windows takes exclusive byte-range locks on active.lock and
         // SQLite's shared memory file. Check both actual data stores.
-        if !matches!(entry.file_name().to_str(),Some("assistant.sqlite3"|"assistant.sqlite3-wal")) {
+        if !matches!(
+            entry.file_name().to_str(),
+            Some("assistant.sqlite3" | "assistant.sqlite3-wal")
+        ) {
             continue;
         }
         let raw = std::fs::read(entry.path())?;

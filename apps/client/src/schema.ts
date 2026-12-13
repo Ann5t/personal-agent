@@ -7,6 +7,7 @@ export type Api =
   | 'deepseek'
   | 'brave'
   | 'searxng'
+  | 'duckduckgo'
   | 'tavily'
   | 'deepseek_search'
   | 'perplexity'

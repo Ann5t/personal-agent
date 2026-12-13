@@ -47,6 +47,12 @@ pub enum Fault {
     Size,
     #[error("服务暂不可用，请稍后重试。")]
     Unavailable,
+    #[error(
+        "没有收到 DuckDuckGo 的结果。请核对 SearXNG 实例是否允许 JSON、启用了 DuckDuckGo 并能访问它。"
+    )]
+    Duckduckgo,
+    #[error("DuckDuckGo 专用来源不接受切换搜索引擎的命令，请去掉检索词中的 ! 命令。")]
+    EngineOverride,
 }
 
 impl From<reqwest::Error> for Fault {

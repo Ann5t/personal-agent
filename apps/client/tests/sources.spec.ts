@@ -20,6 +20,84 @@ async function sources(page: Page) {
   await dialog(page).getByRole('button', { name: '搜索', exact: true }).click()
 }
 
+test('手机可单选 DuckDuckGo，复用 SearXNG 地址但不带走密钥或混入其他引擎', async ({
+  page,
+  host,
+  provider,
+}) => {
+  const calls: { path: string; form: Record<string, string>; key: boolean }[] = []
+  const mock = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    calls.push({
+      path: req.url || '',
+      form: Object.fromEntries(new URLSearchParams(body)),
+      key: !!req.headers.authorization,
+    })
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(
+      JSON.stringify({
+        results: [
+          { engine: 'other', title: '不属于此来源', url: 'https://other.example/' },
+          {
+            engine: 'duckduckgo',
+            title: '图书馆公告',
+            url: 'https://library.example/',
+            content: '开馆',
+          },
+        ],
+      }),
+    )
+  })
+  mock.listen(0, '127.0.0.1')
+  await once(mock, 'listening')
+  try {
+    const addr = mock.address()
+    if (!addr || typeof addr === 'string') throw Error('port')
+    const url = 'http://127.0.0.1:' + addr.port + '/instance'
+    await page.setViewportSize({ width: 360, height: 720 })
+    await visitWorkspace(page, host.url)
+    await setup(page, provider.url)
+    await sources(page)
+    await button(page, '接入搜索来源').click()
+    await page.getByRole('combobox', { name: '搜索服务' }).selectOption('searxng')
+    await page.getByLabel('服务地址').fill(url + '/search')
+    await page.getByLabel('搜索 API 密钥').fill('mock-only')
+    await page.getByLabel('显示名称').fill('全实例')
+    await button(page, '保存').click()
+    await button(page, '接入搜索来源').click()
+    await page.getByRole('combobox', { name: '搜索服务' }).selectOption('duckduckgo')
+    await expect(page.getByLabel('SearXNG 实例地址')).toHaveValue(url)
+    await expect(page.getByLabel('搜索 API 密钥')).toHaveValue('')
+    await noClipping(page)
+    await snap(page, 'duckduckgo')
+    await button(page, '保存').click()
+    await expect(dialog(page)).toContainText('DuckDuckGo')
+    await button(page, '关闭').click()
+    await field(page).fill('我的私人日程，请帮忙查下开馆时间')
+    await button(page, '选择本条消息的模型和联网').click()
+    await button(page, '多源搜索').click()
+    await page.getByRole('checkbox', { name: '全实例' }).uncheck()
+    await expect(page.getByRole('checkbox', { name: 'DuckDuckGo' })).toBeChecked()
+    await button(page, '关闭选择').click()
+    await button(page, '发送').click()
+    await page.getByLabel('公开检索词').fill('开馆公告')
+    await button(page, '搜索并发送').click()
+    await button(page, '查看依据').click()
+    await expect(dialog(page)).toContainText('图书馆公告')
+    await expect(dialog(page)).not.toContainText('不属于此来源')
+    expect(calls).toEqual([
+      {
+        path: '/instance/search',
+        key: false,
+        form: { q: '开馆公告', format: 'json', engines: 'duckduckgo' },
+      },
+    ])
+  } finally {
+    mock.closeAllConnections()
+    mock.close()
+  }
+})
+
 test('六个自定义搜索接口使用各自的协议，只收到确认的检索词', async ({ page, host, provider }) => {
   test.setTimeout(65000)
   const calls: { path: string; query: Record<string, unknown>; auth: string; method: string }[] = []

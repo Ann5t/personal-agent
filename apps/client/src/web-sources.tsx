@@ -8,6 +8,7 @@ import { useSession } from './workspace'
 const providers = [
   { api: 'deepseek_search', name: 'DeepSeek', endpoint: 'https://api.deepseek.com' },
   { api: 'brave', name: 'Brave Search', endpoint: 'https://api.search.brave.com/res/v1' },
+  { api: 'duckduckgo', name: 'DuckDuckGo', endpoint: '' },
   { api: 'tavily', name: 'Tavily', endpoint: 'https://api.tavily.com' },
   { api: 'perplexity', name: 'Perplexity', endpoint: 'https://api.perplexity.ai' },
   { api: 'exa', name: 'Exa', endpoint: 'https://api.exa.ai' },
@@ -91,6 +92,7 @@ export function WebSource({
   const template = providers.find((t) => t.api === kind)!
   const [format, selectFormat] = useState<Api>('custom_search')
   const actual = kind === 'custom_search' && !service ? format : kind
+  const fromInstance = actual === 'searxng' || actual === 'duckduckgo'
   const [address, changeAddress] = useState(service?.endpoint || '')
   const [secret, changeSecret] = useState('')
   const [label, name] = useState(service?.name || '')
@@ -98,6 +100,7 @@ export function WebSource({
   const { busy, error, run, setError } = useAction()
   const custom =
     kind === 'searxng' ||
+    kind === 'duckduckgo' ||
     kind === 'custom_search' ||
     (!!service && service.endpoint !== template.endpoint)
   const same =
@@ -113,13 +116,19 @@ export function WebSource({
       const endpoint =
         service?.endpoint ||
         (custom
-          ? actual === 'searxng'
+          ? fromInstance
             ? address.trim().replace(/\/search\/?$/, '')
             : address.trim()
           : template.endpoint)
       if (!endpoint) throw Error('请填写服务地址。')
       if (!custom && !secret.trim() && !service?.has_key) throw Error('请粘贴搜索服务的 API 密钥。')
-      const display = label.trim() || (custom ? new URL(endpoint).hostname : template.name)
+      const display =
+        label.trim() ||
+        (actual === 'duckduckgo'
+          ? 'DuckDuckGo'
+          : custom
+            ? new URL(endpoint).hostname
+            : template.name)
       const input = {
         service: { id: service?.id || '', name: display, endpoint, api: actual, models: [] },
         key: service && !secret ? null : secret.trim(),
@@ -162,7 +171,12 @@ export function WebSource({
                 pick(e.target.value as Api)
                 selectFormat('custom_search')
                 changeSecret('')
-                changeAddress('')
+                const instances = info.services.filter((s) => s.api === 'searxng')
+                changeAddress(
+                  e.target.value === 'duckduckgo' && instances.length === 1
+                    ? instances[0].endpoint
+                    : '',
+                )
                 name('')
                 setError('')
               }}
@@ -219,7 +233,7 @@ export function WebSource({
               <label>
                 显示名称
                 <input
-                  placeholder="留空使用站点名称"
+                  placeholder={actual === 'duckduckgo' ? 'DuckDuckGo' : '留空使用站点名称'}
                   value={label}
                   onChange={(e) => name(e.target.value)}
                 />
@@ -227,7 +241,7 @@ export function WebSource({
             )}
             {custom && !service && (
               <label>
-                服务地址
+                {actual === 'duckduckgo' ? 'SearXNG 实例地址' : '服务地址'}
                 <input
                   type="url"
                   autoCapitalize="none"
@@ -242,16 +256,18 @@ export function WebSource({
                   }
                 />
                 <small>
-                  {actual === 'searxng'
-                    ? '实例需要允许 JSON 格式的结果。'
-                    : actual === 'custom_search'
-                      ? '填写完整接口地址。发送 query、max_results，读取 results 中的 title、url 和 snippet。密钥按 Bearer 发送。'
-                      : '填写兼容服务的基础地址。只给受信任的地址提供该服务专用的密钥。'}
+                  {actual === 'duckduckgo'
+                    ? '通过 SearXNG 只查 DuckDuckGo。实例需启用 DuckDuckGo 和 JSON 输出。'
+                    : actual === 'searxng'
+                      ? '实例需要允许 JSON 格式的结果。'
+                      : actual === 'custom_search'
+                        ? '填写完整接口地址。发送 query、max_results，读取 results 中的 title、url 和 snippet。密钥按 Bearer 发送。'
+                        : '填写兼容服务的基础地址。只给受信任的地址提供该服务专用的密钥。'}
                 </small>
               </label>
             )}
             <label>
-              API 密钥
+              {actual === 'duckduckgo' ? '实例密钥（可选）' : 'API 密钥'}
               <input
                 type="password"
                 autoComplete="off"
