@@ -304,7 +304,12 @@ impl App {
 fn local(db: &Store, command: Command) -> Result<Value> {
     use Command::*;
     let result = match command {
-        Overview => to_value(db.overview()?),
+        Overview => to_value(db.overview()?).map(|mut view| {
+            if let Some(offer) = crate::mobile_update::offer() {
+                view["android_update"] = json!(offer);
+            }
+            view
+        }),
         Preview { .. } => unreachable!("preview is handled outside the store"),
         Goal { message } => to_value(db.goal(&message)?),
         AdjustGoal { .. } => unreachable!("control is handled by the scheduler"),

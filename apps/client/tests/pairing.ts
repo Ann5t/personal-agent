@@ -17,6 +17,11 @@ export async function scan(owner: Page, mobile: Page) {
   await button(mobile, '从图片识别').click()
   await (await chooser).setFiles({ name: '配对码.png', mimeType: 'image/png', buffer })
   await expect(mobile.getByLabel('核对数字')).toBeVisible()
+  await expect(mobile.getByLabel('核对数字')).toHaveAttribute('aria-label', /^核对数字( [0-9]){6}$/)
+  await expect(owner.getByLabel('核对数字')).toHaveAttribute(
+    'aria-label',
+    (await mobile.getByLabel('核对数字').getAttribute('aria-label')) as string,
+  )
   await expect(owner.getByLabel('核对数字')).toHaveText(
     (await mobile.getByLabel('核对数字').textContent())!,
   )

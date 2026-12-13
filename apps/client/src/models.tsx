@@ -1,4 +1,5 @@
 import { TransferLink } from './backup'
+import { Installation } from './installation'
 import { GoalChoice } from './goal-choice'
 import { useState } from 'react'
 import { WebSource, WebSettings, WebChoice, searchable } from './web-sources'
@@ -7,7 +8,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  ExternalLink,
   Globe,
   Plus,
   Server,
@@ -684,7 +684,7 @@ export function Settings({ previous }: { previous: boolean }) {
           {tab === 'web' ? (
             <WebSettings />
           ) : tab === 'devices' ? (
-            <Devices />
+            <Devices onUpdate={() => setTab('about')} />
           ) : tab === 'models' && info.linked ? (
             <>
               <h3>{info.linked.name}的模型</h3>
@@ -733,31 +733,7 @@ export function Settings({ previous }: { previous: boolean }) {
             </>
           ) : (
             <>
-              <div>
-                <h3>个人助手 {info.version}</h3>
-                <p className="hint">
-                  {info.platform} · {info.architecture}
-                </p>
-                <a
-                  className="row"
-                  href="https://github.com/Ann5t/personal-agent/releases"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <ExternalLink /> 查看新版和安装包
-                </a>
-                <p className="hint">
-                  {info.platform === 'android'
-                    ? '下载新版 APK，直接更新。请勿卸载。'
-                    : info.platform === 'windows'
-                      ? '退出应用，运行 ' +
-                        (info.architecture === 'aarch64' ? 'ARM64' : 'x64') +
-                        ' 安装包即可升级。'
-                      : '下载 ' +
-                        (info.architecture === 'aarch64' ? 'ARM64' : 'x64') +
-                        ' 包，解压后运行 ./install.sh。'}
-                </p>
-              </div>
+              <Installation />
               <section>
                 <h4>本机数据</h4>
                 <p className="hint">

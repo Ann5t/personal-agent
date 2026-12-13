@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { newer } from './installer'
 import { ArrowRight, ChevronRight, Monitor, Smartphone, Plus, Link2 } from 'lucide-react'
 import { deviceApi, describe } from './api'
 import { Busy, Header, Problem, Row, useAction } from './primitives'
@@ -80,7 +81,13 @@ function DeviceName({ device }: { device: Descriptor }) {
   )
 }
 
-export function Devices({ standalone = false }: { standalone?: boolean }) {
+export function Devices({
+  standalone = false,
+  onUpdate,
+}: {
+  standalone?: boolean
+  onUpdate?: () => void
+}) {
   const { info, saveAll, notice } = useSession()
   const [data, set] = useState<State>()
   const [view, select] = useState<'home' | 'host' | 'join'>(standalone ? 'join' : 'home')
@@ -204,7 +211,7 @@ export function Devices({ standalone = false }: { standalone?: boolean }) {
       <>
         <h3>请在{waiting.device.name}上确认</h3>
         <p>核对两边的数字。连接后会打开电脑上的对话，本机记录保留在原处。</p>
-        <strong aria-label="核对数字" className="digits">
+        <strong aria-label={'核对数字 ' + Array.from(waiting.digits).join(' ')} className="digits">
           {digits(waiting.digits)}
         </strong>
         <p className="hint">
@@ -223,7 +230,7 @@ export function Devices({ standalone = false }: { standalone?: boolean }) {
         <p>
           请核对两边的数字。允许后，它能查看和修改项目、访问对话与资料、使用已接入的模型。模型密钥留在这里。
         </p>
-        <strong aria-label="核对数字" className="digits">
+        <strong aria-label={'核对数字 ' + Array.from(pending.digits).join(' ')} className="digits">
           {digits(pending.digits)}
         </strong>
         <div className="actions">
@@ -262,11 +269,21 @@ export function Devices({ standalone = false }: { standalone?: boolean }) {
     content = (
       <>
         <DeviceName device={active && info.linked ? info.linked : data.remote} />
-        {active && info.linked && info.linked.version !== info.version && (
-          <p className="hint">
-            主服务 {info.linked.version}，本机 {info.version}。若功能不一致，请先更新并重启主服务。
-          </p>
-        )}
+        {active &&
+          info.linked &&
+          info.linked.version !== info.version &&
+          (newer(info.version, info.linked.version) && onUpdate ? (
+            <button className="subtle" onClick={onUpdate}>
+              更新本机 <ChevronRight />
+            </button>
+          ) : (
+            <p className="hint">
+              本机 {info.version}。
+              {newer(info.linked.version, info.version)
+                ? '请先在电脑上更新并重启主服务。'
+                : '请核对两端的版本。'}
+            </p>
+          ))}
         <p>
           {active
             ? '正在查看这台电脑上的记录，未发送的草稿保存在本机。'

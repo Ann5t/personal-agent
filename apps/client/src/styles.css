@@ -192,6 +192,18 @@ button.subtle,
   min-height: 42px;
   padding: 0 16px;
 }
+.installer-ready h4 {
+  font-size: 16px;
+  color: var(--text, inherit);
+  overflow-wrap: anywhere;
+}
+.installer-ready button.primary {
+  width: 100%;
+  margin: 12px 0 5px;
+}
+.installer-ready [role='status'] {
+  margin: 4px 0;
+}
 button.primary {
   background: var(--action);
   color: #fff;

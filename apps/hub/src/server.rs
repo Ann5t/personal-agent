@@ -42,6 +42,10 @@ pub(super) fn router(app: Arc<App>, port: u16, token: &str) -> Router {
             post(manage).layer(DefaultBodyLimit::max(8192)),
         )
         .route("/api/changes", get(changes))
+        .route(
+            "/api/android-update/{version}/{digest}",
+            get(crate::mobile_update::download),
+        )
         .route("/api/download/{id}/{version}", get(download))
         .merge(crate::backup::routes(&app))
         .fallback(get(ui))

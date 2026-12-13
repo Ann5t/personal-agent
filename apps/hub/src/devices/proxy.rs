@@ -17,6 +17,27 @@ impl Connection {
 }
 
 impl App {
+    pub(crate) async fn android_update(
+        &self,
+        headers: &HeaderMap,
+        item: &crate::mobile_update::Request,
+    ) -> Result<Vec<u8>> {
+        let Some(connection) = self.route(headers).await? else {
+            bail!(STALE)
+        };
+        let bytes = connection
+            .channel
+            .android_update(item, &connection.target.secret)
+            .await?;
+        let Some(current) = self.route(headers).await? else {
+            bail!(STALE)
+        };
+        if current.target.secret != connection.target.secret {
+            bail!(STALE)
+        }
+        Ok(bytes)
+    }
+
     async fn route(&self, headers: &HeaderMap) -> Result<Option<Connection>> {
         let state = self.links.lock().await;
         let expected = state.active().map_or("", |device| device.id.as_str());

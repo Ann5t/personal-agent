@@ -27,6 +27,10 @@ pub(super) fn router(app: &Arc<App>) -> Router {
     let handle = Arc::downgrade(app);
     let trusted = Router::new()
         .route("/v1/command", post(command))
+        .route(
+            "/v1/android-update",
+            post(crate::mobile_update::supply).layer(DefaultBodyLimit::max(512)),
+        )
         .route("/v1/changes", post(changes))
         .route(
             "/v1/work",

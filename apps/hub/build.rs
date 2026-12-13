@@ -27,6 +27,32 @@ fn collect(base: &Path, dir: &Path, output: &mut String) {
     }
 }
 fn main() {
+    // Build Android first. Only desktop distribution builds opt into carrying
+    // a signed APK. Never read files from an installed user's directory.
+    println!("cargo:rerun-if-env-changed=PA_ANDROID_PACKAGE");
+    let mut package = String::from("None");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("android")
+        && let Some(path) = env::var_os("PA_ANDROID_PACKAGE")
+    {
+        let file = Path::new(&path)
+            .canonicalize()
+            .expect("signed APK not found");
+        let name = format!("personal-agent-{}-android.apk", env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            file.file_name().and_then(|n| n.to_str()),
+            Some(name.as_str()),
+            "wrong APK version"
+        );
+        let size = fs::metadata(&file).unwrap().len();
+        assert!((1..=32 * 1024 * 1024).contains(&size), "invalid APK size");
+        println!("cargo:rerun-if-changed={}", file.display());
+        package = format!("Some(include_bytes!({file:?}) as &[u8])");
+    }
+    fs::write(
+        Path::new(&env::var("OUT_DIR").unwrap()).join("package.rs"),
+        package,
+    )
+    .unwrap();
     #[cfg(windows)]
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=mark.ico");

@@ -4,11 +4,13 @@ declare global {
   interface Window {
     ipc?: { postMessage: (value: string) => void }
     receiveInbox?: (entry: string) => void
+    installationStatus?: (status: string) => void
     notificationStatus?: (enabled: boolean) => void
     PersonalAgent?: {
       watch: (allow: boolean) => void
       watching: () => boolean
       saveBackup: (id: string, name: string) => void
+      androidUpdate?: (id: string, version: string, digest: string, size: number) => void
       save: (file: string, version: number, name: string, mime: string) => void
       exit: () => void
       ready: () => void

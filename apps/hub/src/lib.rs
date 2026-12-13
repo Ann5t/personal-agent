@@ -9,6 +9,7 @@ mod devices;
 mod engine;
 mod goals;
 mod inbox;
+mod mobile_update;
 mod server;
 
 use agent_providers::Transport;

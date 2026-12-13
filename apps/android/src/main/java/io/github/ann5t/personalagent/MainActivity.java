@@ -54,6 +54,9 @@ public final class MainActivity extends Activity {
     private ValueCallback<Uri[]> choice;
     private Uri capture;
     private String exportPath;
+    private final MobileUpdate update = new MobileUpdate(this, IO, state -> {
+        if (alive() && web != null) web.evaluateJavascript("window.installationStatus?.('" + state + "')", null);
+    });
     private boolean loaded;
     private String pendingNotice;
     private static final int NOTIFICATIONS = 104;
@@ -241,6 +244,12 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public void ready() { runOnUiThread(() -> { loaded = true; deliverNotice(); }); }
 
+        @JavascriptInterface public void androidUpdate(String owner, String version, String digest, int size) {
+            runOnUiThread(() -> {
+                if (alive() && visible && loaded) update.fetch(origin, session, owner, version, digest, size);
+            });
+        }
+
         @JavascriptInterface public void save(String id, int version, String name, String type) {
             if (id == null || !id.matches("[a-f0-9-]{36}") || version < 1 || name == null ||
                 name.contains("/") || name.contains("\\") || name.length() > 512) return;
@@ -321,6 +330,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (code == MobileUpdate.SAVE) {
+            update.save(result == RESULT_OK && data != null && externalDocument(data.getData()) ? data.getData() : null);
+            return;
+        }
         if (code == SAVE) {
             String path = exportPath;
             exportPath = null;
@@ -396,6 +409,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onBackPressed() { back(); }
     @Override protected void onDestroy() {
+        update.discard();
         finishChoice(null);
         if (web != null) {
             root.removeView(web);

@@ -232,6 +232,36 @@ pub(super) struct Channel {
     base: String,
 }
 impl Channel {
+    pub async fn android_update(
+        &self,
+        item: &crate::mobile_update::Request,
+        secret: &str,
+    ) -> Result<Vec<u8>> {
+        let mut response = self
+            .client
+            .post(format!("{}/v1/android-update", self.base))
+            .json(item)
+            .bearer_auth(secret)
+            .send()
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        let size = response.content_length().unwrap_or(0);
+        if response.status() != reqwest::StatusCode::OK || !(1..=32 * 1024 * 1024).contains(&size) {
+            bail!(UNAVAILABLE)
+        }
+        let mut data = Vec::with_capacity(size as usize);
+        while let Some(chunk) = response.chunk().await.map_err(|_| UNAVAILABLE)? {
+            if data.len() + chunk.len() > size as usize {
+                bail!(UNAVAILABLE)
+            }
+            data.extend_from_slice(&chunk);
+        }
+        if data.len() != size as usize || agent_domain::digest(&data) != item.digest {
+            bail!(Invalid("安装包不完整，请重新获取。"))
+        }
+        Ok(data)
+    }
+
     pub async fn send(
         &self,
         path: &'static str,

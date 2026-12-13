@@ -34,6 +34,8 @@ if b"/assets/index-" not in index or not __debug__:
 def check_ui(data: bytes, name: str) -> None:
     if index not in data:
         raise ValueError(f"{name} was compiled with a different client bundle")
+    if name not in ("arm64-v8a", "x86_64") and apk_payload not in data:
+        raise ValueError(f"{name} must embed the signed APK from this release via PA_ANDROID_PACKAGE")
 
 
 def digest(path: Path) -> str:
@@ -54,6 +56,7 @@ def copy(source: Path, target: str) -> None:
     assets.append(path)
 
 
+apk_payload = args.android.read_bytes()
 with zipfile.ZipFile(args.android) as apk:
     for abi in ("arm64-v8a", "x86_64"):
         check_ui(apk.read(f"lib/{abi}/libagent_hub.so"), abi)
