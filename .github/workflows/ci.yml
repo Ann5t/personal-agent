@@ -95,3 +95,17 @@ jobs:
           npm run build
       - name: Linux workspace tests
         run: cargo test --locked --workspace --quiet
+      - name: Install Playwright Chromium for Linux UI regression
+        working-directory: apps/client
+        run: npx playwright install --with-deps chromium
+      - name: Build Linux desktop host for default Playwright run
+        run: cargo build --locked -p agent-hub --bin personal-agent
+      - name: Playwright default suite on Linux
+        working-directory: apps/client
+        env:
+          PA_LAB: ${{ runner.temp }}/pa-ci-linux-lab
+          PA_TEST_OUTPUT: ${{ runner.temp }}/pa-ci-linux-lab/results
+          PA_APP: ${{ github.workspace }}/target/debug/personal-agent
+        run: |
+          mkdir -p "$PA_LAB"
+          npm test -- --reporter=line
