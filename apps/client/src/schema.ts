@@ -174,6 +174,8 @@ export type Content = {
   table?: NumericTable | null
   origin?: [string, string] | null
 }
+// Must match crates/protocol/src/lib.rs PROTOCOL. The server reports it in overview.
+export const PROTOCOL = 1
 export type ClientAccess = { devices: boolean; backup: boolean }
 export type PublicDns = 'system' | 'cloudflare' | 'google'
 export type Overview = {

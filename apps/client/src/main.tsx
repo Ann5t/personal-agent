@@ -8,7 +8,7 @@ import { InterruptNotice } from './interrupts'
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Context, useSession, useWorkspace, type Picker } from './workspace'
-import type { Panel, Message } from './schema'
+import { PROTOCOL, type Panel, type Message } from './schema'
 import { excerpt } from './notes'
 import { Navigation, TopBar } from './navigation'
 import { Discussion } from './messages'
@@ -337,6 +337,11 @@ function App() {
                 {info.linked && problem.includes('连不上主设备')
                   ? '连不上主设备，正在重试。草稿保存在本机。'
                   : problem || '正在重新连接…'}
+              </div>
+            )}
+            {info.protocol !== PROTOCOL && (
+              <div className="offline" role="alert">
+                本机界面支持协议 {PROTOCOL}，主设备使用协议 {info.protocol ?? '未知'}。请先把各端一起升级到同版；不保证当前能正确显示或保存。草稿仍保存在本机。
               </div>
             )}
             <InterruptNotice />
