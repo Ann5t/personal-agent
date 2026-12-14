@@ -102,6 +102,7 @@ function App() {
   const data = useWorkspace(current, notice)
   const pendingQuote = useRef<{ project: string; answer: Message } | null>(null)
   const { info, connected, offline, problem, refresh } = data
+  const incompatible = connected && (info?.protocol ?? -1) !== PROTOCOL
   const speech = useSpeech(JSON.stringify([current, connected, info?.linked?.id]), notice)
   const input = useRef<HTMLTextAreaElement>(null)
   const focus = () => requestAnimationFrame(() => input.current?.focus({ preventScroll: true }))
@@ -121,7 +122,7 @@ function App() {
   }, [data.unavailable, current, close, notice])
   const popPanel = useCallback(() => stack((prev) => prev.slice(0, -1)), [])
   const back = useCallback(() => {
-    if (share && connected) {
+    if (share && connected && !incompatible) {
       cancelShare.current?.click()
       return true
     }
@@ -230,8 +231,17 @@ function App() {
     return () => window.removeEventListener('keydown', key)
   }, [back, notice, connected])
   useEffect(() => {
+    if (incompatible && share) {
+      window.PersonalAgent?.finishShare?.(share.id)
+      acceptShare(null)
+    }
     window.receiveShare = (entry) => {
-      if (connected) return acceptShare(entry)
+      if (connected && !incompatible) return acceptShare(entry)
+      if (connected) {
+        window.PersonalAgent?.finishShare?.(entry.id)
+        notice('主设备协议与本机不一致，请先把各端一起升级；当前不接收分享。')
+        return
+      }
       window.PersonalAgent?.finishShare?.(entry.id)
       notice('请先连接主设备，再从原应用分享。')
     }
@@ -245,7 +255,7 @@ function App() {
       delete window.receiveShare
       delete window.receiveInbox
     }
-  }, [connected, notice])
+  }, [connected, incompatible, share, notice])
   const started = useRef(false)
   useEffect(() => {
     const id = sessionStorage.getItem('just-connected')
@@ -294,7 +304,6 @@ function App() {
     )
   const modal = pages.at(-1)
   const side = modal && area(modal) === 'side'
-  const incompatible = connected && info.protocol !== PROTOCOL
   return (
     <Context.Provider
       value={{
@@ -415,7 +424,7 @@ function App() {
           <p>为避免不兼容的数据修改，当前已停止此界面的读写操作。请把各端一起升级到同版；本机已保存的草稿不会被清除。</p>
         </div>
       )}
-      {share && connected && (
+      {share && connected && !incompatible && (
         <ShareSheet
           key={share.id}
           item={share}
