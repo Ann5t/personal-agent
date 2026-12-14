@@ -20,6 +20,9 @@
   display: block;
 }
 .page-text {
+  /* PDF.js uses these when sizing its transparent selection layer. */
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
   position: absolute;
   top: 0;
   left: 0;
@@ -118,5 +121,28 @@
   }
   .shell:has(.wide-page) .topbar {
     padding: 0 7px;
+  }
+}
+
+.page-text .paper-match {
+  background: #ffc84280;
+  border-radius: 2px;
+}
+.paper-tools .icon[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--accent-pale);
+}
+@media (max-width: 350px) {
+  .paper-tools {
+    gap: 1px;
+  }
+  .paper-tools .icon {
+    width: 38px;
+  }
+  .page-count {
+    gap: 3px;
+  }
+  .page-count input {
+    width: 40px;
   }
 }

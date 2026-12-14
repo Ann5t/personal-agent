@@ -6,12 +6,16 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+encoding_rs = "0.8"
+infer = "0.22"
 agent-protocol.workspace = true
 base64.workspace = true
 csv = "1.4"
+regex-lite = "0.1"
 dom_query = { version = "0.30.0", default-features = false }
 sha2.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
 thiserror.workspace = true
-time = { version = "0.3", default-features = false }
+time = { version = "0.3", default-features = false, features = ["parsing"] }

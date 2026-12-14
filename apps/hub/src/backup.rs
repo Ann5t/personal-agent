@@ -3,30 +3,34 @@
 use crate::{App, devices::Links, server::result};
 use agent_domain::Invalid;
 use agent_protocol::new_id;
-use agent_storage::backup::{MAX_BYTES, Plan};
+use agent_storage::backup::Plan;
 use anyhow::{Result, ensure};
 use axum::{
     Json, Router,
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{DefaultBodyLimit, Path, Request, State},
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use futures_util::TryStreamExt;
 use serde_json::{Value, json};
+use std::fs::File as Archive;
 use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::Mutex;
-use zeroize::{Zeroize, Zeroizing};
+use tokio_util::io::{ReaderStream, StreamReader};
+use zeroize::Zeroizing;
 
 const EXPIRED: Invalid = Invalid("本次备份操作已过期或已取消。请重新开始。");
 const LOCAL: Invalid = Invalid("请在保存这些内容的设备上操作。");
 const TTL: Duration = Duration::from_secs(180);
 enum File {
-    Export(Option<String>, Vec<u8>),
+    Export(Option<String>, Archive),
     Import(Plan),
 }
 
@@ -78,7 +82,7 @@ pub(super) fn routes(app: &Arc<App>) -> Router<Arc<App>> {
     Router::new()
         .route(
             "/api/backup/inspect",
-            post(inspect).layer(DefaultBodyLimit::max(MAX_BYTES + 514)),
+            post(inspect).layer(DefaultBodyLimit::disable()),
         )
         .route("/api/backup/{id}/restore", post(restore))
         .route_layer(middleware::from_fn_with_state(app.clone(), local_only))
@@ -104,7 +108,7 @@ async fn local_only(State(app): State<Arc<App>>, req: Request, next: Next) -> Re
 }
 
 async fn guard(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
-    // Reject a second body before buffering another large backup in memory.
+    // Reject a second body before allocating a second temporary archive.
     let Ok(_permit) = app.transfers.busy.try_lock() else {
         return result(Err(Invalid("另一个备份操作正在进行，请稍后重试。").into()));
     };
@@ -120,7 +124,7 @@ fn destination(links: &Links) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn for_peer(app: &Arc<App>, body: Bytes) -> Result<Vec<u8>> {
+pub(crate) async fn for_peer(app: &Arc<App>, body: Bytes) -> Result<Archive> {
     let permit = app.transfers.clone();
     let db = app.db.clone();
     let password = Zeroizing::new(Vec::from(body));
@@ -148,31 +152,51 @@ async fn download(State(app): State<Arc<App>>, Path(id): Path<String>) -> Respon
     let ticket = app.transfers.take(&id, false).await;
     let links = app.links.lock().await;
     match ticket {
-        Ok(File::Export(source, file)) if source.as_deref() == links.workspace_id() => (
-            [
-                (header::CONTENT_TYPE, "application/octet-stream"),
-                (header::CONTENT_DISPOSITION, "attachment"),
-            ],
-            file,
-        )
-            .into_response(),
+        Ok(File::Export(source, file)) if source.as_deref() == links.workspace_id() => {
+            file_response(file)
+        }
         _ => (StatusCode::GONE, Json(json!({"error":EXPIRED.to_string()}))).into_response(),
     }
 }
 
+pub(crate) fn file_response(file: Archive) -> Response {
+    let Ok(info) = file.metadata() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CONTENT_DISPOSITION, "attachment")
+        .header(header::CONTENT_LENGTH, info.len())
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from_stream(ReaderStream::with_capacity(
+            tokio::fs::File::from_std(file),
+            128 * 1024,
+        )))
+        .expect("fixed headers")
+}
+
 /// The first two bytes give the UTF-8 password length. No secrets in URLs,
 /// multipart metadata, query strings, redirects or JSON error descriptions.
-async fn inspect(State(app): State<Arc<App>>, body: Bytes) -> Response {
+async fn inspect(State(app): State<Arc<App>>, body: Body) -> Response {
     let operation = async {
-        let mut data = Zeroizing::new(Vec::from(body));
         destination(&*app.links.lock().await)?;
         const INVALID: Invalid = Invalid("无法读取备份，请重新选择文件。");
-        let n = u16::from_le_bytes(data.get(..2).ok_or(INVALID)?.try_into()?) as usize;
-        ensure!(n <= 512 && data.len() > 2 + n, INVALID);
-        let password = Zeroizing::new(data[2..2 + n].to_vec());
-        data[..2 + n].zeroize();
-        data.drain(..2 + n);
+        let mut reader = StreamReader::new(body.into_data_stream().map_err(std::io::Error::other));
+        let n = reader.read_u16_le().await.map_err(|_| INVALID)? as usize;
+        ensure!(n <= 512, INVALID);
+        let mut password = Zeroizing::new(vec![0u8; n]);
+        reader
+            .read_exact(&mut password)
+            .await
+            .map_err(|_| INVALID)?;
         let db = app.db.clone();
+        let mut file = tokio::fs::File::from_std(db.spool()?);
+        let count = tokio::io::copy(&mut reader, &mut file)
+            .await
+            .map_err(|_| Invalid("未能完整接收备份，请检查本机可用空间。"))?;
+        ensure!(count > 0, INVALID);
+        file.rewind().await?;
+        let data = file.into_std().await;
         let plan =
             tokio::task::spawn_blocking(move || db.inspect_backup(data, &password)).await??;
         let summary = plan.summary().clone();
@@ -213,16 +237,24 @@ mod tests {
     #[tokio::test]
     async fn the_correct_action_can_take_one_live_file_exactly_once() {
         let queue = Arc::new(Transfers::default());
-        let first = queue.store(File::Export(None, vec![1])).await;
-        let id = queue.store(File::Export(None, vec![2])).await;
+        let first = queue
+            .store(File::Export(None, tempfile::tempfile().unwrap()))
+            .await;
+        let id = queue
+            .store(File::Export(None, tempfile::tempfile().unwrap()))
+            .await;
         assert!(queue.take(&first, false).await.is_err());
         assert!(queue.take(&id, true).await.is_err());
         assert!(queue.take(&id, false).await.is_ok());
         assert!(queue.take(&id, false).await.is_err());
-        let expired = queue.store(File::Export(None, vec![3])).await;
+        let expired = queue
+            .store(File::Export(None, tempfile::tempfile().unwrap()))
+            .await;
         queue.pending.lock().await.as_mut().unwrap().until = Instant::now();
         assert!(queue.take(&expired, false).await.is_err());
-        let discard = queue.store(File::Export(None, vec![4])).await;
+        let discard = queue
+            .store(File::Export(None, tempfile::tempfile().unwrap()))
+            .await;
         queue.discard(&discard).await;
         assert!(queue.take(&discard, false).await.is_err());
     }

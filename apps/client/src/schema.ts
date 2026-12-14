@@ -1,4 +1,5 @@
-import type { Limits, Progress, WorkerModel } from './goal-state'
+import type { Reminder } from './reminder-time'
+import type { Control, Limits, Progress, WorkerModel } from './goal-state'
 export type Mode = 'off' | 'model' | 'multiple'
 export type Api =
   | 'chat'
@@ -20,8 +21,10 @@ export type Model = {
   id: string
   name: string
   effort: string[]
+  persistent?: boolean
   native_search: boolean
   images: boolean
+  no_functions?: boolean
 }
 export type Service = {
   id: string
@@ -32,13 +35,19 @@ export type Service = {
   has_key: boolean
 }
 export type Choice = {
+  team?: Partial<Record<'code' | 'research' | 'check', string>>
   service: string
   model: string
   effort: string
   web: Mode
   sources: string[]
 }
+export type Sharing = 'once' | 'single' | 'remember'
 export type Space = {
+  access?: string[]
+  instructions: string
+  pinned: boolean
+  removed?: number
   id: string
   kind: 'chat' | 'project'
   title: string
@@ -53,8 +62,13 @@ export type Citation = {
   title: string
   version: number
   url: string
+  page_images?: number[]
+  second?: number
+  page_date?: string
+  opened_at?: number
   via: string[]
   excerpt?: string
+  show_passage?: boolean
   anchors?: number[]
   page?: number | null
 }
@@ -69,9 +83,44 @@ export type SearchCheck = {
   retry_until: number
 }
 export type QuoteOrigin = { space: string; message: string }
+export type Change = {
+  original: Citation
+  candidate: Citation
+  reason: string
+  accepted: number | null
+}
+export type CheckRecord = {
+  runtime: string
+  code: string
+  inputs: string[]
+  output: string
+  status: string
+  accepted: boolean
+  duration_ms: number
+  created: string[]
+}
 export type Details = {
+  reviews?: {
+    title: string
+    service: string
+    model: string
+    calls: number
+    result?: string | null
+    failed: boolean
+  }[]
+  local_note?: boolean
+  revises?: string
+  changes?: Change[]
+  skill?: { name: string; id: string; revision: number }
+  memories?: { message: string; revision: number }[]
+  recalled?: { message: string; role: 'user' | 'assistant'; created: number; excerpt: string }[]
+  activity?: { check?: CheckRecord; action: string; label: string; at: number; success: boolean }[]
+  model_calls?: number
+  usage?: { input: number; output: number; cached: number; reasoning: number; reports: number }
   progress?: Progress
   public_query?: string
+  native_search?: boolean
+  search_day?: { date: string; offset_minutes: number }
   checks?: SearchCheck[]
   choice: Choice
   service_name: string
@@ -94,6 +143,7 @@ export type Message = {
   details: Details
 }
 export type Doc = {
+  origin: 'upload' | 'attachment' | 'note' | 'answer' | 'device' | 'notice' | 'saved'
   note_from?: string
   id: string
   space: string
@@ -116,6 +166,7 @@ export type Revision = {
 }
 export type NumericTable = { headers: string[]; rows: string[][] }
 export type Content = {
+  chunked?: boolean
   readable?: [string, string] | null
   document: Doc
   text: string
@@ -124,9 +175,12 @@ export type Content = {
   origin?: [string, string] | null
 }
 export type ClientAccess = { devices: boolean; backup: boolean }
+export type PublicDns = 'system' | 'cloudflare' | 'google'
 export type Overview = {
+  public_dns: PublicDns
   client_access?: ClientAccess
   android_update?: { version: string; digest: string; size: number }
+  skills?: number
   has_local_data?: boolean
   trash: Record<string, number>
   inbox?: {
@@ -150,11 +204,13 @@ export type Overview = {
   architecture: string
   revision: number
   spaces: Space[]
+  removed_spaces: Space[]
   defaults: Choice
   services: Service[]
   busy: string[]
 }
 export type Thread = {
+  background?: Message[]
   runs?: DeviceRun[]
   space: Space
   messages: Message[]
@@ -169,9 +225,16 @@ export type Hit = {
   space: string
   title: string
   excerpt: string
-  kind: 'file' | 'chat' | 'project' | 'notice'
+  kind: 'file' | 'chat' | 'project' | 'notice' | 'memory'
 }
-export type Upload = { name: string; mime: string; data: string; shared: boolean; pages?: string[] }
+export type Upload = {
+  name: string
+  mime: string
+  data: string
+  staged?: { id: string; size: number }
+  shared: boolean
+  pages?: string[]
+}
 export type Reading = {
   page: number
   anchor: string
@@ -180,19 +243,34 @@ export type Reading = {
   paragraph?: { index: number; height: number; offset: number }
 }
 export type Draft = {
+  skill_ref?: { id: string; revision: number }
   worker?: WorkerModel
+  solo?: boolean
   quote_from?: QuoteOrigin
   goal?: Limits | null
   request: string
   text: string
   quote: string
-  reference: Citation | null
+  references: Citation[]
+  revises?: string
   choice: Choice | null
 }
-export type Compose = Draft & { attachments: Attachment[] }
+export type Compose = Draft & {
+  attachments: Attachment[]
+  originals?: { service: string; model: string; endpoint: string; items: (File | Citation)[] }
+}
 export type Attachment = { file: File; shared: boolean }
 export type Sent = { space: string; user: string; answer: string }
+export type DeviceTool = {
+  mcp?: { name: string; origin: string; fingerprint: string; schema: Record<string, unknown> }
+  key: string
+  title: string
+  impact: string
+  seconds: number
+  input: boolean
+}
 export type RunTarget = {
+  tools?: DeviceTool[]
   id: string
   name: string
   platform: string
@@ -212,14 +290,20 @@ export type RunStage =
   | 'expired'
   | 'failed'
   | 'uncertain'
-export type InputFile = Pick<Doc, 'id' | 'name' | 'version' | 'digest' | 'size'>
+export type InputFile = Pick<Doc, 'id' | 'name' | 'version' | 'digest' | 'size'> & {
+  window?: { offset: number; length: number; digest?: string }
+}
 export type DeviceRun = {
+  access?: 'read_files' | 'explain'
+  input_removed?: boolean
+  readout?: { phase: Message['phase']; body: string; usage?: Details['usage'] }
+  files?: Citation[]
   ticket: {
     input?: InputFile
     id: string
     message: string
     expires: number
-    proposal: { target: RunTarget; title: string; code: string }
+    proposal: { target: RunTarget; title: string; code: string; tool?: string }
   }
   fingerprint: string
   stage: RunStage
@@ -234,40 +318,76 @@ export type DeviceRun = {
   stop_requested: number | null
 }
 export type PageSource =
+  | { type: 'bundle'; id: string; version: number; entry: string }
   | { type: 'answer'; message: string; html: string }
   | { type: 'document'; id: string; version: number }
 
 export type Panel =
+  | { view: 'copyFile'; file: Doc }
+  | { view: 'formula'; value: string }
+  | { view: 'live'; device?: string }
+  | { view: 'screen'; env: 'browser' | 'desktop'; name: string; viewer: string; session: string }
+  | { view: 'windowsSetup' }
+  | { view: 'reminders' }
+  | {
+      view: 'reminder'
+      message?: Message
+      control?: Control
+      item?: Reminder
+      instead?: () => void
+    }
   | { view: 'allowPreview' }
   | { view: 'preview'; source: PageSource }
   | { view: 'quote'; text: string; from?: QuoteOrigin; draft: boolean }
+  | { view: 'review'; message: string; change: Change; basedOn?: number }
+  | { view: 'reviewResult'; id: string; base: number }
   | { view: 'note'; message: string; space: string; text: string; original?: Doc }
-  | { view: 'goal'; id: string }
-  | { view: 'ongoing'; purpose?: 'status' | 'pause' }
+  | {
+      view: 'goal'
+      id: string
+      pause?: Control
+      guide?: Control
+      revision?: number
+      resume?: boolean
+    }
+  | {
+      view: 'ongoing'
+      purpose?: 'status' | 'pause' | 'resume' | 'guide'
+      control?: Control
+      instead?: () => void
+    }
   | { view: 'inbox'; focus?: string; archived?: boolean; before?: [number, string] }
   | { view: 'inboxSettings' }
+  | { view: 'skills'; space?: string; choose?: boolean; from?: string }
+  | { view: 'memories'; space?: string }
+  | { view: 'remember'; space: string; source: string; seed?: string }
   | {
-      view: 'noticePdf'
+      view: 'noticeFile'
       notice: string
-      file: { id: string; name: string; digest: string; url: string; size: number }
+      file: { mime: string; id: string; name: string; digest: string; url: string; size: number }
     }
   | { view: 'progress'; id?: string }
   | { view: 'runCode'; message: string; code: string }
-  | { view: 'executor' }
-  | { view: 'title' | 'create' | 'move' | 'archive' }
+  | { view: 'spaceSettings'; id: string }
+  | { view: 'title' | 'move'; id?: string }
+  | { view: 'create' | 'archive' | 'removedSpaces' }
+  | { view: 'instructions' | 'removeSpace' | 'exportConversation' | 'serviceAccess'; item: Space }
   | { view: 'backup'; exporting: boolean }
   | { view: 'settings'; tab?: 'models' | 'web' | 'devices' | 'about' }
   | { view: 'createLocal' }
   | { view: 'devices' }
   | { view: 'connect'; service?: Service }
   | { view: 'webSource'; service?: Service }
+  | { view: 'importFolder'; space: Space; entries: import('./folder-input').LocalSource[] }
   | { view: 'files'; global: boolean }
   | { view: 'trash'; space?: string }
   | { view: 'search'; global: boolean; query?: string }
-  | { view: 'file'; id: string; version?: number; page?: number | null }
+  | { view: 'file'; id: string; version?: number; page?: number | null; second?: number }
   | { view: 'history'; doc: Doc }
   | { view: 'message'; message: Message }
-  | { view: 'permission'; choice: Choice; proceed: (terms: string) => void }
+  | { view: 'evidence'; message: Message }
+  | { view: 'revise'; source: Message; answer?: Message; redirect?: Control }
+  | { view: 'permission'; worker?: WorkerModel; choice: Choice; proceed: (scope: Sharing) => void }
 
 export const emptyChoice: Choice = { service: '', model: '', effort: '', web: 'off', sources: [] }
 export const preset = (s: Service, m: Model): Choice => ({
@@ -298,7 +418,13 @@ export const modeLabels: Record<Mode, string> = {
 }
 export const active = (m: Message) => m.phase === 'pending' || m.phase === 'running'
 export const bytes = (n: number) =>
-  n < 1024 ? n + ' B' : n < 1048576 ? Math.ceil(n / 1024) + ' KB' : (n / 1048576).toFixed(1) + ' MB'
+  n < 1024
+    ? n + ' B'
+    : n < 1048576
+      ? Math.ceil(n / 1024) + ' KB'
+      : n < 1073741824
+        ? (n / 1048576).toFixed(1) + ' MB'
+        : (n / 1073741824).toFixed(2) + ' GB'
 export const date = (t: number) =>
   new Date(t).toLocaleString('zh-CN', {
     month: 'short',

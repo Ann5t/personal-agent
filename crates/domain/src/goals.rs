@@ -6,14 +6,16 @@ use agent_protocol::{Choice, Service, goals::Worker};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-pub const MAX_TOTAL: u8 = 40;
+pub const MAX_TOTAL: u8 = 200;
+const MAX_AMOUNT: u64 = 1_000_000_000_000;
+pub const SPENDING: &str = "剩余预估预算不足，已保留进度。需要继续时可增加预算。";
 pub const MAX_GROUP: usize = 3;
 pub const PART_SIZE: usize = 3200;
 pub const TIMEOUT: &str = "已到本轮时限。保留已完成的结果，确认后才能继续。";
 pub const REPEAT: &str = "重复了已经完成的工作，没有新的依据，已暂停。";
 pub const BUDGET: &str = "剩余调用次数不足，已保留进度。";
 pub const NO_PLAN: &str = "模型没有给出可用的回答或下一步，已暂停。";
-pub const RESTART: &str = "主服务曾中断。在途调用可能已计费，未自动重发。";
+pub const RESTART: &str = "主设备曾中断。在途调用可能已计费，未自动重发。";
 pub const STALE: Invalid = Invalid("这项工作的要求或状态已变化，请查看最新进度。");
 
 pub fn contributor(
@@ -25,14 +27,14 @@ pub fn contributor(
     let Some(worker) = selected else {
         return Ok(primary.clone());
     };
-    if worker.service != primary.service || service.id != worker.service {
-        return Err(Invalid("分工模型必须来自本次对话的同一服务，请重新选择。"));
+    if service.id != worker.service || !service.api.is_model() {
+        return Err(Invalid("所选分工服务已改变，请重新确认。"));
     }
     let model = service
         .models
         .iter()
         .find(|model| model.id == worker.model)
-        .ok_or(Invalid("分工模型不可用，请在持续推进里重新选择。"))?;
+        .ok_or(Invalid("分工模型不可用，请在发送设置里重新选择。"))?;
     if with_images && !model.images {
         return Err(Invalid("本条带有图片，请为分工选择能看图的模型。"));
     }
@@ -46,14 +48,58 @@ pub fn contributor(
 }
 
 pub fn validate(limits: Limits) -> Result<()> {
-    if !matches!(limits.calls, 3 | 6 | 10 | 16) || !matches!(limits.minutes, 5 | 15 | 30 | 60) {
-        return Err(Invalid("请重新选择本轮的调用上限和时间。"));
+    if !(3..=MAX_TOTAL).contains(&limits.calls) || !(1..=1440).contains(&limits.minutes) {
+        return Err(Invalid("请设置 3 至 200 次调用，限时 1 分钟至 24 小时。"));
+    }
+    if let Some(b) = limits.budget
+        && (b.total == 0
+            || b.call == 0
+            || b.total > MAX_AMOUNT
+            || b.search > MAX_AMOUNT
+            || b.call > MAX_AMOUNT)
+    {
+        return Err(Invalid("请检查预算和单次预估。"));
     }
     Ok(())
 }
+pub fn remaining(p: &Progress) -> u8 {
+    let left = p.limits.calls.saturating_sub(p.used);
+    let Some(cost) = p.limits.budget else {
+        return left;
+    };
+    let total = cost
+        .total
+        .saturating_sub(cost.search.saturating_mul(p.sources as u64));
+    let available = total
+        .checked_div(cost.call)
+        .unwrap_or_default()
+        .saturating_sub(p.used.into());
+    available.min(left.into()) as u8
+}
+pub fn for_retry(p: &mut Progress) -> Result<()> {
+    if let Some(cost) = p.limits.budget {
+        let projected = cost
+            .search
+            .saturating_mul(p.sources.saturating_add(1) as u64)
+            .saturating_add(cost.call.saturating_mul(p.used.into()));
+        if projected > cost.total {
+            return Err(Invalid("剩余预估预算不足，未补查。"));
+        }
+    }
+    p.sources = p.sources.saturating_add(1);
+    Ok(())
+}
+pub fn unavailable(p: &Progress) -> &'static str {
+    if remaining(p) < p.limits.calls.saturating_sub(p.used) {
+        SPENDING
+    } else {
+        BUDGET
+    }
+}
 pub fn begin(limits: Limits, now: i64, sources: usize) -> Result<Progress> {
     validate(limits)?;
-    Ok(Progress {
+    let p = Progress {
+        engine: None,
         worker: None,
         revision: 1,
         state: State::Working,
@@ -69,26 +115,52 @@ pub fn begin(limits: Limits, now: i64, sources: usize) -> Result<Progress> {
         changed: now,
         latest_guidance: String::new(),
         sources,
-    })
+    };
+    if remaining(&p) == 0 {
+        return Err(Invalid(
+            "本轮预算不足以完成所选搜索和一次回答，请调整预估预算。",
+        ));
+    }
+    Ok(p)
 }
 pub fn reserve(p: &Progress, count: usize, now: i64) -> std::result::Result<(), &'static str> {
     if now >= p.deadline {
         return Err(TIMEOUT);
     }
-    let left = p.limits.calls.saturating_sub(p.used);
+    let left = remaining(p);
     if count == 0 || count > MAX_GROUP || count > left as usize {
-        return Err(BUDGET);
+        return Err(unavailable(p));
+    }
+    Ok(())
+}
+pub fn increase_budget(p: &mut Progress, extra: u64) -> Result<()> {
+    if extra > 0 {
+        let budget = p
+            .limits
+            .budget
+            .as_mut()
+            .ok_or(Invalid("本次没有设置预估预算。"))?;
+        let total = budget.total.saturating_add(extra);
+        if total > MAX_AMOUNT {
+            return Err(Invalid("请检查填写的预估预算。"));
+        }
+        budget.total = total;
     }
     Ok(())
 }
 pub fn extend(p: &mut Progress, extra: u8, now: i64) -> Result<()> {
-    if !matches!(extra, 0 | 3 | 6 | 10) || p.limits.calls.saturating_add(extra) > MAX_TOTAL {
-        return Err(Invalid("本条消息最多累计调用 40 次。"));
+    if !matches!(extra, 0 | 1 | 3 | 6 | 10 | 20 | 40)
+        || p.limits.calls.saturating_add(extra) > MAX_TOTAL
+    {
+        return Err(Invalid("本条消息最多累计调用 200 次。"));
     }
     if p.used >= p.limits.calls && extra == 0 {
         return Err(Invalid("已到调用上限，请选择是否增加次数。"));
     }
     p.limits.calls += extra;
+    if remaining(p) == 0 {
+        return Err(Invalid(SPENDING));
+    }
     p.deadline = now + i64::from(p.limits.minutes) * 60_000;
     Ok(())
 }
@@ -100,17 +172,71 @@ pub fn clip(text: &str, n: usize) -> String {
     short.push('…');
     short
 }
-fn canonical(s: &str) -> String {
+pub fn canonical(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    General,
+    Code,
+    Research,
+    Check,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Job {
+    pub kind: Kind,
+    pub title: String,
+}
+impl From<&str> for Job {
+    fn from(s: &str) -> Self {
+        Self {
+            kind: Kind::General,
+            title: s.to_string(),
+        }
+    }
+}
+impl Job {
+    pub fn parse(value: &Value) -> Option<Self> {
+        let mut job = if let Some(s) = value.as_str() {
+            Self::from(s)
+        } else {
+            serde_json::from_value::<Self>(value.clone()).ok()?
+        };
+        job.title = job.title.trim().to_owned();
+        (!canonical(&job.title).is_empty() && job.title.chars().count() <= 350).then_some(job)
+    }
+    pub fn assignment<'a>(&self, base: &'a Choice) -> Option<&'a str> {
+        let team = base.team.as_ref()?;
+        match self.kind {
+            Kind::General => None,
+            Kind::Code => team.code.as_deref(),
+            Kind::Research => team.research.as_deref(),
+            Kind::Check => team.check.as_deref(),
+        }
+    }
+    pub fn model(&self, service: &Service, base: &Choice, images: bool) -> Result<Choice> {
+        let Some(id) = self.assignment(base) else {
+            return Ok(base.clone());
+        };
+        let worker = Worker {
+            service: base.service.clone(),
+            model: id.to_owned(),
+        };
+        contributor(service, base, Some(&worker), images)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Next {
     Answer(String),
     Ask(String),
-    Divide(Vec<String>),
+    Divide(Vec<Job>),
     Blocked(&'static str),
 }
 
@@ -155,13 +281,10 @@ pub fn next(s: &str, goal: &Goal) -> Next {
             let mut seen = BTreeSet::new();
             let last = goal.guidance.last().map_or(1, |g| g.revision);
             for job in jobs {
-                let Some(job) = job.as_str().map(str::trim) else {
+                let Some(job) = Job::parse(job) else {
                     return Next::Blocked(NO_PLAN);
                 };
-                let key = canonical(job);
-                if key.is_empty() || job.chars().count() > 350 {
-                    return Next::Blocked(NO_PLAN);
-                }
+                let key = canonical(&job.title);
                 if !seen.insert(key.clone()) {
                     continue;
                 }
@@ -173,7 +296,7 @@ pub fn next(s: &str, goal: &Goal) -> Next {
                 }) {
                     continue;
                 }
-                todo.push(job.to_owned());
+                todo.push(job);
             }
             if todo.is_empty() {
                 Next::Blocked(REPEAT)
@@ -209,6 +332,7 @@ mod tests {
     fn contributor_checks_attachments_and_does_not_copy_incompatible_tools() {
         use agent_protocol::{Api, Model, WebMode};
         let main = Choice {
+            team: None,
             service: "one".into(),
             model: "lead".into(),
             web: WebMode::Multiple,
@@ -246,13 +370,42 @@ mod tests {
         assert!(contributor(&service, &main, Some(&helper), false).is_err());
     }
 
+    #[test]
+    fn a_financial_reservation_covers_actors_sources_and_retries() {
+        use agent_protocol::goals::{Budget, Currency};
+        let limits = Limits {
+            fixed_effort: false,
+            minutes: 480,
+            calls: 80,
+            budget: Some(Budget {
+                currency: Currency::Cny,
+                total: 110,
+                call: 40,
+                search: 10,
+            }),
+        };
+        let mut p = begin(limits, 123, 2).unwrap();
+        assert_eq!(remaining(&p), 2);
+        p.used = 2;
+        assert_eq!(reserve(&p, 1, 234), Err(SPENDING));
+        for_retry(&mut p).unwrap();
+        assert!(for_retry(&mut p).is_err());
+        assert!(extend(&mut p, 0, 234).is_err());
+        increase_budget(&mut p, 40).unwrap();
+        extend(&mut p, 0, 234).unwrap();
+        assert_eq!(remaining(&p), 1);
+        assert_eq!(p.deadline, 480 * 60_000 + 234);
+        assert!(begin(limits, 123, 8).is_err());
+    }
     fn goal() -> Goal {
         Goal {
             title: "规划".into(),
             progress: begin(
                 Limits {
+                    fixed_effort: false,
                     calls: 6,
                     minutes: 5,
+                    budget: None,
                 },
                 100,
                 0,

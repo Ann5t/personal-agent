@@ -1,0 +1,74 @@
+.inspect-paging {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+.inspected {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  scroll-margin-top: 14px;
+}
+.inspected details {
+  margin-bottom: 12px;
+}
+.inspected .quiet {
+  padding: 6px;
+}
+.inspected .entry-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+.inspected .preview-text {
+  max-height: none;
+}
+.inspected .row-label {
+  white-space: normal;
+}
+
+.find-document form {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.find-document input {
+  min-width: 0;
+  flex: 1;
+}
+.find-document .icon {
+  width: 40px;
+  height: 42px;
+}
+.find-document .hint:not(:empty) {
+  margin: 6px 0;
+}
+.find-document {
+  margin: 6px 0 12px;
+  min-width: 0;
+}
+.inspected mark {
+  background: #ffdf87;
+  color: #342817;
+}
+
+.inside-folders {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin: 10px 0;
+}
+.inside-folders .segments button {
+  height: 44px;
+}
+.inspected .row-label .entry-sample {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  margin-top: 4px;
+  line-height: 1.6;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

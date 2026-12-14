@@ -1,0 +1,116 @@
+.nav-project {
+  display: flex;
+  align-items: center;
+}
+.nav-project > .row {
+  flex: 1;
+  min-width: 0;
+}
+.nav-project > .icon {
+  flex: none;
+}
+.project-chats {
+  margin-left: 20px;
+  padding-left: 4px;
+  border-left: 1px solid var(--line);
+}
+.nav-chat {
+  position: relative;
+  overflow: hidden;
+  border-radius: 12px;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: pan-y pinch-zoom;
+}
+.chat-face {
+  position: relative;
+  border-radius: inherit;
+  background: #f7f9f8;
+}
+.nav-chat.is-lifted {
+  opacity: 0.43;
+}
+.chat-archive {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+  color: white;
+  background: var(--accent);
+  font-size: 14px;
+  border-radius: inherit;
+}
+.chat-archive svg {
+  width: 17px;
+  height: 17px;
+}
+.nav .drop-target {
+  border-radius: 12px;
+  background: #d9efe7;
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.nav .drop-target > .row,
+.nav .drop-target h4 {
+  background: transparent;
+  color: var(--accent);
+}
+.chat-drag-preview {
+  position: fixed;
+  z-index: 240;
+  width: min(210px, calc(100vw - 24px));
+  pointer-events: none;
+  box-shadow: 0 6px 22px #143f3426;
+  border-radius: 14px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  padding: 9px 14px;
+}
+.chat-drag-preview > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-drag-preview small {
+  color: var(--accent);
+  font-size: 13px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .chat-face {
+    transition: margin-left 0.15s ease-out;
+  }
+}
+
+.nav .space-pin {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+.chat-face {
+  transition:
+    margin-left 0.17s ease-out,
+    margin-right 0.17s ease-out;
+}
+.chat-move {
+  width: 82px;
+  position: absolute;
+  right: 82px;
+  top: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background: var(--wash);
+  color: var(--accent);
+  font-size: 14px;
+}
+.chat-move svg {
+  width: 17px;
+  height: 17px;
+}

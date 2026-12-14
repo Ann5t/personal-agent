@@ -1,3 +1,4 @@
+pub(crate) mod runner;
 use crate::{App, Running, runtime};
 use anyhow::{Context, Result};
 use jni::{
@@ -33,6 +34,7 @@ pub extern "system" fn Java_io_github_ann5t_personalagent_MainActivity_startLoca
     secret: JByteArray,
 ) -> jstring {
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<jstring> {
+        runner::init(&mut env)?;
         let path: String = env.get_string(&dir)?.into();
         let key = Zeroizing::new(env.convert_byte_array(&secret)?);
         let url = launch(&path, &key)?;

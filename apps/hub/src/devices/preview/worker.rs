@@ -108,7 +108,8 @@ fn render(
     let frame = active.browser.run(&work.action)?;
     active.last = work.seq;
     let digest = format!(
-        "{}-{}-{}",
+        "{}-{}-{}-{}",
+        frame.issues,
         frame.width,
         frame.overflow,
         agent_domain::digest(frame.image.as_bytes())

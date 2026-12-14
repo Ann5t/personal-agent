@@ -3,21 +3,57 @@
 //! screenshots. Input coordinates always refer to that webpage's own viewport.
 use serde::{Deserialize, Serialize};
 
-pub const PAGE_BYTES: usize = 192 * 1024;
+pub const PAGE_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_ASSETS: usize = 512;
+pub const RESOURCE_BYTES: usize = 12 * 1024 * 1024;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    pub html: String,
+    pub assets: std::collections::BTreeMap<String, Asset>,
+}
+impl From<&str> for Page {
+    fn from(html: &str) -> Self {
+        Self {
+            html: html.to_owned(),
+            ..Self::default()
+        }
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Asset {
+    pub mime: String,
+    pub data: String,
+}
 pub const MAX_IMAGE: usize = 920_000;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Source {
-    Document { id: String, version: i64 },
-    Answer { message: String, html: String },
+    Bundle {
+        id: String,
+        version: i64,
+        entry: String,
+    },
+    Document {
+        id: String,
+        version: i64,
+    },
+    Answer {
+        message: String,
+        html: String,
+    },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
-    Start { html: String },
+    Start { page: Page },
     Watch,
+    Text { value: String },
+    Key { key: String },
     Tap { x: u16, y: u16 },
     Scroll { x: u16, y: u16, dy: i16 },
     Size { wide: bool },
@@ -29,6 +65,7 @@ pub struct Frame {
     pub height: u16,
     pub image: String,
     pub overflow: bool,
+    pub issues: u16,
 }
 impl Frame {
     pub fn valid(&self) -> bool {
@@ -45,6 +82,14 @@ impl Frame {
             Action::Tap { x, y } => x < self.width && y < self.height,
             Action::Scroll { x, y, dy } => {
                 x < self.width && y < self.height && dy.unsigned_abs() <= 700 && dy != 0
+            }
+            Action::Text { ref value } => {
+                !value.is_empty()
+                    && value.chars().count() <= 512
+                    && !value.chars().any(char::is_control)
+            }
+            Action::Key { ref key } => {
+                matches!(key.as_str(), "Enter" | "Tab" | "Backspace" | "Escape")
             }
             Action::Size { .. } => true,
             Action::Start { .. } | Action::Watch => false,

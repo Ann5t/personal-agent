@@ -4,7 +4,7 @@ export async function openInvite(owner: Page) {
   await button(owner, '设置').click()
   await button(owner, '我的设备').click()
   await button(owner, '添加设备').click()
-  await owner.getByLabel('这台电脑的名称').fill('家里的电脑')
+  await owner.getByLabel('本机名称').fill('家里的电脑')
   await owner.getByLabel('使用的网络').selectOption('127.0.0.1')
   await button(owner, '开启连接并生成邀请').click()
   await expect(owner.locator('.qr svg')).toBeVisible()

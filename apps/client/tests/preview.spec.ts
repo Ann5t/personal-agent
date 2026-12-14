@@ -1,3 +1,4 @@
+import { mkdir, writeFile } from 'node:fs/promises'
 import { visitWorkspace } from './support'
 import { test, button, field, setup, project, expect, noClipping, snap, dialog } from './support'
 import { resolve } from 'node:path'
@@ -11,7 +12,7 @@ test('回答里的单页不自动运行，返回后草稿还在', async ({ page,
   await expect(button(page, '预览网页')).toBeVisible()
   await field(page).fill('把星期换成周六')
   await button(page, '预览网页').click()
-  await expect(dialog(page)).toContainText('还没有可用的电脑')
+  await expect(dialog(page)).toContainText('还没有可用的预览设备')
   await expect(button(page, '打开一次')).toHaveCount(0)
   await noClipping(page)
   await button(page, '关闭').click()
@@ -24,6 +25,7 @@ test('周五出差，回到项目试点网页，再切换电脑尺寸', async ({
   await visitWorkspace(page, host.url)
   await button(page, '设置').click()
   await button(page, '我的设备').click()
+  await page.locator('.device-item').filter({ hasText: '本机' }).click()
   await button(page, '独立网页预览').click()
   await button(page, '在这台电脑开启').click()
   // A person may leave while the browser probe is still running. Finishing
@@ -142,4 +144,96 @@ test('周五出差，回到项目试点网页，再切换电脑尺寸', async ({
   await button(page, '关闭').click()
   await expect(field(page)).toHaveValue('帮我检查窄屏和宽屏')
   await desktop.close()
+})
+
+test('网页工程从文件夹进入真浏览器，先核对资源再打开，接管后按键有效', async ({ page, host }) => {
+  test.skip(!process.env.PA_TEST_SANDBOX, '需要浏览器及本机运行环境')
+  test.setTimeout(62000)
+  const dir = test.info().outputPath('site')
+  await mkdir(resolve(dir, 'ui'), { recursive: true })
+  await writeFile(
+    resolve(dir, 'index.html'),
+    `<!doctype html><meta charset="utf-8">
+  <link href="./ui/layout.css" rel="stylesheet"><button>显示温度</button><input type="text" aria-label="留言" style="height:56px;font-size:24px"><script type="module" src="ui/action.js"></script>`,
+  )
+  await writeFile(
+    resolve(dir, 'ui/layout.css'),
+    'body{margin:0}button{width:100%;height:128px;background:#08675a;color:white;font-size:28px}',
+  )
+  await writeFile(
+    resolve(dir, 'ui/action.js'),
+    "document.querySelector('button').onclick = e=>{e.currentTarget.textContent='25°C'}",
+  )
+  await writeFile(resolve(dir, 'other.txt'), 'DO_NOT_OFFER')
+  await visitWorkspace(page, host.url)
+  await button(page, '设置').click()
+  await button(page, '我的设备').click()
+  await page.locator('.device-item').filter({ hasText: '本机' }).click()
+  await button(page, '独立网页预览').click()
+  await button(page, '在这台电脑开启').click()
+  await expect(button(page, '在这台电脑开启')).toHaveCount(0, { timeout: 18000 })
+  // Row exposes its readiness as text inside the button (“独立网页预览 已开启”),
+  // which is useful to screen readers. Match the entry by its stable label.
+  const previewSettings = page.getByRole('button', { name: /^独立网页预览/ })
+  await expect(previewSettings).toContainText('已开启')
+  await previewSettings.click()
+  const allow = page.getByRole('checkbox', { name: '允许助手自动检查离线网页' })
+  await expect(allow).not.toBeChecked()
+  await allow.click()
+  await expect(allow).toBeChecked()
+  await button(page, '返回').click()
+  await expect(previewSettings).toContainText('已开启')
+  await previewSettings.click()
+  await expect(allow).toBeChecked()
+  await allow.click()
+  await expect(allow).not.toBeChecked()
+  await button(page, '关闭').click()
+  await project(page, '工具页面')
+  await button(page, '项目资料').click()
+  const chooser = page.waitForEvent('filechooser')
+  await button(page, '导入文件夹').click()
+  await (await chooser).setFiles(dir)
+  await button(page, '导入所选文件').click()
+  await dialog(page).getByText('site.zip', { exact: true }).first().click({ timeout: 15000 })
+  await page.setViewportSize({ width: 360, height: 730 })
+  await button(page, '预览网页').click()
+  await dialog(page)
+    .getByText(/同时发送 2 份网页资源/)
+    .click()
+  await expect(dialog(page)).toContainText('ui/layout.css')
+  await expect(dialog(page)).not.toContainText('other.txt')
+  await noClipping(page)
+  await snap(page, 'site-offer')
+  await button(page, '打开一次').click()
+  const image = page.getByAltText('网页实时画面')
+  await expect(image).toBeVisible({ timeout: 18000 })
+  await expect(dialog(page)).not.toContainText('资源或脚本异常')
+  await button(page, '接管').click()
+  await expect(button(page, '交还')).toBeEnabled()
+  const frame = await image.getAttribute('src')
+  const r = (await image.boundingBox())!
+  await image.click({ position: { x: r.width / 2, y: (r.height * 60) / 560 } })
+  await expect.poll(async () => (await image.getAttribute('src')) !== frame).toBeTruthy()
+  await snap(page, 'site-result')
+  await expect(button(page, '输入测试文字')).toBeEnabled()
+  await image.click({ position: { x: r.width * 0.3, y: (r.height * 159) / 560 } })
+  await button(page, '输入测试文字').click()
+  const box = page.getByRole('textbox', { name: '要输入预览网页的文字' })
+  await box.fill('先收起')
+  await expect(button(page, '结束预览')).not.toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(box).not.toBeVisible()
+  await expect(image).toBeVisible()
+  await button(page, '输入测试文字').click()
+  await expect(box).toHaveValue('')
+  await box.fill('中文123')
+  await noClipping(page)
+  await snap(page, 'site-type')
+  const previous = await image.getAttribute('src')
+  await button(page, '输入').click()
+  await expect.poll(async () => (await image.getAttribute('src')) !== previous).toBeTruthy()
+  await expect(button(page, '输入测试文字')).toBeEnabled()
+  await snap(page, 'site-edit')
+  await button(page, '结束预览').click()
+  await expect(button(page, '预览网页')).toBeVisible()
 })

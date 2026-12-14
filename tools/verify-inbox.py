@@ -47,7 +47,7 @@ def exercise(root, exe, server):
         for device in (host, phone):
             stack.callback(device.stop)
             device.start()
-        host.manage("host", name="主服务", ip="127.0.0.1")
+        host.manage("host", name="主设备", ip="127.0.0.1")
         phone.pair(host, "手机")
         url = f"http://127.0.0.1:{server.server_port}"
 

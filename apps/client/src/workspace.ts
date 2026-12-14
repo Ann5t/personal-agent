@@ -1,3 +1,5 @@
+import { useInterrupts } from './interrupts'
+import { watchWork, type Control } from './goal-state'
 import { restoreAttachments, uploads } from './api'
 import type { Attachment, Upload } from './schema'
 import { createContext, useContext, useEffect, useState, useRef, useCallback } from 'react'
@@ -6,16 +8,19 @@ import { emptyChoice, newRequest } from './schema'
 import {
   api,
   changed,
+  ConnectionError,
   describe,
   ExpiredError,
   AccessLost,
   PairingRevoked,
+  joiningWorkspace,
   localConnection,
 } from './api'
 
 export type Picker = 'message' | 'default' | 'space' | 'photo'
 export type Notice = (text: string) => void
-export type Session = {
+export type Session = ReturnType<typeof useInterrupts> & {
+  consume: (control: Control) => void
   info: Overview
   connected: boolean
   space?: Space
@@ -41,6 +46,7 @@ export type Session = {
   go: (id?: string, target?: string, query?: string) => void
   quoteTo: (project: string, answer: Message) => void
   notice: Notice
+  speech: ReturnType<typeof import('./speech').useSpeech>
   refresh: () => Promise<void>
   saveAll: () => Promise<void>
   edit: (op: string, data: object, space?: Space) => Promise<Space>
@@ -56,7 +62,7 @@ const initial = (): Compose => ({
   request: newRequest(),
   text: '',
   quote: '',
-  reference: null,
+  references: [],
   choice: null,
   attachments: [],
 })
@@ -77,7 +83,7 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
   const chain = useRef(Promise.resolve())
   const failed = useRef(new Set<string>())
   const persist = useCallback(async (key: string, current: Compose) => {
-    const { attachments, ...draft } = current
+    const { attachments, originals: _originals, ...draft } = current
     const files =
       stored.current.get(key) === attachments ? undefined : await uploads(attachments, false)
     await api<void>({ op: 'save_draft', space: key || null, draft, uploads: files })
@@ -136,13 +142,35 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
       const prev = slots.current.get(space)
       if (!prev) return
       const value = { ...prev, ...change }
+      if (
+        value.skill_ref &&
+        !change.skill_ref &&
+        value.text.split(/\s/, 1)[0] !== prev.text.split(/\s/, 1)[0]
+      )
+        value.skill_ref = undefined
+      if (
+        change.choice !== undefined &&
+        (change.choice?.service !== prev.choice?.service ||
+          change.choice?.model !== prev.choice?.model)
+      )
+        value.originals = undefined
       slots.current.set(space, value)
       render((n) => n + 1)
       clearTimeout(queued.current.get(space))
-      queued.current.set(
-        space,
-        setTimeout(() => flush(space), 220),
-      )
+      if (
+        change.attachments ||
+        change.skill_ref ||
+        change.references ||
+        change.choice !== undefined ||
+        change.goal !== undefined
+      ) {
+        flush(space)
+      } else {
+        queued.current.set(
+          space,
+          setTimeout(() => flush(space), 190),
+        )
+      }
     },
     [space, flush],
   )
@@ -154,6 +182,13 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
     failed.current.delete(key)
     render((n) => n + 1)
   }, [])
+  const consume = useCallback(
+    (control: Control) => {
+      const latest = slots.current.get(space)
+      if (latest?.request === control.request && latest.text === control.text) update({ text: '' })
+    },
+    [space, update],
+  )
   const draft = slots.current.get(space)
   const saveAll = useCallback(async () => {
     for (const id of new Set([...failed.current, ...queued.current.keys()])) flush(id)
@@ -194,6 +229,7 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
     [persist, flush, sending],
   )
   return {
+    consume,
     draft: draft || initial(),
     ready: !!draft,
     update,
@@ -218,8 +254,11 @@ export function useWorkspace(current: string, notice: Notice) {
   const [info, setInfo] = useState<Overview>()
   const [thread, setThread] = useState<Thread>()
   const [problem, report] = useState('')
+  const [unavailable, missing] = useState('')
   const [revoked, setRevoked] = useState(false)
   const [offline, setOffline] = useState(false)
+  const interrupts = useInterrupts(info?.linked?.id, offline, notice)
+  const watched = useRef({ key: '', ids: [] as string[] })
   const ticket = useRef(0)
   const followSent = useRef('')
 
@@ -235,20 +274,42 @@ export function useWorkspace(current: string, notice: Notice) {
   const refresh = useCallback(async () => {
     const key = requested.current
     const n = ++ticket.current
-    const [view, active] = await Promise.all([
+    let readError: unknown
+    const [view, result] = await Promise.all([
       api<Overview>({ op: 'overview' }),
-      key ? api<Thread>({ op: 'thread', id: key }) : undefined,
+      key
+        ? api<Thread>({
+            op: 'thread',
+            id: key,
+            watch: watched.current.key === key ? watched.current.ids : [],
+          }).catch((e) => {
+            readError = e
+            return undefined
+          })
+        : undefined,
     ])
     if (n !== ticket.current || key !== requested.current) return
+    const removed = key && !view.spaces.some((s) => s.id === key)
+    if (readError && !removed) throw readError
+    const active = removed ? undefined : result
+    watched.current = { key, ids: watchWork(active) }
+    missing(removed ? key : '')
     report('')
     setOffline(false)
     setInfo(view)
     revision.current = Math.min(view.revision, active?.revision ?? view.revision)
     setThread((old) => {
       if (!active || old?.space.id !== key) return active
+      const changes = new Map(active.background?.map((m) => [m.id, m]))
+      const messages = mergePages(
+        old.messages.map((m) => changes.get(m.id) || m),
+        active.messages,
+      )
+      const ids = new Set(messages.map((m) => m.id))
       return {
         ...active,
-        messages: mergePages(old.messages, active.messages),
+        background: active.background?.filter((m) => !ids.has(m.id)),
+        messages,
         runs: mergeRuns(old, active),
         has_earlier: old.has_earlier,
       }
@@ -260,16 +321,33 @@ export function useWorkspace(current: string, notice: Notice) {
     const signal = abort.signal
     async function sync() {
       let recheck = true
+      let interrupted = false
       while (!signal.aborted) {
         try {
           if (recheck) await refresh()
           if (signal.aborted) break
           const marker = revision.current
           const rev = await changed(marker, signal)
+          interrupted = false
           recheck = rev !== marker
           if (recheck) await new Promise((r) => setTimeout(r, 45))
         } catch (e) {
           if (signal.aborted) return
+          if (e instanceof ConnectionError && !interrupted) {
+            // A browser may cancel its outstanding poll when saving a download.
+            // Confirm the link with a fresh snapshot before reporting a loss.
+            interrupted = true
+            recheck = true
+            await new Promise((r) => setTimeout(r, 250))
+            continue
+          }
+          if (e instanceof AccessLost && !(e instanceof PairingRevoked) && joiningWorkspace()) {
+            // Let the pairing page finish applying this device's explicit grant
+            // and reload. Do not dismiss it on an old workspace's final poll.
+            await new Promise((r) => setTimeout(r, 250))
+            recheck = true
+            continue
+          }
           setOffline(true)
           report(describe(e))
           if (e instanceof AccessLost) {
@@ -296,6 +374,7 @@ export function useWorkspace(current: string, notice: Notice) {
         ? prev
         : {
             ...prev,
+            background: prev.background?.filter((m) => !page.messages.some((p) => p.id === m.id)),
             messages: mergePages(page.messages, prev.messages),
             runs: mergeRuns(page, prev),
             has_earlier: page.has_earlier,
@@ -324,6 +403,7 @@ export function useWorkspace(current: string, notice: Notice) {
     thread: active,
     followSent,
     problem,
+    unavailable,
     revoked,
     offline,
     base,
@@ -332,6 +412,7 @@ export function useWorkspace(current: string, notice: Notice) {
     edit,
     earlier,
     ...data,
+    ...interrupts,
     ready: data.ready && (!current || !!active),
   }
 }

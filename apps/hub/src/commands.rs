@@ -14,6 +14,9 @@ pub enum Command {
     Chatgpt {
         input: crate::chatgpt::Action,
     },
+    Window {
+        input: crate::devices::windows::Request,
+    },
     Preview {
         input: crate::devices::preview::Request,
     },
@@ -31,9 +34,45 @@ pub enum Command {
         focus: Option<String>,
         before: Option<(i64, String)>,
     },
+    Reminders,
+    Reminder {
+        change: agent_protocol::reminders::Change,
+    },
     SetInbox {
         policy: agent_protocol::inbox::Policy,
         generation: i64,
+    },
+    Skills {
+        space: Option<String>,
+    },
+    Skill {
+        id: String,
+        revision: i64,
+    },
+    ParseSkill {
+        text: String,
+    },
+    SaveSkill {
+        input: Box<agent_storage::skills::Saved>,
+    },
+    RemoveSkill {
+        id: String,
+        revision: i64,
+    },
+    Memories {
+        space: Option<String>,
+        source: Option<String>,
+        #[serde(default)]
+        term: String,
+        #[serde(default)]
+        offset: u32,
+    },
+    Remember {
+        input: agent_storage::Remember,
+    },
+    PauseMemory {
+        space: String,
+        pause: bool,
     },
     AllowInbox {
         space: String,
@@ -50,7 +89,15 @@ pub enum Command {
         topic: String,
     },
     CheckInbox,
-    NoticePdf {
+    PublicDns {
+        expected: agent_protocol::inbox::PublicDns,
+        chosen: agent_protocol::inbox::PublicDns,
+    },
+    RetryNotice {
+        id: String,
+    },
+    NoticeFile {
+        project: Option<String>,
         id: String,
         notice: String,
     },
@@ -72,6 +119,7 @@ pub enum Command {
         fingerprint: String,
         decision: agent_protocol::runs::Decision,
         recipient: Option<String>,
+        access: Option<agent_protocol::runs::ReturnAccess>,
         input: Option<agent_protocol::runs::Input>,
     },
     PreviewResult {
@@ -80,7 +128,7 @@ pub enum Command {
     KeepResult {
         id: String,
         fingerprint: String,
-        revise: bool,
+        base: Option<i64>,
     },
     Cursor {
         key: String,
@@ -121,9 +169,14 @@ pub enum Command {
     },
     Thread {
         id: String,
+        #[serde(default)]
+        watch: Vec<String>,
         before: Option<String>,
     },
     Search {
+        category: Option<String>,
+        #[serde(default)]
+        offset: u32,
         query: String,
         space: Option<String>,
     },
@@ -152,6 +205,26 @@ pub enum Command {
         id: String,
         version: i64,
     },
+    Stage {
+        #[serde(default)]
+        local: bool,
+        input: agent_storage::parts::Transfer,
+    },
+    Inspect {
+        id: String,
+        version: i64,
+        input: crate::inspect::Request,
+    },
+    FileInfo {
+        id: String,
+        version: i64,
+    },
+    ReadPart {
+        id: String,
+        version: i64,
+        offset: i64,
+        length: usize,
+    },
     Content {
         id: String,
         version: Option<i64>,
@@ -161,6 +234,7 @@ pub enum Command {
     Upload {
         space: String,
         files: Vec<Upload>,
+        ticket: Option<agent_storage::parts::Ticket>,
     },
     WriteNote {
         space: String,
@@ -168,6 +242,11 @@ pub enum Command {
         title: String,
         text: String,
         base: Option<i64>,
+    },
+    SaveCopy {
+        id: String,
+        version: i64,
+        destination: agent_storage::CopyDestination,
     },
     Share {
         id: String,
@@ -203,6 +282,13 @@ pub enum Command {
     },
     Stop {
         id: String,
+        #[serde(default)]
+        ordinary: bool,
+    },
+    AcceptChange {
+        message: String,
+        candidate: String,
+        base: i64,
     },
     Mark {
         id: String,
@@ -212,19 +298,29 @@ pub enum Command {
 
 impl App {
     pub async fn execute(&self, command: Command) -> Result<Value> {
+        self.execute_as(command, String::new()).await
+    }
+    pub(crate) async fn execute_as(&self, command: Command, actor: String) -> Result<Value> {
         use Command::*;
-        let db = self.db.clone();
+        let db = self.db.for_uploader(actor);
         if let Decide {
             id,
             decision: agent_protocol::runs::Decision::Allow,
             input: Some(_),
             ..
         } = &command
-            && !self.targets().await.contains(&db.run_target(id)?)
         {
-            return Err(
-                Invalid("这台电脑暂时不能接收文件。请检查设备是否在线并已开启执行。").into(),
-            );
+            let target = db.run_target(id)?;
+            if !self
+                .targets()
+                .await
+                .iter()
+                .any(|live| live.satisfies(&target))
+            {
+                return Err(
+                    Invalid("这台设备暂时不能接收文件。请检查它是否在线并已开启执行。").into(),
+                );
+            }
         }
         match command {
             CheckUpdate => Ok(json!(crate::releases::latest().await?)),
@@ -239,6 +335,7 @@ impl App {
                 Ok(json!(bytes.map(|preview| STANDARD.encode(preview))))
             }
             Preview { input } => self.preview(None, input).await,
+            Window { input } => self.window(None, input).await,
             AdjustGoal {
                 message,
                 revision,
@@ -261,15 +358,17 @@ impl App {
                 code,
                 request,
             } => {
-                let target = self
+                let mut target = self
                     .targets()
                     .await
                     .into_iter()
                     .find(|t| t.id == target)
                     .ok_or(Invalid("这台设备不在线或没有开放执行。请查看“我的设备”。"))?;
+                target.tools.clear();
                 let run = db.propose_script(
                     &message,
                     &agent_protocol::runs::Proposal {
+                        tool: None,
                         target,
                         title: "运行回答里的 Python 代码".into(),
                         code,
@@ -306,6 +405,10 @@ impl App {
                 Ok(to_value(self.http.discover(&input.service, &key).await?)?)
             }
             CheckInbox => Ok(to_value(self.check_inbox(true).await?)?),
+            RetryNotice { id } => {
+                self.retry_notice_download(&id)?;
+                Ok(Value::Null)
+            }
             RetrySearch {
                 message,
                 source,
@@ -357,7 +460,9 @@ fn local(db: &Store, command: Command) -> Result<Value> {
             }
             view
         }),
-        Preview { .. } | Thumbnail { .. } => unreachable!("preview is handled outside the store"),
+        Window { .. } | Preview { .. } | Thumbnail { .. } => {
+            unreachable!("preview is handled outside the store")
+        }
         Goal { message } => to_value(db.goal(&message)?),
         AdjustGoal { .. } => unreachable!("control is handled by the scheduler"),
         InboxSignal => Ok(json!({"latest":db.inbox_signal()?})),
@@ -366,17 +471,33 @@ fn local(db: &Store, command: Command) -> Result<Value> {
             focus,
             before,
         } => to_value(db.inbox_page(archived, focus.as_deref(), before)?),
+        Reminders => to_value(db.reminders()?),
+        Reminder { change } => to_value(db.reminder(change)?),
+        Skills { space } => to_value(db.skills(space.as_deref())?),
+        Skill { id, revision } => to_value(db.skill(&id, revision)?),
+        ParseSkill { text } => to_value(agent_storage::skills::parse(&text)?),
+        SaveSkill { input } => to_value(db.save_skill(*input)?),
+        RemoveSkill { id, revision } => to_value(db.remove_skill(&id, revision)?),
         SetInbox { policy, generation } => to_value(db.set_inbox(&policy, generation)?),
+        Memories {
+            space,
+            source,
+            term,
+            offset,
+        } => to_value(db.memories(space.as_deref(), source.as_deref(), &term, offset)?),
+        Remember { input } => to_value(db.remember(input)?),
+        PauseMemory { space, pause } => to_value(db.pause_memory(&space, pause)?),
         AllowInbox { space, allow } => to_value(db.allow_inbox(&space, allow)?),
         Notice { id, action } => to_value(db.notice_action(&id, action)?),
         ResumeTopic { topic } => to_value(db.resume_topic(&topic)?),
         MuteTopic { topic } => to_value(db.mute_topic(&topic)?),
-        CheckInbox => unreachable!("scheduled outside the store"),
-        NoticePdf { id, notice } => {
-            use base64::Engine;
-            let data = db.notice_pdf(&notice, &id)?;
-            to_value(base64::engine::general_purpose::STANDARD.encode(data))
-        }
+        PublicDns { expected, chosen } => to_value(db.set_public_dns(expected, chosen)?),
+        RetryNotice { .. } | CheckInbox => unreachable!("scheduled outside the store"),
+        NoticeFile {
+            id,
+            notice,
+            project,
+        } => to_value(db.open_notice_file(&notice, &id, project.as_deref())?),
         Cursor { key } => to_value(db.cursor(&key)?),
         SaveCursor {
             key,
@@ -405,22 +526,39 @@ fn local(db: &Store, command: Command) -> Result<Value> {
         } => to_value(db.save_draft(space.as_deref(), &draft, uploads.as_deref())?),
         Create { kind, title } => to_value(db.create_space(kind, &title)?),
         Edit { id, revision, edit } => to_value(db.edit_space(&id, revision, edit)?),
-        Thread { id, before } => to_value(db.thread(&id, before.as_deref())?),
-        Search { query, space } => to_value(db.search(&query, space.as_deref())?),
+        Thread { id, before, watch } => {
+            to_value(db.watch_thread(&id, before.as_deref(), &watch)?)
+        }
+        Search {
+            query,
+            space,
+            category,
+            offset,
+        } => to_value(db.search_page(&query, space.as_deref(), category.as_deref(), offset)?),
         Files { space } => to_value(db.files(space.as_deref())?),
         Trash { space } => to_value(db.trash(space.as_deref())?),
         DeleteFile { space, id, base } => to_value(db.delete_file(&space, &id, base)?),
         RecoverFile { space, id, removed } => to_value(db.recover_file(&space, &id, removed)?),
         PurgeFile { space, id, removed } => to_value(db.purge_file(&space, &id, removed)?),
+        Stage { input, .. } => return db.transfer(input),
+        Inspect { id, version, input } => return crate::inspect::read(db, &id, version, input),
+        FileInfo { id, version } => to_value(db.download_header(&id, version)?),
+        ReadPart {
+            id,
+            version,
+            offset,
+            length,
+        } => to_value(STANDARD.encode(db.download_part(&id, version, offset, length)?)),
         Content {
             id,
             version,
             download,
         } => {
             let content = db.content(&id, version)?;
-            let data = if download
-                || content.document.mime.starts_with("image/")
-                || content.document.mime == "application/pdf"
+            let data = if !content.chunked
+                && (download
+                    || content.document.mime.starts_with("image/")
+                    || content.document.mime == "application/pdf")
             {
                 Some(STANDARD.encode(&content.data))
             } else {
@@ -439,10 +577,14 @@ fn local(db: &Store, command: Command) -> Result<Value> {
                 rules::pages::readable(&content.document.name, &content.text)
             };
             return Ok(
-                json!({"document":content.document,"text":content.text,"data":data,"table":table,"origin":origin,"readable":readable}),
+                json!({"document":content.document,"text":content.text,"data":data,"chunked":content.chunked,"table":table,"origin":origin,"readable":readable}),
             );
         }
-        Upload { space, files } => to_value(db.upload(&space, &rules::prepare(&files)?)?),
+        Upload {
+            space,
+            files,
+            ticket,
+        } => to_value(db.upload_import(&space, &db.prepare_uploads(&files)?, ticket.as_ref())?),
         WriteNote {
             space,
             message,
@@ -457,22 +599,37 @@ fn local(db: &Store, command: Command) -> Result<Value> {
                 to_value(json!({"newer":{"document":other.document,"text":other.text}}))
             }
         },
+        SaveCopy {
+            id,
+            version,
+            destination,
+        } => to_value(db.save_copy(&id, version, destination)?),
         Share { id, shared } => to_value(db.share_file(&id, shared)?),
         Versions { id } => to_value(db.versions(&id)?),
         Revise { id, base, file } => {
-            let list = rules::prepare(&[file])?;
+            let list = db.prepare_uploads(&[file])?;
             to_value(db.revise(&id, base, &list[0], "手动更新")?)
         }
         Restore { id, base, version } => to_value(db.restore(&id, base, version)?),
         Configure { input } => to_value(db.configure(input)?),
         RemoveService { id } => to_value(db.remove_service(&id)?),
         Defaults { choice } => to_value(db.set_defaults(&choice)?),
-        Stop { id } => to_value(db.stop(&id)?),
+        AcceptChange {
+            message,
+            candidate,
+            base,
+        } => to_value(db.accept_change(&message, &candidate, base)?),
+        Stop { id, ordinary } => to_value(if ordinary {
+            db.stop_answer(&id)?
+        } else {
+            db.stop(&id)?
+        }),
         Decide {
             id,
             fingerprint,
             decision,
             recipient,
+            access,
             input,
         } => to_value(db.review_execution(
             &id,
@@ -480,13 +637,14 @@ fn local(db: &Store, command: Command) -> Result<Value> {
             decision,
             recipient.as_deref(),
             input,
+            access,
         )?),
         PreviewResult { id } => to_value(db.preview_result(&id)?),
         KeepResult {
             id,
             fingerprint,
-            revise,
-        } => to_value(db.keep_result(&id, &fingerprint, revise)?),
+            base,
+        } => to_value(db.keep_result(&id, &fingerprint, base)?),
         Mark { id, known } => to_value(db.mark(&id, known)?),
         Chatgpt { .. }
         | Discover { .. }

@@ -33,7 +33,7 @@ use tokio_rustls::{
 const NAME: &str = "peer.personal-agent.invalid";
 const BAD_INVITE: Invalid = Invalid("邀请不完整。请重新扫码，或完整粘贴电脑上的邀请。");
 pub(super) const UNAVAILABLE: Invalid =
-    Invalid("连不上主服务。请检查主服务是否运行，设备能否访问它的地址和端口。");
+    Invalid("连不上主设备。请检查主设备是否运行，设备能否访问它的地址和端口。");
 pub(super) const REVOKED: Invalid =
     Invalid("此设备已被移除或授权失效。忘记这条连接后，可用新的连接码加入。");
 
@@ -111,12 +111,15 @@ impl Listener {
                         let service=TowerToHyperService::new(app.clone());
                         connections.spawn(async move{
                             let Ok(Ok(io))=timeout(Duration::from_secs(5),acceptor.accept(stream)).await else{return};
+                            let mut io=tokio_io_timeout::TimeoutStream::new(io);
+                            io.set_read_timeout(Some(Duration::from_secs(95)));
+                            io.set_write_timeout(Some(Duration::from_secs(95)));
                             let run=http1::Builder::new()
                                 .timer(TokioTimer::new())
                                 .header_read_timeout(Duration::from_secs(6))
                                 .max_buf_size(32*1024)
-                                .serve_connection(TokioIo::new(io),service);
-                            let _=timeout(Duration::from_secs(95),run).await;
+                                .serve_connection(TokioIo::new(Box::pin(io)),service);
+                            let _=run.await;
                         });
                     },
                     _=connections.join_next(), if !connections.is_empty()=>{}
@@ -193,7 +196,7 @@ impl Contact {
             .add_root_certificate(cert)
             .resolve(NAME, SocketAddr::V4(self.address))
             .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(42))
+            .read_timeout(Duration::from_secs(120))
             .pool_idle_timeout(Duration::from_secs(30))
             .pool_max_idle_per_host(4)
             .redirect(reqwest::redirect::Policy::none())
@@ -216,22 +219,45 @@ impl Channel {
         &self,
         password: zeroize::Zeroizing<Vec<u8>>,
         secret: &str,
-    ) -> Result<Vec<u8>> {
-        use agent_storage::backup::MAX_BYTES;
+        file: std::fs::File,
+    ) -> Result<std::fs::File> {
+        use tokio::io::{AsyncSeekExt, AsyncWriteExt};
         let mut response = self
             .client
             .post(format!("{}/v1/backup", self.base))
             .bearer_auth(secret)
             .body(axum::body::Bytes::from_owner(password))
-            .timeout(std::time::Duration::from_secs(100))
             .send()
             .await
             .map_err(|_| UNAVAILABLE)?;
         let limit = match response.status() {
-            reqwest::StatusCode::OK => MAX_BYTES,
+            reqwest::StatusCode::OK => {
+                let size = response
+                    .content_length()
+                    .filter(|s| *s > 0)
+                    .ok_or(UNAVAILABLE)?;
+                let mut target = tokio::fs::File::from_std(file);
+                let mut count = 0u64;
+                let mut magic = Vec::with_capacity(4);
+                while let Some(chunk) = response.chunk().await.map_err(|_| UNAVAILABLE)? {
+                    count = count
+                        .checked_add(chunk.len() as u64)
+                        .filter(|c| *c <= size)
+                        .ok_or(UNAVAILABLE)?;
+                    if magic.len() < 4 {
+                        magic.extend_from_slice(&chunk[..chunk.len().min(4 - magic.len())]);
+                    }
+                    target.write_all(&chunk).await?;
+                }
+                if count != size || magic != b"PABK" {
+                    bail!(Invalid("备份文件不完整，请重新获取。"))
+                }
+                target.rewind().await?;
+                return Ok(target.into_std().await);
+            }
             reqwest::StatusCode::UNAUTHORIZED => bail!(REVOKED),
             reqwest::StatusCode::FORBIDDEN => {
-                bail!(Invalid("请在主服务上允许已连接设备导出加密备份。"))
+                bail!(Invalid("请在主设备上允许已连接设备导出加密备份。"))
             }
             _ => 2048,
         };
@@ -246,18 +272,12 @@ impl Channel {
             }
             bytes.extend_from_slice(&chunk);
         }
-        if !response.status().is_success() {
-            if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes)
-                && let Some(message) = json["error"].as_str().filter(|s| s.len() <= 900)
-            {
-                bail!(super::RemoteError(message.to_string()))
-            }
-            bail!(UNAVAILABLE)
+        if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes)
+            && let Some(message) = json["error"].as_str().filter(|s| s.len() <= 900)
+        {
+            bail!(super::RemoteError(message.to_string()))
         }
-        if bytes.len() != size as usize || !bytes.starts_with(b"PABK") {
-            bail!(Invalid("备份文件不完整，请重新获取。"))
-        }
-        Ok(bytes)
+        bail!(UNAVAILABLE)
     }
     pub async fn android_update(
         &self,
@@ -308,7 +328,7 @@ impl Channel {
         }
         if status == reqwest::StatusCode::FORBIDDEN {
             bail!(Invalid(
-                "主服务拒绝了这次操作（HTTP 403）。请在“我的设备”核对主服务版本和设置。"
+                "主设备拒绝了这次操作（HTTP 403）。请在“我的设备”核对主设备版本和设置。"
             ))
         }
         if status == reqwest::StatusCode::GONE {

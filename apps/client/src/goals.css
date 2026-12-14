@@ -53,6 +53,19 @@
   margin-bottom: 9px;
   font-size: 14px;
 }
+.message-team summary {
+  line-height: 44px;
+  min-height: 44px;
+  cursor: pointer;
+}
+.message-team summary span {
+  float: right;
+  line-height: 44px;
+  max-width: 48%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .goal-worker select {
   width: 100%;
   font-size: 15px;
@@ -197,4 +210,104 @@
   .goal-controls .primary {
     padding: 7px 10px;
   }
+}
+
+.goal-money summary {
+  cursor: pointer;
+  min-height: 44px;
+  padding: 12px 0;
+}
+.goal-money input,
+.goal-view .update-form input {
+  max-width: 48%;
+  padding: 6px 10px;
+}
+.goal-money small {
+  display: block;
+  color: var(--muted);
+  font-size: 14px;
+  margin-top: 6px;
+}
+.goal-money .actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+  margin: 10px 0;
+}
+.goal-money label {
+  margin-top: 6px;
+}
+
+.original-choice label.check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-direction: row;
+  min-height: 44px;
+}
+.original-choice label.check span {
+  overflow-wrap: anywhere;
+}
+.original-choice label.check input {
+  padding: 0;
+  flex-shrink: 0;
+}
+.original-choice p {
+  margin-bottom: 6px;
+}
+
+.interrupt-notice,
+.work-action {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.interrupt-notice {
+  font-size: 14px;
+  padding: 8px 16px;
+  color: var(--accent);
+  background: var(--soft);
+}
+.interrupt-notice > div,
+.work-action .row {
+  min-width: 0;
+  flex: 1;
+}
+.interrupt-notice small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.work-action .quiet {
+  flex: none;
+}
+.work-screen .hint {
+  overflow-wrap: anywhere;
+}
+.work-screen .result-entry.compact {
+  flex: 1;
+  min-width: 0;
+}
+.work-screen .work-action .row small {
+  overflow-wrap: anywhere;
+}
+
+.work-screen .work-action .result-entry .row-label small {
+  overflow: visible;
+  white-space: normal;
+  text-overflow: clip;
+}
+.work-screen .work-action .result-entry {
+  border: 0;
+}
+.work-screen .work-action .result-entry .row {
+  padding: 10px 0;
+}
+.work-screen .work-action .row-label {
+  white-space: normal;
+}
+.work-screen .work-action {
+  margin: 5px 0;
 }

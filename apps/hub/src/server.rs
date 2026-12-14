@@ -43,36 +43,24 @@ pub(super) fn router(app: Arc<App>, port: u16, token: &str) -> Router {
         .route("/auth/incomplete", get(crate::chatgpt::incomplete))
         .route(
             "/api/devices",
-            post(manage).layer(DefaultBodyLimit::max(8192)),
+            post(manage).layer(DefaultBodyLimit::max(32 * 1024)),
         )
         .route("/api/changes", get(changes))
         .route(
             "/api/android-update/{version}/{digest}",
             get(crate::mobile_update::download),
         )
-        .route("/api/download/{id}/{version}", get(download))
+        .route(
+            "/api/download/{id}/{version}",
+            get(crate::downloads::download),
+        )
+        .route("/api/export/{id}/{format}", get(crate::transcript::export))
+        .merge(crate::downloads::playback())
         .merge(crate::backup::routes(&app))
         .fallback(get(ui))
         .layer(DefaultBodyLimit::max(36 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(guard, protect))
         .with_state(app)
-}
-
-async fn download(
-    State(app): State<Arc<App>>,
-    axum::extract::Path((id, version)): axum::extract::Path<(String, i64)>,
-) -> Response {
-    match app.download(id, version).await {
-        Ok(content) => (
-            [
-                (header::CONTENT_TYPE, "application/octet-stream"),
-                (header::CONTENT_DISPOSITION, "attachment"),
-            ],
-            Body::from(content),
-        )
-            .into_response(),
-        _ => StatusCode::NOT_FOUND.into_response(),
-    }
 }
 
 async fn protect(State(guard): State<Guard>, req: Request, next: Next) -> Response {
@@ -103,7 +91,7 @@ async fn protect(State(guard): State<Guard>, req: Request, next: Next) -> Respon
         HeaderValue::from_static("no-referrer"),
     );
     h.insert(header::CONTENT_SECURITY_POLICY,HeaderValue::from_static(
-        "default-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; img-src 'self' data: blob:; font-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self'"));
+        "default-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self'"));
     response
 }
 

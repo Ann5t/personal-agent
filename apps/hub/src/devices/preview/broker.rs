@@ -314,11 +314,11 @@ impl Broker {
         &mut self,
         caller: &str,
         review: (&str, &str),
-        source: (String, String, String),
+        source: (String, String, agent_protocol::preview::Page),
         now: Instant,
     ) -> Result<Value> {
         let (ticket, code) = review;
-        let (title, key, html) = source;
+        let (title, key, page) = source;
         let consent = self.reviewed.remove(ticket).ok_or(MISSING)?;
         ensure!(
             self.session.is_none()
@@ -345,7 +345,7 @@ impl Broker {
             seen: now,
             lease: None,
             revision: 1,
-            next: Some(Action::Start { html }),
+            next: Some(Action::Start { page }),
             flight: None,
             serial: 0,
             frame: None,

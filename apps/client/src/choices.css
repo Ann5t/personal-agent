@@ -1,0 +1,83 @@
+.choice-groups > :empty {
+  display: none;
+}
+.choice-groups > div + div:not(.quick-actions) {
+  margin-top: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.quick-actions {
+  display: flex;
+  gap: 8px;
+  padding-block: 2px 6px;
+}
+.quick-actions .row {
+  flex: 1 1 0;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: center;
+  background: var(--soft);
+  font-size: 14px;
+  padding: 10px 4px;
+  text-align: center;
+  gap: 5px;
+}
+.quick-actions .row-label {
+  flex: none;
+}
+.choice-groups .extra-actions > summary,
+.choice-groups .row {
+  min-height: 48px;
+}
+.choice-groups .extra-actions > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  list-style: none;
+  padding-inline: 8px 12px;
+  cursor: pointer;
+}
+.extra-actions > summary::-webkit-details-marker {
+  display: none;
+}
+.extra-actions > summary::after {
+  content: '';
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  height: 7px;
+  width: 7px;
+  margin-bottom: 3px;
+}
+.extra-actions[open] > summary::after {
+  transform: rotate(-135deg);
+}
+.extra-actions[open] {
+  background: var(--soft);
+  border-radius: 12px;
+}
+@media (max-width: 899px) {
+  .layer.side[data-view='message'] > .sheet {
+    height: auto;
+  }
+}
+
+.space-end {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.row.destructive,
+.row.destructive > svg {
+  color: var(--alert);
+}
+
+.no-flex-gap .quick-actions > * + * {
+  margin-inline-start: 8px;
+}
+.no-flex-gap .quick-actions .row > svg {
+  margin-bottom: 5px;
+}
+.no-flex-gap .quick-actions .row-label {
+  margin-left: 0;
+}

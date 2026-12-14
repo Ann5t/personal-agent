@@ -65,6 +65,14 @@ def record(path: Path, name: str, license_id: str, source: str):
         elif name.startswith("jni-sys-macros "):
             license_text = next(cargo.glob("*/jni-sys-0.4.*/LICENSE-MIT")).read_text(encoding="utf-8").strip()
             texts.setdefault(license_text, []).append(name)
+        elif name in {"monty-alloc 1.7.0", "monty-types 1.7.0", "monty-macros 1.7.0"}:
+            # The parent package includes the same workspace's MIT license.
+            license_text = (path.parent / "monty-1.7.0/LICENSE").read_text("utf-8").strip()
+            texts.setdefault(license_text, []).append(name)
+        elif name.startswith("ruff_") and name.endswith(" 0.0.21"):
+            # astral-sh/ruff/LICENSE at 05cdc36a45a29e078c2af9358969d0f576408bef.
+            notice = repo / "tools/notices/ruff.LICENSE"
+            texts.setdefault(notice.read_text("utf-8").strip(), []).append(name)
         elif name.startswith("cesu8 "):
             copyright_line = (path / "src/lib.rs").read_text(encoding="utf-8").split(".  See")[0].removeprefix("// ")
             texts.setdefault(upstream.replace("Copyright (c) 2021 Bill Avery", copyright_line), []).append(name)
@@ -81,7 +89,8 @@ crates: set[tuple[str, str]] = set()
 for target in ["x86_64-pc-windows-msvc", "aarch64-pc-windows-gnullvm",
                "x86_64-linux-android", "aarch64-linux-android",
                "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]:
-    tree = run(["cargo", "tree", "--locked", "-p", "agent-hub", "--edges", "normal,build",
+    extra = ["-p", "agent-mobile-runner"] if target.endswith("-android") else []
+    tree = run(["cargo", "tree", "--locked", "-p", "agent-hub", *extra, "--edges", "normal,build",
                 "--prefix", "none", "--format", "{p}", "--target", target])
     for row in tree.splitlines():
         m = re.match(r"^(\S+) v([^\s]+)", row)

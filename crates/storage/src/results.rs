@@ -2,7 +2,7 @@
 use crate::{Store, documents, runs, spaces};
 use agent_domain::{
     Invalid, PreparedFile, digest,
-    runs::{eligible, fingerprint, uses_input},
+    runs::{fingerprint, needs_data, valid_window},
     tables,
 };
 use agent_protocol::{
@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 const CHANGED: Invalid = Invalid("这份资料已更新。请重新选择要发送的版本。");
-const CONFLICT: Invalid = Invalid("运行期间资料已更新，当前版本没有改动。可以另存一份。");
+const CONFLICT: Invalid = Invalid("资料已变化，请重新核对后保存。");
 const EMPTY: Invalid = Invalid("这次运行还没有可保存的结果。");
 
 fn owner(db: &Connection, id: &str) -> Result<String> {
@@ -22,19 +22,16 @@ fn owner(db: &Connection, id: &str) -> Result<String> {
 }
 pub(crate) fn bind(db: &Connection, run: &mut Run, input: Option<Input>) -> Result<()> {
     let ticket = &mut run.ticket;
-    let required = uses_input(&ticket.proposal.code);
-    let Some(selected) = input else {
-        ensure!(
-            !required,
-            Invalid("请在新版客户端里核对这次计算要用的数据文件。")
-        );
+    let required = needs_data(&ticket.proposal);
+    let Some(mut selected) = input else {
+        ensure!(!required, Invalid("请先选择这次运行要用的文件。"));
         return Ok(());
     };
     ensure!(required, Invalid("这段代码不需要文件。"));
     let file = documents::doc(db, &selected.id, None)?;
     ensure!(
-        file.space == owner(db, &ticket.id)?
-            && eligible(&file.name, &file.mime, file.size)
+        spaces::in_scope(db, &spaces::get(db, &owner(db, &ticket.id)?)?, &file)?
+            && valid_window(&selected)
             && file.version == selected.version
             && file.name == selected.name
             && file.digest == selected.digest
@@ -42,6 +39,12 @@ pub(crate) fn bind(db: &Connection, run: &mut Run, input: Option<Input>) -> Resu
         CHANGED
     );
     ensure!(!spaces::get(db, &file.space)?.archived, CHANGED);
+    if let Some(w) = &mut selected.window {
+        ensure!(w.digest.is_empty(), CHANGED);
+        let bytes = crate::parts::document_part(db, &file.id, file.version, w.offset, w.length)?;
+        ensure!(bytes.len() == w.length, CHANGED);
+        w.digest = digest(&bytes);
+    }
     ticket.input = Some(selected);
     run.fingerprint = fingerprint(ticket)?;
     Ok(())
@@ -51,7 +54,8 @@ pub(crate) fn bind(db: &Connection, run: &mut Run, input: Option<Input>) -> Resu
 pub struct ResultPreview {
     pub table: Option<Table>,
     pub saved: Option<Document>,
-    pub may_revise: bool,
+    pub target: Option<Document>,
+    pub replacement: Option<String>,
 }
 
 fn saved(db: &Connection, id: &str) -> Result<Option<Document>> {
@@ -66,17 +70,21 @@ fn saved(db: &Connection, id: &str) -> Result<Option<Document>> {
         .transpose()
 }
 
-fn may_revise(db: &Connection, run: &Run, table: bool) -> Result<bool> {
-    let Some(input) = run.ticket.input.as_ref() else {
-        return Ok(false);
+fn revision_target(db: &Connection, run: &Run, table: bool) -> Result<Option<Document>> {
+    let Some(input) = run.ticket.input.as_ref().filter(|i| i.window.is_none()) else {
+        return Ok(None);
     };
-    let doc = documents::doc(db, &input.id, None)?;
+    let Some(doc) = documents::visible(db, &input.id, None)? else {
+        // Removing the input does not remove the result or prevent saving a separate copy.
+        return Ok(None);
+    };
     let ext = if table { ".csv" } else { ".txt" };
-    Ok(doc.shared
+    let valid = doc.shared
         && doc.space == owner(db, &run.ticket.id)?
-        && doc.version == input.version
-        && doc.digest == input.digest
-        && doc.name.to_lowercase().ends_with(ext))
+        && doc.version >= input.version
+        && (doc.version > input.version || doc.digest == input.digest)
+        && doc.name.to_lowercase().ends_with(ext);
+    Ok(valid.then_some(doc))
 }
 
 fn result_document(run: &Run, table: Option<&Table>) -> PreparedFile {
@@ -106,6 +114,7 @@ fn result_document(run: &Run, table: Option<&Table>) -> PreparedFile {
         if title.trim().is_empty() { "" } else { " · " }
     );
     PreparedFile {
+        staged: None,
         name,
         mime: "text/plain".into(),
         data: text.as_bytes().to_vec(),
@@ -125,17 +134,26 @@ impl Store {
         ensure!(run.stage == Stage::Completed, EMPTY);
         let table = tables::parse(&run.output);
         let saved = saved(&db, id)?;
-        let may_revise = saved.is_none() && may_revise(&db, &run, table.is_some())?;
+        let target = if saved.is_none() {
+            revision_target(&db, &run, table.is_some())?
+        } else {
+            None
+        };
+        let replacement = target
+            .as_ref()
+            .map(|_| result_document(&run, table.as_ref()).text);
         Ok(ResultPreview {
             table,
             saved,
-            may_revise,
+            target,
+            replacement,
         })
     }
 
-    /// Adoption is atomic with the evidence link. Only the exact input
-    /// revision may gain a successor. The client cannot supply content.
-    pub fn keep_result(&self, id: &str, hash: &str, revise: bool) -> Result<Document> {
+    /// None saves a separate copy. Adopting requires the exact revision the
+    /// person saw, including after restoring an older version on another device.
+    /// The client cannot supply a destination ID or replacement content.
+    pub fn keep_result(&self, id: &str, hash: &str, base: Option<i64>) -> Result<Document> {
         self.write(|db| {
             let run = runs::find(db, id)?;
             ensure!(
@@ -147,7 +165,7 @@ impl Store {
             if let Some(doc) = saved(db, id)? {
                 let used_original = run.ticket.input.as_ref().is_some_and(|f| f.id == doc.id);
                 ensure!(
-                    used_original == revise,
+                    used_original == base.is_some() && base.is_none_or(|v| v == doc.version - 1),
                     Invalid("另一台设备已保存了这份结果，请重新查看。")
                 );
                 return Ok(doc);
@@ -170,14 +188,14 @@ impl Store {
                     run.ticket.proposal.target.name, run.ticket.proposal.title
                 ),
             };
-            let doc = if revise {
-                ensure!(may_revise(db, &run, table.is_some())?, CONFLICT);
-                let input = run.ticket.input.as_ref().ok_or(CONFLICT)?;
+            let doc = if let Some(version) = base {
+                let target = revision_target(db, &run, table.is_some())?.ok_or(CONFLICT)?;
+                ensure!(target.version == version, CONFLICT);
                 ensure!(
-                    input.digest != file.digest,
+                    target.digest != file.digest,
                     Invalid("结果和原件一致，没有新增版本。可以另存一份。")
                 );
-                documents::append(db, &input.id, input.version, &file, &source)?
+                documents::append(db, &target.id, version, &file, &source)?
             } else {
                 file.name = documents::available_name(db, &space, &file.name)?;
                 documents::insert(db, &space, &file, &source)?
@@ -197,4 +215,55 @@ impl Store {
         let db = self.lock()?;
         Ok(db.query_row("SELECT runs.message,runs.id FROM run_results r JOIN runs ON r.run=runs.id WHERE r.document=?1 AND r.version=?2 ORDER BY r.rowid DESC LIMIT 1",params![document,version],|r|Ok((r.get(0)?,r.get(1)?))).optional()?)
     }
+}
+
+pub(crate) fn signature(files: &[agent_protocol::runs::Artifact]) -> Result<String> {
+    Ok(if files.is_empty() {
+        String::new()
+    } else {
+        digest(&serde_json::to_vec(files)?)
+    })
+}
+
+/// Attached to one authorized run, recorded atomically with its terminal
+/// sequence. A replay can never create extra revisions or replace an input.
+pub(crate) fn retain(
+    db: &Connection,
+    run: &mut Run,
+    files: &[agent_protocol::runs::Artifact],
+) -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let space = owner(db, &run.ticket.id)?;
+    ensure!(
+        run.stage == Stage::Completed
+            && run.ticket.proposal.target.platform != "android"
+            && (run.ticket.proposal.tool.is_some()
+                || agent_domain::runs::emits_files(&run.ticket.proposal.code)),
+        Invalid("本次运行未约定生成文件。")
+    );
+    let source = format!(
+        "来自{} · {}",
+        run.ticket.proposal.target.name, run.ticket.proposal.title
+    );
+    let mut names = std::collections::HashSet::new();
+    let mut bytes = 0;
+    for item in files {
+        ensure!(
+            names.insert(item.name.to_lowercase()),
+            Invalid("结果文件重名。")
+        );
+        let body = STANDARD.decode(&item.data)?;
+        bytes += body.len();
+        ensure!(
+            bytes <= agent_protocol::runs::ARTIFACT_BYTES,
+            Invalid("运行输出超过单次隔离预算。")
+        );
+        let name = documents::available_name(db, &space, &item.name)?;
+        let f =
+            crate::parts::restore_from(db, &name, body.len() as i64, &[], &mut body.as_slice())?;
+        let doc = documents::insert(db, &space, &f, &source)?;
+        run.files.push(doc.citation());
+    }
+    run.files_digest = signature(files)?;
+    Ok(())
 }

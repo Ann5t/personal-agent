@@ -1,5 +1,4 @@
 //! Passive handling of public notices. This module has no network client.
-use agent_protocol::inbox::MAX_PDF;
 use dom_query::Document;
 use url::Url;
 
@@ -72,32 +71,90 @@ pub fn public_page(raw: &str) -> Option<Url> {
     Some(url)
 }
 
-pub fn pdf_name(label: &str) -> String {
+fn clean_name(label: &str, ext: &str) -> String {
     let safe=label.chars().filter(|c|!c.is_control()&&!matches!(c,'\\'|'/'|':'|'*'|'?'|'"'|'<'|'>'|'|'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')).collect::<String>();
     let base = safe.trim().trim_end_matches([' ', '.']);
     let stem = base
         .rsplit_once('.')
-        .filter(|(_, ext)| ext.eq_ignore_ascii_case("pdf"))
+        .filter(|(_, suffix)| suffix.eq_ignore_ascii_case(ext))
         .map_or(base, |(s, _)| s);
     let title = crate::summary(stem, 64);
     if title.is_empty() {
-        "通知附件.pdf".into()
+        format!("通知附件.{ext}")
     } else {
-        format!("{title}.pdf")
+        format!("{title}.{ext}")
     }
 }
 
-pub fn valid_pdf(bytes: &[u8]) -> bool {
-    (16..=MAX_PDF).contains(&bytes.len())
-        && (bytes.starts_with(b"%PDF-1.") || bytes.starts_with(b"%PDF-2."))
-        && bytes[bytes.len().saturating_sub(1024)..]
-            .windows(5)
-            .any(|w| w == b"%%EOF")
+/// A passive attachment needs both a safe extension and the expected signature.
+/// Neither an HTTP Content-Type nor a download label alone gets to choose a filename.
+fn suffix(raw: &str, extra: bool) -> Option<String> {
+    let ext = raw.trim().rsplit_once('.')?.1.to_ascii_lowercase();
+    (ext == "pdf"
+        || extra
+            && matches!(
+                ext.as_str(),
+                "docx"
+                    | "pptx"
+                    | "xlsx"
+                    | "doc"
+                    | "xls"
+                    | "ppt"
+                    | "odt"
+                    | "ods"
+                    | "odp"
+                    | "zip"
+                    | "png"
+                    | "jpg"
+                    | "jpeg"
+                    | "webp"
+                    | "gif"
+            ))
+    .then_some(ext)
 }
 
-/// Keep same-origin public PDF links only. Do not execute scripts, apply a
-/// document-provided base, traverse links, load frames or send anything back.
-pub fn attachments(base: &Url, html: &str) -> Vec<(Url, String)> {
+pub fn verified_name(
+    link: &Url,
+    label: &str,
+    head: &[u8],
+    tail: &[u8],
+    extra: bool,
+) -> Option<String> {
+    let ext = if (head.starts_with(b"%PDF-1.") || head.starts_with(b"%PDF-2."))
+        && head.len() >= 16
+        && tail.windows(5).any(|w| w == b"%%EOF")
+    {
+        "pdf".to_string()
+    } else {
+        let ext = suffix(link.path(), extra).or_else(|| suffix(label, extra))?;
+        let valid = match ext.as_str() {
+            "docx" | "xlsx" | "pptx" | "zip" | "odt" | "ods" | "odp" => {
+                head.starts_with(b"PK\x03\x04") && tail.windows(4).any(|w| w == b"PK\x05\x06")
+            }
+            "doc" | "xls" | "ppt" => {
+                head.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") && head.len() >= 512
+            }
+            "png" => {
+                head.starts_with(b"\x89PNG\r\n\x1a\n") && tail.windows(4).any(|w| w == b"IEND")
+            }
+            "jpg" | "jpeg" => {
+                head.starts_with(&[0xff, 0xd8, 0xff]) && tail.ends_with(&[0xff, 0xd9])
+            }
+            "webp" => head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP"),
+            "gif" => head.starts_with(b"GIF89a") || head.starts_with(b"GIF87a"),
+            _ => false,
+        };
+        if !valid {
+            return None;
+        }
+        ext
+    };
+    Some(clean_name(label, &ext))
+}
+
+/// Only public same-origin links. Ignore scripts, document-supplied base
+/// URLs and frames. Fetching a notice never recurses into linked pages.
+pub fn attachments(base: &Url, html: &str, extra: bool) -> Vec<(Url, String)> {
     let doc = Document::from(html);
     let mut out = Vec::new();
     doc.select("nav,footer,header,aside,script,style,iframe,template")
@@ -117,18 +174,16 @@ pub fn attachments(base: &Url, html: &str) -> Vec<(Url, String)> {
         if file.origin() != base.origin() || out.iter().any(|(url, _)| url == &file) {
             continue;
         }
-        if !file.path().to_ascii_lowercase().ends_with(".pdf")
-            && !label.trim_end().to_ascii_lowercase().ends_with(".pdf")
-        {
+        let Some(ext) = suffix(file.path(), extra).or_else(|| suffix(&label, extra)) else {
             continue;
-        }
+        };
         let title = if label.trim().is_empty() {
             format!("附件 {}", out.len() + 1)
         } else {
             label.to_string()
         };
-        out.push((file, pdf_name(&title)));
-        if out.len() == 2 {
+        out.push((file, clean_name(&title, &ext)));
+        if out.len() == 8 {
             break;
         }
     }
@@ -165,16 +220,34 @@ mod tests {
            <a href="../notice.pdf?token=123">私密</a>
            <footer><a href="/copyright.pdf">版权</a></footer>
            <a href="/doc.pdf">报名通知</a><a href="/doc.pdf">重复</a>
-           <a href="GetFile?id=2">附表.PDF</a><a href="other.pdf">更多</a>"#,
+           <a href="GetFile?id=2">附表.PDF</a><a href="other.pdf">更多</a><a href="/other.xlsx">报名表</a>"#,
+            false,
         );
-        assert_eq!(files.len(), 2);
+        assert_eq!(files.len(), 3);
         assert_eq!(files[0].0.as_str(), "https://events.example.org/doc.pdf");
         assert_eq!(files[0].1, "报名通知.pdf");
         assert_eq!(
             files[1].0.as_str(),
             "https://events.example.org/item/GetFile?id=2"
         );
-        assert!(!valid_pdf(b"%PDF-1.5 truncated content"));
-        assert!(!valid_pdf(b"<html>not a PDF</html>"));
+        for fake in [
+            b"%PDF-1.5 truncated content".as_slice(),
+            b"<html>not a PDF</html>",
+            b"MZ executable",
+        ] {
+            assert!(verified_name(&files[0].0, "test.pdf", fake, fake, true).is_none())
+        }
+        let extra = attachments(
+            &url,
+            r#"<a href="form.xlsx">登记</a><a href="/a.docx">章程</a><a href="/x.exe">安装</a>"#,
+            true,
+        );
+        assert_eq!(extra.len(), 2);
+        assert_eq!(extra[0].1, "登记.xlsx");
+        assert_eq!(
+            verified_name(&extra[1].0, "章程", b"PK\x03\x04", b"PK\x05\x06", true).as_deref(),
+            Some("章程.docx")
+        );
+        assert!(verified_name(&extra[1].0, "章程", b"PK\x03\x04", b"PK\x05\x06", false).is_none());
     }
 }

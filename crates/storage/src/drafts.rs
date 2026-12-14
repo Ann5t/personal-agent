@@ -58,7 +58,7 @@ impl Store {
             agent_domain::goals::validate(limits)?;
         }
         if let Some(batch) = files {
-            agent_domain::prepare(batch)?;
+            self.validate_uploads(batch)?;
         }
         let mut guard = self.lock()?;
         let db = guard.transaction()?;
@@ -80,7 +80,9 @@ impl Store {
         }
         set_pref(&db, &slot(space), value)?;
         if let Some(batch) = files {
-            set_pref(&db, &format!("files:{}", slot(space)), &batch)?;
+            let key = format!("files:{}", slot(space));
+            set_pref(&db, &key, &batch)?;
+            crate::parts::link_draft(&db, &key, batch)?;
         }
         db.commit()?;
         Ok(())
@@ -103,6 +105,7 @@ mod tests {
             ..Default::default()
         };
         let files = [Upload {
+            staged: None,
             name: "draft.txt".into(),
             mime: "text/plain".into(),
             data: "aGk=".into(),

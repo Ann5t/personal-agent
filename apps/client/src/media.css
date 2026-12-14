@@ -1,0 +1,41 @@
+.media-player {
+  display: block;
+  width: 100%;
+  max-height: 62vh;
+  border-radius: 12px;
+}
+video.media-player {
+  background: #0b1111;
+}
+.hex-go {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+  margin: 8px 0;
+}
+.hex-go input {
+  min-width: 0;
+  flex: 1;
+}
+.hex-go .quiet {
+  padding: 5px 4px;
+  flex-shrink: 0;
+}
+.hex-raw {
+  font:
+    12px/1.7 ui-monospace,
+    monospace;
+  font-variant-ligatures: none;
+  white-space: pre;
+  max-width: 100%;
+  overflow: auto;
+}
+.media-options {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.media-options:empty {
+  display: none;
+}

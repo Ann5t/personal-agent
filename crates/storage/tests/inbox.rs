@@ -404,12 +404,69 @@ fn backup_keeps_the_inbox_but_does_not_restart_background_search() {
     let sealed = db.export_backup(pass).unwrap();
     let dest = tempdir().unwrap();
     let next = Store::open(dest.path()).unwrap();
-    let plan = next
-        .inspect_backup(zeroize::Zeroizing::new(sealed), pass)
-        .unwrap();
+    let plan = next.inspect_backup(sealed, pass).unwrap();
     assert_eq!(plan.summary().notices, 1);
     next.restore_backup(plan).unwrap();
     assert_eq!(next.inbox(false, None).unwrap().notices[0].sources.len(), 2);
     assert!(!next.overview().unwrap().inbox.enabled);
     assert!(next.reserve_inbox(now_ms(), true).unwrap().is_empty());
+}
+
+#[test]
+fn different_days_on_one_page_are_distinct_and_reposts_do_not_repeat() {
+    let dir = tempdir().unwrap();
+    let db = Store::open(dir.path()).unwrap();
+    let (choice, source) = setup(&db);
+    let space = db.create_space(SpaceKind::Chat, "更新").unwrap();
+    ask(&db, &choice, &space.id, "公开：图书馆 通知", Some(&source));
+    db.set_inbox(&policy(), 0).unwrap();
+    let at = now_ms() + DAY;
+    let run = |day: i64, data: Vec<Citation>| {
+        let job = db
+            .reserve_inbox(at + day * DAY, false)
+            .unwrap()
+            .pop()
+            .unwrap();
+        db.finish_follow(&job, Ok(data)).unwrap()
+    };
+    let a = citation("index", "2026年12月12日 图书馆更新通知");
+    assert!(run(0, vec![a.clone()]));
+    let b = citation("repost", "【转载】2026年12月12日 图书馆更新通知 - 新媒体");
+    assert!(!run(1, vec![b]));
+    let old = citation("yesterday", "图书馆志愿活动报名截止时间为 2020-11-04");
+    let none = web::citation(
+        "https://other.example.org/announcement",
+        "不相关的话题",
+        "推广",
+    )
+    .unwrap();
+    assert!(!run(2, vec![old, none]));
+    let mut changed = a.clone();
+    changed.excerpt = "仅摘要变化".into();
+    assert!(!run(3, vec![changed]));
+    let update = citation("index", "2026年12月14日 图书馆更新通知");
+    assert!(run(4, vec![update]));
+    assert_eq!(db.inbox(false, None).unwrap().notices.len(), 2);
+}
+
+#[test]
+fn scheduled_news_search_uses_each_new_local_day() {
+    let dir = tempdir().unwrap();
+    let db = Store::open(dir.path()).unwrap();
+    let (choice, source) = setup(&db);
+    let space = db.create_space(SpaceKind::Chat, "更新").unwrap();
+    ask(&db, &choice, &space.id, "公开：今日 AI 资讯", Some(&source));
+    db.set_inbox(&policy(), 0).unwrap();
+    let at = now_ms() + DAY;
+    let day = web::calendar("今日 AI 资讯", at, 0).unwrap().1.unwrap();
+    let job = db.reserve_inbox(at, false).unwrap().pop().unwrap();
+    assert_eq!(job.query(), format!("今日 AI 资讯 {}", day.date));
+    let stale = citation("old", "2020-06-30 AI 资讯");
+    let fresh = citation("new", &format!("{} AI 资讯", day.date));
+    assert!(db.finish_follow(&job, Ok(vec![stale, fresh])).unwrap());
+    assert!(
+        db.inbox(false, None).unwrap().notices[0]
+            .url
+            .ends_with("/new")
+    );
 }

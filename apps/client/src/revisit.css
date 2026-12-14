@@ -1,0 +1,62 @@
+.user .question-menu {
+  flex: none;
+  align-self: center;
+  margin-inline-end: 4px;
+  width: min(34px, 10%);
+  color: var(--muted);
+}
+.question-menu svg {
+  width: 17px;
+  height: 17px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .user:not(:hover):not(:focus-within) .question-menu {
+    opacity: 0;
+  }
+}
+.revise textarea {
+  width: 100%;
+  min-height: 128px;
+  max-height: 50vh;
+  resize: none;
+  font: inherit;
+  line-height: 1.7;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: transparent;
+  color: inherit;
+}
+.revise .row[aria-pressed='false'] {
+  color: var(--muted);
+  background: transparent;
+}
+.revise .row[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--accent-pale);
+}
+.revise-options {
+  display: flex;
+  gap: 10px;
+}
+.revise-options select {
+  min-width: 0;
+  max-width: 100%;
+  flex: 1 1 auto;
+  font: inherit;
+  font-size: 14px;
+  text-overflow: ellipsis;
+}
+.revise-options select + select {
+  flex: 0 0 110px;
+}
+.message-contents .revisit-origin {
+  display: flex;
+  font-size: 13px;
+  padding: 0 0 4px;
+  color: var(--muted);
+}
+.revisit-origin svg {
+  width: 16px;
+  height: 16px;
+}

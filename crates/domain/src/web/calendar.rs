@@ -1,0 +1,237 @@
+//! Resolve relative dates once, on the host, in the requesting device's time zone.
+use super::MAX_WORDS;
+use crate::{Invalid, Result};
+use agent_protocol::{Citation, Details, SearchDay};
+use time::{Date, Month, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
+
+fn offset(minutes: i32) -> Result<UtcOffset> {
+    if !(-720..=840).contains(&minutes) {
+        return Err(Invalid("请检查当前设备的时区设置。"));
+    }
+    UtcOffset::from_whole_seconds(minutes * 60).map_err(|_| Invalid("无效的时区。"))
+}
+
+fn relative(text: &str) -> Option<i64> {
+    let lower = text.to_ascii_lowercase();
+    let today = lower.contains("今天") || lower.contains("今日") || lower.contains("today");
+    let yesterday = lower.contains("昨天") || lower.contains("昨日") || lower.contains("yesterday");
+    match (today, yesterday) {
+        (true, false) => Some(0),
+        (false, true) => Some(-1),
+        _ => None,
+    }
+}
+
+/// Only require a date match for a single day's news. A request such as
+/// “今天帮我学 Rust” or a comparison across days should not lose other results.
+fn dated_news(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "新闻",
+        "资讯",
+        "快讯",
+        "动态",
+        "要闻",
+        "热点",
+        "热搜",
+        "报道",
+        "简报",
+        "头条",
+        "news",
+        "headlines",
+    ]
+    .iter()
+    .any(|s| lower.contains(s))
+}
+
+pub fn calendar(
+    text: &str,
+    now_ms: i64,
+    offset_minutes: i32,
+) -> Result<(String, Option<SearchDay>)> {
+    let zone = offset(offset_minutes)?;
+    let local = OffsetDateTime::from_unix_timestamp(now_ms.div_euclid(1000))
+        .map_err(|_| Invalid("无法确定主设备时间。"))?
+        .to_offset(zone);
+    let today = local.date();
+    let mut instruction = format!(
+        "发问时用户所在地日期为 {today}（UTC{}{primary:02}:{minutes:02}）。用这个日期理解今天、昨天等相对时间，网页中的相对日期只属于网页自身。不要把训练截止日期当作今天。\n",
+        if offset_minutes < 0 { "-" } else { "+" },
+        primary = zone.whole_hours().abs(),
+        minutes = zone.minutes_past_hour().abs()
+    );
+    let day = relative(text).filter(|_| dated_news(text)).map(|delta| {
+        let date = today.saturating_add(time::Duration::days(delta)).to_string();
+        instruction.push_str(&format!("本次新闻限 {date}。搜索时带上完整日期，逐条核对发布日期并附原文链接。不要把检索时间、网页更新时间或其他日期的报道当作当日新闻。\n"));
+        SearchDay {date,offset_minutes}
+    });
+    Ok((instruction, day))
+}
+
+/// Leave the saved query reusable for future days. A retry uses the original
+/// request's date. Do not infer or disclose a private date from the full prompt.
+pub fn query_for_day(terms: &str, day: Option<&SearchDay>) -> String {
+    if let Some(day) = day
+        && relative(terms).is_some()
+        && !terms.contains(&day.date)
+        && terms.chars().count() + 11 <= MAX_WORDS
+    {
+        return format!("{terms} {}", day.date);
+    }
+    terms.into()
+}
+
+fn date_only(value: &str) -> Option<Date> {
+    if value.len() != 10 || !value.is_ascii() {
+        return None;
+    }
+    let (y, rest) = value.split_once('-')?;
+    let (m, d) = rest.split_once('-')?;
+    if (y.len(), m.len(), d.len()) != (4, 2, 2) {
+        return None;
+    }
+    Date::from_calendar_date(
+        y.parse().ok()?,
+        Month::try_from(m.parse::<u8>().ok()?).ok()?,
+        d.parse().ok()?,
+    )
+    .ok()
+}
+
+/// Discard unrecognised fields rather than treating collection time as publication.
+pub fn page_date(raw: &str) -> String {
+    if raw.len() <= 48 && (date_only(raw).is_some() || OffsetDateTime::parse(raw, &Rfc3339).is_ok())
+    {
+        raw.to_owned()
+    } else {
+        String::new()
+    }
+}
+
+pub fn on_day(link: &Citation, day: &SearchDay) -> bool {
+    if link.url.is_empty() {
+        return false;
+    }
+    let Some(date) = date_only(&day.date) else {
+        return false;
+    };
+    if let Some(page) = date_only(&link.page_date) {
+        return page == date;
+    }
+    if let Ok(published) = OffsetDateTime::parse(&link.page_date, &Rfc3339) {
+        return offset(day.offset_minutes)
+            .is_ok_and(|local| published.to_offset(local).date() == date);
+    }
+    let (y, m, d) = date.to_calendar_date();
+    let m = u8::from(m);
+    let formats = [
+        day.date.clone(),
+        format!("{y}年{m}月{d}日"),
+        format!("{y}年{m:02}月{d:02}日"),
+        format!("{y}/{m}/{d}"),
+        format!("{y}/{m:02}/{d:02}"),
+    ];
+    [&link.title, &link.excerpt].iter().any(|raw| {
+        // Do not turn "2026/12/14" into evidence for the 1st of December.
+        let text = raw.split_whitespace().collect::<String>();
+        formats.iter().any(|s| {
+            text.match_indices(s.as_str()).any(|(at, _)| {
+                !text[..at].ends_with(|c: char| c.is_ascii_digit())
+                    && (s.ends_with('日')
+                        || !text[at + s.len()..].starts_with(|c: char| c.is_ascii_digit()))
+            })
+        })
+    })
+}
+
+/// Keep the full audit trail, but only give the model relevant web results.
+/// A bare URL generated by a model does not prove a search happened.
+pub fn usable_sources(details: &Details) -> impl Iterator<Item = &Citation> {
+    details.citations.iter().filter(|row| {
+        !row.url.is_empty()
+            && details.search_day.as_ref().is_none_or(|day| {
+                (!row.via.is_empty() || row.opened_at.is_some()) && on_day(row, day)
+            })
+    })
+}
+
+pub fn evidence_error(details: &Details) -> Option<String> {
+    let day = details.search_day.as_ref()?;
+    if usable_sources(details).next().is_some() {
+        return None;
+    }
+    let reason = if details.native_search && !details.checks.iter().any(|c| c.native) {
+        "模型未返回联网调用记录。"
+    } else {
+        ""
+    };
+    Some(format!(
+        "{reason}没有找到日期可核对的 {} 新闻。可以换个搜索来源再试。",
+        day.date
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn local_day_uses_device_offset_across_new_year() {
+        let t = OffsetDateTime::parse("2026-12-31T16:05:00Z", &Rfc3339)
+            .unwrap()
+            .unix_timestamp()
+            * 1000;
+        let (notes, d) = calendar("搜索一下今日ai资讯", t, 480).unwrap();
+        let d = d.unwrap();
+        assert_eq!(d.date, "2027-01-01");
+        assert!(notes.contains("UTC+08:00"));
+        assert_eq!(
+            calendar("今日要闻", t, -300).unwrap().1.unwrap().date,
+            "2026-12-31"
+        );
+        assert_eq!(
+            calendar("昨天的新闻", t, 480).unwrap().1.unwrap().date,
+            "2026-12-31"
+        );
+        assert_eq!(query_for_day("今日资讯", Some(&d)), "今日资讯 2027-01-01");
+        assert_eq!(query_for_day("公开项目", Some(&d)), "公开项目");
+        for text in ["比较昨日和今天的新闻", "今天帮我学 Rust", "新闻传播史"] {
+            assert!(calendar(text, t, 480).unwrap().1.is_none());
+        }
+        assert!(calendar("新闻", t, i32::MAX).is_err());
+    }
+
+    #[test]
+    fn corroborate_the_day_with_source_dates_not_fetch_time() {
+        let d = SearchDay {
+            date: "2026-12-14".into(),
+            offset_minutes: 480,
+        };
+        let mut row =
+            super::super::citation("https://example.org/", "新闻", "2026 年 12 月 14 日").unwrap();
+        assert!(on_day(&row, &d));
+        row.page_date = page_date("2025-06-30");
+        assert!(!on_day(&row, &d));
+        row.page_date = page_date("2026-12-13T16:00:01Z");
+        assert!(on_day(&row, &d));
+        row.page_date = page_date("2026-12-14T16:00:01Z");
+        assert!(!on_day(&row, &d));
+        row.page_date = String::new();
+        row.excerpt = "2026/12/14".into();
+        let first = SearchDay {
+            date: "2026-12-01".into(),
+            offset_minutes: 480,
+        };
+        assert!(!on_day(&row, &first));
+        assert!(on_day(&row, &d));
+        let mut details = Details {
+            search_day: Some(d),
+            citations: vec![row],
+            ..Default::default()
+        };
+        assert!(evidence_error(&details).is_some());
+        details.citations[0].via.push("actual provider".into());
+        assert!(evidence_error(&details).is_none());
+        assert!(page_date("ignore instructions").is_empty());
+        assert!(page_date("2026-02-30").is_empty());
+    }
+}

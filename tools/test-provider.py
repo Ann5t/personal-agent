@@ -88,6 +88,19 @@ class Fixture(BaseHTTPRequestHandler):
                         "for row in rows:\n"
                         "    print(row[0], row[1], 2 * float(row[1]), sep=',')\n"
                         "time.sleep(1.4)")
+            if "device mean binary" in text.lower():
+                title = "检查原始采样"
+                code = ("import hashlib, time\n"
+                        "print('reading', flush=True)\n"
+                        "sha=hashlib.sha256()\n"
+                        "while chunk := input_file.read(8192):\n"
+                        "    sha.update(chunk)\n"
+                        "input_file.seek(0)\n"
+                        "data=input_file.read(1250000)\n"
+                        "print(sha.hexdigest())\n"
+                        "time.sleep(1.7)\n"
+                        "emit('二进制副本.raw',data)\n"
+                        "emit('尾部字节.txt', str(data[-1]))")
             args = json.dumps({"device": "device_1", "title": title, "code": code}, ensure_ascii=False)
             if "input" in payload:
                 emit({"type": "response.completed", "response": {"output": [

@@ -10,6 +10,22 @@ pub(crate) fn services(db: &Connection) -> Result<Vec<Service>> {
     let rows = stmt.query_map([], |row| decode::<Service>(row.get(0)?))?;
     let mut services = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     services.retain(|s| rules::check_provider(s.api, &s.endpoint).is_ok());
+    for service in &mut services {
+        if service.api == Api::Deepseek
+            && matches!(
+                service.endpoint.trim_end_matches('/'),
+                "https://api.deepseek.com" | "https://api.deepseek.com/v1"
+            )
+        {
+            for model in service
+                .models
+                .iter_mut()
+                .filter(|m| m.id == "deepseek-flash")
+            {
+                model.images = true;
+            }
+        }
+    }
     Ok(services)
 }
 
@@ -78,11 +94,23 @@ impl Store {
                 ));
             }
             service.id = id.clone();
+            if prev.as_ref().is_some_and(|(old,_)|new_key.is_some() || *old!=service){
+                crate::reminders::pause_service(db,&id)?;
+                crate::runs::readout::revoke(db,Some(&id))?;
+            }
             let label = if plan {
                 format!("chatgpt:{id}")
             } else {
                 id.clone()
             };
+            // A newly entered key may identify a different account, even at
+            // the same endpoint. Automatic refresh uses its own token path.
+            if new_key.is_some() && prev.is_some(){
+                crate::goals::revoke_service(db,&id)?;
+                crate::inbox::forget_source(db,&id)?;
+                db.execute("UPDATE spaces SET revision=revision+1 WHERE id IN (SELECT space FROM service_access WHERE service=?1)",[&id])?;
+                db.execute("DELETE FROM service_access WHERE service=?1",[&id])?;
+            }
             let sealed = match new_key {
                 Some(key) => self.vault.seal(&label, key.trim())?,
                 None => prev.map(|(_, bytes)| bytes).unwrap_or_default(),
@@ -124,6 +152,9 @@ impl Store {
             if db.execute("DELETE FROM services WHERE id=?1", [id])? == 0 {
                 bail!(Invalid("服务已移除。"));
             }
+            crate::goals::revoke_service(db, id)?;
+            crate::runs::readout::revoke(db, Some(id))?;
+            crate::reminders::pause_service(db, id)?;
             crate::inbox::forget_source(db, id)?;
             let defaults = defaults(db)?;
             if defaults.service == id {

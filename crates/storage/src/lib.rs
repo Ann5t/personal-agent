@@ -1,18 +1,30 @@
 //! Short SQLite transactions. Network calls always happen after the transaction closes.
 pub mod backup;
+mod delivery;
 mod devices;
 mod documents;
+pub use delivery::Delivery;
 mod goals;
 mod inbox;
 mod trash;
-pub use inbox::{FollowUp, NoticeDownload};
+pub use inbox::{FollowUp, NoticeDownload, TopicReview};
 mod drafts;
+mod memory;
+pub mod skills;
+pub use memory::Remember;
 mod notes;
+mod originals;
+pub mod parts;
 mod reading;
 mod receipts;
+mod recollection;
+mod reference;
+mod reminders;
+pub use recollection::{Passage, Past};
 mod results;
 pub use results::ResultPreview;
 mod runs;
+pub use runs::readout::Interpretation;
 mod settings;
 mod spaces;
 mod turns;
@@ -31,18 +43,22 @@ use std::{
     time::Duration,
 };
 
-pub use documents::{Content, Revision};
-pub use goals::{Follow, Inputs as GoalInputs, Reply, Snapshot as GoalSnapshot};
+pub use documents::{Content, CopyDestination, Revision};
+pub use goals::{Follow, GoalClaim, Inputs as GoalInputs, Reply, Snapshot as GoalSnapshot};
 pub use notes::NewerNote;
 pub use spaces::EditSpace;
 pub use turns::{Dispatch, Turn};
 
 #[derive(Clone)]
 pub struct Store {
+    extractor: Option<Extractor>,
+    uploader: String,
     db: Arc<Mutex<Connection>>,
     vault: Arc<vault::Vault>,
     location: PathBuf,
 }
+
+type Extractor = fn(fs::File, &str) -> Result<String>;
 
 const MIGRATIONS: &[&str] = &[
     include_str!("001_init.sql"),
@@ -54,6 +70,20 @@ const MIGRATIONS: &[&str] = &[
     include_str!("007_trash.sql"),
     include_str!("008_interests.sql"),
     include_str!("009_inbox_pdf.sql"),
+    include_str!("010_file_parts.sql"),
+    include_str!("011_draft_references.sql"),
+    include_str!("012_space_settings.sql"),
+    include_str!("013_service_access.sql"),
+    include_str!("014_memory.sql"),
+    include_str!("015_notice_files.sql"),
+    include_str!("016_inbox_model.sql"),
+    include_str!("017_reminders.sql"),
+    include_str!("018_conversation_files.sql"),
+    include_str!("019_skills.sql"),
+    include_str!("020_scheduled_briefs.sql"),
+    include_str!("021_result_reading.sql"),
+    include_str!("022_file_encoding.sql"),
+    include_str!("023_imports.sql"),
 ];
 
 impl Store {
@@ -96,10 +126,16 @@ impl Store {
             tx.pragma_update(None, "user_version", (i + 1) as i64)?;
             tx.commit()?;
         }
+        // Only this live process owns downloads. No stale busy indicator after restart or restore.
+        db.execute_batch("CREATE TEMP TABLE notice_fetching(id TEXT PRIMARY KEY) WITHOUT ROWID")?;
         // An in-flight model request may have been billed. Never replay it automatically.
         let tx = db.transaction()?;
         receipts::recover(&tx)?;
-        if goals::recover(&tx)? {
+        parts::expire(&tx)?;
+        let goals_changed = goals::recover(&tx)?;
+        let briefs_changed = reminders::recover(&tx)?;
+        let readouts_changed = runs::readout::revoke(&tx, None)?;
+        if goals_changed || briefs_changed || readouts_changed {
             bump(&tx)?;
         }
         if tx.execute(
@@ -118,6 +154,8 @@ impl Store {
         }
         tx.commit()?;
         Ok(Self {
+            extractor: None,
+            uploader: String::new(),
             db: Arc::new(Mutex::new(db)),
             vault,
             location: path,
@@ -126,6 +164,10 @@ impl Store {
 
     pub fn location(&self) -> &Path {
         &self.location
+    }
+    pub fn with_extractor(mut self, extract: Extractor) -> Self {
+        self.extractor = Some(extract);
+        self
     }
     fn lock(&self) -> Result<MutexGuard<'_, Connection>> {
         self.db
@@ -147,11 +189,29 @@ impl Store {
         let db = self.lock()?;
         revision(&db)
     }
+    pub fn public_dns(&self) -> Result<agent_protocol::inbox::PublicDns> {
+        Ok(read_pref(&*self.lock()?, "public_dns")?.unwrap_or_default())
+    }
+    pub fn set_public_dns(
+        &self,
+        expected: agent_protocol::inbox::PublicDns,
+        chosen: agent_protocol::inbox::PublicDns,
+    ) -> Result<()> {
+        self.write(|db| {
+            let current: agent_protocol::inbox::PublicDns =
+                read_pref(db, "public_dns")?.unwrap_or_default();
+            if expected != current {
+                bail!(Invalid("另一台设备已修改解析方式，请重新选择。"))
+            }
+            set_pref(db, "public_dns", &chosen)
+        })
+    }
     pub fn overview(&self) -> Result<Overview> {
         let db = self.lock()?;
         let mut stmt = db.prepare(
             "SELECT space FROM messages WHERE phase IN ('pending','running')
-              UNION SELECT space FROM runs WHERE active=1 AND waiting=0",
+              UNION SELECT space FROM runs WHERE active=1 AND waiting=0
+              UNION SELECT space FROM runs WHERE json_extract(data,'$.readout.phase') IN ('pending','running')",
         )?;
         let attention = db
             .prepare(
@@ -164,7 +224,12 @@ impl Store {
         let busy = stmt
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
+        let (spaces, removed_spaces) = spaces::all(&db)?
+            .into_iter()
+            .partition(|s| s.removed.is_none());
         Ok(Overview {
+            skills: db.query_row("SELECT count(*) FROM skills", [], |r| r.get(0))?,
+            public_dns: read_pref(&db, "public_dns")?.unwrap_or_default(),
             trash: trash::counts(&db)?,
             inbox: inbox::badge(&db, agent_protocol::now_ms())?,
             version: VERSION.into(),
@@ -173,7 +238,8 @@ impl Store {
             architecture: std::env::consts::ARCH.into(),
             revision: revision(&db)?,
             services: settings::services(&db)?,
-            spaces: spaces::all(&db)?,
+            spaces,
+            removed_spaces,
             defaults: settings::defaults(&db)?,
             busy,
             attention,

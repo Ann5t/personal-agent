@@ -117,9 +117,9 @@ test('OpenAI 只有订阅登录。取消不变更账号，返回、切换和错�
   expect(data.services).toEqual([])
 })
 
-test('从浏览器回到手机时保留主服务的原始拒绝原因，不重复领取结果', async ({ page, host }) => {
+test('从浏览器回到手机时保留主设备的原始拒绝原因，不重复领取结果', async ({ page, host }) => {
   await page.setViewportSize({ width: 360, height: 740 })
-  const message = '授权请求被拒绝（HTTP 403）。OpenAI 不支持主服务所在的访问地区。'
+  const message = '授权请求被拒绝（HTTP 403）。OpenAI 不支持主设备所在的访问地区。'
   let polls = 0
   await page.route('**/api', async (route) => {
     const body = route.request().postDataJSON()
@@ -150,11 +150,11 @@ test('从浏览器回到手机时保留主服务的原始拒绝原因，不重�
   })
   await visitWorkspace(page, host.url)
   await start(page)
-  await expect(button(page, '检测主服务网络')).toBeVisible()
+  await expect(button(page, '检测主设备网络')).toBeVisible()
   expect(polls).toBe(0)
   await expect(dialog(page)).toContainText(message)
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
-  await button(page, '检测主服务网络').click()
+  await button(page, '检测主设备网络').click()
   await expect(dialog(page)).toContainText('已读取签名公钥')
   expect(polls).toBe(1)
   await expect(dialog(page)).toContainText(message)

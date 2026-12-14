@@ -179,10 +179,10 @@ fn apply(
     if !installing {
         let next = addr.map_or_else(
             || "恢复服务默认网络设置".to_string(),
-            |a| format!("主服务 HTTPS 使用 {a}"),
+            |a| format!("主设备 HTTPS 使用 {a}"),
         );
         let effect = if restart {
-            "会短暂重启主服务并中断当前连接"
+            "会短暂重启主设备并中断当前连接"
         } else {
             "下次启动生效"
         };
@@ -202,10 +202,10 @@ fn apply(
             fs::remove_file(path)?
         }
         let _ = systemctl("start");
-        bail!("重启失败，已恢复原配置。请检查主服务状态。");
+        bail!("重启失败，已恢复原配置。请检查主设备状态。");
     }
     if addr.is_some() {
-        println!("已保存主服务的 HTTPS 代理。可用“检测主服务网络”核对两个接口。")
+        println!("已保存主设备的 HTTPS 代理。可用“检测主设备网络”核对两个接口。")
     } else {
         println!("使用服务默认网络设置。")
     }
@@ -218,9 +218,9 @@ fn check() -> Result<()> {
         let client = Local::open(session_file()?).await?;
         ensure!(
             client.api(json!({"op":"current"})).await?["active"].is_null(),
-            "此设备连接了其他主服务，请到主服务上检测。"
+            "此设备连接了其他主设备，请到主设备上检测。"
         );
-        println!("正在从主服务测试 OpenAI，不发送账号凭据，不调用模型。");
+        println!("正在从主设备测试 OpenAI，不发送账号凭据，不调用模型。");
         let data = client
             .request(
                 "api",
@@ -256,7 +256,7 @@ pub(super) fn configure(app: &Path, installing: bool) -> Result<()> {
             || "本机正在运行的 Clash / Mihomo".into(),
             |a| label(a, &ports),
         );
-        let enable = confirm(&format!("发现{found}。主服务访问外部 HTTPS 时使用它？"))?;
+        let enable = confirm(&format!("发现{found}。主设备访问外部 HTTPS 时使用它？"))?;
         let selected = if !enable {
             None
         } else if detected.is_some() {
@@ -273,13 +273,13 @@ pub(super) fn configure(app: &Path, installing: bool) -> Result<()> {
             .and_then(|s| s.lines().find_map(|l| l.strip_prefix("HTTPS_PROXY=")))
             .and_then(address)
             .map_or_else(|| "使用服务默认网络".to_owned(), |a| label(a, &ports));
-        println!("\n主服务 HTTPS  ·  {current}");
+        println!("\n主设备 HTTPS  ·  {current}");
         if let Some(a) = detected {
             println!("  1  使用检测到的{}", label(a, &ports));
         } else {
             println!("  1  输入本机 HTTP 或混合端口");
         }
-        println!("  2  检测主服务网络\n  3  恢复服务默认网络");
+        println!("  2  检测主设备网络\n  3  恢复服务默认网络");
         if detected.is_some() {
             println!("  4  输入其他本机端口");
         }

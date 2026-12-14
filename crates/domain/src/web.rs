@@ -1,6 +1,10 @@
 //! Limits and identity rules shared by interactive searches and the personal inbox.
+mod calendar;
+mod pages;
 use crate::{Invalid, Result, summary};
 use agent_protocol::{Choice, Citation, Details, Model, SearchCheck, Service, WebMode, now_ms};
+pub use calendar::{calendar, evidence_error, on_day, page_date, query_for_day, usable_sources};
+pub use pages::{direct_links, markup, page_text};
 use url::Url;
 
 pub const MAX_HITS: usize = 5;
@@ -143,8 +147,23 @@ pub fn merge(links: &mut Vec<Citation>, incoming: Citation) {
             existing.anchors.push(pos);
         }
     }
+    if incoming.opened_at.is_some() && incoming.opened_at >= existing.opened_at {
+        existing.opened_at = incoming.opened_at;
+        if !incoming.title.is_empty() {
+            existing.title = incoming.title;
+        }
+        if !incoming.page_date.is_empty() {
+            existing.page_date.clone_from(&incoming.page_date);
+        }
+        if !incoming.excerpt.is_empty() {
+            existing.excerpt.clone_from(&incoming.excerpt);
+        }
+    }
     if existing.excerpt.is_empty() {
         existing.excerpt = incoming.excerpt;
+    }
+    if existing.page_date.is_empty() {
+        existing.page_date = incoming.page_date;
     }
 }
 

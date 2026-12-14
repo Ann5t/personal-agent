@@ -9,7 +9,8 @@ publish = false
 base64.workspace = true
 agent-domain.workspace = true
 agent-protocol.workspace = true
-reqwest.workspace = true
+reqwest = { workspace=true,features=["multipart"] }
+serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
 thiserror.workspace = true

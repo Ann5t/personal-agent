@@ -1,0 +1,62 @@
+.change-heading h3,
+.change-heading p {
+  overflow-wrap: anywhere;
+  margin: 0 0 9px;
+}
+.change-heading > div {
+  display: flex;
+  gap: 14px;
+}
+.revision-diff {
+  border: 1px solid #7a90884d;
+  border-radius: 12px;
+  overflow: hidden;
+}
+.revision-diff > div {
+  display: grid;
+  grid-template-columns: 23px 1fr;
+  min-width: 0;
+  padding: 8px;
+  font:
+    14px/1.6 ui-monospace,
+    monospace;
+}
+.revision-diff .new {
+  background: #169c6d1c;
+  color: #096342;
+}
+.revision-diff .old {
+  background: #c9443415;
+  color: #9a3328;
+}
+.revision-diff .gap {
+  background: #71827f11;
+  font-size: 13px;
+  color: #657570;
+}
+.revision-diff pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  font: inherit;
+}
+.change-link {
+  font-size: 0.93em;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.folder-delta {
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.folder-delta > summary {
+  cursor: pointer;
+}
+.folder-delta > summary > b {
+  color: var(--accent);
+  font-size: 0.87rem;
+  margin-right: 0.4rem;
+}

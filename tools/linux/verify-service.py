@@ -173,7 +173,7 @@ def test(home):
         terminal(env, [installer, "--server"], expected=False)
         assert unit.read_text() == "# unrelated\n"
         unit.unlink()
-        output = terminal(env, [installer, "--server"], "主服务\n11.20.30.40\n\ny\n")
+        output = terminal(env, [installer, "--server"], "主设备\n11.20.30.40\n\ny\nn\n")
         assert "<one-time code>" in output
         assert (session.stat().st_mode & 0o777) == 0o600
         assert db.exists() and unit.exists()
@@ -207,7 +207,7 @@ def test(home):
         upgraded = terminal(env, [installer, "--server"])
         assert "<one-time code>" not in upgraded
         assert session.read_bytes() != old_session
-        assert "沿用原主服务设置" in upgraded
+        assert "沿用原主设备设置" in upgraded
         project = local(session, "create", kind="project", title="一台服务器的测试")
         pw = "temporary-12345"
         backup = home / "my project.pabackup"
@@ -237,7 +237,7 @@ def test(home):
         assert local(session, "overview")["spaces"][0]["id"] == project["id"]
         terminal(env, [entry, "--uninstall"], "2\nRESET\n")
         assert not db.exists() and len(list((home / "data").glob("PersonalAgent.saved.*"))) == 1
-        terminal(env, [installer, "--choose"], "1\n主服务\n11.20.30.40\n\ny\n")
+        terminal(env, [installer, "--choose"], "1\n主设备\n11.20.30.40\n\ny\nn\n")
         assert not local(session, "overview")["spaces"]
         terminal(env, [entry, "--restore"], f"{backup}\n{pw}\ny\n")
         assert local(session, "overview")["spaces"][0]["title"] == project["title"]
@@ -289,14 +289,14 @@ def check_service_proxy(home):
                    "NO_PROXY": "localhost,internal.test"}
             installer = package / "install.sh"
             # Pressing Enter must leave the default unchanged and not start a probe.
-            output = terminal(ssh, [installer, "--server"], "\n主服务\n11.20.30.40\n\ny\n")
-            assert "主服务访问外部 HTTPS" in output and "<one-time code>" in output
+            output = terminal(ssh, [installer, "--server"], "\n主设备\n11.20.30.40\n\ny\nn\n")
+            assert "主设备访问外部 HTTPS" in output and "<one-time code>" in output
             assert "do-not-save" not in output and not observed
             assert "HTTPS_PROXY" not in choice.read_text()
             original = session.read_bytes()
-            terminal(ssh, [entry], "2\n9\n1\nn\n0\n0\n0\n")
+            terminal(ssh, [entry], "2\n7\n1\nn\n0\n0\n0\n")
             assert original == session.read_bytes() and "HTTPS_PROXY" not in choice.read_text()
-            output = terminal(ssh, [entry], "2\n9\n1\ny\n2\n0\n0\n0\n")
+            output = terminal(ssh, [entry], "2\n7\n1\ny\n2\n0\n0\n0\n")
             assert output.count("选用本机代理") == 2 and "do-not-save" not in output
             expected = [b"api.openai.com:443", b"auth.openai.com:443"]
             assert sorted(observed) == expected
@@ -306,7 +306,7 @@ def check_service_proxy(home):
             assert address in settings and "internal.test" in settings and "do-not-save" not in settings
             # Restart from an environment with no proxy variables, as after logout.
             output = terminal(env, [installer, "--upgrade"])
-            assert "主服务访问外部 HTTPS" not in output and choice.read_text() == settings
+            assert "主设备访问外部 HTTPS" not in output and choice.read_text() == settings
             observed.clear()
             status = local(session, "chatgpt", input={"action": "check"})
             assert all("选用本机代理" in status[k] for k in ("auth", "models"))
@@ -334,14 +334,14 @@ def check_existing(home, uninstall_first):
         assert not shutil.which("personal-agent", path=env["PATH"])
         old = previous / "install.sh"
         session = home / "run/io.github.ann5t.personalagent/session"
-        terminal(env, [old, "--server"], "临时主服务\n11.20.30.40\n\ny\n")
+        terminal(env, [old, "--server"], "临时主设备\n11.20.30.40\n\ny\n")
         before = local(session, "create", kind="project", title="原有项目")
         if uninstall_first:
             terminal(env, [old, "--uninstall"])
             assert not session.exists()
         # Start the same single file a user downloads, without flags or editing PATH.
         result = terminal(env, ["/bin/sh", current], "1\n")
-        assert ("沿用原主服务设置" if uninstall_first else "已更新后台服务") in result
+        assert ("沿用原主设备设置" if uninstall_first else "已更新后台服务") in result
         assert "<one-time code>" not in result
         entry = home / "personal-agent"
         assert entry.read_bytes() == (args.package / "personal-agent").read_bytes()

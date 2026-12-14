@@ -1,4 +1,10 @@
-import { expect, test as base, type Page, type TestInfo } from '@playwright/test'
+import {
+  expect,
+  test as base,
+  type Page,
+  type TestInfo,
+  type BrowserContext,
+} from '@playwright/test'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
@@ -21,12 +27,17 @@ type Host = {
   stop: () => Promise<void>
 }
 type Mock = {
+  calculations: Map<string, string>
   lookups: { source: string; q: string | null }[]
   url: string
   calls: Record<string, unknown>[]
 }
 
-async function launchHost(use: (h: Host) => Promise<void>, testInfo: TestInfo) {
+async function launchHost(
+  use: (h: Host) => Promise<void>,
+  testInfo: TestInfo,
+  context: BrowserContext,
+) {
   const lab = await realpath(process.env.PA_LAB || tmpdir())
   const data = await mkdtemp(join(lab, 'pa-ui-'))
   let task: ReturnType<typeof spawn> | undefined
@@ -69,6 +80,11 @@ async function launchHost(use: (h: Host) => Promise<void>, testInfo: TestInfo) {
   try {
     await host.start()
     await use(host)
+    // Wait for any in-flight platform overrides before stopping even the
+    // first peer. A module-level afterEach can belong to a different spec.
+    if (!testInfo.errors.length) {
+      await Promise.all(context.pages().map((page) => page.unrouteAll({ behavior: 'wait' })))
+    }
   } finally {
     await host.stop()
     if (testInfo.status !== testInfo.expectedStatus || process.env.PA_KEEP_TEST_DATA === '1') {
@@ -86,11 +102,12 @@ async function launchHost(use: (h: Host) => Promise<void>, testInfo: TestInfo) {
   }
 }
 export const test = base.extend<{ host: Host; peer: Host; additional: Host; provider: Mock }>({
-  host: async ({}, use, testInfo) => launchHost(use, testInfo),
-  peer: async ({}, use, testInfo) => launchHost(use, testInfo),
-  additional: async ({}, use, testInfo) => launchHost(use, testInfo),
+  host: async ({ context }, use, testInfo) => launchHost(use, testInfo, context),
+  peer: async ({ context }, use, testInfo) => launchHost(use, testInfo, context),
+  additional: async ({ context }, use, testInfo) => launchHost(use, testInfo, context),
   provider: async ({}, use) => {
     const calls: Record<string, unknown>[] = []
+    const calculations = new Map<string, string>()
     const lookups: Mock['lookups'] = []
     const mock = createServer(async (req, res) => {
       if (req.url?.startsWith('/v1/engine') && req.url.endsWith('/search')) {
@@ -179,6 +196,7 @@ export const test = base.extend<{ host: Host; peer: Host; additional: Host; prov
               {
                 id: 'alternate',
                 name: '长名称用于检测窄屏时会不会挤掉发送和附件按钮的模型',
+                supports_persistent_reasoning: true,
                 input_modalities: ['text', 'image'],
               },
             ],
@@ -191,9 +209,88 @@ export const test = base.extend<{ host: Host; peer: Host; additional: Host; prov
         for await (const data of req) bytes += data
         const body = JSON.parse(bytes)
         calls.push(body)
-        const question = JSON.stringify((body.input || body.messages).at(-1))
         const messages = body.input || body.messages
-        if (messages[0].role === 'system') {
+        const question = JSON.stringify(messages.at(-1))
+        if (question.includes('普通核对测试') || messages.at(-1).tool_call_id === 'review-lanes') {
+          const isJob = question.includes('本次只核对以下事项')
+          const report = messages.at(-1).tool_call_id === 'review-lanes'
+          const canReview = JSON.stringify(body.tools || []).includes('review_in_parallel')
+          const content = report
+            ? question.includes('五天') && question.includes('包住宿')
+              ? '结果已汇总。'
+              : '缺少记录。'
+            : isJob
+              ? question.includes('核对时间')
+                ? '五天'
+                : '包住宿'
+              : canReview
+                ? ''
+                : '独立回答。'
+          const reply = content
+            ? { content }
+            : {
+                content: null,
+                tool_calls: [
+                  {
+                    id: 'review-lanes',
+                    type: 'function',
+                    function: {
+                      name: 'review_in_parallel',
+                      arguments: JSON.stringify({
+                        jobs: question.includes('指定用途')
+                          ? [
+                              { kind: 'research', title: '核对时间' },
+                              { kind: 'check', title: '核对待遇' },
+                            ]
+                          : ['核对时间', '核对待遇'],
+                      }),
+                    },
+                  },
+                ],
+              }
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(
+            JSON.stringify({
+              choices: [{ message: reply, finish_reason: content ? 'stop' : 'tool_calls' }],
+            }),
+          )
+          return
+        }
+        if (body.input && question.includes('原生推进界面')) {
+          const persistent = body.reasoning?.experimental?.persistent
+          const text = JSON.stringify({
+            action: 'done',
+            answer: persistent ? '收到原生请求' : '收到分步请求',
+          })
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(
+            JSON.stringify({
+              status: 'completed',
+              output: [
+                ...(persistent
+                  ? [
+                      {
+                        type: 'reasoning_deadline',
+                        deadline: new Date(Date.now() + 86_400_000).toISOString(),
+                        reason: 'activated',
+                      },
+                    ]
+                  : []),
+                {
+                  type: 'message',
+                  role: 'assistant',
+                  phase: 'final_answer',
+                  content: [{ type: 'output_text', text }],
+                },
+              ],
+            }),
+          )
+          return
+        }
+        if (
+          messages[0].role === 'system' &&
+          question.includes('这项工作的记录（含补充要求、待核对材料和回执）')
+        ) {
           const last = messages.at(-1).content as string
           const state = JSON.parse(
             last.split('这项工作的记录（含补充要求、待核对材料和回执）\n').at(-1)!,
@@ -243,37 +340,150 @@ export const test = base.extend<{ host: Host; peer: Host; additional: Host; prov
             return
           }
         }
+        if (question.includes('修改目录内的曲线')) {
+          const steps = [
+            ['open_folder', { file: 'demo.zip' }],
+            [
+              'edit_file',
+              { file: 'src/chart.py', before: 'total * 1', after: 'total * 2', reason: '高度加倍' },
+            ],
+            ['remove_work_file', { path: 'old.txt', reason: '移除过期说明' }],
+          ] as const
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    role: 'assistant',
+                    content: null,
+                    tool_calls: steps.map(([name, args], i) => ({
+                      id: 'tool-' + i,
+                      type: 'function',
+                      function: { name, arguments: JSON.stringify(args) },
+                    })),
+                  },
+                  finish_reason: 'tool_calls',
+                },
+              ],
+            }),
+          )
+          return
+        }
+        if (
+          question.includes('用登记工具试读温度') ||
+          question.includes('用已接入的服务查询温度') ||
+          question.includes('把记录中的红改成蓝') ||
+          question.includes('制作测点说明文件') ||
+          question.includes('执行自动验证算术')
+        ) {
+          const edit = question.includes('红改成蓝')
+          const check = question.includes('执行自动验证算术')
+          const device = question.includes('用登记工具试读温度')
+          const mcp = question.includes('用已接入的服务查询温度')
+          const tool = mcp
+            ? 'propose_mcp_tool'
+            : device
+              ? 'propose_device_tool'
+              : check
+                ? 'run_python'
+                : edit
+                  ? 'edit_file'
+                  : 'write_file'
+          const args = mcp
+            ? {
+                action: 'device_1_action_1',
+                arguments: JSON.stringify({ location: '车间 2', unit: '℃' }),
+              }
+            : device
+              ? { action: 'device_1_action_1' }
+              : check
+                ? {
+                    code: "n=sum([2,3,7]);print('result =',n);emit('计算输出.txt',str(n)+' 测试输出')",
+                    inputs: [],
+                  }
+                : edit
+                  ? { file: '说明.txt', before: '红色', after: '蓝色', reason: '按要求修改颜色' }
+                  : {
+                      path: '测点.md',
+                      content: '# 测点说明\\n真实结果 415',
+                      append: false,
+                      deliver: true,
+                    }
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    role: 'assistant',
+                    content: null,
+                    tool_calls: [
+                      {
+                        id: 'tool-test',
+                        type: 'function',
+                        function: { name: tool, arguments: JSON.stringify(args) },
+                      },
+                    ],
+                  },
+                  finish_reason: 'tool_calls',
+                },
+              ],
+            }),
+          )
+          return
+        }
         if (question.includes('拒绝访问')) {
           res.writeHead(401)
           res.end('never-show-this')
           return
         }
+        if (question.includes('暂缓答复') && !question.includes('改成两行')) {
+          await new Promise((r) => setTimeout(r, 11000))
+          if (res.destroyed) return
+        }
         if (question.includes('慢回答')) await new Promise((r) => setTimeout(r, 1300))
         const plot =
           'import csv, io\nrows = csv.reader(io.StringIO(input_data.decode("utf-8-sig")))\nnext(rows)\nprint("时间 (s),读数 (mV),两倍读数")\nfor t, value in rows:\n    print(t, value, float(value)*2, sep=",")'
-        const answer = question.includes('给我单页示例')
-          ? '请先看这份网页。\n\n```html\n<h1>Weekday</h1><button>Monday</button>\n```'
-          : question.includes('返回绘图代码')
-            ? '请选一份读数。\n\n```python\n' + plot + '\n```'
-            : question.includes('只要代码')
-              ? '试试下面的代码。\n\n```python\nprint(6 * 7)\n```'
-              : question.includes('七点')
-                ? '读书会在 **七点** 开始。'
-                : '已收到。请看[原文](https://example.org/info)。'
+        const answer =
+          question.includes('做这次计算') && question.includes('703')
+            ? '37 × 19 = 703，计算结果与程序输出一致。'
+            : question.includes('示例推导')
+              ? '展开各步\n\n\\begin{align*}\nx &= y+1 \\\\\ny &= 3\n\\end{align*}\n\n然后求解\n\n\\begin{equation*}S=a_1+a_2+a_3+a_4+a_5+a_6+a_7+a_8+a_9+a_{10}\\end{equation*}\n\n示例代码 `\\begin{matrix}a\\end{matrix}`'
+              : question.includes('光学演示')
+                ? '在空气中，焦距为 \\(f\\)，光学功率为 $\\Phi=1/f$。\n\n**薄透镜成像公式**\n\n\\[\n\\frac{1}{f}=\\frac{1}{u}+\\frac{1}{v}\n\\]\n\n对应的光线传递矩阵为\n\n$$\\begin{bmatrix}1&0\\\\-1/f&1\\end{bmatrix}$$\n\n级联两个透镜\n\n$$\nM = \\begin{pmatrix}1&0\\\\-1/f_2&1\\end{pmatrix}\\begin{pmatrix}1&d\\\\0&1\\end{pmatrix}\\begin{pmatrix}1&0\\\\-1/f_1&1\\end{pmatrix}=\\begin{pmatrix}A&B\\\\C&D\\end{pmatrix}\n$$'
+                : question.includes('公式边界')
+                  ? '用例 `$a^2$`，花费 $5 到 $10。\n\n```python\ns = r"\\(E=mc^2\\)"\n```\n\n保留 $\\notARealCommand{x}$ 和 $\\href{javascript:foo}{点我}$。最后 $a+b$。'
+                  : question.includes('给我单页示例')
+                    ? '请先看这份网页。\n\n```html\n<h1>Weekday</h1><button>Monday</button>\n```'
+                    : question.includes('返回绘图代码')
+                      ? '请选一份读数。\n\n```python\n' + plot + '\n```'
+                      : question.includes('只要代码')
+                        ? '试试下面的代码。\n\n```python\nprint(6 * 7)\n```'
+                        : JSON.stringify(
+                              messages.filter((m: { role: string }) => m.role === 'user'),
+                            ).includes('七点')
+                          ? '读书会在 **七点** 开始。'
+                          : '已收到。请看[原文](https://example.org/info)。'
         res.writeHead(200, { 'Content-Type': 'text/event-stream' })
         const write = (msg: unknown) => res.write('data: ' + JSON.stringify(msg) + '\n\n')
+        const calculation = calculations.get(messages.at(-1).content)
         if (
-          (question.includes('算平均流量') || question.includes('画变化曲线')) &&
+          (calculation || question.includes('算平均流量') || question.includes('画变化曲线')) &&
           JSON.stringify(body.tools || []).includes('propose_python')
         ) {
           const args = JSON.stringify(
-            question.includes('画变化曲线')
-              ? { device: 'device_1', title: '按时间整理读数', code: plot }
-              : {
-                  device: 'device_1',
-                  title: '计算平均流量',
-                  code: 'from statistics import mean\nimport time\nprint("已读取 4 天")\ntime.sleep(1.5)\nprint(mean([62, 71, 85, 90]))',
-                },
+            calculation
+              ? { device: 'device_1', title: '手机计算', code: calculation }
+              : question.includes('画变化曲线')
+                ? { device: 'device_1', title: '按时间整理读数', code: plot }
+                : {
+                    device: 'device_1',
+                    title: question.includes('开发板复测') ? '开发板复测' : '计算平均流量',
+                    code:
+                      'from statistics import mean\nimport time\nprint("已读取 4 天")\ntime.sleep(1.5)\nprint(mean([62, 71, 85, 90]))' +
+                      (question.includes('附文件') ? '\nemit("原始流量.txt", "62 71 85 90")' : ''),
+                  },
           )
           if (body.input) {
             write({
@@ -365,7 +575,7 @@ export const test = base.extend<{ host: Host; peer: Host; additional: Host; prov
     const address = mock.address()
     if (!address || typeof address === 'string') throw Error('Local test port')
     try {
-      await use({ url: 'http://127.0.0.1:' + address.port + '/v1', calls, lookups })
+      await use({ url: 'http://127.0.0.1:' + address.port + '/v1', calls, lookups, calculations })
     } finally {
       mock.closeAllConnections()
       mock.close()
@@ -383,8 +593,8 @@ export async function visitWorkspace(page: Page, url: string) {
   const root = page.locator('main')
   await expect(root).toBeVisible()
   if (await root.locator('.start-box').count()) {
-    await button(page, '在本机创建主服务').click()
-    await button(page, '创建主服务').click()
+    await button(page, '将本机设为主设备').click()
+    await button(page, '设为主设备').click()
   }
   await expect(page.locator('main:not(.start)')).toBeVisible()
 }
@@ -443,4 +653,26 @@ export async function noClipping(page: Page) {
     )
   // Check settled geometry. A newly mounted sheet can still be animating when its text appears.
   await expect.poll(failures, { timeout: 1500 }).toEqual([])
+}
+
+export function nonWorkspaceTools(call: Record<string, unknown>) {
+  const allowed = new Set([
+    'review_in_parallel',
+    'list_files',
+    'read_file',
+    'find_in_files',
+    'write_file',
+    'edit_file',
+    'read_work_file',
+    'open_folder',
+    'find_work_files',
+    'remove_work_file',
+    'read_archive',
+    'recall',
+    'read_media',
+    'open_page',
+  ])
+  return (
+    (call.tools || []) as { type: string; name?: string; function?: { name: string } }[]
+  ).filter((t) => t.type !== 'function' || !allowed.has(t.name || t.function?.name || ''))
 }

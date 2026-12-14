@@ -49,13 +49,15 @@ foreach ($pair in @('aarch64-linux-android:arm64-v8a','x86_64-linux-android:x86_
         [Environment]::SetEnvironmentVariable("CXX_$variable", "$llvm\clang++.exe")
         [Environment]::SetEnvironmentVariable("CFLAGS_$variable", $flags)
         [Environment]::SetEnvironmentVariable("CXXFLAGS_$variable", $flags)
-        & "$PSScriptRoot\release-rust.ps1" -Target $triple -Selection @('-p','agent-hub','--lib') `
+        & "$PSScriptRoot\release-rust.ps1" -Target $triple -Selection @('-p','agent-hub','-p','agent-mobile-runner','--lib') `
             -ExtraFlags @('-C',"link-arg=$flags",'-C','link-arg=-Wl,-z,max-page-size=16384')
     }
-    Copy-Item -LiteralPath "$target\$triple\release\libagent_hub.so" -Destination $destination
-    $segments = & "$llvm\llvm-readelf.exe" -lW "$destination\libagent_hub.so" | Select-String '^\s*LOAD '
-    if (!$segments -or ($segments | Where-Object { [Convert]::ToInt32(($_.Line -split '\s+')[-1],16) -lt 16384 })) {
-        throw "Insufficient page alignment for $abi"
+    foreach ($library in @('libagent_hub.so','libagent_mobile_runner.so')) {
+        Copy-Item -LiteralPath "$target\$triple\release\$library" -Destination $destination
+        $segments = & "$llvm\llvm-readelf.exe" -lW "$destination\$library" | Select-String '^\s*LOAD '
+        if (!$segments -or ($segments | Where-Object { [Convert]::ToInt32(($_.Line -split '\s+')[-1],16) -lt 16384 })) {
+            throw "Insufficient page alignment for $abi / $library"
+        }
     }
 }
 $files = @((Get-ChildItem -LiteralPath "$src\java" -Recurse -File -Filter '*.java').FullName)

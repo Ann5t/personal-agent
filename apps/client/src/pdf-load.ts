@@ -4,6 +4,7 @@ import 'core-js/modules/web.structured-clone.js'
 import {
   getDocument,
   GlobalWorkerOptions,
+  PDFDataRangeTransport,
   type PDFDocumentProxy,
 } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import worker from './pdf-worker.ts?worker&url'
@@ -13,9 +14,25 @@ export { TextLayer } from 'pdfjs-dist/legacy/build/pdf.mjs'
 GlobalWorkerOptions.workerSrc = worker
 const base = location.origin + '/pdf/'
 
-export function openBook(data: Uint8Array) {
+type Source =
+  | Uint8Array
+  | { size: number; read: (start: number, end: number, signal: AbortSignal) => Promise<Uint8Array> }
+
+export function openBook(data: Source, interrupted?: () => void) {
+  const stop = new AbortController()
+  const range =
+    data instanceof Uint8Array ? undefined : new PDFDataRangeTransport(data.size, null, true)
   const task = getDocument({
-    data,
+    ...(range
+      ? {
+          range,
+          disableStream: true,
+          disableAutoFetch: true,
+          // Large streams spanning many chunks otherwise take one full
+          // network round trip per missing segment on mobile.
+          rangeChunkSize: range.length >= 16 * 1024 * 1024 ? 2 * 1024 * 1024 : 1024 * 1024,
+        }
+      : { data: data as Uint8Array }),
     cMapUrl: base + 'cmaps/',
     cMapPacked: true,
     standardFontDataUrl: base + 'standard_fonts/',
@@ -28,6 +45,25 @@ export function openBook(data: Uint8Array) {
     stopAtErrors: false,
     verbosity: 0,
   })
+  if (range && !(data instanceof Uint8Array)) {
+    range.abort = () => stop.abort()
+    range.requestDataRange = (start, end) => {
+      void data
+        .read(start, end, stop.signal)
+        .then((bytes) => {
+          if (stop.signal.aborted) return
+          if (bytes.length !== end - start) throw new Error('资料读取中断')
+          range.onDataRange(start, bytes)
+        })
+        .catch(() => {
+          if (!stop.signal.aborted) {
+            interrupted?.()
+            stop.abort()
+            void task.destroy().catch(() => {})
+          }
+        })
+    }
+  }
   task.onPassword = () => {
     void task.destroy()
   }
@@ -53,7 +89,7 @@ export async function indexPages(book: PDFDocumentProxy) {
   return pages
 }
 
-export async function extract(data: Uint8Array) {
+export async function extract(data: Source) {
   const task = openBook(data)
   let timer: ReturnType<typeof setTimeout> | undefined
   try {

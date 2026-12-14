@@ -12,9 +12,10 @@ pub(crate) fn recover(db: &Connection) -> Result<()> {
     for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?)))? {
         let (owner, id, fingerprint) = row?;
         let event = Event {
+            files: vec![],
             id,
             fingerprint,
-            sequence: 1000,
+            sequence: 250000,
             stage: Stage::Uncertain,
             output: String::new(),
             note: "执行设备中途退出，缺少完整的结束记录。不会自动重跑。".into(),

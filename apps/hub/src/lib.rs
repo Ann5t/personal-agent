@@ -1,19 +1,28 @@
 //! Single-user local service with an embedded offline client.
 #[cfg(target_os = "android")]
 mod android;
+mod assistant;
 mod backup;
 mod chatgpt;
 mod commands;
 #[cfg(not(target_os = "android"))]
 pub mod desktop;
 mod devices;
+mod downloads;
 mod engine;
 mod goals;
 mod inbox;
+mod inspect;
 mod mobile_update;
+mod originals;
+#[cfg(not(target_os = "android"))]
+mod packages;
+mod public;
 mod releases;
 mod server;
 mod thumbnail;
+mod transcript;
+mod visual;
 
 use agent_providers::Transport;
 use agent_storage::Store;
@@ -63,11 +72,13 @@ impl App {
             .try_lock()
             .context("个人助手已在使用这个数据目录，请返回原窗口。")?;
         let db = Store::with_secret(dir, key)?;
+        #[cfg(not(target_os = "android"))]
+        let db = db.with_extractor(agent_runner::paper::extract);
         let (clock, _) = watch::channel(db.revision()?);
         Ok(App {
             plan: Arc::new(chatgpt::Plan::new()?),
             transfers: Arc::default(),
-            links: Arc::new(tokio::sync::Mutex::new(devices::Links::load(&db)?)),
+            links: Arc::new(tokio::sync::Mutex::new(devices::Links::load(&db, dir)?)),
             db,
             http: Transport::new()?,
             clock,

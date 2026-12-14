@@ -30,7 +30,7 @@ def exercise(base, exe, port):
         for peer in (host, phone, worker):
             stack.callback(peer.stop)
             peer.start()
-        host.manage("host", name="主服务", ip="127.0.0.1")
+        host.manage("host", name="主设备", ip="127.0.0.1")
         phone.pair(host, "手机")
         worker.pair(host, "预览电脑")
         space = phone.api("create", kind="project", title="产品页面")["id"]
@@ -124,6 +124,61 @@ def exercise(base, exe, port):
         preview("end", id=sid)
         rejects(view)
         rejects(lambda: begin(info))
+        saved = source
+        import io
+        import zipfile
+        snapshot=io.BytesIO()
+        with zipfile.ZipFile(snapshot,mode="w",compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("tools/private.js","throw new Error()")
+            archive.writestr("app/.secret/private.js","throw new Error()")
+            archive.writestr("app/plugin.py","private")
+            archive.writestr("app/tokens.json","private")
+            archive.writestr("app/other.htm","another page")
+            archive.writestr("app/样式 表.css",
+                   "body{margin:0}button{width:100%;height:165px;color:red}body.wide{width:510px}")
+            archive.writestr("app/badge.svg",'<svg xmlns="http://www.w3.org/2000/svg" width="50" height="40"/>')
+            archive.writestr("app/index.html",f"""<!doctype html><meta charset=utf-8>
+            <link rel="stylesheet" href="./样式 表.css?v=2">
+            <button>OK</button><img src="badge.svg">
+            <script type="module" src="./js/menu.mjs"></script>
+            <script>fetch('{url}').catch(()=>{{}})</script>""")
+            archive.writestr("app/js/menu.mjs",'''import {change} from "./lib.js"
+document.body.classList.add("wide")
+document.querySelector('button').onclick=change
+''')
+            archive.writestr("app/js/lib.js",'export function change(){document.body.classList.remove("wide")}')
+            archive.writestr("app/bad/page.html",'<link rel="stylesheet" href="missing.css"><script>throw new Error()</script>')
+        uploaded=dict(name="网页目录.zip",mime="application/zip",shared=True,
+                      data=b64encode(snapshot.getvalue()).decode())
+        archive=host.api("upload",space=space,files=[uploaded])[0]
+        source=dict(type="bundle",id=archive["id"],version=1,entry="app/index.html")
+        review1=review()
+        assert sorted(review1["assets"])==["badge.svg","js/lib.js","js/menu.mjs","样式 表.css"],review1
+        source["entry"]="app/bad/page.html"
+        rejects(lambda:begin(review1))
+        sid=begin(review())
+        faulty=wait(ready)
+        assert faulty["frame"]["issues"]>0
+        preview("end",id=sid)
+        source["entry"]="app/index.html"
+        old=review()
+        with zipfile.ZipFile(snapshot,mode="a") as changed:
+            changed.writestr("app/new.css","strong{color:blue}")
+        uploaded["data"]=b64encode(snapshot.getvalue()).decode()
+        host.api("revise",id=archive["id"],base=1,file=uploaded)
+        rejects(lambda:begin(old))
+        source["version"]=2
+        sid=begin(review())
+        rendered=wait(ready)
+        def observed(status):
+            return {k:v for k,v in status["frame"].items() if k!="image"}
+        assert rendered["frame"]["overflow"] and not rendered["frame"]["issues"],observed(rendered)
+        change(change(rendered,"take"),operation=tap)
+        clicked=wait(ready)
+        assert not clicked["frame"]["overflow"] and not clicked["frame"]["issues"],observed(clicked)
+        preview("end",id=sid)
+        print("PASS: selected web assets, UTF-8 paths, modules, CSS and SVG in a real browser, approval bound to entry and version, offline errors reported",flush=True)
+        source=saved
         info = review()
         sid = begin(info)
         fresh = wait(ready)

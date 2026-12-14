@@ -1,6 +1,7 @@
+import { OriginalChoice } from './originals'
 import { TransferLink } from './backup'
 import { Installation } from './installation'
-import { GoalChoice } from './goal-choice'
+import { GoalChoice, TeamDefaults } from './goal-choice'
 import { ChatGPT, Usage, isOpenAI } from './chatgpt'
 import { useState } from 'react'
 import { WebSource, WebSettings, WebChoice, deepseekSource } from './web-sources'
@@ -9,7 +10,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Globe,
   Plus,
   Server,
   SlidersHorizontal,
@@ -454,6 +454,19 @@ function ModelFields({
             />
             可读取图片
           </label>
+          {(protocol === 'responses' || protocol === 'chat') && (
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={!model.no_functions}
+                onChange={(e) => set({ ...model, no_functions: !e.target.checked })}
+              />
+              支持工具调用
+            </label>
+          )}
+          {model.no_functions && (
+            <p className="hint">可直接回答和阅读随问题提供的内容，无法主动调工具或操作设备。</p>
+          )}
           {(protocol === 'responses' || protocol === 'deepseek') && (
             <label className="check">
               <input
@@ -462,6 +475,16 @@ function ModelFields({
                 onChange={(e) => set({ ...model, native_search: e.target.checked })}
               />
               支持内置联网搜索
+            </label>
+          )}
+          {protocol === 'responses' && (
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={!!model.persistent}
+                onChange={(e) => set({ ...model, persistent: e.target.checked })}
+              />
+              支持原生持续推理
             </label>
           )}
           <span>接口支持的思考强度</span>
@@ -497,7 +520,7 @@ export function ModelPicker({
   which: Exclude<Picker, 'photo'>
   imagesOnly?: boolean
 }) {
-  const { info, choice, base, update, showPicker, panel, edit, refresh, notice, space } =
+  const { info, choice, base, draft, update, showPicker, panel, edit, refresh, notice, space } =
     useSession()
   const [value, setValue] = useState(
     which === 'default' ? info.defaults : which === 'message' ? choice : base,
@@ -505,6 +528,10 @@ export function ModelPicker({
   const { service, model } = lookup(info, value)
   const [list, setList] = useState(imagesOnly || !model)
   const [addSource, showSource] = useState(false)
+  const [sourcesOpen, expandSources] = useState(false)
+  const [recentSources, rememberSources] = useState(
+    value.sources.length || which === 'default' ? value.sources : base.sources,
+  )
   const [query, setQuery] = useState('')
   const { run, busy, error } = useAction()
   const close = () => showPicker(null)
@@ -519,10 +546,13 @@ export function ModelPicker({
           ? '项目默认'
           : '对话默认'
   const choose = (next: Choice) => {
+    if (next.web === 'multiple') rememberSources(next.sources)
     setValue(next)
     if (which === 'message')
       update({
-        choice: JSON.stringify(next) === JSON.stringify(base) ? null : next,
+        // Choosing the default explicitly still wins over a request in the
+        // text to expand the search to more providers.
+        choice: next,
         ...(next.model !== value.model || next.service !== value.service
           ? { worker: undefined }
           : {}),
@@ -530,6 +560,7 @@ export function ModelPicker({
   }
   function switchModel(s: Service, m: Model) {
     const next = preset(s, m)
+    if (s.id === value.service && value.team) next.team = value.team
     // Keep an explicit search selection when switching models. Never replace
     // an unavailable search with an unrelated provider.
     if (value.web === 'model') {
@@ -544,11 +575,17 @@ export function ModelPicker({
   }
   const internet = (
     <WebChoice
-      add={() => showSource(true)}
+      add={() => {
+        expandSources(true)
+        showSource(true)
+      }}
       value={value}
       choose={choose}
       native={!!model?.native_search}
       compact={list}
+      open={sourcesOpen}
+      expand={expandSources}
+      recent={recentSources}
     />
   )
   if (addSource)
@@ -578,6 +615,19 @@ export function ModelPicker({
           </Icon>
         )}
         <h2>{list ? (imagesOnly ? '能看图的模型' : '模型与联网') : title}</h2>
+        {!list && which === 'message' && draft.choice && (
+          <button
+            type="button"
+            className="quiet restore-model"
+            aria-label="恢复默认选择"
+            onClick={() => {
+              update({ choice: null, worker: undefined })
+              close()
+            }}
+          >
+            还原
+          </button>
+        )}
         <Icon label="关闭选择" onClick={close}>
           <span className="cross">×</span>
         </Icon>
@@ -680,23 +730,31 @@ export function ModelPicker({
               </section>
             )}
             {service?.api === 'chatgpt' && <Usage />}
-            {which === 'message' && <GoalChoice />}
+            {which !== 'message' && service && (
+              <TeamDefaults value={value} service={service} choose={choose} />
+            )}
+            {which === 'message' && (
+              <>
+                <OriginalChoice />
+                <GoalChoice>
+                  <Row
+                    className="skill-link"
+                    tail={<ChevronRight />}
+                    onClick={() => {
+                      showPicker(null)
+                      panel({ view: 'skills', space: space?.id, choose: true })
+                    }}
+                  >
+                    选择技能
+                  </Row>
+                </GoalChoice>
+              </>
+            )}
             {changingService && (
               <p className="hint" role="note">
-                保存后，新消息、近期对话、附件和相关资料节选将发给 {service?.name}（
-                {service?.endpoint}）。保存本身不会发送内容。
+                保存后，新消息、近期对话、已启用的技能、附件及相关资料的文字或原页图将发给{' '}
+                {service?.name}（{service?.endpoint}）。保存本身不会发送内容。
               </p>
-            )}
-            {which === 'message' && JSON.stringify(base) !== JSON.stringify(value) && (
-              <button
-                className="quiet"
-                onClick={() => {
-                  update({ choice: null, worker: undefined })
-                  close()
-                }}
-              >
-                恢复默认选择
-              </button>
             )}
             <Problem text={error} />
           </>
@@ -724,32 +782,6 @@ export function ModelPicker({
         </footer>
       )}
     </Sheet>
-  )
-}
-
-export function ModelButton() {
-  const { choice, info, showPicker, ready, draft } = useSession()
-  const { model, service } = lookup(info, choice)
-  return (
-    <button
-      type="button"
-      aria-label="选择本条消息的模型和联网"
-      disabled={!ready}
-      className="compact-model"
-      onClick={() => showPicker('message')}
-    >
-      <span>
-        {draft.goal ? '持续推进 · ' : ''}
-        {service?.api === 'chatgpt' ? 'ChatGPT · ' : ''}
-        {model?.name || (choice.model ? '切换模型' : '选择模型')}
-        {choice.effort ? ' · ' + (intensity[choice.effort] || choice.effort) : ''}
-      </span>
-      <strong className={'net-label ' + (choice.web === 'off' ? '' : 'enabled')}>
-        <Globe />
-        {modeLabels[choice.web]}
-      </strong>
-      <ChevronDown />
-    </button>
   )
 }
 

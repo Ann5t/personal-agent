@@ -1,13 +1,20 @@
 //! A host owns its identity and grants each device separate credentials.
 //! Every paired device can manage shared settings. Host configuration stays local.
 mod control;
+mod directory;
 mod inbound;
+mod interrupts;
 mod jobs;
+#[cfg(not(target_os = "android"))]
+mod mcp;
 mod network;
 pub(crate) mod preview;
+mod programs;
 mod proxy;
+mod readout;
+pub(crate) mod windows;
+pub(crate) use proxy::Download;
 mod tls;
-#[cfg(not(target_os = "android"))]
 mod worker;
 
 use crate::App;
@@ -54,7 +61,7 @@ impl std::fmt::Display for RemoteError {
 }
 impl std::error::Error for RemoteError {}
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Device {
     id: String,
@@ -62,6 +69,16 @@ struct Device {
     platform: String,
     architecture: String,
     version: String,
+}
+impl Default for Device {
+    fn default() -> Self {
+        let name = match std::env::consts::OS {
+            "android" => "安卓手机",
+            "windows" => "Windows 设备",
+            _ => "Linux 设备",
+        };
+        Self::new(name).expect("valid default device name")
+    }
 }
 impl Device {
     fn new(name: &str) -> Result<Self> {
@@ -81,7 +98,7 @@ impl Device {
         !self.name.trim().is_empty()
             && self.name.chars().count() <= 40
             && !self.name.chars().any(|ch| {
-                ch.is_control() || matches!(ch,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+                ch.is_control() || matches!(ch,'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2060}'..='\u{2069}'|'\u{feff}')
             })
             && self.id.len() == 36
             && self.id.bytes().all(|c| c == b'-' || c.is_ascii_hexdigit())
@@ -115,6 +132,8 @@ fn digits(digest: &[u8; 32]) -> String {
 #[derive(Clone, Serialize, Deserialize)]
 struct Peer {
     device: Device,
+    #[serde(default)]
+    roles: directory::Roles,
     digest: [u8; 32],
     since: i64,
 }
@@ -142,22 +161,42 @@ struct Remote {
 }
 // These switches apply equally to all paired clients. They are never supplied
 // by a joining device or encoded in an invitation.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct ClientAccess {
     devices: bool,
     backup: bool,
+}
+impl Default for ClientAccess {
+    fn default() -> Self {
+        Self {
+            devices: true,
+            backup: false,
+        }
+    }
 }
 #[derive(Clone, Serialize, Deserialize, Default)]
 struct Config {
     // Creating the local workspace does not open any network listeners.
     #[serde(default)]
     local_workspace: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    interrupts: Vec<interrupts::Entry>,
+    #[serde(default)]
+    local_device: Device,
     #[serde(default)]
     client_access: ClientAccess,
     #[serde(default)]
     page_preview: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    page_checks: Option<String>,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    windows: windows::Profiles,
     #[serde(default)]
     executor: Option<jobs::Binding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    programs: Vec<programs::Registration>,
+    #[serde(default)]
+    auto_checks: bool,
     host: Option<Host>,
     remote: Option<Remote>,
     selected: bool,
@@ -193,7 +232,13 @@ struct Connection {
     channel: tls::Channel,
 }
 pub(super) struct Links {
+    #[cfg(not(target_os = "android"))]
+    pub(super) packages: Arc<crate::packages::Packages>,
+    #[cfg(not(target_os = "android"))]
+    pub(super) node: Arc<crate::packages::node::Node>,
+    presence_changed: Arc<tokio::sync::Notify>,
     preview: preview::State,
+    windows: windows::State,
     workers: jobs::Workers,
     config: Config,
     server: Option<tls::Server>,
@@ -211,10 +256,14 @@ fn expiry(end: Instant) -> i64 {
 }
 
 impl Links {
-    pub(super) fn load(db: &Store) -> Result<Self> {
+    pub(super) fn load(db: &Store, _dir: &std::path::Path) -> Result<Self> {
         let mut config = db.device_settings::<Config>()?.unwrap_or_default();
         if let Some(host) = config.host.as_mut() {
             host.device.version = VERSION.to_owned()
+        }
+        config.local_device.version = VERSION.to_owned();
+        if let Some(remote) = config.remote.as_mut() {
+            remote.me.version = VERSION.to_owned();
         }
         let channel = config
             .remote
@@ -222,8 +271,14 @@ impl Links {
             .map(|r| r.contact.open())
             .transpose()?;
         Ok(Self {
+            #[cfg(not(target_os = "android"))]
+            packages: crate::packages::Packages::load(_dir),
+            #[cfg(not(target_os = "android"))]
+            node: crate::packages::node::Node::load(_dir),
+            presence_changed: Arc::default(),
             workers: jobs::Workers::default(),
             preview: preview::State::default(),
+            windows: windows::State::default(),
             config,
             server: None,
             invite: None,
@@ -238,24 +293,70 @@ impl Links {
     fn commit(&mut self, db: &Store, mut config: Config) -> Result<()> {
         if config.selected != self.config.selected {
             config.executor = None;
+            config.programs.clear();
             config.page_preview = false;
+            for profile in config.windows.values_mut() {
+                profile.enabled = false;
+            }
         }
-        db.save_device_settings(&config, config.client_access != self.config.client_access)?;
+        if config.selected
+            || config.executor.is_none()
+            || self
+                .config
+                .executor
+                .as_ref()
+                .zip(config.executor.as_ref())
+                .is_some_and(|(a, b)| !a.same_runner(b))
+        {
+            config.auto_checks = false;
+        }
+        if config.remote.as_ref().map(|r| &r.secret)
+            != self.config.remote.as_ref().map(|r| &r.secret)
+        {
+            config.interrupts.clear();
+            if self.config.selected {
+                for profile in config.windows.values_mut() {
+                    profile.enabled = false;
+                }
+                config.programs.clear();
+                config.executor = None;
+                config.auto_checks = false;
+            }
+        }
+        if !config.page_preview || config.selected {
+            config.page_checks = None;
+        }
+        let publish = config.client_access != self.config.client_access
+            || config.host.as_ref().map(|h| &h.device)
+                != self.config.host.as_ref().map(|h| &h.device);
+        db.save_device_settings(&config, publish)?;
+        if self.config.windows != config.windows {
+            self.windows_changed(&config.windows);
+            self.presence_changed.notify_one();
+        }
         if self.config.page_preview && !config.page_preview {
             self.stop_preview_worker();
         }
         if config.selected != self.config.selected {
             self.preview = preview::State::default();
+            self.windows.reset();
+            self.workers.revision = self.workers.revision.wrapping_add(1);
         }
-        if let Some(old) = self
-            .config
-            .executor
-            .as_ref()
-            .filter(|old| config.executor.as_ref() != Some(old))
-        {
+        if let Some(old) = self.config.executor.as_ref().filter(|old| {
+            config
+                .executor
+                .as_ref()
+                .is_none_or(|new| !new.same_runner(old))
+        }) {
             self.withdraw_worker(db, old);
             self.workers.verified = None;
             self.workers.problem = None;
+        }
+        if self.config.selected != config.selected
+            || self.config.executor.is_some() != config.executor.is_some()
+            || self.config.page_preview != config.page_preview
+        {
+            self.presence_changed.notify_one();
         }
         self.config = config;
         Ok(())
@@ -305,14 +406,9 @@ impl Links {
     fn snapshot(&mut self) -> Value {
         self.expire();
         let host=self.config.host.as_ref().map(|h|{
-            let peers = h.peers.iter().map(|p| {
-                let id = &p.device.id;
-                let online = self.server.is_some() && self.seen.get(id).is_some_and(|seen| seen.elapsed() < Duration::from_secs(35));
-                let executor = online && (self.compute_available(id) || self.preview.available(id));
-                json!({"device":p.device,"since":p.since,"online":online,"executor":executor})
-            }).collect::<Vec<_>>();
+            let peers = self.peer_rows(h);
             json!({"enabled":self.server.is_some(),"device":h.device,"address":h.address,"endpoint":h.endpoint,
-            "problem":self.host_problem,"peers":peers,"access":self.config.client_access,
+            "primary":self.primary_row(),"problem":self.host_problem,"peers":peers,"access":self.config.client_access,
             "expires":self.invite.as_ref().filter(|t|t.admission==Admission::Review).map(|t|expiry(t.end)),
             "code_id":self.code_id(),
             "pending":self.pending.as_ref().filter(|p|!p.preapproved).map(|p|json!({"device":p.peer.device,
@@ -321,8 +417,10 @@ impl Links {
         let waiting=self.waiting.as_ref().map(|w|json!({"device":w.target.host,"digits":digits(&hash(&w.target.secret)),"expires":expiry(w.end),"preapproved":w.preapproved}));
         let networks = network::interfaces();
         json!({"active":self.active(),"remote":self.config.remote.as_ref().map(|r|&r.host),
+              "local":self.local_device(),"primary":(!self.config.selected).then(||self.primary_row()),
               "executor":self.executor_status(),
               "preview":self.preview_status(),
+              "windows":self.window_status(),
               "host":host,"waiting":waiting,
               "addresses":networks.local,"public_interfaces":networks.public,"default_port":network::DEFAULT_PORT,
               "platform":std::env::consts::OS,"architecture":std::env::consts::ARCH,"version":VERSION})

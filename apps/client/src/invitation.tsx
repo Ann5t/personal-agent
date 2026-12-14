@@ -79,6 +79,7 @@ function destination(value: string) {
 }
 
 export function Join({
+  role,
   name,
   editName,
   join,
@@ -86,6 +87,7 @@ export function Join({
   pending,
   android,
 }: {
+  role: React.ReactNode
   name: string
   editName: (s: string) => void
   join: (code: string, confirmed?: string) => void
@@ -148,13 +150,14 @@ export function Join({
           disabled={busy || pending}
         />
       </label>
+      {role}
       <input hidden type="file" ref={picker} accept="image/*" onChange={(e) => read(e.target)} />
       <label>
         连接码
         <textarea
           aria-label="连接码"
           rows={2}
-          placeholder="粘贴主服务生成的整行连接码"
+          placeholder="粘贴主设备生成的整行连接码"
           maxLength={2048}
           spellCheck={false}
           autoComplete="off"
@@ -170,7 +173,7 @@ export function Join({
       </label>
       {target ? (
         <p className="hint">
-          请核对主服务地址 <bdi>{target}</bdi>
+          请核对主设备地址 <bdi>{target}</bdi>
         </p>
       ) : code.trim() ? (
         <Problem text="请粘贴完整的连接码。" />

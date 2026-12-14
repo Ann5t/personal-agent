@@ -179,17 +179,35 @@ export function Sheet({
   close: () => void
 }) {
   const sheet = useRef<HTMLDivElement>(null)
+  // Capture before a new editor's autoFocus or the hidden parent changes
+  // activeElement. A covered panel stays mounted until it is actually closed.
+  const [opener] = useState(() => document.activeElement)
+  const [narrow, setNarrow] = useState(() => matchMedia('(max-width: 899px)').matches)
   const down = useRef({ x: 0, y: 0, vertical: false, time: 0 })
   const [drag, move] = useState(0)
   const swipe = useSwipe(area === 'drawer' ? 'left' : 'right', close, !hidden)
   useEffect(() => {
-    if (hidden) return
-    const prev = document.activeElement
+    const query = matchMedia('(max-width: 899px)')
+    const change = () => setNarrow(query.matches)
+    query.addListener(change)
+    return () => query.removeListener(change)
+  }, [])
+  useEffect(
+    () => () => {
+      if (
+        opener instanceof HTMLElement &&
+        opener.isConnected &&
+        !opener.closest('[hidden],[inert]')
+      ) {
+        opener.focus({ preventScroll: true })
+      }
+    },
+    [opener],
+  )
+  useEffect(() => {
     const node = sheet.current
-    if (node && !node.contains(prev)) node.focus({ preventScroll: true })
-    return () => {
-      if (prev instanceof HTMLElement && prev.isConnected) prev.focus({ preventScroll: true })
-    }
+    if (!hidden && node && !node.contains(document.activeElement))
+      node.focus({ preventScroll: true })
   }, [hidden])
   return (
     <div
@@ -205,7 +223,7 @@ export function Sheet({
         tabIndex={-1}
         className="sheet"
         role="dialog"
-        aria-modal={area === 'drawer' || area === 'center' ? true : undefined}
+        aria-modal={area !== 'side' || narrow ? true : undefined}
         style={
           {
             '--drag': drag + 'px',
@@ -256,12 +274,21 @@ export function Sheet({
             return
           const nodes = Array.from(
             e.currentTarget.querySelectorAll<HTMLElement>(
-              'button:not([disabled]),a[href],input,textarea,select,[tabindex="0"]',
+              'button:not([disabled]),a[href],summary,input:not([disabled]),textarea:not([disabled]),select:not([disabled]),[tabindex="0"]',
             ),
-          ).filter((node) => node.offsetParent !== null)
+          ).filter(
+            (node) =>
+              node.tabIndex >= 0 &&
+              !node.closest('[hidden],[inert]') &&
+              node.getClientRects().length > 0,
+          )
           const a = nodes[0],
             b = nodes.at(-1)
-          if (e.shiftKey && document.activeElement === a) {
+          if (!a) e.preventDefault()
+          if (
+            e.shiftKey &&
+            (document.activeElement === a || document.activeElement === e.currentTarget)
+          ) {
             e.preventDefault()
             b?.focus()
           }

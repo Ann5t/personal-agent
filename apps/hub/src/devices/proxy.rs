@@ -26,8 +26,10 @@ fn phone_setup(command: &Command) -> bool {
 
 fn setup_overview(view: &mut Value) {
     let has_data = view["spaces"].as_array().is_some_and(|s| !s.is_empty());
-    view["has_local_data"] = json!(has_data);
+    view["has_local_data"] = json!(has_data || view["skills"].as_u64().unwrap_or(0) > 0);
+    view["skills"] = json!(0);
     view["spaces"] = json!([]);
+    view["removed_spaces"] = json!([]);
     view["trash"] = json!({});
     view["busy"] = json!([]);
     if let Some(fields) = view.as_object_mut() {
@@ -37,7 +39,7 @@ fn setup_overview(view: &mut Value) {
 }
 
 impl Connection {
-    async fn send(&self, path: &'static str, value: &Value) -> Result<Value> {
+    pub(super) async fn send(&self, path: &'static str, value: &Value) -> Result<Value> {
         self.channel
             .send(path, value, Some(&self.target.secret))
             .await
@@ -49,7 +51,7 @@ impl App {
         &self,
         headers: &HeaderMap,
         password: zeroize::Zeroizing<Vec<u8>>,
-    ) -> Result<(Option<String>, Vec<u8>)> {
+    ) -> Result<(Option<String>, std::fs::File)> {
         let Some(connection) = self
             .route(headers)
             .await
@@ -61,7 +63,7 @@ impl App {
         };
         let data = connection
             .channel
-            .backup(password, &connection.target.secret)
+            .backup(password, &connection.target.secret, self.db.spool()?)
             .await?;
         let Some(current) = self.route(headers).await? else {
             bail!(STALE)
@@ -128,6 +130,17 @@ impl App {
         };
         let server = &connection.target.host.id;
         match body["op"].as_str().unwrap_or_default() {
+            "interrupts" | "queue_interrupt" | "ack_interrupt" => {
+                return self.local_interrupts(&connection, &body).await;
+            }
+            "stage" if body["local"] == true => {
+                return self
+                    .execute_as(
+                        serde_json::from_value(body).map_err(|_| INVALID)?,
+                        format!("draft:{server}"),
+                    )
+                    .await;
+            }
             "check_update" | "install_update" => {
                 return self
                     .execute(serde_json::from_value(body).map_err(|_| INVALID)?)
@@ -141,7 +154,7 @@ impl App {
             }
             "draft" | "save_draft" | "location" => {
                 let action = serde_json::from_value(body).map_err(|_| INVALID)?;
-                let db = self.db.clone();
+                let db = self.db.for_uploader(format!("draft:{server}"));
                 let owner = server.clone();
                 return tokio::task::spawn_blocking(move || {
                     use Command::*;
@@ -183,9 +196,13 @@ impl App {
             }
         }
         if body["op"] == "overview" {
-            result["linked"] = json!(connection.target.host);
-            // The original invitation describes the host on pairing day. Use
-            // the live service version when its executable has been updated.
+            // The live directory owns the label. Never change workspace by name.
+            if result["linked"].is_null() {
+                result["linked"] = json!(connection.target.host);
+            }
+            if result["linked"]["id"] != *server {
+                bail!(STALE)
+            }
             result["linked"]["version"] = result["version"].clone();
             result["version"] = json!(VERSION);
             result["platform"] = json!(std::env::consts::OS);
@@ -208,27 +225,81 @@ impl App {
         self.route(headers).await?;
         Ok(json!({"revision":*rx.borrow()}))
     }
-    pub(crate) async fn download(&self, id: String, version: i64) -> Result<Vec<u8>> {
-        let active = self.links.lock().await.connection();
-        if let Some(link) = active {
-            let result = link
+    pub(crate) async fn download(
+        self: &std::sync::Arc<Self>,
+        headers: &HeaderMap,
+        id: String,
+        version: i64,
+    ) -> Result<Download> {
+        let link = self.route(headers).await?;
+        let (size, mime) = if let Some(active) = &link {
+            let doc = active
                 .send(
                     "/v1/command",
-                    &json!({"op":"content","id":id,"version":version,"download":true}),
+                    &json!({"op":"file_info","id":id,"version":version}),
                 )
                 .await?;
-            let value = result["data"].as_str().ok_or(INVALID)?;
-            return Ok(STANDARD.decode(value)?);
+            (
+                doc["size"].as_i64().filter(|s| *s >= 0).ok_or(INVALID)?,
+                doc["mime"].as_str().ok_or(INVALID)?.to_owned(),
+            )
+        } else {
+            if cfg!(target_os = "android") {
+                bail!(Invalid("请先连接电脑或服务器。"))
+            }
+            let db = self.db.clone();
+            let key = id.clone();
+            let doc =
+                tokio::task::spawn_blocking(move || db.download_header(&key, version)).await??;
+            (doc.size, doc.mime)
+        };
+        Ok(Download {
+            app: self.clone(),
+            link,
+            id,
+            version,
+            size,
+            mime,
+        })
+    }
+}
+
+pub(crate) struct Download {
+    app: std::sync::Arc<App>,
+    link: Option<Connection>,
+    id: String,
+    version: i64,
+    pub(crate) size: i64,
+    pub(crate) mime: String,
+}
+
+impl Download {
+    pub(crate) async fn read(&self, offset: i64, length: usize) -> Result<Vec<u8>> {
+        // A workspace switch, unpair, or deletion must invalidate an in-flight download.
+        if self
+            .app
+            .links
+            .lock()
+            .await
+            .connection()
+            .as_ref()
+            .map(|c| &c.target.secret)
+            != self.link.as_ref().map(|c| &c.target.secret)
+        {
+            bail!(STALE)
         }
-        if cfg!(target_os = "android") {
-            bail!(Invalid("请先连接电脑或服务器。"))
-        }
-        let db = self.db.clone();
-        Ok(
-            tokio::task::spawn_blocking(move || db.content(&id, Some(version)))
+        let bytes = if let Some(link) = &self.link {
+            let part=link.send("/v1/command",&json!({"op":"read_part","id":self.id,"version":self.version,"offset":offset,"length":length})).await?;
+            STANDARD.decode(part.as_str().ok_or(INVALID)?)?
+        } else {
+            let (db, id, version) = (self.app.db.clone(), self.id.clone(), self.version);
+            tokio::task::spawn_blocking(move || db.download_part(&id, version, offset, length))
                 .await??
-                .data,
-        )
+        };
+        if bytes.len() != length {
+            bail!(INVALID)
+        }
+        Ok(bytes)
     }
 }
 

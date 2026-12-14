@@ -28,7 +28,7 @@ def exercise(base, provider):
         for machine in [service, client, worker]:
             stack.callback(machine.stop)
             machine.start()
-        service.manage("host", name="主服务", ip="127.0.0.1")
+        service.manage("host", name="主设备", ip="127.0.0.1")
         endpoint = "http://127.0.0.1:%s/v1" % provider.server_port
         service.api("configure", input={"service": {"name": "隔离测试服务", "api": args.api,
                     "endpoint": endpoint, "models": [{"id": "qa"}]}})
@@ -118,10 +118,10 @@ def exercise(base, provider):
         service.api("restore", id=doc["id"], base=2, version=1)
         wait(lambda: latest()["stage"] == "completed")
         result = client.api("preview_result", id=suggestion["id"])
-        assert not result["may_revise"] and result["saved"] is None
+        assert result["target"]["version"] == 3 and result["saved"] is None
         assert result["table"]["rows"][0] == ["0","23.70","47.4"]
         assert result["table"]["rows"][-1] == ["65","16.25","32.5"]
-        params = {"id": suggestion["id"], "fingerprint": claimed["fingerprint"], "revise": False}
+        params = {"id": suggestion["id"], "fingerprint": claimed["fingerprint"], "base": None}
         with ThreadPoolExecutor(2) as pool:
             copies = list(pool.map(lambda who: who.api("keep_result", **params), [client,service]))
         saved = client.api("content", id=copies[0]["id"])
@@ -130,6 +130,40 @@ def exercise(base, provider):
         assert service.api("content", id=doc["id"])["document"]["version"] == 3
         assert len(client.api("files",space=space)) == 2
         print("PASS: scoped 1 MB transfer, actual CSV computation, restore in flight, concurrent save", flush=True)
+        large = runpy.run_path(str(Path(__file__).with_name("verify-large-files.py")))
+        chunked, whole = large["send"](client, service, space, 3)
+        chunked["name"] = "多通道采样.raw"
+        item = client.api("upload", space=space, files=[chunked])[0]
+        grant = {k:item[k] for k in ["id", "version", "name", "size", "digest"]}
+        assert grant["digest"] == whole
+        current = next_run("device mean binary")
+        with ThreadPoolExecutor(2) as pool:
+            decisions = list(pool.map(lambda who: who.api("decide", **current, decision="allow",input=grant),[client,service]))
+        assert decisions[0]["fingerprint"] == decisions[1]["fingerprint"]
+        wait(lambda: "reading" in latest()["output"])
+        service.stop()
+        wait(persisted)
+        service.start()
+        wait(lambda: latest()["stage"] == "completed", 35)
+        assert latest()["output"].splitlines()[-1] == whole
+        generated = {f["title"]: f["id"] for f in latest()["files"]}
+        assert len(generated) == 2
+        copy = generated["二进制副本.raw"]
+        from hashlib import sha256
+        expected = bytes([1]) * 1048576 + bytes([2]) * (1250000-1048576)
+        large["download"](client,copy,1,sha256(expected).hexdigest())
+        assert service.api("content",id=generated["尾部字节.txt"])["text"] == "2"
+        assert len(client.api("files",space=space)) == 5
+        print("PASS: stream >3 MiB, interrupted hub, two generated files incl. binary >1 MiB retained exactly once",flush=True)
+        current = next_run("device mean binary window")
+        window = {**grant, "window":{"offset":2*1048576-8, "length":24}}
+        use = client.api("decide", **current, decision="allow", input=window)
+        expected = bytes([2])*8+bytes([3])*16
+        digest = sha256(expected).hexdigest()
+        assert use["ticket"]["input"]["window"]["digest"] == digest
+        wait(lambda: latest()["stage"] == "completed")
+        assert latest()["output"].splitlines()[-1] == digest
+        print("PASS: approved byte range spanning two storage chunks transferred without adjacent data", flush=True)
         worker.manage("switch", remote=False)
         assert not worker.manage("status")["executor"]["enabled"]
         wait(lambda: not client.api("targets"))

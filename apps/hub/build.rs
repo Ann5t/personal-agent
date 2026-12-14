@@ -1,5 +1,5 @@
 use std::{env, fmt::Write, fs, path::Path};
-fn collect(base: &Path, dir: &Path, output: &mut String) {
+fn collect(base: &Path, dir: &Path, snapshot: &Path, output: &mut String) {
     let mut children: Vec<_> = fs::read_dir(dir)
         .expect("read UI assets")
         .map(|d| d.unwrap().path())
@@ -10,7 +10,7 @@ fn collect(base: &Path, dir: &Path, output: &mut String) {
             continue;
         }
         if file.is_dir() {
-            collect(base, &file, output);
+            collect(base, &file, snapshot, output);
             continue;
         }
         if !file.is_file() {
@@ -23,7 +23,11 @@ fn collect(base: &Path, dir: &Path, output: &mut String) {
             .unwrap()
             .replace('\\', "/");
         assert!(!rel.ends_with(".map"), "do not bundle source maps");
-        writeln!(output, "{rel:?} => Some(include_bytes!({file:?})),").unwrap();
+        // Vite replaces hashed names on rebuild. A simultaneous build for
+        // another platform must not invalidate this target's asset references.
+        let staged = snapshot.join(format!("{:04}.bin", output.lines().count()));
+        fs::copy(&file, &staged).expect("copy client bundle before compilation");
+        writeln!(output, "{rel:?} => Some(include_bytes!({staged:?})),").unwrap();
     }
 }
 fn main() {
@@ -75,7 +79,9 @@ fn main() {
     println!("cargo:rerun-if-changed={}", base.display());
     let mut code = String::from("fn asset(path:&str)->Option<&'static [u8]>{ match path {\n");
     if base.join("index.html").is_file() {
-        collect(&base, &base, &mut code);
+        let snapshot = Path::new(&env::var_os("OUT_DIR").unwrap()).join("ui");
+        fs::create_dir_all(&snapshot).unwrap();
+        collect(&base, &base, &snapshot, &mut code);
     } else if env::var("PROFILE").unwrap() == "release" {
         panic!("First run npm ci and npm run build in apps/client");
     } else {

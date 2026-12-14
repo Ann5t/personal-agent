@@ -79,7 +79,7 @@ fn public_error(e: &anyhow::Error) -> String {
     } else if let Some(e) = e.downcast_ref::<crate::devices::RemoteError>() {
         e.to_string()
     } else {
-        "无法读取或保存授权，请检查主服务后重试。".into()
+        "无法读取或保存授权，请检查主设备后重试。".into()
     }
 }
 

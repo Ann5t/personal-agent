@@ -1,10 +1,10 @@
 //! One driver per goal revision. Changing the requirement does not cancel a
 //! different answer in the same conversation. Late messages fail the DB claim.
 mod prompts;
-use crate::App;
+use crate::{App, assistant::GoalPass};
 use agent_domain::{Invalid, goals as rules};
-use agent_protocol::{Choice, Prompt, Service, now_ms, runs::Stage};
-use agent_storage::{Follow, GoalInputs, Reply, Turn};
+use agent_protocol::{Choice, Prompt, now_ms, runs::Stage};
+use agent_storage::{Follow, GoalClaim, GoalInputs, Reply, Turn};
 use anyhow::{Result, ensure};
 use std::time::Duration;
 use tokio::task::JoinSet;
@@ -60,8 +60,13 @@ impl Driver<'_> {
         }
     }
     async fn work(&self, initial: Option<Turn>) -> Result<()> {
+        let mut initial = initial;
+        let originals = initial
+            .as_mut()
+            .map(|turn| std::mem::take(&mut turn.prompt.originals))
+            .unwrap_or_default();
         if let Some(mut first) = initial
-            && !first.searches.is_empty()
+            && (!first.searches.is_empty() || !first.details.requested_links.is_empty())
         {
             if !self.app.generation_live(self.id, self.rev)? || !self.app.gather(&mut first).await {
                 return Ok(());
@@ -73,6 +78,36 @@ impl Driver<'_> {
         let db = &self.app.db;
         let Some(mut inputs) = db.goal_inputs(self.id, self.rev)? else {
             return Ok(());
+        };
+        let lease = if originals.is_empty() {
+            None
+        } else {
+            inputs.prompt.originals = originals;
+            match self
+                .app
+                .parse_sources(
+                    self.id,
+                    &inputs.service,
+                    &mut inputs.prompt,
+                    &mut inputs.details,
+                )
+                .await
+            {
+                Ok(files) => Some(files),
+                Err(error) => return self.pause(&error),
+            }
+        };
+        let media = if inputs.prompt.visuals.is_empty() && inputs.prompt.text_pages.is_empty() {
+            None
+        } else {
+            crate::visual::prepare(db, &mut inputs.prompt, &mut inputs.details).await;
+            if !db.attach_search(self.id, &inputs.details)? {
+                return Ok(());
+            }
+            Some((
+                inputs.prompt.images.clone(),
+                inputs.prompt.references.clone(),
+            ))
         };
         loop {
             let state = loop {
@@ -99,16 +134,23 @@ impl Driver<'_> {
             let mut state = state;
             state.view.progress.used += 1;
             let mut prompt = prompts::prepare(&inputs, &state, None);
-            if state.view.progress.used < state.view.progress.limits.calls {
+            if !prompt.message_only && rules::remaining(&state.view.progress) > 0 {
                 prompt.targets = self.app.targets().await;
             }
+            let pass = GoalPass {
+                claim: GoalClaim {
+                    revision: self.rev,
+                    index,
+                    contributor: false,
+                },
+                workspace: inputs.workspace.clone(),
+                amended: inputs.amended,
+                remaining: rules::remaining(&state.view.progress),
+            };
             let result = invoke(
                 self.app,
-                self.id,
-                self.rev,
-                &inputs.service,
-                &inputs.details.choice,
-                prompt,
+                task_turn(&inputs, inputs.details.choice.clone(), prompt),
+                pass,
             )
             .await;
             let problem = result.as_ref().err().cloned();
@@ -129,20 +171,34 @@ impl Driver<'_> {
                 return Ok(());
             };
             inputs = next;
+            if let Some(lease) = &lease {
+                lease.attach(&mut inputs.prompt);
+            }
+            if let Some((images, refs)) = &media {
+                inputs.prompt.images.clone_from(images);
+                inputs.prompt.references.clone_from(refs);
+                inputs.prompt.visuals.clear();
+                inputs.prompt.text_pages.clear();
+            }
         }
     }
-    async fn parallel(&self, inputs: &GoalInputs, tasks: &[String]) -> Result<bool> {
+    async fn parallel(&self, inputs: &GoalInputs, tasks: &[rules::Job]) -> Result<bool> {
         let selected = inputs
             .details
             .progress
             .as_ref()
             .and_then(|p| p.worker.as_ref());
+        let service = inputs.worker_service.as_ref().unwrap_or(&inputs.service);
         let worker = rules::contributor(
-            &inputs.service,
+            service,
             &inputs.details.choice,
             selected,
             !inputs.prompt.images.is_empty(),
         )?;
+        let operators = tasks
+            .iter()
+            .map(|j| j.model(service, &worker, !inputs.prompt.images.is_empty()))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         let db = &self.app.db;
         let Some(start) = db.reserve_steps(self.id, self.rev, tasks)? else {
             return Ok(false);
@@ -153,17 +209,33 @@ impl Driver<'_> {
         };
         let mut calls = JoinSet::new();
         for (i, task) in tasks.iter().enumerate() {
-            let prompt = prompts::prepare(inputs, &state, Some(task));
+            let prompt = prompts::prepare(inputs, &state, Some(&task.title));
             let app = self.app.clone();
-            let service = inputs.service.clone();
-            let choice = worker.clone();
-            let (id, rev) = (self.id.to_owned(), self.rev);
-            calls.spawn(async move {
-                (
-                    start + i,
-                    invoke(&app, &id, rev, &service, &choice, prompt).await,
-                )
-            });
+            let pass = GoalPass {
+                claim: GoalClaim {
+                    revision: self.rev,
+                    index: start + i,
+                    contributor: true,
+                },
+                workspace: None,
+                amended: false,
+                remaining: rules::remaining(&state.view.progress).saturating_sub(1),
+            };
+            let mut turn = task_turn(inputs, operators[i].clone(), prompt);
+            if service.id != inputs.service.id {
+                turn.service = service.clone();
+                // Temporary IDs at the coordinator's provider have no meaning or permission here.
+                turn.prompt.file_ids.clear();
+                turn.details.citations.retain(|c| {
+                    !state
+                        .runs
+                        .iter()
+                        .any(|r| r.files.iter().any(|f| f.id == c.id))
+                });
+                turn.prompt.returned_files.clear();
+                turn.prompt.originals.clear();
+            }
+            calls.spawn(async move { (start + i, invoke(&app, turn, pass).await) });
         }
         let mut failed = false;
         while let Some(result) = calls.join_next().await {
@@ -203,26 +275,26 @@ impl App {
     }
 }
 
-async fn invoke(
-    app: &App,
-    id: &str,
-    rev: i64,
-    service: &Service,
-    choice: &Choice,
-    prompt: Prompt,
-) -> std::result::Result<Reply, String> {
-    let key = app.model_key(service).await?;
-    if !app.db.goal_live(id, rev).unwrap_or(false) {
-        return Err("要求已变化，未发送。".into());
+fn task_turn(inputs: &GoalInputs, choice: Choice, prompt: Prompt) -> Turn {
+    Turn {
+        review: None,
+        sent: inputs.sent.clone(),
+        service: inputs.service.clone(),
+        choice,
+        prompt,
+        searches: vec![],
+        details: inputs.details.clone(),
     }
-    let result = app
-        .http
-        .respond(service, &key, choice, &prompt, |_| {})
-        .await
-        .map_err(|e| e.to_string())?;
-    let native = if !prompt.native_search {
+}
+async fn invoke(app: &App, mut turn: Turn, pass: GoalPass) -> std::result::Result<Reply, String> {
+    let key = app.model_key(&turn.service).await?;
+    let native_allowed = turn.prompt.native_search;
+    let (result, deliveries) = app
+        .answer(&mut turn, &key, &mut String::new(), Some(pass))
+        .await?;
+    let native = if !native_allowed {
         None
-    } else if result.searched || !result.citations.is_empty() {
+    } else if result.searched {
         Some(true)
     } else if result.search_failed {
         Some(false)
@@ -230,6 +302,7 @@ async fn invoke(
         None
     };
     Ok(Reply {
+        deliveries,
         text: result.text,
         proposals: result.proposals,
         citations: result.citations,

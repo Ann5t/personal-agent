@@ -82,14 +82,22 @@ export function Preferences({ data, previous }: { data: Mailbox; previous: boole
   const enabled = p.local || web
   const sources = info.services.filter(searchable)
   const advanced = p.discovery_source !== undefined
+  const models = info.services.flatMap((s) =>
+    s.models.map((m) => ({ service: s.id, model: m.id, title: s.name + ' · ' + (m.name || m.id) })),
+  )
+  const selected = models.findIndex(
+    (m) => m.service === p.topic_model?.service && m.model === p.topic_model?.model,
+  )
   const zone = -new Date().getTimezoneOffset()
   const change = (fields: Partial<Policy>) =>
     set((prev) => {
       const next = { ...prev, ...fields, offset_minutes: zone }
       if (advanced && !next.discovery_source) {
         next.discovery_history = false
+        next.topic_model = undefined
       }
       if (advanced && !next.web && !next.discovery_source) next.offline_pdf = false
+      if (!next.offline_pdf) next.offline_extra = false
       if (!next.web && !next.local) next.history = false
       return next
     })
@@ -161,6 +169,59 @@ export function Preferences({ data, previous }: { data: Mailbox; previous: boole
                   />
                   也看看过去 180 天的聊天
                 </label>
+                {!!models.length && (
+                  <label className="discovery-destination">
+                    识别话题
+                    <select
+                      aria-label="识别话题"
+                      value={String(selected)}
+                      onChange={(e) => {
+                        const choice = models[Number(e.target.value)]
+                        change({
+                          topic_model: choice
+                            ? { service: choice.service, model: choice.model }
+                            : undefined,
+                          model_daily: p.model_daily || 2,
+                        })
+                      }}
+                    >
+                      <option value="-1">只在本地识别</option>
+                      {models.map((m, i) => (
+                        <option key={m.service + ':' + m.model} value={i}>
+                          {m.title}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {p.topic_model && (
+                  <>
+                    <p className="hint">
+                      也请这个模型发现研究、学习或产品更新。每次只重读同一对话中已发给这家服务的最多
+                      12 条短消息，跳过附件、引用和已记住的内容。服务可能计费。
+                    </p>
+                    <label className="discovery-destination">
+                      每日上限
+                      <select
+                        value={p.model_daily || 2}
+                        aria-label="每天识别话题最多调用模型"
+                        onChange={(e) => change({ model_daily: Number(e.target.value) })}
+                      >
+                        {[1, 2, 3, 4, 6, 8, 12].map((n) => (
+                          <option key={n} value={n}>
+                            {n} 次
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <p className="hint">
+                      过去 24 小时已用 {data.model_calls || 0} 次。
+                      {data.model_failed
+                        ? '有 ' + data.model_failed + ' 次没有成功，未采用对应的话题。'
+                        : ''}
+                    </p>
+                  </>
+                )}
               </>
             )}
           </div>
@@ -185,7 +246,7 @@ export function Preferences({ data, previous }: { data: Mailbox; previous: boole
             />
             跟进公开搜索
           </label>
-          <p className="hint">重复你在多源搜索中确认过的查询，有新网页时提醒你。可能产生费用。</p>
+          <p className="hint">定期复查多源搜索用过的检索词，有新网页时提醒你。可能产生费用。</p>
         </div>
         {enabled && (
           <>
@@ -208,13 +269,49 @@ export function Preferences({ data, previous }: { data: Mailbox; previous: boole
                   <input
                     type="checkbox"
                     checked={!!p.offline_pdf}
-                    onChange={(e) => change({ offline_pdf: e.target.checked })}
+                    onChange={(e) =>
+                      change({ offline_pdf: e.target.checked, offline_extra: e.target.checked })
+                    }
                   />
-                  提前下载通知里的 PDF
+                  提前下载通知里的附件
                 </label>
-                <p className="hint">
-                  主服务会访问原文，保留同站公开附件，最多 40 MB。关闭后清除缓存。
-                </p>
+                {p.offline_pdf && (
+                  <>
+                    <label>
+                      文件类型
+                      <select
+                        value={p.offline_extra ? 'all' : 'pdf'}
+                        onChange={(e) => change({ offline_extra: e.target.value === 'all' })}
+                      >
+                        <option value="all">PDF、文档、表格、演示、图片和 ZIP</option>
+                        <option value="pdf">只下载 PDF</option>
+                      </select>
+                    </label>
+                    <label>
+                      缓存空间
+                      <input
+                        aria-label="缓存空间"
+                        className="inbox-size"
+                        inputMode="numeric"
+                        type="number"
+                        min="1"
+                        value={p.cache_mib || ''}
+                        onChange={(e) =>
+                          change({
+                            cache_mib: Math.min(
+                              4294967295,
+                              Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                            ),
+                          })
+                        }
+                      />{' '}
+                      MB
+                    </label>
+                    <p className="hint">
+                      主设备会访问原文，缓存同站的公开附件。空间不足时清理较早的附件，关闭后清空缓存。已存入项目的文件不受影响。
+                    </p>
+                  </>
+                )}
               </div>
             )}
             {web && (
@@ -293,11 +390,11 @@ export function Preferences({ data, previous }: { data: Mailbox; previous: boole
               <p className="hint">最近 24 小时有 {data.failed} 次未成功。请核对原搜索来源。</p>
             )}
             {!!data.last && <p className="hint">上次查询 {date(data.last)}</p>}
-            {!data.topics ? (
+            {!data.topics && !(p.topic_model && (data.model_calls || 0) < (p.model_daily || 2)) ? (
               <p className="hint">
                 {discovery
                   ? '还没有发现合适的话题。归档或已排除的对话不会参与。'
-                  : '用多源搜索核对一次公开检索词后，助手才能跟进。'}
+                  : '用一次多源搜索后，助手就能跟进。'}
               </p>
             ) : (
               data.calls < p.daily && (
@@ -360,11 +457,14 @@ export function Preferences({ data, previous }: { data: Mailbox; previous: boole
         )}
         <Notifications />
         {info.linked && (
-          <p className="hint">发现设置保存在{info.linked.name}，主服务运行时才会检查。</p>
+          <p className="hint">发现设置保存在{info.linked.name}，主设备运行时才会检查。</p>
         )}
         {!advanced && !info.linked && p.web && !info.services.some(searchable) && (
           <Row onClick={() => panel({ view: 'webSource' })}>接入搜索来源</Row>
         )}
+        <Row onClick={() => panel({ view: 'reminders' })}>提醒与简报</Row>
+        <Row onClick={() => panel({ view: 'skills' })}>管理技能</Row>
+        <Row onClick={() => panel({ view: 'memories' })}>管理记忆</Row>
         <Problem text={error} />
       </div>
       {dirty && (

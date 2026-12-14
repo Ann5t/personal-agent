@@ -21,7 +21,7 @@ async function paste(page: Page, code: string, name: string) {
   await expect(dialog(page)).toHaveCount(0, { timeout: 10_000 })
   await expect(field(page)).toBeEditable()
 }
-test('无桌面主服务给首台手机发码。手机配置服务后给另一台电脑发码并单独移除它', async ({
+test('无桌面主设备给首台手机发码。手机配置服务后给另一台电脑发码并单独移除它', async ({
   page,
   host,
   peer,
@@ -51,9 +51,12 @@ test('无桌面主服务给首台手机发码。手机配置服务后给另一�
   await button(page, '保存').click()
   await expect(dialog(page)).toContainText('资料检索')
   await button(page, '我的设备').click()
-  await expect(dialog(page)).toContainText('在主服务上开启“管理设备”')
-  await expect(button(page, '添加设备')).toHaveCount(0)
-  await local(request, host.url, { op: 'set_client_access', permission: 'devices', enabled: true })
+  await expect(dialog(page).locator('.device-item').filter({ hasText: '随身手机' })).toContainText(
+    '本机',
+  )
+  await expect(
+    dialog(page).locator('.device-item').filter({ hasText: '我的服务器' }),
+  ).toContainText('主设备')
   await button(page, '添加设备').click()
   const created = page.waitForResponse(
     (r) => r.url().endsWith('/api') && r.request().postDataJSON()?.action === 'issue',
@@ -82,33 +85,117 @@ test('无桌面主服务给首台手机发码。手机配置服务后给另一�
     await button(desktop, '关闭').click()
     await field(desktop).fill('请核对开放时间')
     await button(desktop, '发送').click()
-    await button(desktop, '搜索并发送').click()
+    await expect(dialog(desktop)).toHaveCount(0)
     await expect(desktop.locator('main .assistant .markup')).toContainText('七点')
     await expect(button(page, '返回')).toBeVisible({ timeout: 6000 })
     await button(page, '返回').click()
     await expect(dialog(page)).toContainText('家里的电脑')
-    await expect(dialog(page)).toContainText('客户端 · 在线')
+    await expect(
+      dialog(page).locator('.device-item').filter({ hasText: '家里的电脑' }),
+    ).toContainText(/客户端.*在线/)
+    await snap(page, 'devices-mobile')
     await local(request, host.url, {
       op: 'set_client_access',
       permission: 'devices',
       enabled: false,
     })
-    await expect(dialog(page)).toContainText('在主服务上开启“管理设备”')
+    await expect(dialog(page)).toContainText('在主设备上开启“管理设备”')
     await expect(dialog(page)).toContainText('家里的电脑')
     await expect(button(page, '添加设备')).toHaveCount(0)
-    await expect(page.getByRole('button', { name: /家里的电脑.*移除/ })).toHaveCount(0)
+    await page.locator('.device-item').filter({ hasText: '家里的电脑' }).click()
+    await expect(button(page, '移除设备')).toHaveCount(0)
+    await button(page, '返回').click()
     await local(request, host.url, {
       op: 'set_client_access',
       permission: 'devices',
       enabled: true,
     })
     await noClipping(page)
-    await page.getByRole('button', { name: /家里的电脑.*移除/ }).click()
+    await expect(button(page, '添加设备')).toBeVisible()
+    await page.locator('.device-item').filter({ hasText: '家里的电脑' }).click()
+    await button(page, '移除设备').click()
     await button(page, '确认移除').click()
-    await expect(page.getByRole('button', { name: /家里的电脑.*移除/ })).toHaveCount(0)
+    await expect(page.locator('.device-item').filter({ hasText: '家里的电脑' })).toHaveCount(0)
     await expect(desktop.getByText(/已被移除/)).toBeVisible({ timeout: 15000 })
   } finally {
     await desktop.close()
+  }
+})
+
+test('三台设备同名也能分清，改名和移除只影响选中的设备', async ({
+  page,
+  host,
+  peer,
+  additional,
+  request,
+  browser,
+}) => {
+  test.setTimeout(45_000)
+  const name = '我的设备'
+  await local(request, host.url, { op: 'host', name, ip: '127.0.0.1' })
+  const issue = async () => (await local(request, host.url, { op: 'issue_code' })).code
+  const other = await browser.newPage({ viewport: { width: 1180, height: 820 } })
+  try {
+    await page.setViewportSize({ width: 320, height: 696 })
+    for (const [client, device] of [
+      [page, peer],
+      [other, additional],
+    ] as const) {
+      await client.goto(device.url)
+      await paste(client, await issue(), name)
+      await nav(client)
+      await button(client, '设置').click()
+      await button(client, '我的设备').click()
+    }
+    const rows = page.locator('.device-item')
+    await expect(rows).toHaveCount(3, { timeout: 9000 })
+    const titles = await rows.locator('bdi').allTextContents()
+    expect(new Set(titles).size).toBe(3)
+    expect(titles.every((t) => t.startsWith(name))).toBeTruthy()
+    const own = rows.filter({ hasText: '本机' })
+    const target = other.locator('.device-item').filter({ hasText: '本机' })
+    const alias = await target.locator('bdi').innerText()
+    await expect(own).not.toContainText(alias)
+    await expect(own).toContainText(/(Windows|Linux).*客户端.*在线/)
+    await expect(rows.first()).toContainText('主设备')
+    await expect(dialog(page)).not.toContainText(/可执行的电脑|暂时断开/)
+    await noClipping(page)
+    await snap(page, 'devices-same-name')
+    await rows.filter({ hasText: alias }).click()
+    await button(page, '修改名称').click()
+    await page.getByLabel('设备名称').fill('临时输入')
+    await button(page, '返回').click()
+    await expect(button(page, '修改名称')).toBeVisible()
+    await button(page, '修改名称').click()
+    const title = '实验台旁的设备' + 'Z'.repeat(32)
+    await page.getByLabel('设备名称').fill(title)
+    await button(page, '保存').click()
+    await expect(rows.filter({ hasText: title })).toHaveCount(1)
+    await expect(target).toContainText(title, { timeout: 9000 })
+    await noClipping(page)
+    await rows.first().click()
+    await expect(button(page, '移除设备')).toHaveCount(0)
+    await button(page, '修改名称').click()
+    await page.getByLabel('设备名称').fill('资料室')
+    await button(page, '保存').click()
+    await expect(rows.first()).toContainText('资料室')
+    await expect(own.locator('bdi')).toHaveText(name)
+    await own.click()
+    await expect(page.getByLabel('作为执行端')).not.toBeChecked()
+    await expect(button(page, '移除本机')).toBeVisible()
+    await button(page, '返回').click()
+    await rows.filter({ hasText: title }).click()
+    await noClipping(page)
+    await button(page, '移除设备').click()
+    await button(page, '确认移除').click()
+    await expect(rows).toHaveCount(2)
+    await expect(own).toContainText(name)
+    await expect(other.getByText(/已被移除/)).toBeVisible({ timeout: 15000 })
+    const state = await local(request, host.url, { op: 'status' })
+    expect(state.host.peers.map((p: { device: { name: string } }) => p.device.name)).toEqual([name])
+    expect(state.host.device.name).toBe('资料室')
+  } finally {
+    await other.close()
   }
 })
 
@@ -136,7 +223,7 @@ test('三种宽度可查看和取消服务器地址设置，普通连接不要�
   }
 })
 
-test('主服务单独开启导出后，已绑定手机能保存加密备份，不能远程恢复', async ({
+test('主设备单独开启导出后，已绑定手机能保存加密备份，不能远程恢复', async ({
   page,
   host,
   peer,
@@ -165,10 +252,10 @@ test('主服务单独开启导出后，已绑定手机能保存加密备份，�
     await expect(dialog(phone)).toContainText('允许已连接设备导出加密备份')
     await button(page, '查看已连接设备').click()
     await page.getByText('已连接设备的权限', { exact: true }).click()
-    await expect(page.getByLabel('管理设备（添加和移除）')).not.toBeChecked()
+    await expect(page.getByLabel('管理设备（添加和移除）')).toBeChecked()
     await page.getByLabel('导出加密备份').click()
     await expect(page.getByLabel('导出加密备份')).toBeChecked()
-    await expect(page.getByLabel('管理设备（添加和移除）')).not.toBeChecked()
+    await expect(page.getByLabel('管理设备（添加和移除）')).toBeChecked()
     await button(phone, '导出备份').click()
     await expect(dialog(phone)).toContainText('家里的电脑')
     await noClipping(phone)
@@ -182,7 +269,7 @@ test('主服务单独开启导出后，已绑定手机能保存加密备份，�
     await page.getByLabel('导出加密备份').click()
     await expect(button(phone, '导出备份')).toBeDisabled()
     await button(phone, '从备份恢复').click()
-    await expect(dialog(phone)).toContainText('不会写入主服务')
+    await expect(dialog(phone)).toContainText('不会写入主设备')
   } finally {
     await phone.close()
   }

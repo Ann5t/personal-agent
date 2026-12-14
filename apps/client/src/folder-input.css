@@ -1,0 +1,44 @@
+.folder-title,
+.folder-pick {
+  display: flex;
+  gap: 0.65rem;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.folder-title h3,
+.folder-pick span {
+  flex: 1;
+  min-width: 0;
+}
+.folder-title p,
+.folder-pick small {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.folder-excluded {
+  font-size: 0.92rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.folder-excluded summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.folder-pick {
+  min-height: 2.7rem;
+  cursor: pointer;
+  font-size: 0.95rem;
+  padding: 0.25rem 0;
+}
+.folder-pick input[type='checkbox'] {
+  flex: none;
+  margin: 0;
+}
+.folder-save {
+  flex-wrap: wrap;
+}
+.folder-save p {
+  flex: 1 1 100%;
+  margin: 0;
+  font-size: 0.93rem;
+}

@@ -1,16 +1,21 @@
 import { useState, useEffect, useRef, useLayoutEffect } from 'react'
-import { AppWindow, ChevronRight, RefreshCw, ZoomIn, ZoomOut } from 'lucide-react'
+import { AppWindow, Keyboard, ChevronRight, RefreshCw, ZoomIn, ZoomOut } from 'lucide-react'
 import { api, deviceApi, describe } from './api'
 import { useSession } from './workspace'
-import { Header, Problem, Busy, Row, useAction } from './primitives'
+import { BackStep, Header, Problem, Busy, Row, useAction } from './primitives'
 import { newRequest, type PageSource } from './schema'
 import './preview.css'
 
-export type PreviewStatus = { enabled: boolean; ready: boolean; problem: string | null }
+export type PreviewStatus = {
+  checks?: boolean
+  enabled: boolean
+  ready: boolean
+  problem: string | null
+}
 type Target = { code: string; name: string; platform: string }
-type Offer = { title: string; ticket: string; targets: Target[] }
+type Offer = { title: string; ticket: string; targets: Target[]; assets?: string[] }
 type Options = Offer | { active: string } | { other: { id: string; title: string; name: string } }
-type Frame = { image: string; width: number; height: number; overflow: boolean }
+type Frame = { image: string; width: number; height: number; overflow: boolean; issues: number }
 type ScreenState = {
   id: string
   name: string
@@ -23,6 +28,8 @@ type ScreenState = {
   frame: Frame | null
 }
 type Input =
+  | { action: 'text'; value: string }
+  | { action: 'key'; key: string }
   | { action: 'tap'; x: number; y: number }
   | { action: 'scroll'; x: number; y: number; dy: number }
   | { action: 'size'; wide: boolean }
@@ -42,14 +49,7 @@ export function PreviewButton({ source }: { source: PageSource }) {
       预览网页
     </button>
   )
-  return source.type === 'answer' ? (
-    <div className="code-action">
-      <span>HTML</span>
-      {open}
-    </div>
-  ) : (
-    open
-  )
+  return open
 }
 
 export function PreviewEntry({ state }: { state?: PreviewStatus }) {
@@ -98,9 +98,9 @@ export function AllowPreview() {
       <Header title="独立网页预览" previous />
       <div className="panel-scroll stack">
         <p>
-          在这台电脑上为单个网页打开临时浏览器。已配对的设备可以旁观或接管。不会使用你平时的浏览器账号。
+          网页在独立的临时浏览器中运行。已绑定的设备可以旁观或接管，无法使用日常浏览器的登录状态。
         </p>
-        <p className="hint">每次打开前都要确认。网页里的脚本会运行，请只选你信任的内容。</p>
+        <p className="hint">远程打开预览需要逐次确认。网页里的脚本会运行，请只选你信任的内容。</p>
         {!status && !error && <Busy />}
         <Problem text={error || status?.problem || ''} />
         {status && (
@@ -109,6 +109,31 @@ export function AllowPreview() {
               <button className="primary" onClick={() => toggle(true)} disabled={busy}>
                 {busy ? '正在检查浏览器…' : status.problem ? '重新检查' : '在这台电脑开启'}
               </button>
+            )}
+            {!info.linked && status.ready && (
+              <div className="device-role">
+                <label className="device-custom">
+                  <input
+                    type="checkbox"
+                    checked={!!status.checks}
+                    disabled={busy}
+                    onChange={(e) => {
+                      const enabled = e.currentTarget.checked
+                      void run(async () => {
+                        const result = await deviceApi<{ preview: PreviewStatus }>({
+                          op: 'page_checks',
+                          enabled,
+                        })
+                        if (open.current) set(result.preview)
+                      })
+                    }}
+                  />
+                  允许助手自动检查离线网页
+                </label>
+                <p className="hint">
+                  所有已绑定设备的对话可在新的隔离窗口测试工作副本。文字、操作结果和截图将交给本次模型。不能访问外部网站。
+                </p>
+              </div>
             )}
             {status.enabled && (
               <button className="subtle" onClick={() => toggle(false)} disabled={busy}>
@@ -207,11 +232,11 @@ export function PagePreview({ source, previous, visible }: Props) {
         {offer &&
           (!offer.targets.length ? (
             <>
-              <h3>还没有可用的电脑</h3>
+              <h3>还没有可用的预览设备</h3>
               <p>
                 {mobile && !info.linked
                   ? '先把这部手机和电脑连接起来。'
-                  : '在电脑的「设置 → 我的设备」中开启「独立网页预览」，并保持应用运行。'}
+                  : '在目标设备上打开「设置 → 我的设备」，点本机，开启「独立网页预览」。'}
               </p>
               {(!mobile || !info.linked) && (
                 <button
@@ -244,8 +269,26 @@ export function PagePreview({ source, previous, visible }: Props) {
                   </select>
                 </label>
               )}
+              {offer.assets?.length ? (
+                <details className="preview-assets">
+                  <summary>同时发送 {offer.assets.length} 份网页资源</summary>
+                  <p className="hint">
+                    含入口所在文件夹及下级目录的脚本、样式、图片和字体。请先核对是否愿意共享。
+                  </p>
+                  <ul>
+                    {offer.assets.map((item) => (
+                      <li key={item} dir="auto">
+                        {item}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
               <p>
-                只把这一份网页交给所选电脑。临时浏览器会运行页面内的脚本，不使用你的登录状态。请只打开可信内容。
+                {offer.assets?.length
+                  ? '只把网页和列出的资源交给所选设备。'
+                  : '只把这一份网页交给所选电脑。'}
+                临时浏览器会运行页面内的脚本，不使用你的登录状态。请只打开可信内容。
               </p>
               <p className="hint">
                 外部资源受限。已连接的设备可以看画面、点按和滚动。无人查看 45 秒后关闭，最长 10
@@ -271,6 +314,76 @@ export function PagePreview({ source, previous, visible }: Props) {
         </footer>
       )}
     </>
+  )
+}
+
+function PreviewKeyboard({ locked, send }: { locked: boolean; send: (operation: Input) => void }) {
+  const [editing, edit] = useState(false)
+  const [text, type] = useState('')
+  if (!editing)
+    return (
+      <button
+        type="button"
+        className="quiet"
+        aria-label="输入测试文字"
+        disabled={locked}
+        onClick={() => edit(true)}
+      >
+        <Keyboard />
+      </button>
+    )
+  const cancel = () => {
+    edit(false)
+    type('')
+  }
+  const keys = [
+    ['Tab', '下一个'],
+    ['Backspace', '退格'],
+    ['Enter', '回车'],
+    ['Escape', 'Esc'],
+  ]
+  return (
+    <div className="preview-keyboard">
+      <BackStep onBack={cancel} />
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (!locked && text) {
+            send({ action: 'text', value: text })
+            cancel()
+          }
+        }}
+      >
+        <input
+          aria-label="要输入预览网页的文字"
+          autoFocus
+          maxLength={512}
+          autoComplete="off"
+          value={text}
+          onChange={(e) => type(e.currentTarget.value)}
+          placeholder="测试内容，请勿输入密码"
+        />
+        <button className="primary" disabled={locked || !text}>
+          输入
+        </button>
+      </form>
+      <div>
+        {keys.map(([key, label]) => (
+          <button
+            key={key}
+            className="quiet"
+            type="button"
+            disabled={locked}
+            onClick={() => send({ action: 'key', key })}
+          >
+            {label}
+          </button>
+        ))}
+        <button type="button" className="quiet" onClick={cancel}>
+          收起
+        </button>
+      </div>
+    </div>
   )
 }
 
@@ -438,6 +551,7 @@ function Screen({
             </div>
           )}
           <footer className="panel-foot preview-buttons">
+            {screen?.mine && <PreviewKeyboard send={send} locked={locked} />}
             <button className="quiet" disabled={pending} onClick={() => control()}>
               结束预览
             </button>
@@ -638,11 +752,13 @@ function Viewport({
             ? mine
               ? '拖动查看，点按操作'
               : '拖动查看'
-            : frame.overflow
-              ? '页面超出当前宽度'
-              : mine
-                ? '可点按或上下滑动'
-                : '页面宽度合适'}
+            : frame.issues > 0
+              ? `资源或脚本异常 · ${frame.issues} 处`
+              : frame.overflow
+                ? '页面超出当前宽度'
+                : mine
+                  ? '可点按或上下滑动'
+                  : '页面宽度合适'}
           <span className="preview-dimensions">
             {' '}
             · {frame.width} × {frame.height}

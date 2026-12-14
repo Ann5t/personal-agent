@@ -9,7 +9,6 @@
   padding: 4px;
 }
 .web-options .check span,
-.terms,
 .proof {
   overflow-wrap: anywhere;
 }
@@ -130,4 +129,100 @@
     padding-inline: 6px;
     font-size: 13px;
   }
+}
+
+.supplement {
+  margin: 10px 0 0;
+  border-left: 2px solid var(--line);
+  padding: 0 0 0 12px;
+  line-height: 1.58;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.supplement summary {
+  cursor: pointer;
+  color: var(--accent);
+  padding: 6px 0;
+}
+.supplement a {
+  color: var(--accent);
+}
+.supplement small {
+  display: block;
+}
+.supplement p {
+  margin: 4px 0 12px;
+}
+.supplement svg {
+  margin-left: 6px;
+  vertical-align: middle;
+}
+
+.picker-content .web-options .picked-sources {
+  padding: 0 3px 0 0;
+  width: 100%;
+  font-size: 14px;
+  gap: 12px;
+  min-height: 44px;
+  justify-content: flex-start;
+}
+.picked-sources span:first-child {
+  flex-shrink: 0;
+  text-align: left;
+}
+.picked-sources span:nth-child(2) {
+  flex: 1;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  min-width: 0;
+}
+.picked-sources svg {
+  width: 16px;
+  color: var(--muted);
+}
+.picker-content.stack {
+  gap: 14px;
+}
+.picker-content > .rule {
+  padding-top: 12px;
+}
+.picker-content > .goal-settings {
+  padding-top: 6px;
+}
+.picker-content .skill-link {
+  font-size: 15px;
+  padding-inline: 0;
+}
+@media (max-width: 899px) {
+  .picker-content .web-segments button,
+  .picker-content .levels button,
+  .picker-content .web-options .check,
+  .picker-content .web-options .picked-sources,
+  .picker-content .goal-settings > label,
+  .picker-content .goal-settings summary {
+    min-height: 48px;
+  }
+  .picker-content .levels button {
+    min-width: min(48px, 16.66%);
+  }
+  .picker-content .rule.stack {
+    gap: 6px;
+  }
+  .picker-content .rule > input[type='range'] {
+    min-height: 42px;
+    margin: 0;
+  }
+}
+
+.panel-head .restore-model {
+  min-height: 48px;
+  min-width: 48px;
+  color: var(--accent);
+  font-size: 14px;
+}
+.picker-content .message-team[open] {
+  padding-bottom: 7px;
 }

@@ -30,6 +30,36 @@
   box-shadow: var(--shade);
   padding: 3px 6px 7px;
 }
+.layer.center[data-view='formula'] > .sheet {
+  width: min(760px, 100%);
+}
+.formula-view .formula-size {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  padding-bottom: 14px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.formula-view .formula-size input {
+  padding: 0;
+  flex: 1;
+  min-width: 50px;
+  accent-color: var(--accent);
+}
+.formula-view .formula-size .quiet {
+  white-space: nowrap;
+}
+.formula-view pre {
+  font-size: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+  user-select: text;
+}
 .layer.center[data-view='settings'] > .sheet {
   width: min(740px, 92vw);
   height: min(680px, 86%);
@@ -159,6 +189,7 @@ select:focus-visible,
   border-color: #82afa4;
   box-shadow: 0 0 0 2px #147e6814;
 }
+input[type='radio'],
 input[type='checkbox'] {
   appearance: auto;
   accent-color: var(--accent);
@@ -269,6 +300,16 @@ input[type='range'] {
   gap: 12px;
   padding: 5px 9px 11px;
   font-size: 14px;
+}
+.sharing-options label.check {
+  min-height: 46px;
+  flex-direction: row;
+  align-items: center;
+  cursor: pointer;
+}
+.sharing-options input {
+  flex: 0 0 17px;
+  padding: 0;
 }
 .fields label.check {
   flex-direction: row;
@@ -497,7 +538,9 @@ img.preview {
   }
   .title {
     padding: 0 3px;
-    max-width: calc(100% - 132px);
+    min-width: 48px;
+    min-height: 48px;
+    max-width: calc(100% - 144px);
     flex-shrink: 1;
   }
   .topbar h1 {
@@ -507,9 +550,7 @@ img.preview {
     gap: 0;
   }
   .top-actions .icon {
-    width: 44px;
     padding: 0;
-    height: 44px;
   }
   .top-actions .icon svg {
     width: 21px;
@@ -524,11 +565,21 @@ img.preview {
   }
   .user .message-contents {
     padding: 9px 14px;
-    max-width: 89%;
+    max-width: calc(100% - 52px);
   }
-  .message-tools .icon {
-    min-height: 40px;
-    width: 40px;
+  .message-tools button {
+    min-height: 48px;
+  }
+  .message.user .question-menu,
+  .message-tools .icon,
+  .nav .icon,
+  .panel-head .icon,
+  .topbar .icon,
+  .top-actions .icon,
+  .composer-actions .icon {
+    width: 48px;
+    height: 48px;
+    min-height: 48px;
   }
   .message-tools {
     margin-bottom: -11px;
@@ -560,7 +611,7 @@ img.preview {
     font-size: 14px;
     padding: 0 5px;
     gap: 5px;
-    height: 44px;
+    height: 48px;
   }
   .send span {
     width: 31px;
@@ -663,7 +714,7 @@ img.preview {
   .panel-foot button,
   .actions button,
   .row {
-    min-height: 45px;
+    min-height: 48px;
   }
   .settings-body {
     flex-direction: column;
@@ -715,7 +766,7 @@ img.preview {
     padding-right: 8px;
   }
   .title {
-    max-width: calc(100% - 123px);
+    max-width: calc(100% - 144px);
   }
   .panel-head {
     padding-right: 6px;
@@ -723,7 +774,7 @@ img.preview {
 }
 @media (max-height: 520px) {
   :root {
-    --topbar: 46px;
+    --topbar: 48px;
   }
   .thread {
     gap: 11px;
@@ -858,4 +909,30 @@ img.preview {
 .plan-usage a {
   color: var(--accent);
   min-height: 38px;
+}
+
+.material-filters {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.material-filters select {
+  flex: 1;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.upload-progress {
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--soft);
+  overflow-wrap: anywhere;
+}
+.upload-progress [role='status'] {
+  display: grid;
+  gap: 4px;
+}
+.upload-progress .actions {
+  flex-wrap: wrap;
+  margin-top: 8px;
 }

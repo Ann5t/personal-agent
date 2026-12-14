@@ -1,0 +1,87 @@
+.reminder-editor label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-weight: 550;
+}
+.reminder-editor input,
+.reminder-editor textarea,
+.reminder-editor select {
+  appearance: none;
+  padding: 10px 12px;
+  min-height: 44px;
+  width: 100%;
+  font: inherit;
+  font-weight: 400;
+  resize: none;
+  color: inherit;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.reminder-editor select {
+  appearance: auto;
+}
+.reminder-editor p,
+.reminder-row .row-label,
+.reminder-row .row-label small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.reminder-empty {
+  text-align: center;
+  max-width: 300px;
+  margin: 10vh auto;
+  line-height: 1.65;
+}
+.reminder-empty svg {
+  color: var(--accent);
+}
+.reminder-past summary {
+  cursor: pointer;
+  padding: 12px 0;
+  color: var(--muted);
+}
+
+.brief-mode {
+  display: flex;
+  border-radius: 14px;
+  padding: 3px;
+  background: var(--accent-pale);
+}
+.brief-mode button {
+  flex: 1;
+  min-height: 42px;
+  border-radius: 12px;
+  color: var(--muted);
+}
+.brief-mode button[aria-pressed='true'] {
+  background: white;
+  color: var(--accent);
+  font-weight: 600;
+}
+.brief-sources summary {
+  cursor: pointer;
+  padding-block: 10px;
+}
+.brief-sources summary span {
+  float: right;
+  color: var(--muted);
+  font-size: 14px;
+}
+.reminder-editor .brief-sources label {
+  min-height: 44px;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  font-weight: 400;
+}
+.reminder-editor input[type='checkbox'] {
+  width: 19px;
+  height: 19px;
+  min-height: 19px;
+  appearance: auto;
+  accent-color: var(--accent);
+  padding: 0;
+  flex: none;
+}

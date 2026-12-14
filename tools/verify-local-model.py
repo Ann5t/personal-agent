@@ -5,6 +5,7 @@ Example: python tools/verify-local-model.py ./personal-agent --port 18544
 import argparse
 import base64
 from pathlib import Path
+import re
 import tempfile
 import time
 import uuid
@@ -20,6 +21,11 @@ parser.add_argument("--api", choices=["chat", "responses"], default="chat")
 parser.add_argument(
     "--recheck", action="store_true", help="Follow up by asking for the original sentence."
 )
+parser.add_argument(
+    "--check-answers", action="store_true",
+    help="Fail separately if the model changed the room number or the meeting time.",
+)
+parser.add_argument("--no-functions", action="store_true", help="Use a model that only answers directly.")
 args = parser.parse_args()
 
 
@@ -32,6 +38,8 @@ def exercise(device):
     )
     models = device.api("discover", input={"service": service})
     assert len(models) == 1, "Please run this against a single test model."
+    if args.no_functions:
+        models[0]["no_functions"] = True
     service["models"] = models
     print("Found", models[0]["id"], flush=True)
     device.api("configure", input={"service": service})
@@ -48,6 +56,7 @@ def exercise(device):
     questions = ["周六志愿服务的签到地点是几号房间？只回答房间号。", "那要几点到？请简短回答。"]
     if args.recheck:
         questions.append("请引用通知里含有集合时间的完整原文，不要推算。")
+    facts = []
     for i, question in enumerate(questions):
         answer = device.api(
             "send",
@@ -70,16 +79,27 @@ def exercise(device):
         )
         citations = msg["details"]["citations"]
         assert any(
-            c.get("id") == doc["id"] and c.get("excerpt") == text for c in citations
+            c.get("id") == doc["id"] and c.get("excerpt") == text
+            and c.get("show_passage", False) == (i == 2) for c in citations
         )
+        if i == 2:
+            print("Original sentence in reply:", text in msg["body"], "verified in source:", True)
         print("Reply", i + 1, "updates", len(seen), repr(msg["body"][:230]), flush=True)
+        compact = re.sub(r"\s+", "", msg["body"])
+        facts.append(not compact.startswith(("{","<tool_call>")) and bool(re.search(
+            r"(?<!\d)407(?!\d)" if i == 0 else r"(?<!\d)0?9[时点:：]15(?!\d)", compact
+        )))
     device.stop()
     device.start()
     assert len(device.api("thread", id=space)["messages"]) == 2 * len(questions)
     print(
         f"PASS: discovery, {len(questions)} turns, source excerpt and restart. "
-        "Check the answers against 407 and 09:15 separately."
+        "Answer accuracy is checked separately."
     )
+    for i, ok in enumerate(facts):
+        print("MATCH" if ok else "MISMATCH", i + 1, "expected", "407" if not i else "09:15")
+    if args.check_answers:
+        assert all(facts), "The model returned a value different from the synthetic original."
 
 
 with tempfile.TemporaryDirectory() as directory:

@@ -25,14 +25,22 @@ online() {
 }
 devices() {
     while :; do
-        printf '\n连接码与设备\n  1  生成连接码   每台自己的设备单独生成\n  2  查看已连接设备\n  3  移除设备\n  4  已连接设备的权限（在主服务上设置）\n  0  返回\n'
+        printf '\n连接码与设备\n  1  生成连接码   每台自己的设备单独生成\n  2  查看所有设备\n  3  移除设备\n  4  已连接设备的权限（在主设备上设置）\n  5  修改设备名称\n  6  本机作为执行端\n  7  关闭本机计算和工具\n  8  允许助手在本机隔离区自动验证\n  9  关闭自动验证\n 10  管理本机工具\n 11  管理浏览器、虚拟桌面和网页预览\n 12  准备或移除常用 Python 依赖\n 13  准备或移除 Node.js\n  0  返回\n'
         read_choice '请选择'
         case "$choice" in
             1) run "$app" --connection-code ;;
             2) run "$app" --list-devices ;;
-            3) run "$app" --list-devices; read_choice '粘贴要移除的设备编号，回车取消'
-               [ -z "$choice" ] || run "$app" --remove-device "$choice" ;;
+            3) run "$app" --remove-device ;;
             4) run "$app" --client-access; continue ;;
+            5) run "$app" --rename-device ;;
+            6) run "$app" --enable-python ;;
+            7) run "$app" --disable-python ;;
+            8) run "$app" --allow-checks ;;
+            9) run "$app" --deny-checks ;;
+            10) run "$app" --tools; continue ;;
+            11) run "$app" --windows; continue ;;
+            12) run "$app" --python-packages ;;
+            13) run "$app" --node-runtime ;;
             0|'') return ;;
             *) continue ;;
         esac
@@ -41,7 +49,7 @@ devices() {
 }
 network() {
     while :; do
-        printf '\n服务与网络\n  1  查看连接状态与地址\n  2  启动后台服务\n  3  暂停后台服务\n  4  更改主服务地址或端口\n  5  加入已有主服务\n  6  停止其他设备访问\n  7  启用本机隔离计算\n  8  停用本机隔离计算\n  9  Clash 与联网检测\n  0  返回\n'
+        printf '\n服务与网络\n  1  查看连接状态与地址\n  2  启动后台服务\n  3  暂停后台服务\n  4  更改主设备地址或端口\n  5  加入已有主设备\n  6  停止其他设备访问\n  7  Clash 与联网检测\n  0  返回\n'
         read_choice '请选择'
         case "$choice" in
             1) if online; then run "$app" --list-devices; fi
@@ -52,9 +60,7 @@ network() {
             4) if online; then run "$app" --change-address; fi ;;
             5) if online; then run "$app" --join; fi ;;
             6) if online; then run "$app" --stop-sharing; fi ;;
-            7) if online; then run "$app" --enable-python; fi ;;
-            8) if online; then run "$app" --disable-python; fi ;;
-            9) run "$app" --proxy; continue ;;
+            7) run "$app" --proxy; continue ;;
             0|'') return ;;
             *) continue ;;
         esac
@@ -62,7 +68,7 @@ network() {
     done
 }
 transfer() {
-    printf '\n备份与恢复\n  1  备份当前主服务到单个加密文件\n  2  从文件恢复到空白本机\n  0  返回\n'
+    printf '\n备份与恢复\n  1  备份当前主设备到单个加密文件\n  2  从文件恢复到空白本机\n  0  返回\n'
     read_choice '请选择'
     case "$choice" in
         1) run "$app" --backup ;;

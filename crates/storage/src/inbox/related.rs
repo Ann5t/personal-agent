@@ -2,6 +2,7 @@ use super::{Connection, Result, Settings, new_id, now_ms, params, rules};
 use std::collections::BTreeSet;
 
 struct Line {
+    note: bool,
     message: String,
     work: String,
     phrases: BTreeSet<String>,
@@ -10,20 +11,43 @@ fn lines(db: &Connection, s: &Settings, now: i64) -> Result<Vec<Line>> {
     let mut query = db.prepare(
         "SELECT m.id,coalesce(s.parent,s.id),substr(m.body,1,420)
          FROM messages m JOIN assistant_spaces s ON m.space=s.id
-         WHERE m.role='user' AND m.phase='complete' AND m.created>=?1 AND length(m.body)>=5
+         WHERE m.role='user' AND m.phase='complete' AND m.created>=?1 AND length(m.body)>=5 AND coalesce(json_extract(m.details,'$.private'),0)=0
+           AND NOT EXISTS(SELECT 1 FROM memories k WHERE k.message=m.id)
          ORDER BY m.seq DESC LIMIT 80",
     )?;
     let iter = query.query_map([s.local_from.max(now - rules::WINDOW)], |r| {
         Ok(Line {
+            note: false,
             message: r.get(0)?,
             work: r.get(1)?,
             phrases: rules::phrases(&r.get::<_, String>(2)?),
         })
     })?;
-    Ok(iter.collect::<rusqlite::Result<_>>()?)
+    let mut result = iter.collect::<rusqlite::Result<Vec<_>>>()?;
+    // Personal notes are candidate matches for recent discussions, even when
+    // the source fell out of the rolling conversation window. Never use them
+    // to manufacture recommendations by matching two old notes.
+    let mut saved = db.prepare(
+        "SELECT k.message,coalesce(s.parent,s.id),k.body FROM memories k
+        JOIN messages m ON m.id=k.message JOIN assistant_spaces s ON m.space=s.id
+        WHERE k.personal AND k.body!='' AND k.updated>=?1
+        AND NOT EXISTS(SELECT 1 FROM memory_paused p WHERE p.space=m.space)
+        ORDER BY k.updated DESC LIMIT 300",
+    )?;
+    let since = if s.policy.history { 0 } else { s.local_from };
+    let older = saved.query_map([since], |r| {
+        Ok(Line {
+            message: r.get(0)?,
+            work: r.get(1)?,
+            phrases: rules::phrases(&r.get::<_, String>(2)?),
+            note: true,
+        })
+    })?;
+    result.extend(older.collect::<rusqlite::Result<Vec<_>>>()?);
+    Ok(result)
 }
 fn candidates(db: &Connection, first: &Line, older: &[Line], now: i64) -> Result<usize> {
-    if first.phrases.is_empty() {
+    if first.note || first.phrases.is_empty() {
         return Ok(0);
     }
     let best = older

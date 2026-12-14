@@ -65,6 +65,12 @@
   flex: none;
   border-radius: 9px;
 }
+.check-file > .photo {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 7px;
+}
 .feature > .photo {
   height: 110px;
   width: 100%;

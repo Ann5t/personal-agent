@@ -3,9 +3,7 @@
 use super::{BROKEN, Entry, MAX_ROW, MAX_ROWS, SpaceKind, Summary, Version};
 use crate::{documents, encode, runs};
 use agent_domain as rules;
-use agent_protocol::{
-    Choice, MAX_SOURCE_BYTES, Message, Phase, Role, Space, goals::StepState, runs::Run,
-};
+use agent_protocol::{Choice, Message, Phase, Role, Space, goals::StepState, runs::Run};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
 
@@ -23,7 +21,13 @@ fn space(db: &Connection, s: Space, counts: &mut Summary) -> Result<()> {
     check_id(&s.id)?;
     timestamp(s.created)?;
     timestamp(s.updated)?;
-    ensure!(rules::label(&s.title)? == s.title, BROKEN);
+    ensure!(
+        rules::label(&s.title)? == s.title && s.instructions.chars().count() <= 8000,
+        BROKEN
+    );
+    if let Some(removed) = s.removed {
+        timestamp(removed)?;
+    }
     let kind = match s.kind {
         SpaceKind::Project => {
             counts.projects += 1;
@@ -36,8 +40,8 @@ fn space(db: &Connection, s: Space, counts: &mut Summary) -> Result<()> {
     };
     // Destination service choices must never come from the other computer.
     db.execute(
-        "INSERT INTO spaces(id,kind,title,parent,archived,config,created,updated)
-        VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        "INSERT INTO spaces(id,kind,title,parent,archived,config,created,updated,instructions,pinned,removed)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
         params![
             s.id,
             kind,
@@ -46,7 +50,7 @@ fn space(db: &Connection, s: Space, counts: &mut Summary) -> Result<()> {
             s.archived,
             encode(&Choice::default())?,
             s.created,
-            s.updated
+            s.updated,s.instructions,s.pinned,s.removed
         ],
     )?;
     Ok(())
@@ -84,7 +88,7 @@ fn message(db: &Connection, m: Message) -> Result<()> {
     Ok(())
 }
 
-fn version(db: &Connection, v: Version, bytes: &[u8]) -> Result<()> {
+fn version(db: &Connection, v: Version, data: &mut impl std::io::Read) -> Result<()> {
     timestamp(v.created)?;
     ensure!(
         (1..=MAX_ROWS as i64).contains(&v.version) && v.source.len() <= 2048,
@@ -95,13 +99,20 @@ fn version(db: &Connection, v: Version, bytes: &[u8]) -> Result<()> {
     })?;
     let mut pages = vec![];
     if let Some(index) = &v.pdf {
-        ensure!(
-            index.split('\x0c').count() <= 240 && bytes.starts_with(b"%PDF-"),
-            BROKEN
-        );
+        ensure!(index.split('\x0c').count() <= 240, BROKEN);
         pages.extend(index.split('\x0c').map(String::from));
     }
-    let file = rules::prepare_bytes(&name, bytes.to_vec(), false, &pages)?;
+    let mut file = crate::parts::restore_from(db, &name, v.length, &pages, data)?;
+    if let Some(index) = v.extracted {
+        ensure!(
+            rules::formats::wants_extraction(&file.mime)
+                && index.chars().count() <= 400_000
+                && !index.contains('\0'),
+            BROKEN
+        );
+        file.text = index;
+    }
+    ensure!(v.pdf.is_none() || file.mime == "application/pdf", BROKEN);
     ensure!(file.name == name && file.digest == v.digest, BROKEN);
     documents::write_revision(db, &v.file, v.version, &file, &v.source, v.created)
 }
@@ -112,6 +123,8 @@ fn receipt(db: &Connection, run: Run) -> Result<()> {
     timestamp(run.updated)?;
     ensure!(
         !run.stage.active()
+            && run.readout.as_ref().is_none_or(|s| !s.phase.active())
+            && (!run.input_removed || run.ticket.input.is_some())
             && run.output.len() <= agent_protocol::runs::OUTPUT_LIMIT
             && rules::runs::fingerprint(&run.ticket)? == run.fingerprint,
         BROKEN
@@ -123,9 +136,18 @@ fn receipt(db: &Connection, run: Run) -> Result<()> {
     )?;
     if let Some(input) = &run.ticket.input {
         let found:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM revisions r JOIN documents d ON r.document=d.id
-            WHERE d.id=?1 AND r.version=?2 AND d.space=?3 AND r.digest=?4 AND length(r.content)=?5)",
+            WHERE d.id=?1 AND r.version=?2 AND d.space=?3 AND r.digest=?4 AND coalesce(r.byte_count,length(r.content))=?5)",
             params![input.id,input.version,space,input.digest,input.size],|r|r.get(0))?;
-        ensure!(found, BROKEN);
+        if run.input_removed {
+            let exists: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM documents WHERE id=?1)",
+                [&input.id],
+                |r| r.get(0),
+            )?;
+            ensure!(!exists, BROKEN);
+        } else {
+            ensure!(found, BROKEN);
+        }
     }
     // There is no executable request or live lease for this history row.
     db.execute(
@@ -161,14 +183,10 @@ fn relations(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn take<'a>(data: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
-    let (out, rest) = data.split_at_checked(n).ok_or(BROKEN)?;
-    *data = rest;
-    Ok(out)
-}
-
-pub(super) fn apply(db: &Connection, mut data: &[u8]) -> Result<Summary> {
-    let created = i64::from_le_bytes(take(&mut data, 8)?.try_into()?);
+pub(super) fn apply(db: &Connection, mut data: impl std::io::BufRead) -> Result<Summary> {
+    let mut stamp = [0; 8];
+    data.read_exact(&mut stamp)?;
+    let created = i64::from_le_bytes(stamp);
     timestamp(created)?;
     let mut counts = Summary {
         created,
@@ -176,11 +194,15 @@ pub(super) fn apply(db: &Connection, mut data: &[u8]) -> Result<Summary> {
     };
     let mut n = 0;
     db.execute_batch("PRAGMA defer_foreign_keys=ON;")?;
-    while !data.is_empty() {
-        let len = u32::from_le_bytes(take(&mut data, 4)?.try_into()?) as usize;
+    while !data.fill_buf()?.is_empty() {
+        let mut length = [0; 4];
+        data.read_exact(&mut length)?;
+        let len = u32::from_le_bytes(length) as usize;
         n += 1;
         ensure!(n <= MAX_ROWS && len <= MAX_ROW, BROKEN);
-        let entry: Entry = serde_json::from_slice(take(&mut data, len)?)?;
+        let mut row = zeroize::Zeroizing::new(vec![0; len]);
+        data.read_exact(&mut row)?;
+        let entry: Entry = serde_json::from_slice(&row)?;
         match entry {
             Entry::Space(s) => space(db, *s, &mut counts)?,
             Entry::Message(m) => {
@@ -200,9 +222,7 @@ pub(super) fn apply(db: &Connection, mut data: &[u8]) -> Result<Summary> {
                 counts.files += 1;
             }
             Entry::Revision(v) => {
-                ensure!(v.length <= MAX_SOURCE_BYTES, BROKEN);
-                let bytes = take(&mut data, v.length)?;
-                version(db, v, bytes)?;
+                version(db, v, &mut data)?;
                 counts.versions += 1;
             }
             Entry::Note(message, file) => {
@@ -239,14 +259,36 @@ pub(super) fn apply(db: &Connection, mut data: &[u8]) -> Result<Summary> {
                     m.url.is_empty() || rules::web::citation(&m.url, "", "").is_some(),
                     BROKEN
                 );
-                db.execute("INSERT INTO notices(id,identity,anchor,peer,topic,title,summary,url,via,created,seen,archived,reply)
-                            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
-                    params![m.id,m.identity,m.anchor,m.peer,m.topic,m.title,m.summary,m.url,m.via,m.created,m.seen,m.archived,m.reply])?;
+                if let Some(report) = &m.brief {
+                    ensure!(
+                        report
+                            .links
+                            .iter()
+                            .all(|c| c.id.is_empty()
+                                && rules::web::citation(&c.url, "", "").is_some()),
+                        BROKEN
+                    );
+                }
+                db.execute("INSERT INTO notices(id,identity,anchor,peer,topic,title,summary,url,via,created,seen,archived,reply,brief)
+                            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+                    params![m.id,m.identity,m.anchor,m.peer,m.topic,m.title,m.summary,m.url,m.via,m.created,m.seen,m.archived,m.reply,encode(&m.brief)?])?;
                 counts.notices += 1;
             }
             Entry::Excluded(id) => {
                 db.execute("INSERT INTO inbox_excluded(space) VALUES(?1)", [id])?;
             }
+            Entry::Memory(record) => {
+                timestamp(record.updated)?;
+                crate::memory::insert(db, &record)?;
+            }
+            Entry::Skill(skill) => {
+                crate::skills::restore(db, skill)?;
+                counts.skills += 1;
+            }
+            Entry::MemoryPaused(id) => {
+                db.execute("INSERT INTO memory_paused(space) VALUES(?1)", [id])?;
+            }
+            Entry::Reminder(item) => crate::reminders::restore(db, item)?,
             Entry::Muted(topic) => {
                 db.execute(
                     "INSERT OR IGNORE INTO inbox_muted(topic) VALUES(?1)",
@@ -255,7 +297,7 @@ pub(super) fn apply(db: &Connection, mut data: &[u8]) -> Result<Summary> {
             }
         }
     }
-    ensure!(counts.projects + counts.chats > 0, BROKEN);
+    ensure!(counts.projects + counts.chats + counts.skills > 0, BROKEN);
     relations(db)?;
     Ok(counts)
 }

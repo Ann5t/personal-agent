@@ -1,172 +1,204 @@
 //! Optional prefetch after a notice is delivered. It has no access to login
 //! cookies, account tokens, proxy credentials or the user's browser session.
 use super::App;
-use agent_domain::inbox::documents::{attachments, public_page, valid_pdf};
-use agent_protocol::inbox::MAX_PDF;
+use crate::public;
+use agent_domain::inbox::documents::{attachments, public_page};
+use agent_protocol::inbox::PublicDns;
 use agent_storage::NoticeDownload;
-use reqwest::{Client, header, redirect};
-use std::{net::IpAddr, time::Duration};
-use tokio::{net::lookup_host, time::timeout};
+use reqwest::header;
+use std::time::Duration;
+use tokio::io::AsyncWriteExt;
+use tokio::time::timeout;
 use url::Url;
 
 enum Content {
-    Pdf(Vec<u8>),
+    File(std::fs::File),
     Page(String),
 }
 const MAX_HTML: usize = 768 * 1024;
 
-fn global(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v) => {
-            let [a, b, c, d] = v.octets();
-            !v.is_private()
-                && !v.is_loopback()
-                && !v.is_link_local()
-                && !v.is_documentation()
-                && a != 0
-                && a < 224
-                && !matches!(
-                    (a, b, c, d),
-                    (100, 64..=127, _, _)
-                        | (192, 0, 0, _)
-                        | (192, 88, 99, _)
-                        | (198, 18..=19, _, _)
-                        | (168, 63, 129, 16)
-                )
-        }
-        IpAddr::V6(v) => {
-            let [a, b, ..] = v.segments();
-            (0x2000..=0x3fff).contains(&a)
-                && !matches!(
-                    (a, b),
-                    (0x2001, 0..=0x01ff | 0x0db8) | (0x2002, _) | (0x3fff, 0..=0x0fff)
-                )
-        }
-    }
-}
-
 fn content_type(mime: &str) -> Option<bool> {
     match mime.split(';').next()?.trim().to_ascii_lowercase().as_str() {
         "text/html" | "application/xhtml+xml" => Some(false),
-        "application/pdf" | "application/octet-stream" | "application/x-pdf" => Some(true),
+        "application/pdf"
+        | "application/octet-stream"
+        | "application/x-pdf"
+        | "application/zip"
+        | "application/x-zip-compressed"
+        | "application/msword"
+        | "image/jpeg"
+        | "image/png"
+        | "image/gif"
+        | "image/webp" => Some(true),
+        s if s.starts_with("application/vnd.") => Some(true),
         _ => None,
     }
 }
 
-async fn get(url: &Url) -> Option<Content> {
-    let target = public_page(url.as_str())?;
-    let host = target.domain()?;
-    let addresses = timeout(Duration::from_secs(4), lookup_host((host, 443)))
-        .await
-        .ok()?
-        .ok()?
-        .collect::<Vec<_>>();
-    // Reject mixed answers. Pin every possible connection to validated addresses
-    // without replacing the hostname used for SNI or certificate verification.
-    if addresses.is_empty()
-        || addresses.len() > 64
-        || !addresses.iter().all(|addr| global(addr.ip()))
-    {
-        return None;
-    }
-    let agent = Client::builder()
-        .https_only(true)
-        .no_proxy()
-        .redirect(redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .referer(false)
-        .resolve_to_addrs(host, &addresses)
-        .timeout(Duration::from_secs(9))
-        .connect_timeout(Duration::from_secs(5))
-        .build()
-        .ok()?;
-    let mut res = agent
-        .get(target)
-        .header(header::ACCEPT, "application/pdf, text/html;q=0.9")
-        .header(header::ACCEPT_ENCODING, "identity")
-        .send()
-        .await
-        .ok()?;
-    if res.status() != reqwest::StatusCode::OK || !addresses.contains(&res.remote_addr()?) {
-        return None;
-    }
-    let pdf = content_type(res.headers().get(header::CONTENT_TYPE)?.to_str().ok()?)?;
-    let cap = if pdf { MAX_PDF } else { MAX_HTML };
-    if res.content_length().is_some_and(|n| n > cap as u64) {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = res.chunk().await.ok()? {
-        if bytes.len() + chunk.len() > cap {
-            return None;
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    if pdf {
-        valid_pdf(&bytes).then_some(Content::Pdf(bytes))
+const OVER: &str = "附件超出剩余缓存空间，可在助手设置中调整。";
+const STORAGE: &str = "附件暂时无法保存，请检查主设备可用空间。";
+const INVALID: &str = "网站返回的内容无法识别，请打开网站原件。";
+type Fetch<T> = Result<T, &'static str>;
+
+async fn get(url: &Url, budget: i64, dns: PublicDns) -> Fetch<Content> {
+    let mut res = public::read(url, dns).await?;
+    let file = content_type(
+        res.headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|h| h.to_str().ok())
+            .ok_or(INVALID)?,
+    )
+    .ok_or(INVALID)?;
+    let cap = if file { budget as u64 } else { MAX_HTML as u64 };
+    let limit = if file {
+        OVER
     } else {
-        String::from_utf8(bytes).ok().map(Content::Page)
+        "网页较大，请打开原文查看附件。"
+    };
+    if res.content_length().is_some_and(|n| n > cap) {
+        return Err(limit);
+    }
+    let mut written = 0u64;
+    let mut html = Vec::new();
+    let mut temp = if file {
+        Some(tokio::fs::File::from_std(
+            tempfile::tempfile().map_err(|_| STORAGE)?,
+        ))
+    } else {
+        None
+    };
+    while let Some(chunk) = res.chunk().await.map_err(|_| public::NETWORK)? {
+        written = written.checked_add(chunk.len() as u64).ok_or(limit)?;
+        if written > cap {
+            return Err(limit);
+        }
+        if let Some(file) = temp.as_mut() {
+            file.write_all(&chunk).await.map_err(|_| STORAGE)?;
+        } else {
+            html.extend_from_slice(&chunk);
+        }
+    }
+    if let Some(mut f) = temp {
+        f.flush().await.map_err(|_| STORAGE)?;
+        Ok(Content::File(f.into_std().await))
+    } else {
+        let mime = res
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
+        agent_domain::web::markup(&html, mime)
+            .map(Content::Page)
+            .map_err(|_| INVALID)
     }
 }
 
 impl App {
-    pub(super) fn start_notice_download(&self, item: NoticeDownload) {
-        if !self.db.can_download_notice(&item).unwrap_or(false) {
-            return;
+    pub(super) fn start_notice_download(&self, item: NoticeDownload) -> anyhow::Result<()> {
+        if !self.db.start_notice_fetch(&item)? {
+            return Ok(());
         }
+        self.changed();
         let app = self.clone();
         tokio::spawn(async move {
-            let _ = timeout(Duration::from_secs(25), app.download_notice(&item, get)).await;
+            app.refresh_attachments(&item).await;
         });
+        Ok(())
     }
-    async fn wants_pdf(&self, item: &NoticeDownload) -> bool {
-        !self.links.lock().await.has_remote() && self.db.can_download_notice(item).unwrap_or(false)
+    pub(crate) fn retry_notice_download(&self, id: &str) -> anyhow::Result<()> {
+        let item = self.db.retry_notice(id)?;
+        self.start_notice_download(item)
+    }
+    async fn refresh_attachments(&self, item: &NoticeDownload) {
+        let result = timeout(Duration::from_secs(140), self.download_notice(item, get))
+            .await
+            .unwrap_or(Err("附件下载超时。"));
+        if self
+            .db
+            .notice_issue(item, result.err().unwrap_or(""))
+            .is_ok()
+        {
+            self.changed();
+        }
+    }
+    async fn allowance(&self, item: &NoticeDownload) -> Option<(bool, i64)> {
+        if self.links.lock().await.has_remote() {
+            return None;
+        }
+        self.db.notice_budget(item).ok().flatten()
+    }
+    async fn keep_public(
+        &self,
+        item: &NoticeDownload,
+        url: &Url,
+        name: &str,
+        file: std::fs::File,
+    ) -> Fetch<()> {
+        if self.allowance(item).await.is_none() {
+            return Ok(());
+        }
+        let (db, item, url, name) = (
+            self.db.clone(),
+            item.clone(),
+            url.to_string(),
+            name.to_owned(),
+        );
+        let changed =
+            tokio::task::spawn_blocking(move || db.cache_notice_file(&item, &name, &url, file))
+                .await
+                .map_err(|_| STORAGE)?
+                .map_err(|e| {
+                    if e.is::<agent_domain::Invalid>() {
+                        INVALID
+                    } else {
+                        STORAGE
+                    }
+                })?;
+        if changed {
+            self.changed();
+        }
+        Ok(())
     }
     async fn download_notice(
         &self,
         item: &NoticeDownload,
-        fetch: impl AsyncFn(&Url) -> Option<Content>,
-    ) {
-        let Some(page) = public_page(item.url()) else {
-            return;
+        fetch: impl AsyncFn(&Url, i64, PublicDns) -> Fetch<Content>,
+    ) -> Fetch<()> {
+        let Some((extra, mut remaining)) = self.allowance(item).await else {
+            return Ok(());
         };
-        if !self.wants_pdf(item).await {
-            return;
-        }
-        let Some(payload) = fetch(&page).await else {
-            return;
-        };
-        let store = |url: &Url, name: &str, data: &[u8]| {
-            if self
-                .db
-                .cache_notice_pdf(item, name, url.as_str(), data)
-                .unwrap_or(false)
-            {
-                self.changed();
-            }
-        };
-        match payload {
-            Content::Pdf(data) => {
-                if self.wants_pdf(item).await {
-                    store(&page, item.title(), &data);
-                }
-            }
+        let page = public_page(item.url()).ok_or("此网站不支持自动下载，请打开原文。")?;
+        let dns = self.db.public_dns().map_err(|_| STORAGE)?;
+        match fetch(&page, remaining, dns).await? {
+            Content::File(f) => self.keep_public(item, &page, item.title(), f).await,
             Content::Page(text) => {
-                let Ok(files) =
-                    tokio::task::spawn_blocking(move || attachments(&page, &text)).await
-                else {
-                    return;
-                };
+                let files = tokio::task::spawn_blocking(move || attachments(&page, &text, extra))
+                    .await
+                    .map_err(|_| INVALID)?;
+                let mut result = Ok(());
                 for (url, name) in files {
-                    if !self.wants_pdf(item).await {
-                        return;
+                    if remaining <= 0 {
+                        return Err(OVER);
                     }
-                    if let Some(Content::Pdf(data)) = fetch(&url).await
-                        && self.wants_pdf(item).await
-                    {
-                        store(&url, &name, &data);
+                    if self.allowance(item).await.is_none() {
+                        return Ok(());
+                    }
+                    if self.db.public_dns().ok() != Some(dns) {
+                        return Err("解析方式已更新，请重试。");
+                    }
+                    match fetch(&url, remaining, dns).await {
+                        Ok(Content::File(f)) => {
+                            remaining = remaining
+                                .saturating_sub(f.metadata().map_or(remaining, |m| m.len() as i64));
+                            if let Err(e) = self.keep_public(item, &url, &name, f).await {
+                                result = Err(e);
+                            }
+                        }
+                        Ok(Content::Page(_)) => result = Err("部分附件需要在原网站打开。"),
+                        Err(e) => result = Err(e),
                     }
                 }
+                result
             }
         }
     }
@@ -175,6 +207,13 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::public::global;
+    use std::io::{Cursor, Write};
+    fn fixture(bytes: &[u8]) -> Fetch<Content> {
+        let mut file = tempfile::tempfile().map_err(|_| STORAGE)?;
+        file.write_all(bytes).map_err(|_| STORAGE)?;
+        Ok(Content::File(file))
+    }
     #[tokio::test]
     async fn one_click_document_is_subordinate_to_the_notice() -> anyhow::Result<()> {
         use agent_domain::web::citation;
@@ -209,6 +248,7 @@ mod tests {
         let mut policy = Policy {
             discovery_source: source,
             offline_pdf: true,
+            offline_extra: true,
             ..Policy::initial()
         };
         assert!(db.set_inbox(&policy, 1).is_err());
@@ -226,46 +266,130 @@ mod tests {
         )
         .unwrap();
         let item = db.deliver_follow(&job, Ok(vec![hit]))?.unwrap();
+        assert!(db.start_notice_fetch(&item)?);
+        assert!(!db.start_notice_fetch(&item)?);
+        assert!(db.inbox(false, None)?.notices[0].downloading);
         let calls = RefCell::new(Vec::new());
         let data = b"%PDF-1.7\nsample\n%%EOF";
-        app.download_notice(&item, async |url: &Url| {
+        let mut workbook = vec![0u8; 17 * 1024 * 1024 + 13];
+        workbook[..4].copy_from_slice(b"PK\x03\x04");
+        let tail = workbook.len() - 4;
+        workbook[tail..].copy_from_slice(b"PK\x05\x06");
+        app.download_notice(&item, async |url: &Url, _budget: i64, _: PublicDns| {
             calls.borrow_mut().push(url.to_string());
             match url.path() {
-                "/news" => Some(Content::Page(
+                "/news" => Ok(Content::Page(
                     r#"<a href="http://127.0.0.1/a.pdf">Bad</a>
-                   <a href="/a.pdf">报名附件</a><a href="/b.pdf">另一个</a>"#
+                   <a href="/a.pdf">报名附件</a><a href="/b.pdf">另一个</a>
+                   <a href="/form.xlsx">报名表</a><a href="/tool.exe">免安装</a>"#
                         .into(),
                 )),
-                "/a.pdf" => Some(Content::Pdf(data.to_vec())),
-                "/b.pdf" => Some(Content::Pdf(b"<html>error page</html>".to_vec())),
+                "/a.pdf" => fixture(data),
+                "/b.pdf" => fixture(b"<html>error page</html>"),
+                "/form.xlsx" => fixture(&workbook),
                 _ => panic!("unexpected destination"),
             }
         })
-        .await;
-        assert_eq!(calls.borrow().len(), 3);
+        .await
+        .expect_err("The second link returned a disguised HTML error page");
+        db.notice_issue(&item, INVALID)?;
+        assert!(!db.inbox(false, None)?.notices[0].downloading);
+        assert_eq!(db.inbox(false, None)?.notices[0].download_issue, INVALID);
+        let again = db.retry_notice(item.id())?;
+        assert!(db.start_notice_fetch(&again)?);
+        db.notice_issue(&again, "")?;
+        assert_eq!(calls.borrow().len(), 4);
         let notices = db.inbox(false, None)?.notices;
-        let pdfs = &notices[0].pdfs;
-        assert_eq!(pdfs.len(), 1);
-        assert_eq!(pdfs[0].name, "报名附件.pdf");
-        let id = &pdfs[0].id;
-        assert_eq!(db.notice_pdf(item.id(), id)?, data);
-        assert!(db.notice_pdf(&new_id(), id).is_err());
-        assert!(!db.cache_notice_pdf(
+        let files = &notices[0].files;
+        assert_eq!(files.len(), 2);
+        let pdf = files.iter().find(|f| f.name == "报名附件.pdf").unwrap();
+        let sheet = files.iter().find(|f| f.name == "报名表.xlsx").unwrap();
+        let id = &pdf.id;
+        assert_eq!(db.download_part(id, 1, 0, data.len())?, data);
+        assert!(db.open_notice_file(&new_id(), id, None).is_err());
+        assert!(db.document_header(id, 1).is_err());
+        assert!(!db.cache_notice_file(
             &item,
             "不同站点",
             "https://other.example.org/xx.pdf",
-            data
+            Cursor::new(data)
         )?);
-        assert!(!db.cache_notice_pdf(&item, "重复", "https://contest.example.org/xx.pdf", data)?);
-        policy.offline_pdf = false;
+        assert!(!db.cache_notice_file(
+            &item,
+            "重复",
+            "https://contest.example.org/xx.pdf",
+            Cursor::new(data)
+        )?);
+        assert_eq!(
+            db.download_header(&sheet.id, 1)?.size,
+            workbook.len() as i64
+        );
+        assert_eq!(
+            db.download_part(&sheet.id, 1, tail as i64, 4)?,
+            &workbook[tail..]
+        );
+        assert!(db.search("报名表", None)?.is_empty());
+        let (saved, _) = db.open_notice_file(item.id(), &sheet.id, Some(&project.id))?;
+        assert_eq!(saved.digest, sheet.digest);
+        assert!(saved.shared);
+        policy.offline_extra = false;
         db.set_inbox(&policy, 1)?;
-        assert!(!db.can_download_notice(&item)?);
-        assert!(db.notice_pdf(item.id(), id).is_err());
-        assert!(db.inbox(false, None)?.notices[0].pdfs.is_empty());
-        app.download_notice(&item, async |_: &Url| panic!("lost consent"))
-            .await;
+        assert!(db.download_header(&sheet.id, 1).is_err());
+        assert_eq!(
+            db.document_part(&saved.id, 1, tail as i64, 4)?,
+            &workbook[tail..]
+        );
+        assert_eq!(db.inbox(false, None)?.notices[0].files.len(), 1);
+        policy.offline_pdf = false;
+        db.set_inbox(&policy, 2)?;
+        assert!(db.notice_budget(&item)?.is_none());
+        assert!(db.download_part(id, 1, 0, data.len()).is_err());
+        assert!(db.inbox(false, None)?.notices[0].files.is_empty());
+        app.download_notice(&item, async |_: &Url, _: i64, _: PublicDns| {
+            panic!("lost consent")
+        })
+        .await
+        .unwrap();
         Ok(())
     }
+    #[tokio::test]
+    #[ignore = "fetches public W3C and Microsoft example files, requires internet"]
+    async fn public_document_transport() -> anyhow::Result<()> {
+        use std::io::{Read, Seek};
+        let samples = [
+            (
+                "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf",
+                "sample.pdf",
+            ),
+            (
+                "https://download.microsoft.com/download/1/4/E/14EDED28-6C58-4055-A65C-23B4DA81C4DE/Financial%20Sample.xlsx",
+                "sample.xlsx",
+            ),
+        ];
+        let mut count = 0;
+        for (link, name) in samples {
+            let url = Url::parse(link)?;
+            if let Ok(Content::File(mut f)) =
+                get(&url, 12 * 1024 * 1024, PublicDns::Cloudflare).await
+            {
+                f.rewind()?;
+                let mut b = vec![];
+                f.read_to_end(&mut b)?;
+                assert_eq!(
+                    agent_domain::inbox::documents::verified_name(&url, "sample", &b, &b, true)
+                        .as_deref(),
+                    Some(name)
+                );
+                println!("{name} • {} bytes", b.len());
+                count += 1;
+            } else {
+                eprintln!("Could not reach {name}");
+            }
+        }
+        assert_eq!(count, samples.len());
+        Ok(())
+    }
+
     #[test]
     fn public_only() {
         for ip in [

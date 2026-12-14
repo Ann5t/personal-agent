@@ -52,8 +52,10 @@ test('手机上打开两页中英手册，看完第 2 页返回，草稿和阅�
   await dialog(page).getByText('共读手册.pdf', { exact: true }).click()
   await expect(dialog(page).getByRole('img', { name: '第 1 页' })).toBeVisible()
   await expect(dialog(page)).toContainText('六月共读计划')
+  await expect(dialog(page).locator('.paper-tools')).toHaveCount(1)
   await button(page, '下一页').click()
   await expect(dialog(page)).toContainText('活动在晚上七点开始')
+  await expect(dialog(page).locator('.paper-tools')).toHaveCount(1)
   const ink = await dialog(page)
     .locator('canvas')
     .evaluate((canvas: HTMLCanvasElement) => {
@@ -98,6 +100,34 @@ async function sendQuestion(page: Page) {
   await button(page, '发送').click()
   await expect(page.locator('main .assistant .markup')).toContainText('七点')
 }
+
+test('手机追问原话时显示本页摘录，可以打开确切页面并返回', async ({ page, host, provider }) => {
+  await page.setViewportSize({ width: 360, height: 720 })
+  await visitWorkspace(page, host.url)
+  await setup(page, provider.url)
+  await project(page, '资料核对')
+  await button(page, '项目资料').click()
+  const chooser = page.waitForEvent('filechooser')
+  await button(page, '上传资料').click()
+  await (await chooser).setFiles(await book(page))
+  await expect(dialog(page)).toContainText('共读手册.pdf')
+  await button(page, '关闭').click()
+  await sendQuestion(page)
+  await expect(page.locator('main .passage')).toHaveCount(0)
+  await field(page).fill('请引用第二页里写明活动时间的原句')
+  await button(page, '发送').click()
+  const passage = page.locator('main .passage')
+  await expect(passage).toContainText('活动在晚上七点开始')
+  await expect(passage).not.toContainText('携带一本')
+  await expect(passage).not.toContainText('第 1 页')
+  await field(page).fill('记得带书')
+  await noClipping(page)
+  await snap(page, 'mobile-passage')
+  await passage.getByRole('button', { name: /共读手册.pdf.*第 2 页/ }).click()
+  await expect(dialog(page).getByRole('img', { name: '第 2 页' })).toBeVisible()
+  await button(page, '关闭').click()
+  await expect(field(page)).toHaveValue('记得带书')
+})
 
 test('错误 PDF 也能保留原件、下载，不能显示虚构页数或正文', async ({ page, host }) => {
   await visitWorkspace(page, host.url)
@@ -350,4 +380,142 @@ test('手机接着看第二页，引用第一页后在电脑翻页，核对引�
   } finally {
     await phone.close()
   }
+})
+
+test('17 MiB 教材按页加载，模型实际收到原页图，追问下一页，引用和下载回到同一版本', async ({
+  page,
+  host,
+  provider,
+}) => {
+  test.setTimeout(120_000)
+  await page.setViewportSize({ width: 390, height: 810 })
+  const ranges: string[] = []
+  page.on('request', (r) => {
+    if (r.url().includes('/api/download/') && r.headers()['range'])
+      ranges.push(r.headers()['range'])
+  })
+  await visitWorkspace(page, host.url)
+  await setup(page, provider.url)
+  await project(page, '光电学')
+  await button(page, '项目资料').click()
+  const pdf = await book(page)
+  const raw = pdf.buffer
+  // Add legal whitespace before xref, leaving the original object offsets intact.
+  const xref = raw.lastIndexOf(Buffer.from('\nxref\n'))
+  expect(xref).toBeGreaterThan(0)
+  const extra = Buffer.alloc(17 * 1024 * 1024, 32)
+  const tail = raw
+    .subarray(xref + 1)
+    .toString('latin1')
+    .replace(/startxref\s+(\d+)/, (_m, n) => 'startxref\n' + (Number(n) + extra.length))
+  const bytes = Buffer.concat([raw.subarray(0, xref + 1), extra, Buffer.from(tail, 'latin1')])
+  const select = page.waitForEvent('filechooser')
+  await button(page, '上传资料').click()
+  await (await select).setFiles({ ...pdf, buffer: bytes })
+  const row = dialog(page).getByText(pdf.name, { exact: true })
+  await expect(row).toBeVisible({ timeout: 60000 })
+  // A range failure after upload must not be confused with a corrupt file.
+  // Retry the same stored version in place, without selecting it again.
+  let interrupted = false
+  await page.route('**/api/download/**', async (route) => {
+    if (!interrupted && route.request().headers().range) {
+      interrupted = true
+      await route.fulfill({ status: 503, body: '' })
+    } else await route.continue()
+  })
+  await row.click()
+  await expect(dialog(page)).toContainText('原页读取中断')
+  await expect(button(page, '下载原件')).toBeEnabled()
+  await button(page, '重试预览').click()
+  await expect(dialog(page)).toContainText('六月共读计划', { timeout: 18000 })
+  expect(ranges.length).toBeGreaterThan(1)
+  const dl = page.waitForEvent('download')
+  await button(page, '下载原件').click()
+  const { readFile } = await import('node:fs/promises')
+  const original = await readFile(await (await dl).path())
+  expect(original.equals(bytes)).toBeTruthy()
+  await button(page, '关闭').click()
+  for (const [i, text] of ['看一下原文第1页的标题', '下一页呢'].entries()) {
+    await button(page, '选择本条消息的模型和联网').click()
+    await page.locator('.model-name').click()
+    await dialog(page)
+      .getByRole('button', { name: /长名称用于/ })
+      .click()
+    await page.keyboard.press('Escape')
+    await field(page).fill(text)
+    await button(page, '发送').click()
+    await expect.poll(() => provider.calls.length, { timeout: 20000 }).toBe(i + 1)
+    const messages = provider.calls[i].messages as { role: string; content: unknown }[]
+    const last = messages.at(-1)!.content as { text?: string; image_url?: { url: string } }[]
+    expect(last[0].text).toBe(text)
+    const pixels = last[1].image_url!.url
+    expect(pixels.startsWith('data:image/jpeg;base64,')).toBeTruthy()
+    const context = messages.find((m) => String(m.content).startsWith('【应用资料】'))!
+    expect(context.content).toContain('第 ' + (i + 1) + ' 页的原页图')
+    expect(context.content).not.toContain('"url":""')
+    const color = await page.evaluate(async (url) => {
+      const img = new Image()
+      img.src = url
+      await img.decode()
+      const canvas = document.createElement('canvas')
+      canvas.width = img.width
+      canvas.height = img.height
+      const ctx = canvas.getContext('2d')!
+      ctx.drawImage(img, 0, 0)
+      const data = ctx.getImageData(0, 0, img.width, img.height).data
+      let n = 0
+      for (let j = 0; j < data.length; j += 4) if (data[j + 1] > data[j] + 30) n++
+      return n
+    }, pixels)
+    expect(color).toBeGreaterThan(100)
+    await expect(button(page, '查看依据')).toHaveCount(i + 1)
+    await button(page, '查看依据').last().click()
+    await expect(dialog(page)).toContainText('第 ' + (i + 1) + ' 页 · 原页图')
+    await snap(page, 'pdf-evidence-' + (i + 1))
+    await dialog(page)
+      .getByText(/共读手册/)
+      .first()
+      .click()
+    await expect(dialog(page).getByRole('img', { name: '第 ' + (i + 1) + ' 页' })).toBeVisible()
+    await button(page, '关闭').click()
+  }
+})
+
+test('在 PDF 原件中跨页查找，标亮后返回先收起查找，停留在结果页', async ({ page, host }) => {
+  await page.setViewportSize({ width: 320, height: 655 })
+  await visitWorkspace(page, host.url)
+  await project(page, '校对手册')
+  await button(page, '项目资料').click()
+  const chooser = page.waitForEvent('filechooser')
+  await button(page, '上传资料').click()
+  await (await chooser).setFiles(await book(page))
+  const sheet = dialog(page)
+  await sheet
+    .getByRole('button', { name: /共读手册.pdf/ })
+    .first()
+    .click()
+  await expect(sheet.getByRole('img', { name: '第 1 页' })).toBeVisible()
+  await button(page, '在 PDF 中查找').click()
+  const input = sheet.getByLabel('查找文档中的文字')
+  await input.fill('the LIBRARY')
+  await input.press('Enter')
+  await expect(sheet.getByRole('img', { name: '第 2 页' })).toBeVisible()
+  await expect(sheet.locator('.paper-match').first()).toBeVisible()
+  await noClipping(page)
+  await expect(sheet.locator('.paper-match').first()).toBeInViewport()
+  await expect(sheet.locator('.paper-match').first()).toHaveCSS(
+    'background-color',
+    'rgba(255, 200, 66, 0.5)',
+  )
+  await snap(page, 'pdf-find')
+  await input.fill('不在文档中')
+  await sheet.getByRole('button', { name: '查找', exact: true }).click()
+  await expect(sheet).toContainText('在可读文字中未找到')
+  await input.fill('活动在晚上')
+  await input.press('Enter')
+  await expect(sheet.locator('.paper-match').first()).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(input).toHaveCount(0)
+  await expect(sheet.getByRole('img', { name: '第 2 页' })).toBeVisible()
+  await expect(sheet.locator('.paper-match')).toHaveCount(0)
 })

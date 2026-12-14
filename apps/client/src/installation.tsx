@@ -129,7 +129,7 @@ export function Installation() {
         {!canInstall && (!checked || error || offer) ? (
           <p className="hint">
             {android
-              ? '可从 GitHub 获取新版，或者用主服务提供的安装包更新。'
+              ? '可从 GitHub 获取新版，或者用主设备提供的安装包更新。'
               : win
                 ? '手动更新时，退出应用并运行 ' + arch + ' 安装包即可升级。'
                 : '在终端运行 ~/personal-agent，选 4 更新。'}

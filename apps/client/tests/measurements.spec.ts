@@ -50,9 +50,9 @@ async function prepare(page: Page, url: string, endpoint: string) {
   await nav(page)
   await button(page, '设置').click()
   await button(page, '我的设备').click()
-  await page.getByRole('button', { name: /在本机运行 Python/ }).click()
-  await button(page, '检查并开启').click()
-  await expect(button(page, '关闭本机执行')).toBeVisible({ timeout: 12000 })
+  await page.locator('.device-item').filter({ hasText: '本机' }).click()
+  await page.getByLabel('作为执行端').click()
+  await expect(page.getByLabel('作为执行端')).toBeChecked({ timeout: 12000 })
   await button(page, '关闭').click()
   await project(page, '测量记录')
   await button(page, '项目资料').click()
@@ -173,5 +173,71 @@ test.describe('@executor 用上传的资料计算', () => {
     await button(page, '恢复这个版本').click()
     await button(page, '确认恢复').click()
     await expect(dialog(page)).toContainText('第 3 版')
+  })
+  test('复测结果只能在重新核对当前版本后采用，迟到的旧确认不会修改表格', async ({
+    page,
+    host,
+    provider,
+    request,
+  }) => {
+    test.setTimeout(50000)
+    await page.setViewportSize({ width: 342, height: 660 })
+    await prepare(page, host.url, provider.url)
+    const [origin, token] = host.url.split('#')
+    const api = async (data: object) => {
+      const res = await request.post(origin + 'api', {
+        headers: { Authorization: 'Bearer ' + token },
+        data,
+      })
+      if (!res.ok()) throw Error(await res.text())
+      return res.json()
+    }
+    const [doc] = await api({ op: 'files' })
+    await field(page).fill('用我选的记录画变化曲线')
+    await button(page, '发送').click()
+    await page.getByRole('button', { name: /等你确认/ }).click()
+    await page.getByLabel('计算用的数据').selectOption({ index: 1 })
+    await button(page, '仅允许这次').click()
+    await expect(button(page, '打开运行结果')).toBeVisible({ timeout: 12000 })
+    const newer = '时间 (s),读数 (mV)\n0,188\n1,270'
+    await api({
+      op: 'revise',
+      id: doc.id,
+      base: 1,
+      file: {
+        name: doc.name,
+        shared: true,
+        mime: doc.mime,
+        data: Buffer.from(newer).toString('base64'),
+      },
+    })
+    await button(page, '打开运行结果').click()
+    const compare = async () => {
+      await button(page, '存入项目资料').click()
+      await page.getByLabel('保存方式').selectOption('revise')
+      await button(page, '核对变化').click()
+    }
+    await compare()
+    await expect(dialog(page).locator('.revision-diff .old')).toContainText('1,270')
+    await expect(dialog(page).locator('.revision-diff .new')).toContainText('28.40')
+    await noClipping(page)
+    await snap(page, 'compare-incoming')
+    await api({ op: 'restore', id: doc.id, base: 2, version: 1 })
+    await expect(dialog(page)).toContainText('资料又有变化')
+    await expect(button(page, '采用结果')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(dialog(page)).toContainText('执行详情')
+    await button(page, '取消').click()
+    await compare()
+    await expect(button(page, '打开第 3 版')).toBeVisible()
+    await button(page, '采用结果').click()
+    await button(page, '打开已存资料').click()
+    await button(page, '来源与历史版本').click()
+    await expect(dialog(page)).toContainText('第 4 版')
+    const current = await api({ op: 'content', id: doc.id })
+    expect(current.table.rows[0]).toEqual(['0', '22.0', '44.0'])
+    expect((await api({ op: 'content', id: doc.id, version: 2 })).text).toBe(newer)
+    expect((await api({ op: 'content', id: doc.id, version: 3 })).text).toBe(data)
+    expect(provider.calls).toHaveLength(1)
   })
 })

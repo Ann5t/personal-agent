@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { ChevronRight, ChevronLeft, Globe, Plus, Trash2, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, ChevronLeft, Globe, Plus, Trash2, X } from 'lucide-react'
 import { api } from './api'
 import { BackStep, Busy, Header, Icon, Problem, Row, useAction } from './primitives'
-import { modeLabels, type Api, type Choice, type Service } from './schema'
+import { modeLabels, type Api, type Choice, type Service, type PublicDns } from './schema'
 import { useSession } from './workspace'
 
 const providers = [
@@ -23,6 +23,55 @@ export const deepseekSource = (s: Service) =>
   ['https://api.deepseek.com', 'https://api.deepseek.com/v1'].includes(s.endpoint)
 export const searchable = (s: Service) =>
   s.api === 'deepseek' || providers.some((p) => p.api === s.api)
+
+function PublicPages() {
+  const { info, refresh, notice } = useSession()
+  const { run, error, busy } = useAction()
+  const [chosen, choose] = useState<PublicDns>()
+  const current = info.public_dns || 'system'
+  const value = chosen || current
+  return (
+    <details className="inbox-schedule">
+      <summary>公开网页与附件</summary>
+      <div className="stack">
+        <label>
+          域名解析方式
+          <select
+            value={value}
+            onChange={(e) => choose(e.target.value as PublicDns)}
+            disabled={busy}
+          >
+            <option value="system">系统默认</option>
+            <option value="cloudflare">Cloudflare</option>
+            <option value="google">Google Public DNS</option>
+          </select>
+        </label>
+        <p className="hint">
+          {value === 'system'
+            ? '使用代理的虚拟地址时，主设备可能无法打开原文。可选择公开解析服务。'
+            : '主设备会把要访问的公开网站域名发给所选解析服务，不发送问题、文件和网页路径。'}
+        </p>
+        <Problem text={error} />
+        {current !== value && (
+          <button
+            className="subtle"
+            disabled={busy}
+            onClick={() =>
+              run(async () => {
+                await api({ op: 'public_dns', expected: current, chosen: value })
+                await refresh()
+                choose(undefined)
+                notice('已更新公开网页的解析方式')
+              })
+            }
+          >
+            保存解析设置
+          </button>
+        )}
+      </div>
+    </details>
+  )
+}
 
 export function WebSettings() {
   const { info, panel } = useSession()
@@ -58,6 +107,7 @@ export function WebSettings() {
           接入搜索来源
         </Row>
       </section>
+      <PublicPages />
       <p className="hint">
         {info.linked && '正在管理“' + info.linked.name + '”上的搜索来源。'}
         点输入框旁的模型名，选择联网范围。助手自动查新可在助手设置中单独开启。
@@ -325,7 +375,13 @@ export function WebChoice({
   native,
   add,
   compact = false,
+  open,
+  expand,
+  recent,
 }: {
+  open: boolean
+  expand: (open: boolean) => void
+  recent: string[]
   value: Choice
   choose: (value: Choice) => void
   native: boolean
@@ -334,9 +390,12 @@ export function WebChoice({
 }) {
   const { info, notice } = useSession()
   const sources = info.services.filter((s) => searchable(s) && (!native || s.id !== value.service))
-  const selected = sources.filter((s) => value.sources.includes(s.id)).map((s) => s.id)
+  const chosen = sources.filter((s) => value.sources.includes(s.id))
+  const selected = chosen.map((s) => s.id)
+  const previous = sources.filter((s) => recent.includes(s.id)).map((s) => s.id)
   const unlisted = selected.length !== value.sources.length
   function move(web: Choice['web']) {
+    expand(web === 'multiple')
     if (web === 'multiple' && !sources.length) {
       add()
       return
@@ -348,7 +407,9 @@ export function WebChoice({
         web === 'multiple'
           ? selected.length
             ? selected
-            : sources.slice(0, 6).map((s) => s.id)
+            : recent.length
+              ? previous
+              : sources.slice(0, 6).map((s) => s.id)
           : [],
     })
   }
@@ -377,7 +438,7 @@ export function WebChoice({
       </div>
       {!native && value.web !== 'multiple' && (
         <small>
-          {value.model ? '这个模型没有自带搜索，可选多源搜索。' : '选定模型后可用它自带的搜索。'}
+          {value.model ? '此模型可搭配独立搜索来源。' : '选择模型后显示可用的联网方式。'}
         </small>
       )}
       {value.web === 'multiple' && compact && (
@@ -385,25 +446,47 @@ export function WebChoice({
       )}
       {value.web === 'multiple' && !compact && (
         <div className="web-options">
-          <small>{native ? '模型联网和以下来源' : '独立搜索来源'}</small>
-          {unlisted && (
-            <p role="alert" className="hint">
-              有来源已移除。请重新选择联网范围。
-            </p>
+          <button
+            type="button"
+            className="picked-sources"
+            aria-expanded={open || unlisted || !selected.length}
+            onClick={() => expand(!open)}
+          >
+            <span>
+              {native ? '额外来源' : '搜索来源'}
+              {chosen.length > 1 ? ' · ' + chosen.length + ' 家' : ''}
+            </span>
+            <span>{chosen.map((s) => s.name).join('、')}</span>
+            {open || unlisted || !selected.length ? <ChevronDown /> : <ChevronRight />}
+          </button>
+          {(open || unlisted || !selected.length) && (
+            <>
+              <small>{native ? '模型联网和以下来源同时使用。' : ''}独立来源只接收检索词。</small>
+              {!unlisted && !selected.length && (
+                <p role="alert" className="hint">
+                  请重新选择搜索来源。
+                </p>
+              )}
+              {unlisted && (
+                <p role="alert" className="hint">
+                  有来源已移除。请重新选择联网范围。
+                </p>
+              )}
+              {sources.map((s) => (
+                <label key={s.id} className="check">
+                  <input
+                    type="checkbox"
+                    checked={selected.includes(s.id)}
+                    onChange={() => toggle(s.id)}
+                  />
+                  <span>{s.name}</span>
+                </label>
+              ))}
+              <Row icon={<Plus />} onClick={add}>
+                接入搜索来源
+              </Row>
+            </>
           )}
-          {sources.map((s) => (
-            <label key={s.id} className="check">
-              <input
-                type="checkbox"
-                checked={selected.includes(s.id)}
-                onChange={() => toggle(s.id)}
-              />
-              <span>{s.name}</span>
-            </label>
-          ))}
-          <Row icon={<Plus />} onClick={add}>
-            接入搜索来源
-          </Row>
         </div>
       )}
     </section>

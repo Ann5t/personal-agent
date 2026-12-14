@@ -48,6 +48,12 @@ public final class MainActivity extends Activity {
     private static final int QR_PERMISSION = 105, PHOTO_PERMISSION = 106;
     private volatile boolean scannerVisible;
     private PermissionRequest scanRequest;
+    private final MobileSpeech speech = new MobileSpeech(this, this::speechResult);
+
+    private void speechResult(String id, String status, String value) {
+        if (loaded) emit("speechResult", new org.json.JSONArray()
+            .put(id).put(status).put(value).toString());
+    }
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static native String startLocal(String directory, byte[] secret);
     private FrameLayout root;
@@ -59,6 +65,7 @@ public final class MainActivity extends Activity {
     private ValueCallback<Uri[]> choice;
     private Uri capture;
     private String exportPath;
+    private String exportOwner;
     private final MobileUpdate update = new MobileUpdate(this, IO, state -> {
         emit("installationStatus", org.json.JSONObject.quote(state));
     });
@@ -72,6 +79,7 @@ public final class MainActivity extends Activity {
     // The Activity and the system job share one application process and one
     // keystore envelope, including on a cold start from the background.
     static synchronized String startFor(Context context) throws Exception {
+        IsolatedRunner.context = context.getApplicationContext();
         System.loadLibrary("agent_hub");
         File directory = context.getNoBackupFilesDir();
         byte[] secret = LocalKey.load(directory);
@@ -243,7 +251,7 @@ public final class MainActivity extends Activity {
         root.requestApplyInsets();
         web.loadUrl(local);
         root.postDelayed(() -> {
-            if (!loaded && alive()) failure("启动等待超时。请检查与主服务的连接后重试，无需清除数据。");
+            if (!loaded && alive()) failure("启动等待超时。请检查与主设备的连接后重试，无需清除数据。");
         }, 25000);
     }
 
@@ -263,6 +271,7 @@ public final class MainActivity extends Activity {
     @Override protected void onStop() {
         visible = false;
         scannerVisible = false;
+        speech.stop();
         super.onStop();
     }
 
@@ -361,6 +370,22 @@ public final class MainActivity extends Activity {
     }
 
     private final class Bridge {
+        @JavascriptInterface public boolean hasRecognition() { return speech.hasRecognition(); }
+        @JavascriptInterface public boolean hasReader() { return speech.hasReader(); }
+        @JavascriptInterface public void dictate(String id) {
+            if (id == null || !id.matches("[a-z0-9-]{1,64}")) return;
+            runOnUiThread(() -> {
+                if (alive() && visible && loaded) speech.dictate(id);
+            });
+        }
+        @JavascriptInterface public void readAloud(String id, String text, String language) {
+            if (id == null || !id.matches("[a-z0-9-]{1,64}")) return;
+            runOnUiThread(() -> {
+                if (alive() && visible && loaded) speech.read(id, text, language);
+            });
+        }
+        @JavascriptInterface public void stopReading() { runOnUiThread(speech::stop); }
+
         @JavascriptInterface public void scanning(boolean enabled) { scannerVisible = enabled; }
         @JavascriptInterface public boolean watching() { return InboxJob.enabled(MainActivity.this); }
         @JavascriptInterface public void watch(boolean allow) { runOnUiThread(() -> watchInbox(allow)); }
@@ -392,19 +417,30 @@ public final class MainActivity extends Activity {
             });
         }
 
-        @JavascriptInterface public void save(String id, int version, String name, String type) {
+        @JavascriptInterface public void save(String id, int version, String name, String type, String owner) {
+            if (owner == null || !owner.matches("[a-f0-9-]{36}")) return;
             if (id == null || !id.matches("[a-f0-9-]{36}") || version < 1 || name == null ||
                 name.contains("/") || name.contains("\\") || name.length() > 512) return;
-            pickDestination("api/download/" + id + "/" + version, name, type);
+            pickDestination("api/download/" + id + "/" + version, name, type, owner);
+        }
+
+        @JavascriptInterface public void saveTranscript(String id, String format, String name, String owner) {
+            if (owner == null || !owner.matches("[a-f0-9-]{36}") ||
+                id == null || !id.matches("[a-f0-9-]{36}") ||
+                !("md".equals(format) || "zip".equals(format) || "materials".equals(format)) ||
+                name == null || name.contains("/") || name.contains("\\") ||
+                name.length() > 512 || !name.endsWith("md".equals(format) ? ".md" : ".zip")) return;
+            pickDestination("api/export/" + id + "/" + format, name,
+                "md".equals(format) ? "text/markdown" : "application/zip", owner);
         }
 
         @JavascriptInterface public void saveBackup(String id, String name) {
             if (id == null || !id.matches("[a-f0-9-]{36}") || name == null ||
                 !name.matches("个人助手-[0-9]{8}-[0-9]{6}[.]pabackup")) return;
-            pickDestination("api/backup/" + id + "/file", name, "application/octet-stream");
+            pickDestination("api/backup/" + id + "/file", name, "application/octet-stream", "");
         }
 
-        private void pickDestination(String path, String name, String type) {
+        private void pickDestination(String path, String name, String type, String owner) {
             runOnUiThread(() -> {
                 if (!alive()) return;
                 if (exportPath != null) {
@@ -412,6 +448,7 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 exportPath = path;
+                exportOwner = owner;
                 try {
                     startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
                         .setType(type == null ? "application/octet-stream" : type)
@@ -465,7 +502,7 @@ public final class MainActivity extends Activity {
                 Intent intent;
                 if (photos && Build.VERSION.SDK_INT >= 33) {
                     intent = new Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*");
-                    if (multiple) intent.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, Math.min(12, MediaStore.getPickImagesMaxLimit()));
+                    if (multiple) intent.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, MediaStore.getPickImagesMaxLimit());
                 } else {
                     intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                         .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple).setType(photos ? "image/*" : "*/*");
@@ -495,6 +532,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (code == MobileSpeech.REQUEST) {
+            speech.receive(result, data);
+            return;
+        }
         if (code == MobileUpdate.ALLOW) {
             update.afterSettings();
             return;
@@ -505,10 +546,12 @@ public final class MainActivity extends Activity {
         }
         if (code == SAVE) {
             String path = exportPath;
+            String owner = exportOwner;
+            exportOwner = null;
             exportPath = null;
             if (path != null && result == RESULT_OK && data != null && externalDocument(data.getData())) {
                 Uri destination = data.getData();
-                IO.execute(() -> export(path, destination));
+                IO.execute(() -> export(path, destination, owner));
             } else if (path != null && path.startsWith("api/backup/")) {
                 toast(result == RESULT_CANCELED ? "已取消保存" : "未选中可保存的位置。");
             }
@@ -523,7 +566,7 @@ public final class MainActivity extends Activity {
             if (clip == null) {
                 if (externalDocument(data.getData())) files.add(data.getData());
             } else {
-                for (int i = 0; i < clip.getItemCount() && i < 13; i++) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
                     Uri item = clip.getItemAt(i).getUri();
                     if (externalDocument(item)) files.add(item);
                 }
@@ -532,30 +575,32 @@ public final class MainActivity extends Activity {
         finishChoice(files.isEmpty() ? null : files.toArray(new Uri[0]));
     }
 
-    private void export(String path, Uri destination) {
+    private void export(String path, Uri destination, String owner) {
         HttpURLConnection connection = null;
         try {
             connection = (HttpURLConnection) new URL(origin + path).openConnection(Proxy.NO_PROXY);
             connection.setRequestProperty("Authorization", "Bearer " + session);
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(3000);
-            connection.setReadTimeout(15000);
+            if (owner != null && !owner.isEmpty()) connection.setRequestProperty("X-Workspace", owner);
+            boolean transcript = path.startsWith("api/export/");
+            connection.setReadTimeout(transcript ? 600000 : 60000);
             if (connection.getResponseCode() != 200) throw new IllegalStateException();
             boolean backup = path.startsWith("api/backup/");
-            int expected = connection.getContentLength();
+            long expected = Long.parseLong(connection.getHeaderField("Content-Length"));
             if (backup && expected <= 0) throw new IllegalStateException();
             try (InputStream in = connection.getInputStream();
                  OutputStream out = getContentResolver().openOutputStream(destination, "w")) {
                 if (out == null) throw new IllegalStateException();
                 byte[] buffer = new byte[32768];
-                int written = 0;
+                long written = 0;
                 for (int n; (n = in.read(buffer)) != -1;) {
                     out.write(buffer, 0, n);
                     written += n;
                 }
                 if (expected >= 0 && written != expected) throw new IllegalStateException();
             }
-            toast(backup ? "已保存加密备份" : "已保存原件");
+            toast(backup ? "已保存加密备份" : path.endsWith("/materials") ? "已导出项目资料" : transcript ? "已导出对话" : "已保存原件");
         } catch (Exception e) {
             toast("未能保存文件，请检查目标位置。");
         } finally {
@@ -579,6 +624,7 @@ public final class MainActivity extends Activity {
     @Override public void onBackPressed() { back(); }
     @Override protected void onDestroy() {
         endLoginWait();
+        speech.stop();
         scannerVisible = false;
         if (scanRequest != null) { scanRequest.deny(); scanRequest = null; }
         update.discard();

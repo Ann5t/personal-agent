@@ -25,6 +25,7 @@ impl Lab {
         let space = hub.create_space(SpaceKind::Project, "对照").unwrap().id;
         let message = new_id();
         let target = Target {
+            tools: vec![],
             id: new_id(),
             name: "书房".into(),
             platform: "linux".into(),
@@ -39,6 +40,7 @@ impl Lab {
             .propose_script(
                 &message,
                 &Proposal {
+                    tool: None,
                     target,
                     title: "求和".into(),
                     code: code.into(),
@@ -84,6 +86,7 @@ impl Lab {
     }
     fn event(&self, sequence: u32, stage: Stage) -> Event {
         Event {
+            files: vec![],
             id: self.ticket.id.clone(),
             fingerprint: self.fingerprint.clone(),
             sequence,
@@ -271,6 +274,7 @@ fn changing_a_script_after_receipt_cannot_start_it() {
 
 fn sample(body: &str) -> agent_domain::PreparedFile {
     agent_domain::PreparedFile {
+        staged: None,
         name: "原始记录.csv".into(),
         mime: "text/plain".into(),
         data: body.as_bytes().to_vec(),
@@ -281,6 +285,7 @@ fn sample(body: &str) -> agent_domain::PreparedFile {
 }
 fn selection(file: &agent_protocol::Document) -> Input {
     Input {
+        window: None,
         id: file.id.clone(),
         name: file.name.clone(),
         version: file.version,
@@ -305,6 +310,7 @@ fn approve_data(l: &Lab, input: &Input) -> Run {
             Decision::Allow,
             None,
             Some(input.clone()),
+            None,
         )
         .unwrap()
 }
@@ -343,8 +349,14 @@ fn data_needs_an_explicit_current_selection_from_the_originating_space() {
         .unwrap()
         .remove(0);
     let review = |file| {
-        l.hub
-            .review_execution(&l.ticket.id, &l.fingerprint, Decision::Allow, None, file)
+        l.hub.review_execution(
+            &l.ticket.id,
+            &l.fingerprint,
+            Decision::Allow,
+            None,
+            file,
+            None,
+        )
     };
     assert!(review(None).is_err());
     assert!(review(Some(selection(&private))).is_err());
@@ -372,7 +384,8 @@ fn data_needs_an_explicit_current_selection_from_the_originating_space() {
                 &plain.fingerprint,
                 Decision::Allow,
                 None,
-                Some(selection(&plain_file))
+                Some(selection(&plain_file)),
+                None
             )
             .is_err()
     );
@@ -387,21 +400,21 @@ fn only_the_reviewed_version_crosses_the_receipt_channel_until_start() {
     let hash = &run.fingerprint;
     assert_ne!(hash, &l.fingerprint);
     assert_eq!(l.hub.next_job(device).unwrap().unwrap(), run.ticket);
-    assert!(l.hub.execution_input(&device.id, id, hash).is_err());
+    assert!(l.hub.execution_input(&device.id, id, hash, 0).is_err());
     assert!(l.hub.received(&device.id, id, &l.fingerprint).is_err());
     receive_data(&l, &run);
     l.hub
         .revise(&f.id, 1, &sample("秒,数\n1,200"), "更新")
         .unwrap();
-    assert!(l.hub.execution_input("other", id, hash).is_err());
+    assert!(l.hub.execution_input("other", id, hash, 0).is_err());
     for _ in 0..2 {
         assert_eq!(
-            l.hub.execution_input(&device.id, id, hash).unwrap(),
+            l.hub.execution_input(&device.id, id, hash, 0).unwrap(),
             "秒,数\n1,3\n2,8".as_bytes()
         );
     }
     finish_data(&l, &run);
-    assert!(l.hub.execution_input(&device.id, id, hash).is_err());
+    assert!(l.hub.execution_input(&device.id, id, hash, 0).is_err());
     assert_eq!(
         l.hub.preview_result(id).unwrap().table.unwrap().rows[1],
         ["2", "16"]
@@ -417,12 +430,23 @@ fn restore_while_running_retains_both_results_and_never_overwrites() {
         .unwrap();
     let run = approve_data(&l, &selection(&second));
     receive_data(&l, &run);
-    let keep = |revise| l.hub.keep_result(&run.ticket.id, &run.fingerprint, revise);
+    let keep = |revise: bool| {
+        l.hub
+            .keep_result(&run.ticket.id, &run.fingerprint, revise.then_some(2))
+    };
     assert!(keep(false).is_err());
     l.hub.restore(&f.id, 2, 1).unwrap();
     finish_data(&l, &run);
     assert!(keep(true).is_err());
-    assert!(!l.hub.preview_result(&run.ticket.id).unwrap().may_revise);
+    assert_eq!(
+        l.hub
+            .preview_result(&run.ticket.id)
+            .unwrap()
+            .target
+            .unwrap()
+            .version,
+        3
+    );
     let fresh = keep(false).unwrap();
     assert_ne!(fresh.id, f.id);
     assert_eq!(keep(false).unwrap().id, fresh.id);
@@ -439,13 +463,45 @@ fn restore_while_running_retains_both_results_and_never_overwrites() {
     assert_eq!(l.hub.files(Some(&l.space)).unwrap().len(), 2);
 }
 #[test]
+fn reviewed_current_version_can_gain_a_successor_but_a_stale_review_cannot() {
+    let (l, f) = data_lab();
+    let run = approve_data(&l, &f);
+    receive_data(&l, &run);
+    let second = l
+        .hub
+        .revise(&f.id, 1, &sample("秒,数\n1,12"), "另一次采样")
+        .unwrap();
+    finish_data(&l, &run);
+    let id = &run.ticket.id;
+    let save = |version| l.hub.keep_result(id, &run.fingerprint, Some(version));
+    let review = l.hub.preview_result(id).unwrap();
+    assert_eq!(review.target.unwrap().version, 2);
+    assert_eq!(review.replacement.unwrap(), "秒,数\n1,6\n2,16");
+    assert!(save(1).is_err());
+    l.hub.restore(&f.id, 2, 1).unwrap();
+    assert!(save(2).is_err());
+    let accepted = save(3).unwrap();
+    assert_eq!((accepted.id.as_str(), accepted.version), (f.id.as_str(), 4));
+    assert_eq!(save(3).unwrap().version, 4);
+    assert!(save(4).is_err());
+    assert_eq!(
+        l.hub.content(&f.id, Some(2)).unwrap().document.digest,
+        second.digest
+    );
+    assert_eq!(
+        l.hub.content(&f.id, Some(3)).unwrap().document.digest,
+        f.digest
+    );
+    assert_eq!(l.hub.preview_result(id).unwrap().saved.unwrap().version, 4);
+}
+#[test]
 fn simultaneous_adoption_and_retry_after_restore_keep_the_exact_version() {
     let (l, f) = data_lab();
     let run = approve_data(&l, &f);
     receive_data(&l, &run);
     finish_data(&l, &run);
     let id = &run.ticket.id;
-    assert!(l.hub.preview_result(id).unwrap().may_revise);
+    assert_eq!(l.hub.preview_result(id).unwrap().target.unwrap().version, 1);
     let barrier = Arc::new(Barrier::new(6));
     let tasks = (0..6)
         .map(|_| {
@@ -457,7 +513,7 @@ fn simultaneous_adoption_and_retry_after_restore_keep_the_exact_version() {
             );
             thread::spawn(move || {
                 b.wait();
-                h.keep_result(&k, &t, true).unwrap()
+                h.keep_result(&k, &t, Some(1)).unwrap()
             })
         })
         .collect::<Vec<_>>();
@@ -468,7 +524,7 @@ fn simultaneous_adoption_and_retry_after_restore_keep_the_exact_version() {
     }
     assert_eq!(l.hub.versions(&f.id).unwrap().len(), 2);
     l.hub.restore(&f.id, 2, 1).unwrap();
-    let old = l.hub.keep_result(id, &run.fingerprint, true).unwrap();
+    let old = l.hub.keep_result(id, &run.fingerprint, Some(1)).unwrap();
     assert_eq!(old.version, 2);
     let db = Store::open(l.home.path()).unwrap();
     assert_eq!(
@@ -490,11 +546,36 @@ fn a_generated_name_never_relabels_an_identical_upload() {
     finish_data(&l, &run);
     let kept = l
         .hub
-        .keep_result(&run.ticket.id, &run.fingerprint, false)
+        .keep_result(&run.ticket.id, &run.fingerprint, None)
         .unwrap();
     assert_eq!(kept.name, "求和 · 计算结果 (2).csv");
     assert_ne!(kept.id, doc.id);
     assert!(l.hub.result_origin(&doc.id, 1).unwrap().is_none());
+}
+
+#[test]
+fn purged_input_does_not_break_the_device_receipt_after_restore() -> anyhow::Result<()> {
+    let (l, f) = data_lab();
+    let r = approve_data(&l, &f);
+    receive_data(&l, &r);
+    finish_data(&l, &r);
+    let file = l.hub.keep_result(&r.ticket.id, &r.fingerprint, Some(1))?;
+    assert_eq!(file.id, f.id);
+    l.hub.delete_file(&file.space, &file.id, file.version)?;
+    let item = l.hub.trash(None)?.remove(0);
+    assert!(item.can_purge);
+    l.hub.purge_file(&file.space, &item.id, item.removed)?;
+    let pass = b"local test passphrase";
+    let dir = tempdir()?;
+    let restored = Store::open(dir.path())?;
+    restored.restore_backup(restored.inspect_backup(l.hub.export_backup(pass)?, pass)?)?;
+    assert!(restored.content(&file.id, None).is_err());
+    let receipt = restored.thread(&file.space, None)?.runs.remove(0);
+    assert!(receipt.input_removed);
+    assert_eq!(receipt.fingerprint, r.fingerprint);
+    assert_eq!(receipt.stage, Stage::Completed);
+    assert!(restored.next_job(&r.ticket.proposal.target)?.is_none());
+    Ok(())
 }
 
 #[test]
@@ -508,14 +589,12 @@ fn backup_carries_the_receipt_and_result_without_reauthorizing_the_worker() {
     finish_data(&l, &r);
     let doc = l
         .hub
-        .keep_result(&r.ticket.id, &r.fingerprint, false)
+        .keep_result(&r.ticket.id, &r.fingerprint, None)
         .unwrap();
     let sealed = l.hub.export_backup(pass).unwrap();
     let dir = tempdir().unwrap();
     let restored = Store::open(dir.path()).unwrap();
-    let plan = restored
-        .inspect_backup(zeroize::Zeroizing::new(sealed), pass)
-        .unwrap();
+    let plan = restored.inspect_backup(sealed, pass).unwrap();
     assert_eq!(plan.summary().runs, 1);
     restored.restore_backup(plan).unwrap();
     let saved = restored

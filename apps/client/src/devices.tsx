@@ -1,27 +1,31 @@
+import type { WindowSettings } from './live-list'
 import { useEffect, useRef, useState } from 'react'
 import { newer } from './installer'
-import { ArrowRight, ChevronRight, Monitor, Smartphone, Plus, Link2 } from 'lucide-react'
-import { deviceApi, describe, localConnection } from './api'
+import { ArrowRight, ChevronRight, Monitor, Smartphone, Link2 } from 'lucide-react'
+import { deviceApi, describe, localConnection, beginJoinPoll } from './api'
 import type { ClientAccess } from './schema'
 import { BackStep, Busy, Header, Problem, Row, useAction } from './primitives'
 import { useSession } from './workspace'
 import { Invitation, Join } from './invitation'
-import { OtherDevices, NewCode, memberStatus } from './registration'
+import { NewCode } from './registration'
 import './devices.css'
-import { PreviewEntry, type PreviewStatus } from './preview'
-import { ExecutorEntry, type ExecutorStatus } from './runs'
+import { type PreviewStatus } from './preview'
+import { DeviceDirectory, RemoveLocal, type Device } from './device-directory'
+import {
+  type Descriptor,
+  type ExecutorStatus,
+  platformName,
+  localName,
+  enableAfterSetup,
+  ExecutionOption,
+} from './device-role'
 
-type Descriptor = {
-  id: string
-  name: string
-  version: string
-  platform: string
-  architecture: string
-}
-type Device = { device: Descriptor; online: boolean; executor: boolean; since: number }
 type Approval = { device: Descriptor; digits: string; expires: number; preapproved?: boolean }
 type State = {
+  primary?: Device
+  local: Descriptor
   preview?: PreviewStatus
+  windows?: WindowSettings
   executor?: ExecutorStatus
   platform: string
   active: Descriptor | null
@@ -45,8 +49,6 @@ type State = {
 type Invite = { code: string; expires: number }
 type Body = { op: string; [key: string]: unknown }
 const act = (body: Body) => deviceApi<State>(body)
-const localName = (platform: string) =>
-  platform === 'android' ? '安卓手机' : platform === 'windows' ? 'Windows 电脑' : 'Linux 电脑'
 const digits = (value: string) => value.slice(0, 3) + ' ' + value.slice(3)
 const switchTo = async (remote: boolean, save: () => Promise<void>) => {
   await save()
@@ -63,9 +65,11 @@ const forgetPairing = async (save: () => Promise<void>) => {
 export function ReturnLocal({
   saveAll,
   revoked = false,
+  offline = false,
 }: {
   saveAll: () => Promise<void>
   revoked?: boolean
+  offline?: boolean
 }) {
   const [remote, set] = useState(false)
   const { error, run, busy } = useAction()
@@ -95,37 +99,30 @@ export function ReturnLocal({
   if (!remote) return null
   return (
     <>
-      <button className="quiet" disabled={busy} onClick={() => run(() => switchTo(false, saveAll))}>
-        返回本机
-      </button>
+      {(!offline || localConnection().registered) && (
+        <button
+          className="quiet"
+          disabled={busy}
+          onClick={() => run(() => switchTo(false, saveAll))}
+        >
+          返回本机工作区
+        </button>
+      )}
+      {offline && <RemoveLocal forget={() => forgetPairing(saveAll)} />}
       <Problem text={error} />
     </>
   )
 }
 
 function DeviceName({ device, host = false }: { device: Descriptor; host?: boolean }) {
-  const platform =
-    device.platform === 'windows'
-      ? 'Windows'
-      : device.platform === 'linux'
-        ? 'Linux'
-        : device.platform === 'android'
-          ? 'Android'
-          : device.platform
-  const arch =
-    device.architecture === 'aarch64'
-      ? 'ARM64'
-      : device.architecture === 'x86_64'
-        ? 'x64'
-        : device.architecture
   return (
     <div className="device-name">
       {device.platform === 'android' ? <Smartphone /> : <Monitor />}
       <div>
         <h3>{device.name}</h3>
         <small>
-          {host && '主服务 · '}
-          {platform} {arch} · {device.version}
+          {host && '主设备 · '}
+          {platformName(device)} · {device.version}
         </small>
       </div>
     </div>
@@ -148,7 +145,8 @@ export function Devices({
   const [destination, address] = useState('')
   const [port, setPort] = useState('')
   const [invite, display] = useState<Invite>()
-  const [selected, inspect] = useState('')
+  const runOnJoin = useRef(false)
+  const [willing, chooseRole] = useState(false)
   const [ask, confirm] = useState(false)
   const [issue, report] = useState('')
   const { busy, error, run, setError } = useAction()
@@ -158,7 +156,6 @@ export function Devices({
   const host = data?.host
   const waiting = data?.waiting
   const pending = host?.pending
-  const peer = host?.peers.find((p) => p.device.id === selected)
   const active = data?.active
   const onMobile = info.platform === 'android'
   const update = (next: State) => {
@@ -171,13 +168,18 @@ export function Devices({
       timer: number | undefined
     async function load() {
       const ticket = current.current
+      const poll = mode.current === 'join'
+      const done = poll ? beginJoinPoll() : undefined
       try {
-        const poll = mode.current === 'join'
         const next = await act({ op: poll ? 'poll' : 'status' })
         if (!live || ticket !== current.current) return
         report('')
         if (poll && next.active) {
           leaving.current = true
+          if (runOnJoin.current) {
+            const warning = await enableAfterSetup(next.active.id)
+            if (warning) sessionStorage.setItem('execution-warning', warning)
+          }
           sessionStorage.setItem('just-connected', next.active.id)
           location.reload()
           return
@@ -198,7 +200,8 @@ export function Devices({
           }
         }
       } finally {
-        if (live) timer = window.setTimeout(load, mode.current ? 900 : 2700)
+        done?.()
+        if (live && !leaving.current) timer = window.setTimeout(load, mode.current ? 900 : 2700)
       }
     }
     void load()
@@ -224,7 +227,7 @@ export function Devices({
       const next = await act(body)
       update(next)
       select('home')
-      inspect('')
+
       confirm(false)
       if (message) notice(message)
     })
@@ -232,10 +235,15 @@ export function Devices({
     setError('')
     report('')
     confirm(false)
-    inspect('')
+
     select(next)
+    if (next === 'join') {
+      edit(localName(info.platform))
+      chooseRole(false)
+    }
     if (next === 'host' && data) {
-      edit(host?.device.name || localName(info.platform))
+      edit(data.local.name)
+      chooseRole(!!data.executor?.enabled)
       const old = host?.address.split(':')[0] || ''
       const available = [...data.addresses, ...data.public_interfaces]
       choose(available.includes(old) ? old : data.addresses[0])
@@ -255,6 +263,12 @@ export function Devices({
           endpoint: custom ? destination.trim() + ':' + port.trim() : undefined,
         })
         update(state)
+        if (willing && !state.executor?.enabled) {
+          const warning = await enableAfterSetup('')
+          if (warning) report(warning)
+        } else if (!willing && state.executor?.enabled) {
+          update(await act({ op: 'executor', enabled: false, workspace: '' }))
+        }
       }
       const invitation = await deviceApi<Invite>({ op: 'invite' })
       mode.current = 'invite'
@@ -264,9 +278,44 @@ export function Devices({
   const join = (code: string, confirmed?: string) =>
     perform(async () => {
       await saveAll()
+      runOnJoin.current = willing
       const state = await act({ op: 'join', code, name, confirmed })
       update(state)
     })
+  const change = async (body: Body) => {
+    current.current++
+    try {
+      update(await act(body))
+    } finally {
+      current.current++
+    }
+  }
+  const directory = (children?: React.ReactNode) => (
+    <DeviceDirectory
+      remote={!!active}
+      local={
+        data?.primary
+          ? {
+              primary: data.primary,
+              peers: host?.peers || [],
+              self_id: data.primary.device.id,
+              access: host?.access || { devices: true, backup: false },
+            }
+          : undefined
+      }
+      executor={data?.executor}
+      preview={data?.preview}
+      windows={data?.windows}
+      change={change}
+      forget={() => forgetPairing(saveAll)}
+      add={active ? () => show('code') : host?.enabled ? createInvite : () => show('host')}
+    >
+      {children}
+    </DeviceDirectory>
+  )
+  const roleChoice = (
+    <ExecutionOption configuring checked={willing} onChange={chooseRole} busy={busy} />
+  )
   const errorView = <Problem text={error || issue} />
   let content
   if (!data) content = <Busy />
@@ -303,7 +352,7 @@ export function Devices({
         <DeviceName device={pending.device} />
         <h3>允许这台设备连接？</h3>
         <p>
-          请核对两边的数字。加入后可读写项目、配置模型和搜索、确认执行。管理设备和导出加密备份由主服务单独设置。
+          请核对两边的数字。加入后可读写项目、配置模型和搜索、确认执行。管理设备和导出加密备份由主设备单独设置。
         </p>
         <strong aria-label={'核对数字 ' + Array.from(pending.digits).join(' ')} className="digits">
           {digits(pending.digits)}
@@ -336,7 +385,7 @@ export function Devices({
     content = (
       <>
         <h3>用另一台设备扫码</h3>
-        {host?.endpoint && <p className="hint">主服务地址 {host.endpoint}</p>}
+        {host?.endpoint && <p className="hint">主设备地址 {host.endpoint}</p>}
         <Invitation {...invite} />
         <button
           className="quiet"
@@ -355,19 +404,10 @@ export function Devices({
         </button>
       </>
     )
-  else if (data.remote)
-    content = (
+  else if (data.remote && active)
+    content = directory(
       <>
-        <DeviceName device={active && info.linked ? info.linked : data.remote} host />
-        {active && info.linked && (
-          <OtherDevices
-            key={String(info.client_access?.devices)}
-            canManage={!!info.client_access?.devices}
-            add={() => show('code')}
-          />
-        )}
-        {active &&
-          info.linked &&
+        {info.linked &&
           info.linked.version !== info.version &&
           (newer(info.version, info.linked.version) && onUpdate ? (
             <button className="subtle" onClick={onUpdate}>
@@ -375,43 +415,50 @@ export function Devices({
             </button>
           ) : (
             <p className="hint">
-              本机 {info.version}。
-              {newer(info.linked.version, info.version)
-                ? '请先在电脑上更新并重启主服务。'
-                : '请核对两端的版本。'}
+              本机 {info.version} · 主设备 {info.linked.version}。请检查更新。
             </p>
           ))}
-        <p>
-          {active
-            ? '正在使用主服务上的项目和对话，未发送的草稿保存在本机。'
-            : '已保留配对。重新连接后可以继续使用主服务上的项目和对话。'}
-        </p>
+        {!onMobile && localConnection().registered && (
+          <button
+            className="quiet"
+            disabled={busy}
+            onClick={() => perform(() => switchTo(false, saveAll))}
+          >
+            返回本机工作区
+          </button>
+        )}
+      </>,
+    )
+  else if (data.remote)
+    content = (
+      <>
+        <DeviceName device={data.remote} host />
         <button
-          className={active && onMobile ? 'subtle' : 'primary'}
+          className="primary"
           disabled={busy}
-          onClick={() => perform(() => switchTo(!active, saveAll))}
+          onClick={() => perform(() => switchTo(true, saveAll))}
         >
-          {active ? (onMobile ? '暂时断开' : '返回本机') : '重新连接'}
+          重新连接
         </button>
         {ask ? (
           <>
-            <p>下次连接需要新的连接码。如果主服务不在线，还需在主服务上移除本机。</p>
+            <p>再次加入需要新的连接码。</p>
             <div className="actions">
               <button className="quiet" onClick={() => confirm(false)}>
                 取消
               </button>
               <button
-                className="subtle"
+                className="subtle danger"
                 disabled={busy}
                 onClick={() => perform(() => forgetPairing(saveAll))}
               >
-                确认断开
+                确认移除
               </button>
             </div>
           </>
         ) : (
-          <button className="quiet" onClick={() => confirm(true)}>
-            忘记主服务
+          <button className="quiet danger" onClick={() => confirm(true)}>
+            移除本机
           </button>
         )}
       </>
@@ -421,6 +468,7 @@ export function Devices({
       <>
         {!standalone && <h3>连接电脑或服务器</h3>}
         <Join
+          role={roleChoice}
           name={name}
           editName={edit}
           join={join}
@@ -443,9 +491,10 @@ export function Devices({
       <>
         <h3>让其他设备连接这里</h3>
         <label>
-          这台电脑的名称
+          本机名称
           <input maxLength={40} value={name} onChange={(e) => edit(e.target.value)} />
         </label>
+        {roleChoice}
         <label>
           使用的网络
           <select value={ip} onChange={(e) => choose(e.target.value)}>
@@ -517,52 +566,12 @@ export function Devices({
         </button>
       </>
     )
-  else if (peer)
-    content = (
-      <>
-        <DeviceName device={peer.device} />
-        <p className="hint">
-          {memberStatus(peer)} · {new Date(peer.since).toLocaleDateString('zh-CN')} 加入
-        </p>
-        {ask ? (
-          <>
-            <p>移除后，此设备无法再读取或修改电脑上的记录。已经下载到设备上的文件会保留。</p>
-            <div className="actions">
-              <button className="subtle" onClick={() => confirm(false)}>
-                取消
-              </button>
-              <button
-                className="primary"
-                disabled={busy}
-                onClick={() => action({ op: 'remove', id: peer.device.id }, '设备已移除')}
-              >
-                确认移除
-              </button>
-            </div>
-          </>
-        ) : (
-          <button className="quiet danger" onClick={() => confirm(true)}>
-            移除设备
-          </button>
-        )}
-        <button className="quiet" onClick={() => show('home')}>
-          返回
-        </button>
-      </>
-    )
   else if (host?.enabled)
-    content = (
+    content = directory(
       <>
-        <div>
-          <h3>{host.device.name}</h3>
-          <p className="hint">主服务 · {host.endpoint || host.address} · 已开放连接</p>
-        </div>
-        <button className="subtle" disabled={busy} onClick={createInvite}>
-          <Plus />
-          添加设备
-        </button>
         <details className="client-access">
           <summary>已连接设备的权限</summary>
+          <p className="hint">主设备地址 {host.endpoint || host.address}</p>
           <p className="hint">所有已连接的设备都能配置模型和搜索。以下设置对它们同时生效。</p>
           {(['devices', 'backup'] as const).map((permission) => (
             <label key={permission} className="device-custom">
@@ -581,19 +590,6 @@ export function Devices({
             </label>
           ))}
         </details>
-        <div>
-          {host.peers.map((p) => (
-            <Row
-              key={p.device.id}
-              icon={p.device.platform === 'android' ? <Smartphone /> : <Monitor />}
-              tail={<ChevronRight />}
-              onClick={() => inspect(p.device.id)}
-            >
-              {p.device.name}
-              <small>{memberStatus(p)}</small>
-            </Row>
-          ))}
-        </div>
         {ask ? (
           <>
             <p>这台电脑不再接收连接，已配对的设备会离线。项目资料和配对记录会保留。</p>
@@ -611,27 +607,23 @@ export function Devices({
             关闭设备连接
           </button>
         )}
-      </>
+      </>,
     )
-  else
-    content = (
-      <>
-        {host?.problem && <Problem text={host.problem} />}
-        {!onMobile && (
+  else {
+    const connect = (
+      <Row icon={<Link2 />} tail={<ArrowRight />} onClick={() => show('join')}>
+        连接电脑或服务器
+      </Row>
+    )
+    content = onMobile
+      ? connect
+      : directory(
           <>
-            <h3>允许自己的设备连接</h3>
-            <p>在手机上打开这里的项目和对话。只有经过你确认的设备才能连接。</p>
-            <button className="primary" onClick={() => show('host')}>
-              <Plus />
-              添加设备
-            </button>
-          </>
-        )}
-        <Row icon={<Link2 />} tail={<ArrowRight />} onClick={() => show('join')}>
-          连接电脑或服务器
-        </Row>
-      </>
-    )
+            {host?.problem && <Problem text={host.problem} />}
+            {connect}
+          </>,
+        )
+  }
   return (
     <>
       {standalone && <Header title="连接电脑或服务器" />}
@@ -650,23 +642,10 @@ export function Devices({
           <BackStep onBack={() => action({ op: 'cancel_invite' })} />
         ) : ask ? (
           <BackStep onBack={() => confirm(false)} />
-        ) : !standalone && (selected || view !== 'home') ? (
+        ) : !standalone && view !== 'home' ? (
           <BackStep onBack={() => show('home')} />
         ) : null}
         {content}
-        {data &&
-          view === 'home' &&
-          !standalone &&
-          !selected &&
-          !waiting &&
-          !pending &&
-          !invite &&
-          !ask && (
-            <>
-              <ExecutorEntry state={data.executor} key={String(data.executor?.enabled)} />
-              <PreviewEntry state={data.preview} />
-            </>
-          )}
       </div>
     </>
   )

@@ -2,6 +2,7 @@
 //! project. Short writes claim calls or commit evidence. No network under lock.
 mod calls;
 mod control;
+mod tools;
 use crate::{Store, decode, encode, missing, runs, settings};
 use agent_domain::{
     Invalid,
@@ -17,15 +18,26 @@ use anyhow::{Result, ensure};
 pub use calls::{Follow, Reply};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+pub use tools::GoalClaim;
+pub(crate) use tools::retry;
 
 #[derive(Serialize, Deserialize)]
 struct Prepared {
     service: Service,
+    worker_service: Option<Service>,
     prompt: Prompt,
     images: Vec<usize>,
+    #[serde(default)]
+    workspace: Option<String>,
+    #[serde(default)]
+    amendments: usize,
 }
 pub struct Inputs {
+    pub sent: agent_protocol::Sent,
+    pub workspace: Option<String>,
+    pub amended: bool,
     pub service: Service,
+    pub worker_service: Option<Service>,
     pub prompt: Prompt,
     pub details: Details,
 }
@@ -58,7 +70,7 @@ pub(super) fn create(
     let mut images = vec![];
     if !prompt.images.is_empty() {
         for (i, (item, text)) in prompt.references.iter().enumerate() {
-            if text == "图片已随消息提供"
+            if text.starts_with("当前请求的第 ")
                 && crate::documents::doc(db, &item.id, Some(item.version))?
                     .mime
                     .starts_with("image/")
@@ -68,7 +80,7 @@ pub(super) fn create(
         }
         ensure!(images.len() == prompt.images.len(), STALE);
     }
-    let prep = serde_json::json!({"service":service,"prompt":prompt,"images":images});
+    let prep = serde_json::json!({"service":service,"prompt":prompt,"images":images,"worker_service":send.worker_access.as_ref().map(|g| &g.service)});
     db.execute(
         "INSERT INTO goals VALUES (?1,?2,?3)",
         params![id, encode(&prep)?, encode(&view)?],
@@ -106,6 +118,7 @@ impl Record {
         if let Some(last) = self.goal.guidance.last() {
             progress.latest_guidance = rules::clip(&last.text, 128);
         }
+        self.details.model_calls = self.goal.progress.used.into();
         self.details.progress = Some(self.goal.progress.clone());
         db.execute("UPDATE goals SET data=?1,prepared=CASE WHEN ?2 THEN NULL ELSE prepared END WHERE message=?3",
             params![encode(&self.goal)?,self.goal.progress.state.closed(),id])?;
@@ -149,6 +162,26 @@ impl Record {
         Ok(true)
     }
 }
+/// Changing the account mid-goal invalidates any previously reviewed handoff.
+pub(crate) fn revoke_service(db: &Connection, service: &str) -> Result<()> {
+    let ids=db.prepare("SELECT message FROM goals WHERE prepared IS NOT NULL AND
+        (json_extract(prepared,'$.service.id')=?1 OR json_extract(prepared,'$.worker_service.id')=?1)")?
+        .query_map([service],|row|row.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in ids {
+        let mut r = Record::load(db, &id)?;
+        if !r.goal.progress.state.closed() {
+            r.interrupt(
+                db,
+                &id,
+                State::Stopped,
+                "模型服务已移除或更换凭据。已停止后续分工，原记录仍保留。",
+            )?;
+            r.save(db, &id)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn recover(db: &Connection) -> Result<bool> {
     let ids=db.prepare("SELECT m.id FROM goals g JOIN messages m ON g.message=m.id WHERE m.phase IN ('running','pending')")?
               .query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -158,17 +191,6 @@ pub(super) fn recover(db: &Connection) -> Result<bool> {
         r.save(db, id)?;
     }
     Ok(!ids.is_empty())
-}
-pub(super) fn suspend_space(db: &Connection, space: &str) -> Result<()> {
-    let ids=db.prepare("SELECT m.id FROM messages m JOIN goals g ON g.message=m.id
-        JOIN spaces s ON m.space=s.id WHERE (s.id=?1 OR s.parent=?1) AND m.phase IN ('pending','running')")?
-              .query_map([space],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    for id in ids {
-        let mut r = Record::load(db, &id)?;
-        r.interrupt(db, &id, State::Paused, "已归档，恢复后可选择是否继续。")?;
-        r.save(db, &id)?;
-    }
-    Ok(())
 }
 pub(super) fn stop(db: &Connection, id: &str) -> Result<Option<bool>> {
     if !db.query_row(

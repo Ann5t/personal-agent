@@ -2,119 +2,70 @@
 // these two built-ins before an older Android WebView can render a page.
 import 'core-js/modules/es.array.at.js'
 import 'core-js/modules/es.object.has-own.js'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useSpeech } from './speech'
+import { Square } from 'lucide-react'
+import { InterruptNotice } from './interrupts'
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Context, useWorkspace, type Picker } from './workspace'
+import { Context, useSession, useWorkspace, type Picker } from './workspace'
 import type { Panel, Message } from './schema'
-import { NoteEditor, Excerpt, excerpt } from './notes'
-import { Connect, ModelPicker, Settings } from './models'
-import { Transfer } from './backup'
-import { Navigation, TopBar, SpaceMenu, Move, SearchPanel, ArchiveList } from './navigation'
-import { WebSource } from './web-sources'
-import { Permission } from './evidence'
-import { Discussion, Detail } from './messages'
-import { Inbox, InboxSettings } from './inbox'
-import { NoticePdf } from './notice-pdf'
-import { GoalView, Ongoing } from './goals'
+import { excerpt } from './notes'
+import { Navigation, TopBar } from './navigation'
+import { Discussion } from './messages'
 import { Composer } from './composer'
 import { ShareSheet } from './sharing'
 import type { IncomingShare } from './api'
-import { CreateLocal, Start } from './start'
+import { Start } from './start'
 import { useSwipe } from './gestures'
-import { FileView, Files, HistoryView } from './files'
-import { RecentlyDeleted } from './trash'
-import { AllowPreview, PagePreview } from './preview'
-import { Busy, Sheet } from './primitives'
-import { Devices, ReturnLocal } from './devices'
+import { Busy, Sheet, Header } from './primitives'
 import './styles.css'
 import './panels.css'
 import './web.css'
 import './inbox.css'
 import './goals.css'
-import { RunView, ManualRun, Executor } from './runs'
-
-function View({ page, previous, visible }: { page: Panel; previous: boolean; visible: boolean }) {
-  switch (page.view) {
-    case 'preview':
-      return <PagePreview source={page.source} visible={visible} previous={previous} />
-    case 'allowPreview':
-      return <AllowPreview />
-    case 'note':
-      return <NoteEditor {...page} previous={previous} />
-    case 'quote':
-      return <Excerpt {...page} previous={previous} />
-    case 'inbox':
-      return (
-        <Inbox
-          focus={page.focus}
-          before={page.before}
-          archived={!!page.archived}
-          visible={visible}
-          previous={previous}
-        />
-      )
-    case 'inboxSettings':
-      return <InboxSettings previous={previous} />
-    case 'noticePdf':
-      return <NoticePdf {...page} previous={previous} />
-    case 'goal':
-      return <GoalView id={page.id} previous={previous} />
-    case 'ongoing':
-      return <Ongoing purpose={page.purpose} previous={previous} />
-    case 'progress':
-      return <RunView id={page.id} previous={previous} />
-    case 'runCode':
-      return <ManualRun code={page.code} message={page.message} />
-    case 'executor':
-      return <Executor />
-    case 'backup':
-      return <Transfer exporting={page.exporting} />
-    case 'settings':
-      return <Settings previous={previous} initial={page.tab} />
-    case 'createLocal':
-      return <CreateLocal />
-    case 'devices':
-      return <Devices standalone />
-    case 'webSource':
-      return <WebSource service={page.service} previous={previous} />
-    case 'connect':
-      return <Connect service={page.service} previous={previous} />
-    case 'title':
-    case 'create':
-      return <SpaceMenu create={page.view === 'create'} />
-    case 'archive':
-      return <ArchiveList />
-    case 'move':
-      return <Move />
-    case 'files':
-      return <Files global={page.global} previous={previous} />
-    case 'trash':
-      return <RecentlyDeleted space={page.space} />
-    case 'file':
-      return (
-        <FileView
-          visible={visible}
-          id={page.id}
-          version={page.version}
-          initial={page.page ?? 0}
-          previous={previous}
-        />
-      )
-    case 'history':
-      return <HistoryView doc={page.doc} />
-    case 'search':
-      return <SearchPanel global={page.global} initial={page.query} />
-    case 'message':
-      return <Detail message={page.message} previous={previous} />
-    case 'permission':
-      return <Permission choice={page.choice} proceed={page.proceed} />
-  }
+function MissingPanel({ previous }: { previous: boolean }) {
+  return (
+    <>
+      <Header title="未能打开" previous={previous} />
+      <p className="hint panel-scroll">本机页面未能加载。草稿仍在，可以先返回对话。</p>
+    </>
+  )
 }
+function MissingPicker() {
+  const { showPicker } = useSession()
+  return (
+    <Sheet area="center" close={() => showPicker(null)}>
+      <p className="hint">选项未加载，已保留原选择。</p>
+      <button className="subtle" onClick={() => showPicker(null)}>
+        关闭
+      </button>
+    </Sheet>
+  )
+}
+const View = lazy(() => import('./panel-view').catch(() => ({ default: MissingPanel })))
+const PickerDialog = lazy(() =>
+  import('./models')
+    .then((m) => ({ default: m.ModelPicker }))
+    .catch(() => ({ default: MissingPicker })),
+)
+const ReturnLocal = lazy(() =>
+  import('./devices')
+    .then((m) => ({ default: m.ReturnLocal }))
+    .catch(() => ({
+      default: () => (
+        <button className="subtle" onClick={() => location.reload()}>
+          重新打开
+        </button>
+      ),
+    })),
+)
 
 function area(page: Panel) {
   switch (page.view) {
+    case 'copyFile':
+    case 'formula':
+    case 'windowsSetup':
     case 'allowPreview':
-    case 'executor':
     case 'settings':
     case 'createLocal':
     case 'backup':
@@ -124,6 +75,7 @@ function area(page: Panel) {
     case 'permission':
     case 'create':
     case 'move':
+    case 'spaceSettings':
     case 'title':
       return 'center'
     default:
@@ -150,6 +102,7 @@ function App() {
   const data = useWorkspace(current, notice)
   const pendingQuote = useRef<{ project: string; answer: Message } | null>(null)
   const { info, connected, offline, problem, refresh } = data
+  const speech = useSpeech(JSON.stringify([current, connected, info?.linked?.id]), notice)
   const input = useRef<HTMLTextAreaElement>(null)
   const focus = () => requestAnimationFrame(() => input.current?.focus({ preventScroll: true }))
   const close = useCallback(() => {
@@ -157,6 +110,15 @@ function App() {
     stack([])
     setDrawer(false)
   }, [])
+  useEffect(() => {
+    if (current && data.unavailable === current) {
+      history.current = []
+      select('')
+      setTarget('')
+      close()
+      notice('这段内容已移出列表。')
+    }
+  }, [data.unavailable, current, close, notice])
   const popPanel = useCallback(() => stack((prev) => prev.slice(0, -1)), [])
   const back = useCallback(() => {
     if (share && connected) {
@@ -271,7 +233,7 @@ function App() {
     window.receiveShare = (entry) => {
       if (connected) return acceptShare(entry)
       window.PersonalAgent?.finishShare?.(entry.id)
-      notice('请先连接主服务，再从原应用分享。')
+      notice('请先连接主设备，再从原应用分享。')
     }
     window.receiveInbox = (id) => {
       if (!connected) return
@@ -287,7 +249,15 @@ function App() {
   const started = useRef(false)
   useEffect(() => {
     const id = sessionStorage.getItem('just-connected')
-    if (!id || !info) return
+    if (!info) return
+    const warning = sessionStorage.getItem('execution-warning')
+    if (warning) {
+      sessionStorage.removeItem('execution-warning')
+      sessionStorage.removeItem('just-connected')
+      notice(warning)
+      return
+    }
+    if (!id) return
     sessionStorage.removeItem('just-connected')
     if (info.linked?.id === id) notice('已连接 ' + info.linked.name + '，从左上角打开项目')
   }, [info, notice])
@@ -313,7 +283,9 @@ function App() {
                 重新连接
               </button>
             )}
-            <ReturnLocal saveAll={data.saveAll} revoked={data.revoked} />
+            <Suspense fallback={<Busy />}>
+              <ReturnLocal offline saveAll={data.saveAll} revoked={data.revoked} />
+            </Suspense>
           </>
         ) : (
           <Busy />
@@ -329,6 +301,7 @@ function App() {
         info,
         go,
         quoteTo,
+        speech,
         focus,
         target,
         reached: () => setTarget(''),
@@ -361,15 +334,24 @@ function App() {
             <TopBar collapsed={collapsed} expand={() => collapse(false)} />
             {offline && (
               <div className="offline" role="status">
-                {info.linked && problem.includes('连不上主服务')
-                  ? '连不上主服务，正在重试。草稿保存在本机。'
+                {info.linked && problem.includes('连不上主设备')
+                  ? '连不上主设备，正在重试。草稿保存在本机。'
                   : problem || '正在重新连接…'}
               </div>
             )}
+            <InterruptNotice />
             <Discussion key={current} scope={current} />
+            {speech.speaking && (
+              <button type="button" className="quiet reading-stop" onClick={speech.stop}>
+                <Square />
+                停止朗读
+              </button>
+            )}
             <Composer scope={current} input={input} />
             {(picker === 'message' || picker === 'photo') && (
-              <ModelPicker which="message" imagesOnly={picker === 'photo'} />
+              <Suspense fallback={<Busy />}>
+                <PickerDialog which="message" imagesOnly={picker === 'photo'} />
+              </Suspense>
             )}
           </main>
         )}
@@ -386,13 +368,13 @@ function App() {
               className="sheet"
               style={{ transform: 'translateX(calc(-100% + min(100%, ' + swipe.distance + 'px)))' }}
             >
-              <Navigation hide={() => {}} />
+              <Navigation mobile hide={() => {}} />
             </div>
           </div>
         )}
         {connected && drawer && (
           <Sheet area="drawer" hidden={pages.length > 0} close={back}>
-            <Navigation hide={back} />
+            <Navigation mobile hide={back} />
           </Sheet>
         )}
         {pages.map((page, i) => (
@@ -403,16 +385,20 @@ function App() {
             area={area(page)}
             hidden={i !== pages.length - 1}
           >
-            <View
-              page={page}
-              previous={i > 0 || drawer || !connected}
-              visible={i === pages.length - 1}
-            />
+            <Suspense fallback={<Busy />}>
+              <View
+                page={page}
+                previous={i > 0 || drawer || !connected}
+                visible={i === pages.length - 1}
+              />
+            </Suspense>
           </Sheet>
         ))}
         {picker && picker !== 'message' && picker !== 'photo' && (
           <div className="settings-popup">
-            <ModelPicker which={picker} />
+            <Suspense fallback={<Busy />}>
+              <PickerDialog which={picker} />
+            </Suspense>
           </div>
         )}
         {toast && (

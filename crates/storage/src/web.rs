@@ -41,7 +41,10 @@ impl Store {
                     && details.choice.sources.iter().any(|s| s == source),
                 Invalid("这次回答没有使用此搜索服务。")
             );
-            let query = web::public_terms(&details.public_query)?;
+            let query = web::query_for_day(
+                &web::public_terms(&details.public_query)?,
+                details.search_day.as_ref(),
+            );
             let item = details
                 .checks
                 .iter_mut()
@@ -58,6 +61,7 @@ impl Store {
             let claim = item.attempt;
             item.retry_until = now_ms() + 12_000;
             item.error = "上次补查中断，无法确认是否已计费。".into();
+            crate::goals::retry(db, id, &mut details)?;
             db.execute(
                 "UPDATE messages SET details=?1 WHERE id=?2",
                 params![encode(&details)?, id],

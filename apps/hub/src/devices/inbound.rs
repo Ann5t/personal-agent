@@ -27,6 +27,10 @@ pub(super) fn router(app: &Arc<App>) -> Router {
     let handle = Arc::downgrade(app);
     let trusted = Router::new()
         .route(
+            "/v1/presence",
+            post(presence).layer(DefaultBodyLimit::max(512)),
+        )
+        .route(
             "/v1/members",
             post(members).layer(DefaultBodyLimit::max(1024)),
         )
@@ -39,7 +43,7 @@ pub(super) fn router(app: &Arc<App>) -> Router {
         .route("/v1/changes", post(changes))
         .route(
             "/v1/work",
-            post(work).layer(DefaultBodyLimit::max(512 * 1024)),
+            post(work).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
         )
         .layer(DefaultBodyLimit::max(36 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(
@@ -103,6 +107,7 @@ async fn request(
         preapproved,
         peer: Peer {
             device: input.device,
+            roles: Default::default(),
             digest: input.digest,
             since: now_ms(),
         },
@@ -194,17 +199,30 @@ pub(super) fn allowed(cmd: &Command) -> bool {
             | RemoveService { .. }
             | Defaults { .. }
             | Preview { .. }
+            | Window { .. }
             | Goal { .. }
             | AdjustGoal { .. }
             | Inbox { .. }
+            | Reminders
+            | Reminder { .. }
             | SetInbox { .. }
+            | Skills { .. }
+            | Skill { .. }
+            | ParseSkill { .. }
+            | SaveSkill { .. }
+            | RemoveSkill { .. }
+            | Memories { .. }
+            | Remember { .. }
+            | PauseMemory { .. }
             | AllowInbox { .. }
             | Notice { .. }
             | ResumeTopic { .. }
             | MuteTopic { .. }
             | InboxSignal
+            | PublicDns { .. }
+            | RetryNotice { .. }
             | CheckInbox
-            | NoticePdf { .. }
+            | NoticeFile { .. }
             | Targets
             | ProposeRun { .. }
             | Decide { .. }
@@ -220,9 +238,15 @@ pub(super) fn allowed(cmd: &Command) -> bool {
             | RecoverFile { .. }
             | PurgeFile { .. }
             | Content { .. }
+            | Stage { local: false, .. }
+            | ReadPart { .. }
+            | Inspect { .. }
+            | FileInfo { .. }
             | Thumbnail { .. }
             | Upload { .. }
             | WriteNote { .. }
+            | AcceptChange { .. }
+            | SaveCopy { .. }
             | Share { .. }
             | Versions { .. }
             | Revise { .. }
@@ -243,9 +267,25 @@ pub(super) fn allowed(cmd: &Command) -> bool {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Members {
     List {},
+    Rename { id: String, name: String },
     Issue {},
     Cancel { id: String },
     Remove { id: String },
+}
+
+async fn presence(
+    State(owner): State<Owner>,
+    headers: HeaderMap,
+    Json(input): Json<super::directory::Presence>,
+) -> Response {
+    let Some(app) = owner.upgrade() else {
+        return DENIED.into_response();
+    };
+    let mut links = app.links.lock().await;
+    let Some(caller) = links.authenticate(key(&headers)) else {
+        return DENIED.into_response();
+    };
+    server::result(links.record_presence(&app.db, &caller, input))
 }
 
 async fn members(
@@ -261,23 +301,20 @@ async fn members(
     let Some(caller) = links.authenticate(key(&headers)) else {
         return DENIED.into_response();
     };
-    if !matches!(input, Members::List {}) && !links.config.client_access.devices {
+    let own_name = matches!(&input,Members::Rename{id,..} if *id==caller);
+    if !matches!(input, Members::List {}) && !own_name && !links.config.client_access.devices {
         return server::result(Err(agent_domain::Invalid(
-            "主服务未允许已连接设备管理其他设备。请在主服务上开启“管理设备”。",
+            "主设备未允许已连接设备管理其他设备。请在主设备上开启“管理设备”。",
         )
         .into()));
     }
     match input {
-        Members::List {} => {
-            let state = links.snapshot();
-            let peers: Vec<_> = state["host"]["peers"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|p| p["device"]["id"] != caller)
-                .collect();
-            Json(json!({"peers":peers,"code_id":links.code_id(),"access":links.config.client_access})).into_response()
-        }
+        Members::List {} => server::result(links.directory(&caller)),
+        Members::Rename { id, name } => server::result(
+            links
+                .rename(&app, &id, &name)
+                .and_then(|_| links.directory(&caller)),
+        ),
         Members::Issue {} => server::result(links.issue(Admission::Direct, Some(caller))),
         Members::Cancel { id } => {
             let issuer = links
@@ -338,14 +375,7 @@ async fn backup(
         return StatusCode::FORBIDDEN.into_response();
     }
     match file {
-        Ok(file) => (
-            [
-                (axum::http::header::CONTENT_TYPE, "application/octet-stream"),
-                (axum::http::header::CACHE_CONTROL, "no-store"),
-            ],
-            file,
-        )
-            .into_response(),
+        Ok(file) => crate::backup::file_response(file),
         Err(e) => server::result(Err(e)),
     }
 }
@@ -368,7 +398,8 @@ async fn command(
     let mut output = match cmd {
         Command::Chatgpt { input } => app.plan_action(Some(actor.clone()), input).await,
         Command::Preview { input } => app.preview(Some(key(&headers)), input).await,
-        other => app.execute(other).await,
+        Command::Window { input } => app.window(Some(key(&headers)), input).await,
+        other => app.execute_as(other, actor.clone()).await,
     };
     let mut links = app.links.lock().await;
     if links.authenticate(key(&headers)) != Some(actor) {
@@ -376,6 +407,7 @@ async fn command(
     }
     if overview && let Ok(view) = &mut output {
         view["client_access"] = json!(links.config.client_access);
+        view["linked"] = json!(links.local_device());
     }
     drop(links);
     server::result(output)

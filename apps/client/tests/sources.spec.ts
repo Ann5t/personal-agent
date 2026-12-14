@@ -80,8 +80,7 @@ test('手机可单选 DuckDuckGo，复用 SearXNG 地址但不带走密钥或混
     await expect(page.getByRole('checkbox', { name: 'DuckDuckGo' })).toBeChecked()
     await button(page, '关闭选择').click()
     await button(page, '发送').click()
-    await page.getByLabel('公开检索词').fill('开馆公告')
-    await button(page, '搜索并发送').click()
+    await expect(dialog(page)).toHaveCount(0)
     await button(page, '查看依据').click()
     await expect(dialog(page)).toContainText('图书馆公告')
     await expect(dialog(page)).not.toContainText('不属于此来源')
@@ -89,7 +88,7 @@ test('手机可单选 DuckDuckGo，复用 SearXNG 地址但不带走密钥或混
       {
         path: '/instance/search',
         key: false,
-        form: { q: '开馆公告', format: 'json', engines: 'duckduckgo' },
+        form: { q: '开馆时间', format: 'json', engines: 'duckduckgo' },
       },
     ])
   } finally {
@@ -98,7 +97,11 @@ test('手机可单选 DuckDuckGo，复用 SearXNG 地址但不带走密钥或混
   }
 })
 
-test('六个自定义搜索接口使用各自的协议，只收到确认的检索词', async ({ page, host, provider }) => {
+test('六个自定义搜索接口使用各自的协议，只收到本条提取的检索词', async ({
+  page,
+  host,
+  provider,
+}) => {
   test.setTimeout(65000)
   const calls: { path: string; query: Record<string, unknown>; auth: string; method: string }[] = []
   const mock = createServer(async (req, res) => {
@@ -172,20 +175,21 @@ test('六个自定义搜索接口使用各自的协议，只收到确认的检�
     await field(page).fill('仅我知道的内容。查图书馆时间')
     await button(page, '选择本条消息的模型和联网').click()
     await button(page, '多源搜索').click()
-    await expect(dialog(page).locator('input[type=checkbox]:checked')).toHaveCount(6)
+    await expect(dialog(page).getByRole('checkbox', { name: / 来源$/, checked: true })).toHaveCount(
+      6,
+    )
     await noClipping(page)
     await button(page, '关闭选择').click()
-    await button(page, '发送').click()
-    await page.getByLabel('公开检索词').fill('开馆公告')
     expect(calls).toHaveLength(0)
-    await button(page, '搜索并发送').click()
+    await button(page, '发送').click()
+    await expect(dialog(page)).toHaveCount(0)
     await button(page, '查看依据').click()
     await expect(dialog(page)).toContainText('已查 6 家 · 6 篇原文')
     expect(calls).toHaveLength(6)
     for (const call of calls) {
       const api = call.path.split('/')[1]
       expect(call.method).toBe('POST')
-      expect(call.query.query).toBe('开馆公告')
+      expect(call.query.query).toBe('图书馆时间')
       expect(JSON.stringify(call.query)).not.toContain('仅我知道')
       expect(call.path).toBe(
         '/' + api + (api === 'custom_search' ? '' : api === 'bocha' ? '/web-search' : '/search'),

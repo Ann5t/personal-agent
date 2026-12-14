@@ -1,0 +1,28 @@
+.memory-line {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+button.forget-memory {
+  color: var(--alert);
+}
+button.forget-confirm {
+  background: var(--alert);
+}
+
+.panel-scroll label.memory-check {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  line-height: 1.4;
+}
+.memory-check input[type='checkbox'] {
+  flex: 0 0 18px;
+  height: 18px;
+  margin: 0;
+}

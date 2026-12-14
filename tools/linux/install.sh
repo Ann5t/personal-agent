@@ -75,8 +75,8 @@ if [ "$mode" = --choose ]; then
         esac
     else
         printf '\n个人助手  ·  选择这台设备的用途\n\n'
-        printf '  1  作为主服务，保存项目，供手机和电脑连接\n'
-        printf '  2  加入已有主服务，从另一台设备领取工作\n'
+        printf '  1  作为主设备，保存项目，供手机和电脑连接\n'
+        printf '  2  加入已有主设备，从另一台设备领取工作\n'
         printf '  3  使用桌面版，在本机浏览器中打开\n'
         printf '  0  退出\n请选择 > '
         IFS= read -r option || exit 0

@@ -46,7 +46,7 @@ export function RecentlyDeleted({ space }: { space?: string }) {
       ask(undefined)
       set((rows) => rows?.filter((r) => r.id !== item.id))
       await refresh()
-      notice(purge ? '资料已彻底删除' : '已恢复到原项目')
+      notice(purge ? '资料已彻底删除' : '已恢复到原位置')
     })
   const cancel = () => {
     if (!busy) {
@@ -62,8 +62,10 @@ export function RecentlyDeleted({ space }: { space?: string }) {
         {target ? (
           <>
             <BackStep onBack={cancel} />
-            <p className="file-warning">从主服务永久删除“{target.name}”及其所有版本？</p>
-            <p className="hint">无法撤销。已导出的备份和设备上的原文件不受影响。</p>
+            <p className="file-warning">从主设备永久删除“{target.name}”及其所有版本？</p>
+            <p className="hint">
+              无法撤销。过去的消息与摘录会保留。已导出的备份和设备上的原文件不受影响。
+            </p>
             <div className="actions">
               <button className="subtle" disabled={busy} onClick={cancel}>
                 取消
@@ -90,9 +92,9 @@ export function RecentlyDeleted({ space }: { space?: string }) {
                       {date(row.removed)} · 共 {row.version} 版
                     </small>
                     {source?.archived ? (
-                      <small>先恢复已归档的项目。</small>
+                      <small>先恢复已归档的项目或对话。</small>
                     ) : (
-                      !row.can_purge && <small>有历史记录引用，保留可恢复的版本。</small>
+                      !row.can_purge && <small>仍有工作在用，结束或停止后可彻底删除。</small>
                     )}
                   </div>
                   {!source?.archived && (

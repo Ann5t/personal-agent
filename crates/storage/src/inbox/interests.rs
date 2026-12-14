@@ -15,7 +15,8 @@ fn index(db: &Connection, id: &str, text: &str) -> Result<()> {
 }
 
 const MESSAGES: &str = "SELECT m.id,m.body FROM messages m JOIN assistant_spaces s ON s.id=m.space
-    WHERE m.role='user' AND m.phase='complete' AND length(m.body) BETWEEN 2 AND 4096";
+    WHERE m.role='user' AND m.phase='complete' AND length(m.body) BETWEEN 2 AND 4096 AND coalesce(json_extract(m.details,'$.private'),0)=0
+      AND NOT EXISTS (SELECT 1 FROM memories k WHERE k.message=m.id)";
 
 pub(super) fn add(db: &Connection, id: &str) -> Result<()> {
     let text = db
@@ -82,7 +83,7 @@ pub(super) fn visible(
         return Ok(vec![]);
     }
     let mut stmt=db.prepare(
-        "SELECT m.id,i.term,m.created FROM inbox_interests i JOIN messages m ON m.id=i.anchor
+        "SELECT m.id,i.term,m.created FROM follow_topics i JOIN messages m ON m.id=i.anchor
            JOIN assistant_spaces s ON m.space=s.id
          WHERE m.role='user' AND m.created>=?1 AND NOT EXISTS(SELECT 1 FROM inbox_muted WHERE topic=i.term)
          GROUP BY i.term HAVING max(m.seq)>0 ORDER BY max(m.seq) DESC,i.term LIMIT 120"

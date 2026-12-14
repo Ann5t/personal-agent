@@ -1,4 +1,4 @@
-//! Standalone adapters accept a reviewed query, never a conversation.
+//! Standalone adapters accept only the public query, never a conversation.
 use super::{Fault, Result, Transport, auth, checked, limited};
 use agent_domain::web::{self, MAX_HITS};
 use agent_protocol::{Api, Citation, Service};
@@ -50,7 +50,8 @@ fn results(api: Api, value: &Value) -> Result<Vec<Citation>> {
     let mut out = vec![];
     let fields: &[&str] = match api {
         Api::Brave | Api::Firecrawl => &["description"],
-        Api::Deepseek | Api::DeepseekSearch | Api::Perplexity => &["snippet"],
+        Api::Deepseek | Api::DeepseekSearch => &["snippet", "summary"],
+        Api::Perplexity => &["snippet"],
         Api::Searxng | Api::Duckduckgo | Api::Tavily => &["content"],
         Api::Exa => &["highlights", "text"],
         Api::Bocha => &["summary", "snippet"],
@@ -81,13 +82,20 @@ fn results(api: Api, value: &Value) -> Result<Vec<Citation>> {
                     .filter(|s| !s.trim().is_empty())
             })
             .unwrap_or_default();
-        if let Some(link) = web::citation(
+        if let Some(mut link) = web::citation(
             row["url"].as_str().unwrap_or_default(),
             row[if api == Api::Bocha { "name" } else { "title" }]
                 .as_str()
                 .unwrap_or_default(),
             excerpt,
         ) {
+            let date = match api {
+                Api::Deepseek | Api::DeepseekSearch | Api::Perplexity => &row["date"],
+                Api::Brave => &row["page_age"],
+                Api::Exa | Api::Searxng | Api::Duckduckgo => &row["publishedDate"],
+                _ => &row["published_at"],
+            };
+            link.page_date = web::page_date(date.as_str().unwrap_or_default());
             web::merge(&mut out, link);
         }
         if out.len() >= MAX_HITS {

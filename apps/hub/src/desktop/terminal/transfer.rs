@@ -1,15 +1,16 @@
 //! Terminal and app use the same encrypted archive and restore checks.
 use super::{Local, REJECTED, ask, confirm};
-use agent_storage::backup::MAX_BYTES;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{
     fs::{File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Write},
     os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     process::{Command, Stdio},
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_util::io::ReaderStream;
 use zeroize::Zeroizing;
 
 // The terminal helper never puts the password in the argument list, the
@@ -55,7 +56,7 @@ impl Local {
     async fn send_file_request(
         &self,
         action: &str,
-        data: Vec<u8>,
+        data: impl Into<reqwest::Body>,
         workspace: &str,
     ) -> Result<Value> {
         let response = self
@@ -82,7 +83,7 @@ impl Local {
         let workspace = active["id"].as_str().unwrap_or_default();
         if !workspace.is_empty() {
             println!(
-                "备份来源为“{}”。密码经加密连接交给主服务，备份文件保存在本机。",
+                "备份来源为“{}”。密码经加密连接交给主设备，备份文件保存在本机。",
                 active["name"].as_str().context(REJECTED)?
             );
         }
@@ -101,7 +102,7 @@ impl Local {
             .send_file_request("export", first.to_vec(), workspace)
             .await?;
         let id = result["id"].as_str().context(REJECTED)?;
-        let response = self
+        let mut response = self
             .client
             .get(format!(
                 "http://127.0.0.1:{}/api/backup/{id}/file",
@@ -112,18 +113,30 @@ impl Local {
             .await
             .context(REJECTED)?;
         ensure!(response.status().is_success(), "备份已过期，请重试。");
-        let data = response.bytes().await.context(REJECTED)?;
-        ensure!(
-            !data.is_empty() && data.len() <= MAX_BYTES,
-            "备份文件不完整。"
-        );
-        let mut file = OpenOptions::new()
+        let size = response
+            .content_length()
+            .filter(|n| *n > 0)
+            .context("备份文件不完整。")?;
+        let file = OpenOptions::new()
             .mode(0o600)
             .write(true)
             .create_new(true)
             .open(&dest)
             .context("无法创建文件，请检查位置或更换文件名。")?;
-        if let Err(e) = file.write_all(&data).and_then(|_| file.sync_all()) {
+        let mut file = tokio::fs::File::from_std(file);
+        let saved = async {
+            let mut written = 0;
+            while let Some(data) = response.chunk().await.context(REJECTED)? {
+                file.write_all(&data).await?;
+                written += data.len() as u64;
+            }
+            ensure!(written == size, "备份文件不完整。");
+            file.flush().await?;
+            file.sync_all().await?;
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        if let Err(e) = saved {
             let _ = std::fs::remove_file(&dest);
             return Err(e).context("备份未保存。");
         }
@@ -135,17 +148,16 @@ impl Local {
         let from = path(&ask("备份文件路径", "")?);
         let file = File::open(&from).context("找不到备份文件。")?;
         ensure!(
-            file.metadata()?.is_file() && file.metadata()?.len() <= MAX_BYTES as u64,
-            "请提供不超过 48 MB 的备份文件。"
+            file.metadata()?.is_file() && file.metadata()?.len() > 0,
+            "请选择非空备份文件。"
         );
         let secret = password("备份密码")?;
         let mut body = Zeroizing::new((secret.len() as u16).to_le_bytes().to_vec());
         body.extend_from_slice(&secret);
-        let count = file.take(MAX_BYTES as u64 + 1).read_to_end(&mut body)?;
-        ensure!((1..=MAX_BYTES).contains(&count), "备份文件过大或内容为空。");
-        let review = self
-            .send_file_request("inspect", std::mem::take(&mut body), "")
-            .await?;
+        let source = std::io::Cursor::new(axum::body::Bytes::from_owner(body))
+            .chain(tokio::fs::File::from_std(file));
+        let body = reqwest::Body::wrap_stream(ReaderStream::with_capacity(source, 128 * 1024));
+        let review = self.send_file_request("inspect", body, "").await?;
         let summary = &review["summary"];
         let id = review["id"].as_str().context(REJECTED)?;
         println!(

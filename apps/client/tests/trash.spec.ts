@@ -4,6 +4,7 @@ import {
   button,
   dialog,
   field,
+  setup,
   project,
   nav,
   noClipping,
@@ -66,4 +67,31 @@ test('手机选择资料，先取消再删除，重开后可找回，单独确�
   await page.keyboard.press('Escape')
   await expect(removed(page)).toHaveCount(0)
   await expect(button(page, '上传资料')).toBeVisible()
+})
+
+test('对话引用过的资料可以彻底删除，保留消息并标明原件不可用', async ({ page, host, provider }) => {
+  await page.setViewportSize({ width: 360, height: 750 })
+  await visitWorkspace(page, host.url)
+  await setup(page, provider.url)
+  await project(page, '预约')
+  await button(page, '项目资料').click()
+  await upload(page)
+  await button(page, '关闭').click()
+  await field(page).fill('阅读项目资料，引用预约人数的原句')
+  await button(page, '发送').click()
+  await expect(page.locator('main .passage')).toContainText('预约三人')
+  await button(page, '项目资料').click()
+  await file(page).click()
+  await button(page, '删除资料').click()
+  await button(page, '确认删除').click()
+  await removed(page).click()
+  await button(page, '彻底删除 ' + name).click()
+  await expect(dialog(page)).toContainText('消息与摘录会保留')
+  await button(page, '永久删除').click()
+  await expect(dialog(page)).toContainText('最近删除为空')
+  await button(page, '关闭').click()
+  await expect(page.locator('main .passage')).toHaveCount(0)
+  await button(page, '查看依据').click()
+  await expect(dialog(page).getByRole('button', { name: /预约清单.+原件不可用/ })).toBeDisabled()
+  await expect(dialog(page)).toContainText('预约三人')
 })

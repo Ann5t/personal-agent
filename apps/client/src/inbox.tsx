@@ -14,7 +14,7 @@ import { api, describe } from './api'
 import { date, newRequest, lookup, type Sent, type Space } from './schema'
 import { Busy, Empty, Header, Icon, Problem, Row, useAction } from './primitives'
 import { useSession } from './workspace'
-import { isWeb } from './markup'
+import { isWeb, Markup } from './markup'
 
 import { Preferences } from './inbox-settings'
 
@@ -24,7 +24,11 @@ export type Policy = {
   history: boolean
   discovery_source?: string
   discovery_history?: boolean
-  offline_pdf?: boolean
+  topic_model?: { service: string; model: string }
+  model_daily?: number
+  offline_pdf: boolean
+  offline_extra: boolean
+  cache_mib: number
   offset_minutes: number
   daily: number
   quiet_start: number
@@ -32,6 +36,12 @@ export type Policy = {
 }
 type Origin = { space: string; message: string; title: string }
 type Entry = {
+  brief?: {
+    model: string
+    links: { title: string; url: string; page_date?: string }[]
+    failed: boolean
+    checks: { name: string; error: string; count: number }[]
+  }
   id: string
   created: number
   topic: string
@@ -40,7 +50,9 @@ type Entry = {
   url: string
   via: string
   from_chat?: boolean
-  pdfs?: { id: string; name: string; size: number; url: string; digest: string }[]
+  download_issue?: string
+  downloading?: boolean
+  files: { mime: string; id: string; name: string; size: number; url: string; digest: string }[]
   sources: Origin[]
   seen: boolean
   archived: boolean
@@ -52,6 +64,8 @@ export type Mailbox = {
   generation: number
   topics: number
   upcoming?: string[]
+  model_calls?: number
+  model_failed?: number
   calls: number
   failed: number
   last: number | null
@@ -185,6 +199,7 @@ function Letter({
   const area = useRef<HTMLTextAreaElement>(null)
   const { service, model } = lookup(info, info.defaults)
   const web = isWeb(item.url)
+  const reminder = !web && (item.via === '定时提醒' || !!item.brief)
   useEffect(() => {
     if (focus && visible) card.current?.scrollIntoView({ block: 'nearest' })
   }, [focus, visible, card])
@@ -237,9 +252,13 @@ function Letter({
           <Row onClick={() => act(item.archived ? 'restore' : 'archive')} disabled={busy}>
             {item.archived ? '恢复消息' : '归档消息'}
           </Row>
-          <Row onClick={() => act(item.muted ? 'resume' : 'mute')} disabled={busy}>
-            {item.muted ? '恢复跟进' : '不再跟进这个话题'}
-          </Row>
+          {reminder ? (
+            <Row onClick={() => panel({ view: 'reminders' })}>管理提醒与简报</Row>
+          ) : (
+            <Row onClick={() => act(item.muted ? 'resume' : 'mute')} disabled={busy}>
+              {item.muted ? '恢复跟进' : '不再跟进这个话题'}
+            </Row>
+          )}
           {web &&
             item.sources.map((o) => (
               <Row key={o.message} onClick={() => go(o.space, o.message)}>
@@ -249,18 +268,47 @@ function Letter({
         </div>
       )}
       <h3>{item.title}</h3>
-      {web ? (
+      {item.brief ? (
+        <>
+          {item.brief.failed ? (
+            <p className="error">{item.summary}</p>
+          ) : (
+            <Markup text={item.summary} />
+          )}
+          {item.brief.links
+            .filter((c) => isWeb(c.url))
+            .map((c, i) => (
+              <a
+                key={i}
+                className="news-link"
+                target="_blank"
+                rel="noopener noreferrer"
+                href={c.url}
+              >
+                {c.title || new URL(c.url).hostname} {c.page_date?.slice(0, 10)} <ExternalLink />
+              </a>
+            ))}
+          {!!item.brief.model && <small className="news-check">{item.brief.model}</small>}
+          {item.brief.checks
+            .filter((c) => c.error)
+            .map((c, i) => (
+              <small className="news-check" key={i}>
+                {c.name} · {c.error}
+              </small>
+            ))}
+        </>
+      ) : web ? (
         <>
           {item.summary && <p>{item.summary}</p>}
           <a className="news-link" target="_blank" rel="noopener noreferrer" href={item.url}>
             {new URL(item.url).hostname.replace(/^www\./, '')}
             <ExternalLink />
           </a>
-          {item.pdfs?.map((file) => (
+          {item.files?.map((file) => (
             <button
-              className="letter-pdf"
+              className="letter-file"
               key={file.id}
-              onClick={() => panel({ view: 'noticePdf', notice: item.id, file })}
+              onClick={() => panel({ view: 'noticeFile', notice: item.id, file })}
             >
               <FileText aria-hidden="true" />
               <span>{file.name}</span>
@@ -271,10 +319,34 @@ function Letter({
               </small>
             </button>
           ))}
+          {item.downloading && !item.archived && !item.muted && (
+            <small className="news-check" role="status">
+              <Busy /> 正在检查公开附件…
+            </small>
+          )}
+          {!item.downloading && item.download_issue && !item.archived && !item.muted && (
+            <details className="inbox-schedule">
+              <summary>附件未全部下载</summary>
+              <p>{item.download_issue}</p>
+              <button
+                className="quiet"
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    await api({ op: 'retry_notice', id: item.id })
+                    await refresh()
+                  })
+                }
+              >
+                {busy ? <Busy /> : '重试下载'}
+              </button>
+            </details>
+          )}
           <small className="news-check">{item.via} 检索摘要，详情以原文为准。</small>
         </>
       ) : (
         <div className="related-discussions">
+          {reminder && <p>{item.summary}</p>}
           {item.sources.map((o) => (
             <Row tail={<ChevronRight />} key={o.message} onClick={() => go(o.space, o.message)}>
               {o.title}
@@ -284,11 +356,16 @@ function Letter({
       )}
       <div className="letter-why">
         <small>
-          {item.from_chat
-            ? '你在「' + item.sources[0]?.title + '」里提过'
-            : web
-              ? '你查过“' + item.topic + '”'
-              : '这两段对话提到了同一件事'}
+          {reminder
+            ? item.via
+            : item.from_chat
+              ? '你在「' +
+                item.sources[0]?.title +
+                '」里提过' +
+                item.topic.split(' ').slice(0, -2).join(' ')
+              : web
+                ? '你查过“' + item.topic + '”'
+                : '这两段对话提到了同一件事'}
         </small>
         {item.reply ? (
           <Icon label="打开回复对话" onClick={() => go(item.reply!)}>

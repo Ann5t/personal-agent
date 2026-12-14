@@ -1,12 +1,40 @@
+import { FindInDocument } from './find-in-document'
 import { useEffect, useRef, useState } from 'react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { ChevronLeft, ChevronRight, ZoomIn, Shrink, Expand, Minimize2 } from 'lucide-react'
+import { ChevronLeft, ChevronRight, ZoomIn, Shrink, Expand, Minimize2, Search } from 'lucide-react'
 import { openBook, indexPages, TextLayer } from './pdf-load'
-import { api, binary } from './api'
+import { api, binary, original } from './api'
 import { Icon, Busy } from './primitives'
 import type { Content } from './schema'
 import { useCursor } from './cursor'
 import './pdf.css'
+
+const normalized = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s/g, '')
+function highlight(layer: HTMLElement, query: string) {
+  const value = normalized(query)
+  const items = Array.from(layer.querySelectorAll('span')).filter((el) => !el.childElementCount)
+  if (!value) {
+    items.forEach((el) => el.classList.remove('paper-match'))
+    return
+  }
+  let text = ''
+  const parts = items.map((el) => {
+    const start = text.length
+    text += normalized(el.textContent || '')
+    return [start, text.length]
+  })
+  let match = text.indexOf(value)
+  let first: HTMLElement | undefined
+  for (let i = 0; i < items.length; i++) {
+    const [start, end] = parts[i]
+    while (match >= 0 && match + value.length <= start)
+      match = text.indexOf(value, match + value.length)
+    const found = end > start && match >= 0 && match < end
+    items[i].classList.toggle('paper-match', found)
+    if (found) first ??= items[i]
+  }
+  first?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}
 
 export default function Pdf({
   value,
@@ -15,7 +43,7 @@ export default function Pdf({
   standalone = false,
 }: {
   value: Pick<Content, 'data' | 'text'> & {
-    document: Pick<Content['document'], 'id' | 'digest' | 'version'>
+    document: Pick<Content['document'], 'id' | 'digest' | 'version'> & { size?: number }
   }
   initial: number
   onPage?: (n: number) => void
@@ -27,10 +55,20 @@ export default function Pdf({
   const [input, setInput] = useState(String(number))
   const [zoom, enlarge] = useState(1)
   const [failed, fail] = useState(false)
+  const [interrupted, setInterrupted] = useState(false)
+  const [attempt, retry] = useState(0)
+  const reading = useRef<ReturnType<typeof openBook> | null>(null)
   const [warning, warn] = useState('')
   const [ready, setReady] = useState(0)
   const [width, resize] = useState(0)
   const [large, expand] = useState(false)
+  const [finding, openFind] = useState(false)
+  const [term, setTerm] = useState('')
+  const query = useRef('')
+  query.current = term
+  useEffect(() => {
+    if (wrap.current) highlight(wrap.current, term)
+  }, [term, ready])
   const view = useRef<HTMLDivElement>(null)
   const wrap = useRef<HTMLDivElement>(null)
   const spot = 'pdf:' + file.id + ':' + file.version
@@ -38,23 +76,42 @@ export default function Pdf({
   const cursor = useCursor(spot)
   useEffect(() => {
     let valid = true
-    if (!data) {
+    if (!data && !file.size) {
       fail(true)
       return
     }
     let task: ReturnType<typeof openBook>
     try {
-      task = openBook(binary(data))
+      task = openBook(
+        data
+          ? binary(data)
+          : {
+              size: file.size!,
+              async read(start, end, signal) {
+                return new Uint8Array(
+                  await (await original(file, [start, end], signal)).arrayBuffer(),
+                )
+              },
+            },
+        () => {
+          if (valid) setInterrupted(true)
+        },
+      )
     } catch {
       fail(true)
       return
     }
-    const watch = setTimeout(() => {
-      if (valid) {
-        fail(true)
-        void task.destroy()
-      }
-    }, 16000)
+    reading.current = task
+    const watch = setTimeout(
+      () => {
+        if (valid) {
+          fail(true)
+          if (!data) setInterrupted(true)
+          void task.destroy().catch(() => {})
+        }
+      },
+      data ? 16000 : 60000,
+    )
     Promise.all([
       task.promise,
       standalone
@@ -67,7 +124,10 @@ export default function Pdf({
       .then(([doc, saved]) => {
         if (!valid) return
         clearTimeout(watch)
-        const n = Math.min(doc.numPages, Math.max(1, initial || saved?.page || 1))
+        const n = Math.min(
+          doc.numPages,
+          Math.max(1, (attempt && anchor.current) || initial || saved?.page || 1),
+        )
         step(n)
         anchor.current = n
         loaded(doc)
@@ -100,9 +160,10 @@ export default function Pdf({
     return () => {
       valid = false
       clearTimeout(watch)
+      reading.current = null
       void task.destroy().catch(() => {})
     }
-  }, [data, cursor, initial, standalone])
+  }, [data, file.id, file.version, file.size, cursor, initial, standalone, attempt])
   useEffect(() => {
     const el = view.current
     if (!el || !book) return
@@ -135,6 +196,14 @@ export default function Pdf({
     let valid = true
     let render: RenderTask | undefined
     let layer: TextLayer | undefined
+    const watch = setTimeout(() => {
+      if (valid) {
+        valid = false
+        render?.cancel()
+        setInterrupted(true)
+        void reading.current?.destroy().catch(() => {})
+      }
+    }, 60000)
     async function draw(doc: PDFDocumentProxy, el: HTMLDivElement) {
       setReady(0)
       const page = await doc.getPage(number)
@@ -171,20 +240,24 @@ export default function Pdf({
       })
       await render.promise
       if (!valid) return
+      clearTimeout(watch)
       setReady(number)
       try {
         const source = await page.getTextContent()
         if (!valid) return
         layer = new TextLayer({ textContentSource: source, container: text, viewport })
         await layer.render()
+        if (valid && query.current) highlight(text, query.current)
       } catch {
         if (valid) warn('本页只能查看，无法选取文字。')
       }
     }
     void draw(book, target).catch(() => {
+      clearTimeout(watch)
       if (valid) fail(true)
     })
     return () => {
+      clearTimeout(watch)
       valid = false
       render?.cancel()
       layer?.cancel()
@@ -197,6 +270,24 @@ export default function Pdf({
       el?.classList.remove('wide-page')
     }
   }, [large, book])
+  if (interrupted)
+    return (
+      <div className="paper-loading" role="status">
+        原页读取中断
+        <button
+          className="subtle"
+          onClick={() => {
+            fail(false)
+            setInterrupted(false)
+            setReady(0)
+            loaded(undefined)
+            retry((n) => n + 1)
+          }}
+        >
+          重试预览
+        </button>
+      </div>
+    )
   if (failed)
     return (
       <p className="hint" role="status">
@@ -252,6 +343,16 @@ export default function Pdf({
           {zoom === 1 ? <ZoomIn /> : <Shrink />}
         </Icon>
         <Icon
+          label="在 PDF 中查找"
+          aria-pressed={finding}
+          onClick={() => {
+            openFind(!finding)
+            setTerm('')
+          }}
+        >
+          <Search />
+        </Icon>
+        <Icon
           label={large ? '还原预览' : '展开预览'}
           className="desktop"
           onClick={() => expand(!large)}
@@ -259,11 +360,37 @@ export default function Pdf({
           {large ? <Minimize2 /> : <Expand />}
         </Icon>
       </div>
+      {finding && (
+        <FindInDocument<number>
+          start={1}
+          label="查找文档中的文字"
+          unit="个匹配页"
+          read={async (term, n, signal) => {
+            const page = await book.getPage(n)
+            const source = await page.getTextContent()
+            const text = normalized(source.items.map((i) => ('str' in i ? i.str : '')).join(''))
+            if (n !== anchor.current) page.cleanup()
+            return {
+              hits: !signal.aborted && text.includes(normalized(term)) ? [n] : [],
+              next: n < book.numPages ? n + 1 : null,
+            }
+          }}
+          select={(n, q) => {
+            setTerm(q)
+            if (n) jump(n)
+          }}
+          close={() => {
+            setTerm('')
+            openFind(false)
+          }}
+        />
+      )}
       <div className="paper-frame" ref={view}>
         <div className="page-wrap" ref={wrap} data-page={number} />
         {ready !== number && (
-          <div className="paper-loading">
+          <div className="paper-loading" role="status">
             <Busy />
+            正在打开第 {number} 页
           </div>
         )}
       </div>

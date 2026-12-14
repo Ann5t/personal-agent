@@ -5,17 +5,28 @@ use agent_protocol::inbox::Policy;
 use std::collections::BTreeSet;
 
 pub mod documents;
+pub mod evidence;
 pub mod interests;
+pub mod suggestions;
 
 pub const DAY: i64 = 86_400_000;
 pub const WINDOW: i64 = 30 * DAY;
 pub const INTEREST_WINDOW: i64 = 180 * DAY;
 pub fn validate(p: &Policy) -> Result<()> {
-    if (!p.network() && p.offline_pdf)
+    if p.offline_pdf && p.cache_mib == 0 {
+        return Err(Invalid("请填写助手可使用的缓存空间。"));
+    }
+    if (p.offline_extra && !p.offline_pdf)
+        || (!p.network() && p.offline_pdf)
         || (!p.discovery() && p.discovery_history)
         || p.discovery_source.len() > 96
     {
         return Err(Invalid("请先选择助手可以使用的搜索来源。"));
+    }
+    if p.topic_model.is_some() && (!p.discovery() || !(1..=12).contains(&p.model_daily)) {
+        return Err(Invalid(
+            "请选择发现线索用的搜索来源，并设置每天最多调用模型 1 至 12 次。",
+        ));
     }
     if !(-720..=840).contains(&p.offset_minutes)
         || !(1..=24).contains(&p.daily)

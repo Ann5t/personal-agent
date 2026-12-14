@@ -7,7 +7,7 @@ const EVENT: &str = "报名 通知";
 const JOB: &str = "实习 招聘";
 const OFFER: &str = "优惠 活动";
 
-fn sensitive(input: &str) -> bool {
+pub(super) fn sensitive(input: &str) -> bool {
     let s = input.to_lowercase();
     s.chars().count() > 4096
         || s.contains(['@', '\\', '/', '=', '_', '#', '\u{60}', '{', '}', ':', '：'])
@@ -132,7 +132,7 @@ fn name_before(mut name: &str) -> &str {
     name.trim()
 }
 
-fn add(found: &mut BTreeSet<String>, name: &str, intent: &str) {
+pub(super) fn add(found: &mut BTreeSet<String>, name: &str, intent: &str) {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     if !(2..=22).contains(&name.chars().filter(|c| c.is_alphabetic()).count())
         || name.chars().count() > 26
@@ -334,7 +334,7 @@ pub fn extract(text: &str) -> BTreeSet<String> {
     found
 }
 
-fn compact(s: &str) -> String {
+pub(super) fn compact(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
@@ -347,7 +347,7 @@ pub fn matches(terms: &str, title: &str, excerpt: &str, now: i64) -> bool {
         .into_iter()
         .find_map(|intent| terms.strip_suffix(intent)?.strip_suffix(' '))
     else {
-        return false;
+        return super::suggestions::matches(terms, title, excerpt, now);
     };
     let body = format!("{title} {excerpt}");
     let evidence: &[&str] = if terms.ends_with(EVENT) {

@@ -84,23 +84,39 @@ test('随口提过的竞赛也可查新，能先看检索词或停止，私密�
   // Simulate a completed background transfer in this disposable database.
   // The separate Rust test runs the download pipeline with a fixture transport.
   await button(page, '助手设置').click()
-  await page.getByRole('checkbox', { name: '提前下载通知里的 PDF' }).check()
+  await page.getByRole('checkbox', { name: '提前下载通知里的附件' }).check()
   const doc = await page.context().newPage()
   await doc.setContent(
     '<!doctype html><meta charset="utf-8"><h1>星光杯报名说明</h1><p>请通过组委会公布的官网提交材料。</p><h2 style="break-before:page">第二页</h2>',
   )
   const pdf = await doc.pdf({ format: 'A5' })
+  const png = await doc.screenshot()
   await doc.close()
   const { DatabaseSync } = await import('node:sqlite')
   const db = new DatabaseSync(join(host.data, 'assistant.sqlite3'))
   try {
     db.exec('PRAGMA busy_timeout=4000')
-    db.prepare('INSERT INTO inbox_pdf SELECT ?, id, ?, ?, ?, ? FROM notices WHERE url=?').run(
+    const add = db.prepare(
+      'INSERT INTO inbox_files SELECT ?,id,?,?,?,?,?,?,NULL FROM notices WHERE url=?',
+    )
+    add.run(
       randomUUID(),
       '报名说明.pdf',
       'https://event.example.org/apply.pdf',
       createHash('sha256').update(pdf).digest('hex'),
+      'application/pdf',
+      pdf.length,
       pdf,
+      'https://event.example.org/news',
+    )
+    add.run(
+      randomUUID(),
+      '会场图.png',
+      'https://event.example.org/map.png',
+      createHash('sha256').update(png).digest('hex'),
+      'image/png',
+      png.length,
+      png,
       'https://event.example.org/news',
     )
   } finally {
@@ -121,10 +137,28 @@ test('随口提过的竞赛也可查新，能先看检索词或停止，私密�
   await page.keyboard.press('Escape')
   await expect(dialog(page)).toContainText('关于星光杯报名的通知')
   await button(page, '助手设置').click()
-  await page.getByRole('checkbox', { name: '提前下载通知里的 PDF' }).uncheck()
+  await page.keyboard.press('Escape')
+  await dialog(page)
+    .getByRole('button', { name: /会场图.png/ })
+    .click()
+  await expect(dialog(page).getByRole('img', { name: '会场图.png' })).toBeVisible()
+  await noClipping(page)
+  await snap(page, 'cached-image')
+  await button(page, '存入项目').click()
+  await dialog(page).getByRole('button', { name: '研究计划', exact: true }).click()
+  await expect(dialog(page)).toContainText('管理资料')
+  await button(page, '关闭').click()
+  await openInbox(page)
+  await button(page, '助手设置').click()
+  await page.getByRole('checkbox', { name: '提前下载通知里的附件' }).uncheck()
   await button(page, '保存').click()
   await expect(dialog(page)).not.toContainText('报名说明.pdf')
+  await expect(dialog(page)).not.toContainText('会场图.png')
   await expect(dialog(page)).toContainText('关于星光杯报名的通知')
+  await button(page, '关闭').click()
+  await button(page, '项目资料').click()
+  await expect(dialog(page)).toContainText('会场图.png')
+  await expect(dialog(page)).not.toContainText('报名说明.pdf')
 })
 test('手机只核实新链接，回复可取消，发出第一句才建对话，再移入项目', async ({
   page,
@@ -144,10 +178,9 @@ test('手机只核实新链接，回复可取消，发出第一句才建对话�
   await button(page, '保存').click()
   await expect(page.getByRole('checkbox', { name: '公开检索' })).toBeChecked()
   await page.keyboard.press('Escape')
-  await field(page).fill('我的私人安排和图书馆时间')
+  await field(page).fill('我的私人安排，请查一下图书馆 时间')
   await button(page, '发送').click()
-  await page.getByLabel('公开检索词').fill('图书馆 时间')
-  await button(page, '搜索并发送').click()
+  await expect(dialog(page)).toHaveCount(0)
   await expect(button(page, '查看依据')).toBeVisible()
   await openInbox(page)
   await expect(dialog(page).getByRole('textbox')).toHaveCount(0)
@@ -268,6 +301,7 @@ test('两段相关讨论在助手里相遇，搜索可跳转，排除后不再�
   await dialog(page).getByRole('button', { name: '仪器课程' }).click()
   await expect(page.locator('main .title')).toContainText('仪器课程')
   await page.locator('main .title').click()
+  await button(page, '项目设置').click()
   await button(page, '从助手参考范围排除').click()
   await button(page, '排除').click()
   await expect(button(page, '重新允许助手参考')).toBeVisible()
@@ -327,4 +361,41 @@ test('窄屏按实际停留标记，设置遮住列表时和屏幕以外的来�
   await expect(last).not.toHaveClass(/unseen/)
   expect((await call('overview')).inbox.unread).toBeGreaterThan(0)
   await noClipping(page)
+})
+
+test('可选的模型识别列出接收服务和独立限额，关闭后不再显示授权', async ({
+  page,
+  host,
+  provider,
+}) => {
+  await page.setViewportSize({ width: 330, height: 700 })
+  await visitWorkspace(page, host.url)
+  await setup(page, provider.url)
+  await openInbox(page)
+  await button(page, '助手设置').click()
+  await button(page, '接入搜索来源').click()
+  await page.getByRole('combobox', { name: '搜索服务' }).selectOption('searxng')
+  await page.getByLabel('显示名称').fill('技术资料')
+  await page.getByLabel('服务地址').fill(provider.url + '/engineContest')
+  await button(page, '保存').click()
+  await page.getByRole('checkbox', { name: '留意聊天里提过的事' }).check()
+  const choose = page.getByRole('combobox', { name: '识别话题', exact: true })
+  await expect(choose).toHaveValue('-1')
+  await choose.selectOption('0')
+  const daily = page.getByLabel('每天识别话题最多调用模型')
+  await daily.selectOption('3')
+  await expect(dialog(page)).toContainText('已发给这家服务')
+  await noClipping(page)
+  await snap(page, 'topic-model')
+  await button(page, '保存').click()
+  await button(page, '助手设置').click()
+  await expect(daily).toHaveValue('3')
+  await expect(choose).toHaveValue('0')
+  await page.getByRole('checkbox', { name: '留意聊天里提过的事' }).uncheck()
+  await button(page, '保存').click()
+  await button(page, '助手设置').click()
+  await page.getByRole('checkbox', { name: '留意聊天里提过的事' }).check()
+  await expect(choose).toHaveValue('-1')
+  expect(provider.calls).toHaveLength(0)
+  expect(provider.lookups).toHaveLength(0)
 })

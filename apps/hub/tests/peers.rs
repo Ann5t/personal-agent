@@ -410,8 +410,10 @@ async fn each_peer_can_invite_and_remove_other_peers_but_not_itself_or_the_host(
     let initial = phone.data(json!({"op":"overview"})).await;
     assert_eq!(
         initial["client_access"],
-        json!({"devices":false,"backup":false})
+        json!({"devices":true,"backup":false})
     );
+    assert!(phone.data(issue.clone()).await["code"].is_string());
+    host.devices(access(false)).await;
     assert!(!phone.call("api", issue.clone()).await.0.is_success());
     assert!(!phone.call("api", access(true)).await.0.is_success());
     assert!(!phone.call("api/devices", access(true)).await.0.is_success());
@@ -449,8 +451,8 @@ async fn each_peer_can_invite_and_remove_other_peers_but_not_itself_or_the_host(
         .await;
     assert!(desktop.data(more.clone()).await["code_id"].is_null());
     let devices = phone.data(more.clone()).await;
-    assert_eq!(devices["peers"].as_array().unwrap().len(), 1);
-    assert_eq!(devices["peers"][0]["device"]["name"], "家中电脑");
+    assert_eq!(devices["peers"].as_array().unwrap().len(), 2);
+    assert_eq!(devices["peers"][1]["device"]["name"], "家中电脑");
     let owner =
         host.devices(json!({"op":"status"})).await["host"]["peers"][0]["device"]["id"].clone();
     let remove = |id: &Value| json!({"op":"members","action":"remove","id":id});
@@ -493,7 +495,7 @@ async fn each_peer_can_invite_and_remove_other_peers_but_not_itself_or_the_host(
     );
     assert!(
         !phone
-            .call("api", remove(&devices["peers"][0]["device"]["id"]))
+            .call("api", remove(&devices["peers"][1]["device"]["id"]))
             .await
             .0
             .is_success()
@@ -505,7 +507,7 @@ async fn each_peer_can_invite_and_remove_other_peers_but_not_itself_or_the_host(
     );
     host.devices(access(true)).await;
     phone
-        .data(remove(&devices["peers"][0]["device"]["id"]))
+        .data(remove(&devices["peers"][1]["device"]["id"]))
         .await;
     assert!(
         !desktop
@@ -526,5 +528,79 @@ async fn each_peer_can_invite_and_remove_other_peers_but_not_itself_or_the_host(
             .0
             .is_success()
     );
+    host.devices(json!({"op":"shutdown"})).await;
+}
+
+#[tokio::test]
+async fn same_name_is_not_identity_and_renames_reach_every_device() {
+    let host = Device::open().await;
+    host.host().await;
+    let mut a = Device::open().await;
+    let mut b = Device::open().await;
+    join_with_code(&mut a, &host).await;
+    join_with_code(&mut b, &host).await;
+    let list = json!({"op":"members","action":"list"});
+    let all = a.data(list.clone()).await;
+    let x = &all["peers"][0];
+    let y = &all["peers"][1];
+    let id_a = &x["device"]["id"];
+    let id_b = &y["device"]["id"];
+    assert_ne!(id_a, id_b);
+    assert_eq!(all["self_id"], *id_a);
+    assert_eq!(b.data(list.clone()).await["self_id"], *id_b);
+    assert_eq!(x["device"]["name"], y["device"]["name"]);
+    assert_ne!(x["label"], y["label"]);
+    assert_eq!(all["primary"]["device"]["id"], a.scope);
+    assert!(x["device"]["architecture"].is_string());
+    assert_eq!(x["executor"], false);
+    let rename =
+        |id: &Value, name: &str| json!({"op":"members","action":"rename","id":id,"name":name});
+    for invalid in ["  ", "不\n行", "隐藏\u{200b}", &"长".repeat(41)] {
+        assert!(!a.call("api", rename(id_b, invalid)).await.0.is_success());
+    }
+    assert!(
+        !a.call("api", rename(&json!("新设备"), "找错设备"))
+            .await
+            .0
+            .is_success()
+    );
+    a.data(rename(id_b, "  实验台  ")).await;
+    b.data(rename(&json!(a.scope), "云端")).await;
+    assert_eq!(
+        a.data(json!({"op":"overview"})).await["linked"]["name"],
+        "云端"
+    );
+    let all = b.data(list.clone()).await;
+    assert_eq!(all["peers"][0]["device"]["name"], "新设备");
+    assert_eq!(all["peers"][1]["device"]["name"], "实验台");
+    assert_eq!(all["peers"][1]["device"]["id"], *id_b);
+    host.devices(json!({"op":"rename","id":id_a,"name":"随身机"}))
+        .await;
+    host.devices(json!({"op":"set_client_access","permission":"devices","enabled":false}))
+        .await;
+    assert!(!a.call("api", rename(id_b, "不能改")).await.0.is_success());
+    assert!(
+        !a.call("api", rename(&json!(a.scope), "不能改"))
+            .await
+            .0
+            .is_success()
+    );
+    assert_eq!(
+        b.data(list.clone()).await["peers"][0]["device"]["name"],
+        "随身机"
+    );
+    b.data(rename(id_b, "我自己")).await;
+    assert!(
+        !b.call(
+            "api/devices",
+            json!({"op":"rename","id":id_a,"name":"不能绕过"})
+        )
+        .await
+        .0
+        .is_success()
+    );
+    host.devices(json!({"op":"remove","id":id_a})).await;
+    assert!(!a.call("api", list.clone()).await.0.is_success());
+    assert_eq!(b.data(list).await["peers"][0]["device"]["name"], "我自己");
     host.devices(json!({"op":"shutdown"})).await;
 }

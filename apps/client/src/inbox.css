@@ -155,7 +155,7 @@
   min-width: 44px;
   min-height: 44px;
 }
-.letter-pdf {
+.letter-file {
   display: flex;
   width: 100%;
   gap: 9px;
@@ -168,17 +168,17 @@
   border-radius: 12px;
   color: var(--accent);
 }
-.letter-pdf svg {
+.letter-file svg {
   width: 19px;
   flex: none;
 }
-.letter-pdf span {
+.letter-file span {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
   white-space: normal;
 }
-.letter-pdf small {
+.letter-file small {
   white-space: nowrap;
 }
 .inbox-pref .hint,
@@ -265,4 +265,16 @@
   .letter-top time {
     font-size: 14px;
   }
+}
+
+.cached-attachment {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+}
+.inbox-size {
+  width: 6em;
+  max-width: 100%;
+  min-width: 0;
+  text-align: right;
 }

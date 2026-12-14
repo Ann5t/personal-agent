@@ -45,6 +45,7 @@ fn done(w: Work) -> Receipt {
             width: 360,
             height: 560,
             overflow: false,
+            issues: 0,
             image: "/9j/".into(),
         }),
     }

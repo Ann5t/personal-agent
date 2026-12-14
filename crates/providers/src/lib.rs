@@ -1,5 +1,8 @@
 //! Explicit service transports. No storage, desktop access, logging of bodies or retries.
+pub mod interaction;
 mod models;
+mod originals;
+pub use originals::TemporaryFile;
 mod request;
 mod search;
 mod stream;
@@ -13,7 +16,7 @@ pub use stream::Output;
 
 type Result<T> = std::result::Result<T, Fault>;
 #[derive(Clone)]
-pub struct Transport(Client);
+pub struct Transport(Client, Client);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Fault {
@@ -35,6 +38,10 @@ pub enum Fault {
     SignIn,
     #[error("服务拒绝了请求，请核对模型和所选功能。")]
     Rejected,
+    #[error("服务不支持原生持续推理。")]
+    NoPersistent,
+    #[error("模型的持续推理已到时，已保留完成的步骤。")]
+    Deadline,
     #[error("连接已中断或输出未完成，已保留收到的部分。")]
     Incomplete,
     #[error("服务没有返回可显示的回答。")]
@@ -76,7 +83,10 @@ fn auth(request: RequestBuilder, key: &str) -> RequestBuilder {
 }
 
 async fn checked(request: RequestBuilder) -> Result<Response> {
-    let response = request.send().await?;
+    response_status(request.send().await?)
+}
+
+fn response_status(response: Response) -> Result<Response> {
     match response.status().as_u16() {
         200..=299 => Ok(response),
         401 | 403 => Err(Fault::Unauthorized),
@@ -86,6 +96,61 @@ async fn checked(request: RequestBuilder) -> Result<Response> {
         500..=599 => Err(Fault::Unavailable),
         _ => Err(Fault::Rejected),
     }
+}
+
+// A disconnect, a general 400 or any response that started processing must
+// never cause a second request. Only an explicit capability rejection can.
+fn unsupported_persistence(data: &[u8]) -> bool {
+    let Ok(reply) = serde_json::from_slice::<Value>(data) else {
+        return false;
+    };
+    let err = &reply["error"];
+    let param = err["param"].as_str().unwrap_or_default();
+    let message = err["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let unsupported = matches!(
+        err["code"].as_str(),
+        Some(
+            "unsupported_parameter"
+                | "unknown_parameter"
+                | "unsupported_value"
+                | "unrecognized_request_argument"
+        )
+    ) || [
+        "unsupported",
+        "not supported",
+        "does not support",
+        "unrecognized",
+        "unknown parameter",
+        "not allowed",
+        "not available",
+    ]
+    .iter()
+    .any(|t| message.contains(t));
+    unsupported
+        && (matches!(
+            param,
+            "reasoning.experimental"
+                | "reasoning.experimental.persistent"
+                | "reasoning.experimental.persistent.deadline"
+        ) || message.contains("reasoning.experimental.persistent")
+            || message.contains("persistent reasoning")
+            || (param.starts_with("tools") && message.contains("clock")))
+}
+
+async fn check_turn(req: RequestBuilder, persistent: bool) -> Result<Response> {
+    let response = req.send().await?;
+    if persistent && matches!(response.status().as_u16(), 400 | 422) {
+        let bytes = limited(response, 64 * 1024).await?;
+        return Err(if unsupported_persistence(&bytes) {
+            Fault::NoPersistent
+        } else {
+            Fault::Rejected
+        });
+    }
+    response_status(response)
 }
 
 async fn limited(mut response: Response, limit: usize) -> Result<Vec<u8>> {
@@ -101,15 +166,21 @@ async fn limited(mut response: Response, limit: usize) -> Result<Vec<u8>> {
 
 impl Transport {
     pub fn new() -> Result<Self> {
-        Ok(Self(
+        let client = || {
             Client::builder()
                 .redirect(Policy::none())
                 .connect_timeout(Duration::from_secs(12))
-                .timeout(Duration::from_secs(600))
-                .read_timeout(Duration::from_secs(150))
                 .user_agent(concat!("PersonalAgent/", env!("CARGO_PKG_VERSION")))
                 .retry(reqwest::retry::never())
+        };
+        Ok(Self(
+            client()
+                .timeout(Duration::from_secs(600))
+                .read_timeout(Duration::from_secs(150))
                 .build()?,
+            // The goal driver enforces the shorter user deadline, pauses
+            // and revisions even while the server is still reasoning.
+            client().timeout(Duration::from_secs(86400)).build()?,
         ))
     }
 
@@ -141,6 +212,26 @@ impl Transport {
         key: &str,
         choice: &Choice,
         prompt: &Prompt,
+        partial: impl FnMut(&str),
+    ) -> Result<Output> {
+        self.respond_step(
+            service,
+            key,
+            choice,
+            prompt,
+            &interaction::Session::default(),
+            partial,
+        )
+        .await
+    }
+
+    pub async fn respond_step(
+        &self,
+        service: &Service,
+        key: &str,
+        choice: &Choice,
+        prompt: &Prompt,
+        session: &interaction::Session,
         mut partial: impl FnMut(&str),
     ) -> Result<Output> {
         let base = agent_domain::endpoint(&service.endpoint).map_err(|_| Fault::Connect)?;
@@ -150,24 +241,27 @@ impl Transport {
             _ => return Err(Fault::Format),
         };
         agent_domain::check_provider(service.api, &base).map_err(|_| Fault::SignIn)?;
-        let req = self.0.post(format!("{base}/{route}")).json(&request::build(
-            service.api,
-            choice,
-            prompt,
-        ));
-        let mut response = checked(auth(req, key))
-            .await
-            .map_err(|e| match (service.api, e) {
-                (Api::Chatgpt, Fault::Busy) => Fault::PlanLimit,
-                (Api::Chatgpt, Fault::Unauthorized) => Fault::SignIn,
-                (_, other) => other,
-            })?;
+        let mut body = request::build(service.api, choice, prompt);
+        session.apply(service.api, &mut body);
+        let persistent = prompt.persistent && service.api.responses();
+        let client = if persistent { &self.1 } else { &self.0 };
+        let req = client.post(format!("{base}/{route}")).json(&body);
+        let mut response =
+            check_turn(auth(req, key), persistent)
+                .await
+                .map_err(|e| match (service.api, e) {
+                    (Api::Chatgpt, Fault::Busy) => Fault::PlanLimit,
+                    (Api::Chatgpt, Fault::Unauthorized) => Fault::SignIn,
+                    (_, other) => other,
+                })?;
         let is_json = response
             .headers()
             .get("content-type")
             .and_then(|s| s.to_str().ok())
             .is_some_and(|s| s.contains("application/json"));
         let mut decoder = stream::Decoder::for_targets(&prompt.targets);
+        decoder.persistent = persistent;
+        decoder.enabled = session.names();
         if is_json {
             return decoder.single(service.api, &limited(response, 8 * 1024 * 1024).await?);
         }

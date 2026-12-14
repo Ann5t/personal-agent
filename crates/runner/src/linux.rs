@@ -2,13 +2,18 @@ use anyhow::{Context, Result, ensure};
 use std::{fs, path::Path, process::Command};
 
 /// No shell, host environment, home directory or network namespace is inherited.
-/// Expose just a Python interpreter, runtime libraries and a bounded scratch tmpfs.
-pub(super) fn command() -> Result<Command> {
-    let executable = fs::canonicalize("/usr/bin/python3").context("请先安装系统 Python 3。")?;
-    ensure!(
-        executable.parent() == Some(Path::new("/usr/bin")),
-        "请使用发行版提供的系统 Python 3。"
-    );
+/// Expose just one interpreter, runtime libraries and a bounded scratch tmpfs.
+pub(super) fn command(work: Option<&Path>, node: Option<&Path>) -> Result<Command> {
+    let (executable, target) = if let Some(node) = node {
+        (node.to_owned(), "/usr/bin/node")
+    } else {
+        let executable = fs::canonicalize("/usr/bin/python3").context("请先安装系统 Python 3。")?;
+        ensure!(
+            executable.parent() == Some(Path::new("/usr/bin")),
+            "请使用发行版提供的系统 Python 3。"
+        );
+        (executable, "/usr/bin/python3")
+    };
     for tool in ["/usr/bin/bwrap", "/usr/bin/setpriv", "/usr/bin/prlimit"] {
         ensure!(
             Path::new(tool).is_file(),
@@ -21,7 +26,13 @@ pub(super) fn command() -> Result<Command> {
         "--",
         "/usr/bin/prlimit",
         "--cpu=20:20",
-        "--as=268435456:268435456",
+        // V8 reserves a large virtual code range, even at startup. Its JS heap
+        // is limited independently. The Python policy is unchanged.
+        if node.is_some() {
+            "--as=1610612736:1610612736"
+        } else {
+            "--as=268435456:268435456"
+        },
         "--nofile=64:64",
         "--fsize=8388608:8388608",
         "--core=0:0",
@@ -58,8 +69,11 @@ pub(super) fn command() -> Result<Command> {
             "/lib64",
         ]);
     }
+    if let Some(dir) = work {
+        cmd.arg("--ro-bind").arg(dir).arg("/work");
+    }
     cmd.arg("--ro-bind").arg(executable).args([
-        "/usr/bin/python3",
+        target,
         "--ro-bind",
         "/usr/bin/prlimit",
         "/usr/bin/prlimit",
@@ -85,22 +99,24 @@ pub(super) fn command() -> Result<Command> {
         "PATH",
         "/usr/bin",
         "--chdir",
-        "/tmp",
+        if work.is_some() { "/work" } else { "/tmp" },
         "--",
         // RLIMIT_NPROC also counts the user's existing threads. Set the
         // unchanged hard cap after bwrap has created its helper processes
         // and before it execs the interpreter. A failure cannot run the task.
         "/usr/bin/prlimit",
-        "--nproc=5:5",
+        if node.is_some() {
+            "--nproc=12:12"
+        } else {
+            "--nproc=5:5"
+        },
         "--",
-        "/usr/bin/python3",
-        "-I",
-        "-S",
-        "-B",
-        "-X",
-        "utf8",
-        "-u",
-        "-",
+        target,
     ]);
+    if node.is_some() {
+        cmd.args(super::javascript::FLAGS);
+    } else {
+        cmd.args(["-I", "-S", "-B", "-X", "utf8", "-u", "-"]);
+    }
     Ok(cmd)
 }

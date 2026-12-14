@@ -2,8 +2,18 @@
 
 #[cfg(not(target_os = "android"))]
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--read-pages")) {
+        std::process::exit(if agent_runner::paper::helper().is_ok() {
+            0
+        } else {
+            1
+        });
+    }
     #[cfg(windows)]
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--python-container")) {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--python-container" || arg == "--node-container")
+    {
         std::process::exit(agent_runner::helper().unwrap_or(125));
     }
     if let Err(e) = agent_hub::desktop::run() {

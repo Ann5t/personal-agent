@@ -63,7 +63,7 @@ def exercise(root, exe, server):
         for device in (host, phone):
             stack.callback(device.stop)
             device.start()
-        host.manage("host", name="主服务", ip="127.0.0.1")
+        host.manage("host", name="主设备", ip="127.0.0.1")
         phone.pair(host, "手机")
         url = f"http://127.0.0.1:{server.server_port}"
 
@@ -90,9 +90,9 @@ def exercise(root, exe, server):
             return data
 
         ask("off")
-        assert not server.calls and "tools" not in server.questions[-1]
+        assert not server.calls and not non_workspace_tools(server.questions[-1])
         ask("model")
-        assert not server.calls and [tool["type"] for tool in server.questions[-1]["tools"]] == [
+        assert not server.calls and [tool["type"] for tool in non_workspace_tools(server.questions[-1])] == [
             "deepseek_web_search", "deepseek_read_url"]
         print("PASS: off sends no search and model-only declares just native web tools")
         answer = ask("multiple", ids[:3], terms)
@@ -120,10 +120,16 @@ def exercise(root, exe, server):
         assert sorted(i for i, _ in server.calls) == [0, 1, 1, 2]
         print("PASS: concurrent retry is claimed once, no model replay, six hits yield three originals")
         ask("multiple", [model, ids[3]], terms)
-        assert not server.questions[-1].get("tools")
+        assert not non_workspace_tools(server.questions[-1])
         assert sorted(i for i, _ in server.calls) == [0, 1, 1, 2, 2, 3]
         assert all(guard for _, guard in server.calls)
         print("PASS: SearXNG form, shared DeepSeek credentials, no private context in public requests")
+
+
+def non_workspace_tools(payload):
+    allowed = {"list_files", "read_file", "find_in_files", "write_file", "edit_file", "read_work_file", "read_archive", "recall", "read_media", "open_page", "review_in_parallel", "find_work_files", "remove_work_file"}
+    return [t for t in payload.get("tools", []) if t.get("type") != "function"
+            or t.get("function", {}).get("name") not in allowed]
 
 
 if __name__ == "__main__":

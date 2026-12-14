@@ -23,11 +23,15 @@ marker = "这项工作的记录（含补充要求、待核对材料和回执）\
 class Team(base["Fixture"]):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if self.path != "/chat/completions" or body["model"] not in ("qa", "reader"):
+        if self.path == "/other/chat/completions":
+            assert body["model"] == "reader"
+            assert self.headers.get("Authorization") == "Bearer worker-test"
+            self.server.received.append(body)
+        elif self.path != "/chat/completions" or body["model"] not in ("qa", "reader"):
             return self.data({}, 400)
         messages = body["messages"]
         last = messages[-1]["content"]
-        ordinary = messages[0]["role"] != "system"
+        ordinary = marker not in last
         text, state = last.rsplit(marker, 1) if not ordinary else (last, "{}")
         state = json.loads(state)
         assigned = state.get("本次分工")
@@ -57,6 +61,8 @@ class Team(base["Fixture"]):
             answer = "直接完成"
         elif "需要信息" in text:
             answer = json.dumps({"action": "ask", "question": "请补充地点"})
+        elif "指定用途" in text:
+            answer = json.dumps({"action":"divide","jobs":[{"kind":"code","title":"检查日期"},{"kind":"research","title":"检查费用"}]})
         else:
             answer = json.dumps({"action": "divide", "jobs": ["检查日期", "检查费用"]})
         try:
@@ -72,7 +78,7 @@ def exercise(root, exe, server):
         for device in (desktop, mobile):
             stack.callback(device.stop)
             device.start()
-        desktop.manage("host", name="主服务", ip="127.0.0.1")
+        desktop.manage("host", name="主设备", ip="127.0.0.1")
         mobile.pair(desktop, "手机")
         endpoint = f"http://127.0.0.1:{server.server_port}"
         desktop.api("configure", input={"service": {"name": "测试模型", "api": "chat",
@@ -80,8 +86,10 @@ def exercise(root, exe, server):
         choice = mobile.api("overview")["defaults"]
         space = mobile.api("create", kind="project", title="课程")["id"]
 
-        def submit(text, calls=6, worker=None):
+        def submit(text, calls=6, worker=None, solo=False):
             args = {"request": str(uuid.uuid4()), "text": text, "space": space, "choice": choice}
+            if solo:
+                args["solo"]=True
             if worker:
                 args["worker"] = worker
             if calls:
@@ -101,7 +109,12 @@ def exercise(root, exe, server):
 
         a = submit("并行核对两份说明")
         wait(lambda: partially_done(a))
-        assert len(server.calls) == 3 and not any(t for _, _, t, _ in server.calls)
+        assert len(server.calls) == 3
+        def allowed(index):
+            return {entry['function']['name'] for entry in server.calls[index][2] or []}
+        readonly = {'recall', 'list_files', 'read_file', 'find_in_files', 'read_archive', 'read_media'}
+        assert 'write_file' in allowed(0)
+        assert allowed(1) <= readonly and allowed(2) <= readonly
         b = submit("再问另一件事", 0)
         wait(lambda: answer(b)["phase"] == "complete")
         assert answer(b)["body"] == "单独回答" and len(server.calls) == 4
@@ -163,7 +176,7 @@ def exercise(root, exe, server):
         delegated = submit("核对模型分工", worker=selected)
         wait(lambda: answer(delegated)["phase"] == "complete")
         assert server.models[previous:] == ["qa", "reader", "reader", "qa"]
-        assert all(not tool for _, _, tool, _ in server.calls[previous+1:previous+3])
+        assert all(allowed(i) <= readonly for i in [previous+1, previous+2])
         count = len(server.calls)
         for invalid in ({"service": "unrelated", "model": "reader"}, dict(selected, model="gone")):
             try:
@@ -178,12 +191,60 @@ def exercise(root, exe, server):
         assert answer(direct)["body"] == "直接完成"
         assert server.models[count:] == ["qa"] and work(direct)["progress"]["used"] == 1
         try:
-            submit("普通提问", calls=0, worker=selected)
-            raise AssertionError("contributor accepted when continuous mode is off")
+            submit("普通提问", calls=0, worker=selected, solo=True)
+            raise AssertionError("contributor accepted despite explicit solo request")
         except RuntimeError as error:
             assert "422" in str(error)
         assert len(server.calls) == count + 1
-        print("PASS: direct answers cost one call and ordinary sends reject hidden assignments")
+        print("PASS: direct answers cost one call and solo requests reject incompatible worker selection")
+        for two in (False,True):
+            count=len(server.calls)
+            routed=mobile.api("send",input=dict(space=space,text="指定用途",request=str(uuid.uuid4()),
+                choice=dict(choice,team={"code":"reader"}), goal={"minutes":5,"calls":6},
+                **({"worker":selected} if two else {})))["answer"]
+            wait(lambda:answer(routed)["phase"]=="complete")
+            models={task:server.models[count+i] for i,(_,task,*_) in enumerate(server.calls[count:]) if task}
+            assert models=={"检查日期":"reader","检查费用":"reader" if two else "qa"},models
+            steps=[s for s in work(routed)["steps"] if s["role"]=="contributor"]
+            if not two:
+                assert steps[0].get("model")=="reader"
+        print("PASS durable specialty preferences, one-message overrides, per-step receipts")
+
+        server.received = []
+        other = mobile.api("configure",input={"service":{"name":"分工服务","api":"chat",
+              "endpoint":endpoint+"/other","models":[{"id":"reader"}]},"key":"worker-test"})
+        helper={"service":other["id"],"model":"reader"}
+        grant={"service":other,"model":"reader","message_only":True}
+        def cross(text, permission):
+            value=dict(space=space,choice=choice,worker=helper,goal={"minutes":5,"calls":6},
+                text=text,message_only=True,request=str(uuid.uuid4()))
+            if permission:
+                value["worker_access"]=permission
+            return mobile.api("send",input=value)["answer"]
+
+        count=len(server.calls)
+        for invalid in (None,dict(grant,model="qa"),dict(grant,message_only=False),
+                        dict(grant,service=dict(other,endpoint=endpoint))):
+            try:
+                cross("不能发送",invalid)
+                raise AssertionError("undisclosed transfer accepted")
+            except RuntimeError as error:
+                assert "422" in str(error),error
+        assert len(server.calls)==count
+        identifier=cross("需要分工",grant)
+        wait(lambda: answer(identifier)["phase"]=="complete")
+        assert len(server.received)==2
+        assert all("单独回答" not in str(req) and "loopback-only" not in str(req) and "worker-test" not in str(req)
+                   for req in server.received)
+        assert not any(req.get("tools") for req in server.received)
+        assert work(identifier)["progress"]["used"]==4
+        print("PASS: per-goal worker consent is bound to service, model and scope, separate credentials used")
+        paused=cross("需要信息",grant)
+        wait(lambda: work(paused)["progress"]["state"]=="paused")
+        desktop.api("configure",input={"service":other,"key":"changed-test"})
+        assert work(paused)["progress"]["state"]=="stopped"
+        assert len(server.received)==2
+        print("PASS: replacement account cannot resume a paused worker grant")
 
 
 if __name__ == "__main__":

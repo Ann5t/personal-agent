@@ -32,14 +32,18 @@ if b"/assets/index-" not in index or not __debug__:
     raise ValueError("Build the UI first, and run validation without python -O")
 
 
-def check_ui(data: bytes, name: str) -> None:
-    if index not in data:
-        raise ValueError(f"{name} was compiled with a different client bundle")
+def check_paths(data: bytes, name: str) -> None:
     # Rust panic locations can retain developer directories even after stripping.
     # Check the native payloads before archiving, not only the outer APK or ZIP.
     for prefix in (b":\\Users\\", b":/Users/", b"/.cargo/registry/src/", b"\\.cargo\\registry\\src\\"):
         if prefix in data or prefix.decode("ascii").encode("utf-16le") in data:
             raise ValueError(f"{name} contains a build user path. Use the release build scripts.")
+
+
+def check_ui(data: bytes, name: str) -> None:
+    check_paths(data, name)
+    if index not in data:
+        raise ValueError(f"{name} was compiled with a different client bundle")
     if name not in ("arm64-v8a", "x86_64") and apk_payload not in data:
         raise ValueError(f"{name} must embed the signed APK from this release via PA_ANDROID_PACKAGE")
 
@@ -64,8 +68,12 @@ def copy(source: Path, target: str) -> None:
 
 apk_payload = args.android.read_bytes()
 with zipfile.ZipFile(args.android) as apk:
-    for abi in ("arm64-v8a", "x86_64"):
+    for abi, machine in (("arm64-v8a", 183), ("x86_64", 62)):
         check_ui(apk.read(f"lib/{abi}/libagent_hub.so"), abi)
+        runner = apk.read(f"lib/{abi}/libagent_mobile_runner.so")
+        check_paths(runner, f"{abi} mobile runner")
+        if runner[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<H", runner, 18)[0] != machine:
+            raise ValueError(f"Unexpected mobile runner architecture in {abi}")
     assert "classes.dex" in apk.namelist()
 copy(args.android, f"{name}-android.apk")
 

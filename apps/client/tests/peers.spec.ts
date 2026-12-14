@@ -167,3 +167,47 @@ test('电脑拒绝申请，320 像素手机可退出，未发送的数据不会�
     await phone.close()
   }
 })
+
+test('用手机离线停回答，重连展示回执且不动输入内容', async ({
+  page,
+  host,
+  peer,
+  browser,
+  provider,
+}) => {
+  test.setTimeout(56000)
+  const phone = await browser.newPage({ viewport: { width: 360, height: 710 } })
+  try {
+    await visitWorkspace(page, host.url)
+    await phone.goto(peer.url)
+    await setup(page, provider.url)
+    await project(page, '断网时的进度')
+    await openInvite(page)
+    await scan(page, phone)
+    await button(page, '数字一致，允许').click()
+    await expect(dialog(phone)).toHaveCount(0, { timeout: 9000 })
+    await nav(phone)
+    await phone.getByRole('button', { name: '断网时的进度' }).click()
+    await field(phone).fill('暂缓答复，等我确认')
+    await button(phone, '发送').click()
+    await expect(button(phone, '停止')).toBeVisible()
+    await expect.poll(() => provider.calls.length).toBe(1)
+    await field(phone).fill('不应补发的草稿')
+    await host.stop()
+    await expect(phone.locator('.offline')).toBeVisible({ timeout: 14000 })
+    await button(phone, '停止').click()
+    await expect(phone.locator('.interrupt-notice')).toContainText('停止尚未确认')
+    await expect(button(phone, '停止待确认')).toBeDisabled()
+    await noClipping(phone)
+    await snap(phone, 'offline-request')
+    await host.start()
+    await expect(phone.locator('.offline')).toHaveCount(0, { timeout: 15000 })
+    await expect(phone.locator('.interrupt-notice')).toContainText('已经结束', { timeout: 11000 })
+    await button(phone, '已读回执').click()
+    await expect(phone.locator('.interrupt-notice')).toHaveCount(0)
+    await expect(field(phone)).toHaveValue('不应补发的草稿')
+    expect(provider.calls).toHaveLength(1)
+  } finally {
+    await phone.close()
+  }
+})

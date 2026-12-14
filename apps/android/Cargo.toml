@@ -1,0 +1,17 @@
+[package]
+name = "agent-mobile-runner"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+# A separate library loaded only inside the Android isolated service.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21.1"
+monty = "=1.7.0"
+monty-types = "=1.7.0"
+monty-alloc = "=1.7.0"
+agent-protocol.workspace = true

@@ -31,12 +31,15 @@ pub(super) fn runtime() -> Result<PathBuf> {
     Ok(dir)
 }
 
-pub(super) fn command(work: &std::path::Path) -> Result<Command> {
-    runtime()?;
+pub(super) fn command(work: &std::path::Path, node: Option<&std::path::Path>) -> Result<Command> {
     let mut cmd = Command::new(env::current_exe()?);
-    cmd.current_dir(work)
-        .arg("--python-container")
-        .creation_flags(CREATE_NO_WINDOW);
+    cmd.current_dir(work).creation_flags(CREATE_NO_WINDOW);
+    if let Some(path) = node {
+        cmd.arg("--node-container").arg(path);
+    } else {
+        runtime()?;
+        cmd.arg("--python-container");
+    }
     Ok(cmd)
 }
 
@@ -49,6 +52,26 @@ pub(super) fn limit_job(
     processes: u32,
     megabytes: usize,
 ) -> io::Result<OwnedHandle> {
+    scoped_job(
+        child.as_raw_handle(),
+        processes,
+        megabytes,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    )
+}
+
+pub(super) fn decoder_job() -> io::Result<OwnedHandle> {
+    // SAFETY: this pseudo-handle identifies only the helper itself; it must not be closed.
+    let process = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
+    scoped_job(process, 1, 512, 0)
+}
+
+fn scoped_job(
+    process: std::os::windows::io::RawHandle,
+    processes: u32,
+    megabytes: usize,
+    flags: u32,
+) -> io::Result<OwnedHandle> {
     // SAFETY: unnamed job, no security descriptor. The non-null handle is owned exactly once.
     let raw = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
     if raw.is_null() {
@@ -56,9 +79,8 @@ pub(super) fn limit_job(
     }
     let job = unsafe { OwnedHandle::from_raw_handle(raw) };
     let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS
-        | JOB_OBJECT_LIMIT_JOB_MEMORY
-        | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    info.BasicLimitInformation.LimitFlags =
+        JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_JOB_MEMORY | flags;
     info.BasicLimitInformation.ActiveProcessLimit = processes;
     info.JobMemoryLimit = megabytes * 1024 * 1024;
     // SAFETY: the job and process handles are valid for both calls, and the buffer matches the indicated class.
@@ -69,7 +91,7 @@ pub(super) fn limit_job(
             (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
             size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
         ) == 0
-            || AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) == 0
+            || AssignProcessToJobObject(job.as_raw_handle(), process) == 0
         {
             return Err(io::Error::last_os_error());
         }
@@ -83,20 +105,64 @@ pub fn helper() -> Result<i32> {
     io::stdin()
         .take((super::MAX_ENVELOPE + 1) as u64)
         .read_to_end(&mut bytes)?;
+    let node = env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--node-container"));
+    let header = if node {
+        super::JS_HEADER
+    } else {
+        super::HEADER
+    };
     ensure!(
-        bytes.starts_with(super::HEADER.as_bytes()) && bytes.len() <= super::MAX_ENVELOPE,
+        bytes.starts_with(header.as_bytes()) && bytes.len() <= super::MAX_ENVELOPE,
         "输入无效。"
     );
-    let runtime = runtime()?;
-    let python = runtime.join("python.exe");
+    let (runtime, arguments, _lock) = if node {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = PathBuf::from(env::args_os().nth(2).context("缺少运行环境。")?);
+        ensure!(
+            path.is_absolute()
+                && path.file_name() == Some(std::ffi::OsStr::new("node.exe"))
+                && !path.to_string_lossy().contains('"'),
+            "运行环境路径无效。"
+        );
+        // Never trust a command-line path. Keep the checked file open without
+        // sharing write/delete access until the entire process tree is gone.
+        let mut locked = std::fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&path)?;
+        super::javascript::current()?.verify(&mut locked)?;
+        let directory = path.parent().context("运行环境路径无效。")?.to_owned();
+        (
+            directory,
+            format!(
+                r#""{}" {}"#,
+                path.display(),
+                super::javascript::FLAGS.join(" ")
+            ),
+            Some(locked),
+        )
+    } else {
+        let dir = runtime()?;
+        let python = dir.join("python.exe");
+        (
+            dir,
+            format!(r#""{}" -I -S -B -X utf8 -u -"#, python.display()),
+            None,
+        )
+    };
     let root = env::var("SystemRoot")?;
     let work = env::current_dir()?.display().to_string();
-    let mut request =
-        ContainerRequest::new(format!(r#""{}" -I -S -B -X utf8 -u -"#, python.display()));
+    let mut request = ContainerRequest::new(arguments);
     request.containment = Containment::ProcessContainer(Default::default());
     request.timeout_ms = Some(super::LIMIT.as_millis() as u32);
     request.network = Some(NetworkPolicy::default());
-    request.ui = Some(UiPolicy::default());
+    // Node imports USER32 when starting on Windows. Keep the native MXC
+    // container isolation, with no host handles, clipboard or input injection.
+    // Python does not need USER32 and keeps the complete Win32k restriction.
+    request.ui = Some(UiPolicy {
+        disable: !node,
+        ..Default::default()
+    });
     request.filesystem = Some(FilesystemPolicy {
         readonly_paths: vec![runtime.display().to_string(), work.clone()],
         ..Default::default()
@@ -129,6 +195,11 @@ pub fn helper() -> Result<i32> {
     Ok(match outcome {
         WaitResult::Exited(0) => 0,
         WaitResult::TimedOut => 124,
-        _ => 1,
+        WaitResult::Exited(code) => {
+            if node {
+                eprintln!("Node.js 隔离进程已退出，系统状态 0x{code:08X}。");
+            }
+            1
+        }
     })
 }

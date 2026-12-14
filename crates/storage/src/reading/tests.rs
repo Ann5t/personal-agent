@@ -95,6 +95,7 @@ fn pages_belong_to_one_pdf_version() {
     let db = Store::open(dir.path()).unwrap();
     let space = db.create_space(SpaceKind::Project, "分版阅读").unwrap();
     let book = |data: &[u8]| PreparedFile {
+        staged: None,
         name: "课本.pdf".into(),
         mime: "application/pdf".into(),
         shared: true,

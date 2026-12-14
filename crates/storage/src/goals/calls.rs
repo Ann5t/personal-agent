@@ -6,6 +6,7 @@ use agent_protocol::{Citation, runs::Proposal};
 
 #[derive(Default)]
 pub struct Reply {
+    pub deliveries: Vec<crate::Delivery>,
     pub text: String,
     pub proposals: Vec<Proposal>,
     pub citations: Vec<Citation>,
@@ -13,7 +14,7 @@ pub struct Reply {
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Follow {
-    Divide(Vec<String>),
+    Divide(Vec<rules::Job>),
     Device,
     Complete,
     Part,
@@ -24,7 +25,7 @@ pub enum Follow {
 impl Store {
     /// An empty list means one coordinator. A group of contributors must leave
     /// a call for the coordinator to assemble or validate the resulting answer.
-    pub fn reserve_steps(&self, id: &str, rev: i64, tasks: &[String]) -> Result<Option<usize>> {
+    pub fn reserve_steps(&self, id: &str, rev: i64, tasks: &[rules::Job]) -> Result<Option<usize>> {
         self.write(|db| {
             let mut r = Record::load(db, id)?;
             if !r.active(rev) || r.timed_out(db, id)? {
@@ -35,23 +36,22 @@ impl Store {
                 !r.goal.steps.iter().any(|s| s.state == StepState::Active),
                 STALE
             );
-            let left = r
-                .goal
-                .progress
-                .limits
-                .calls
-                .saturating_sub(r.goal.progress.used) as usize;
+            let left = rules::remaining(&r.goal.progress) as usize;
             let count = tasks.len().max(1);
             if !tasks.is_empty() && count >= left
                 || rules::reserve(&r.goal.progress, count, now).is_err()
             {
-                r.interrupt(db, id, State::Paused, rules::BUDGET)?;
+                let reason = rules::unavailable(&r.goal.progress);
+                r.interrupt(db, id, State::Paused, reason)?;
                 r.save(db, id)?;
                 return Ok(None);
             }
             let from = r.goal.steps.len();
             let p = &mut r.goal.progress;
-            ensure!(from == p.used as usize, STALE);
+            ensure!(
+                r.goal.steps.iter().map(|s| s.calls as usize).sum::<usize>() == p.used as usize,
+                STALE
+            );
             p.used += count as u8;
             p.state = State::Working;
             p.label = if tasks.is_empty() {
@@ -61,7 +61,7 @@ impl Store {
                     "正在核对结果".into()
                 }
             } else if count == 1 {
-                rules::clip(&tasks[0], 50)
+                rules::clip(&tasks[0].title, 50)
             } else {
                 format!("正在分头处理 {count} 件事")
             };
@@ -70,9 +70,26 @@ impl Store {
                     .steps
                     .push(step(Role::Coordinator, &p.label, now, rev));
             } else {
-                for title in tasks {
-                    ensure!(title.chars().count() <= 350, STALE);
-                    r.goal.steps.push(step(Role::Contributor, title, now, rev));
+                for job in tasks {
+                    ensure!(job.title.chars().count() <= 350, STALE);
+                    let mut entry = step(Role::Contributor, &job.title, now, rev);
+                    if p.worker.is_none()
+                        && let Some(id) = job.assignment(&r.details.choice)
+                    {
+                        let (choice_provider, _) =
+                            settings::service_at(db, &r.details.choice.service)?.ok_or(STALE)?;
+                        let model = choice_provider
+                            .models
+                            .iter()
+                            .find(|m| m.id == id)
+                            .ok_or(STALE)?;
+                        entry.model = Some(if model.name.is_empty() {
+                            model.id.clone()
+                        } else {
+                            model.name.clone()
+                        });
+                    }
+                    r.goal.steps.push(entry);
                 }
             }
             r.save(db, id)?;
@@ -106,7 +123,10 @@ impl Store {
                     Follow::Failed
                 }
                 Ok(reply) if step.role == Role::Contributor => {
-                    if reply.text.trim().is_empty() || !reply.proposals.is_empty() {
+                    if reply.text.trim().is_empty()
+                        || !reply.proposals.is_empty()
+                        || !reply.deliveries.is_empty()
+                    {
                         step.state = StepState::Failed;
                         step.result = "没有收到可核对的文字结果".into();
                         Follow::Failed
@@ -136,6 +156,8 @@ impl Store {
 }
 fn step(role: Role, title: &str, now: i64, revision: i64) -> Step {
     Step {
+        model: None,
+        calls: 1,
         role,
         title: title.into(),
         revision,
@@ -152,7 +174,7 @@ impl Record {
         db: &Connection,
         id: &str,
         index: usize,
-        reply: Reply,
+        mut reply: Reply,
     ) -> Result<Follow> {
         let details = &mut self.details;
         let (provider, _) = settings::service_at(db, &details.choice.service)?.ok_or(STALE)?;
@@ -174,6 +196,10 @@ impl Record {
         }
         match rules::next(&reply.text, &self.goal) {
             Next::Answer(value) => {
+                if let Some(reason) = web::evidence_error(&self.details) {
+                    return self.block(db, id, index, &reason);
+                }
+                crate::delivery::publish(db, id, &mut self.details, &mut reply.deliveries)?;
                 self.goal.steps[index].result = "已返回回答".into();
                 self.goal.progress.state = State::Done;
                 self.goal.progress.label = "已交付回答".into();
@@ -211,8 +237,8 @@ impl Record {
         index: usize,
         items: Vec<Proposal>,
     ) -> Result<Follow> {
-        if self.goal.progress.used >= self.goal.progress.limits.calls {
-            return self.block(db, id, index, rules::BUDGET);
+        if rules::remaining(&self.goal.progress) == 0 {
+            return self.block(db, id, index, rules::unavailable(&self.goal.progress));
         }
         let prior = runs_for(db, id)?;
         if items.len() > 3 || items.len() + prior.len() > 12 {
@@ -222,9 +248,10 @@ impl Record {
         for item in &items {
             let known = prior.iter().any(|run| {
                 run.ticket.proposal.target.id == item.target.id
+                    && run.ticket.proposal.tool == item.tool
                     && run.ticket.proposal.code.trim() == item.code.trim()
             });
-            if known || !codes.insert((&item.target.id, item.code.trim())) {
+            if known || !codes.insert((&item.target.id, &item.tool, item.code.trim())) {
                 return self.block(db, id, index, "已提出过相同的运行请求，未自动重试。");
             }
         }

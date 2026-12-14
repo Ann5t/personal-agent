@@ -64,7 +64,9 @@ impl Lab {
 }
 fn proposal() -> Proposal {
     Proposal {
+        tool: None,
         target: Target {
+            tools: vec![],
             id: new_id(),
             name: "书房".into(),
             platform: "linux".into(),
@@ -129,9 +131,16 @@ fn budget_reserves_the_whole_group_or_none_then_rechecks_limit() {
     assert_eq!(paused.progress.used, 1);
     assert_eq!(paused.progress.state, State::Paused);
     let v =
-        t.db.adjust_goal(&id, 2, Change::Resume { extra: 3 })
-            .unwrap()
-            .unwrap();
+        t.db.adjust_goal(
+            &id,
+            2,
+            Change::Resume {
+                extra: 3,
+                add_budget: 0,
+            },
+        )
+        .unwrap()
+        .unwrap();
     assert!(t.db.drive_goal(&id, v).unwrap());
     assert_eq!(t.db.reserve_steps(&id, v, &tasks).unwrap(), Some(1));
     assert!(t.db.reserve_steps(&id, v, &tasks).is_err());
@@ -202,7 +211,7 @@ fn guidance_invalidates_a_waiting_approval_and_cannot_repeat_a_device_action() {
     assert_eq!(t.db.thread(&t.space.id, None).unwrap().runs.len(), 1);
 }
 #[test]
-fn archive_pauses_and_prevents_background_calls() {
+fn archive_only_changes_visibility_and_cannot_duplicate_a_goal() {
     let t = Lab::new();
     let id = t.submit("核对报名费用", 6);
     t.db.edit_space(
@@ -211,12 +220,10 @@ fn archive_pauses_and_prevents_background_calls() {
         EditSpace::Archive { archived: true },
     )
     .unwrap();
-    assert_eq!(t.db.goal(&id).unwrap().progress.state, State::Paused);
-    assert!(!t.db.goal_live(&id, 1).unwrap());
-    assert!(
-        t.db.adjust_goal(&id, 2, Change::Resume { extra: 0 })
-            .is_err()
-    );
+    assert_eq!(t.db.goal(&id).unwrap().progress.state, State::Working);
+    assert!(t.db.goal_live(&id, 1).unwrap());
+    assert!(t.db.goal_inputs(&id, 1).unwrap().is_some());
+    assert!(!t.db.drive_goal(&id, 1).unwrap());
     assert!(t.db.stop(&id).unwrap());
     assert!(!t.db.stop(&id).unwrap());
 }
@@ -243,7 +250,14 @@ fn restart_preserves_completed_subwork_but_never_replays_inflight_calls() {
     assert_eq!(work.steps[2].state, StepState::Interrupted);
     assert!(!db.drive_goal(&id, 1).unwrap());
     let v = db
-        .adjust_goal(&id, work.progress.revision, Change::Resume { extra: 0 })
+        .adjust_goal(
+            &id,
+            work.progress.revision,
+            Change::Resume {
+                extra: 0,
+                add_budget: 0,
+            },
+        )
         .unwrap()
         .unwrap();
     assert!(db.drive_goal(&id, v).unwrap());
@@ -261,15 +275,20 @@ fn backup_turns_paused_work_into_history_only_on_the_new_computer() {
     assert_eq!(lab.db.goal(&id).unwrap().progress.state, State::Paused);
     let dest = tempdir().unwrap();
     let store = Store::open(dest.path()).unwrap();
-    let plan = store
-        .inspect_backup(zeroize::Zeroizing::new(sealed), pass)
-        .unwrap();
+    let plan = store.inspect_backup(sealed, pass).unwrap();
     store.restore_backup(plan).unwrap();
     let view = store.goal(&id).unwrap();
     assert_eq!(view.progress.state, State::Stopped);
     assert!(
         store
-            .adjust_goal(&id, view.progress.revision, Change::Resume { extra: 2 })
+            .adjust_goal(
+                &id,
+                view.progress.revision,
+                Change::Resume {
+                    extra: 2,
+                    add_budget: 0
+                }
+            )
             .is_err()
     );
     assert!(store.overview().unwrap().busy.is_empty());

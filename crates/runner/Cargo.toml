@@ -12,6 +12,18 @@ agent-protocol.workspace = true
 serde_json.workspace = true
 tempfile = "3"
 
+[target.'cfg(not(target_os = "android"))'.dependencies]
+sha2.workspace=true
+process-wrap = {version="11.1.0", features=["std"]}
+hayro = "0.10"
+agent-domain.workspace=true
+zip = { version = "8.6",default-features=false,features=["deflate-flate2"] }
+tar = "0.4"
+flate2 = "1"
+memmap2 = "0.9"
+image = { version = "0.25.10", default-features = false, features = ["jpeg","png","gif","webp","bmp","tiff","ico","tga","pnm","qoi","hdr","dds"] }
+kreuzberg = { version = "4.10.4", default-features = false, features = ["tokio-runtime","simd-utf8","office","excel","html","xml","email","archives","hwp","iwork","mdx"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 

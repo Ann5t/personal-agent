@@ -32,6 +32,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("executable", type=Path)
 parser.add_argument("--arm-host", type=Path)
 parser.add_argument("--runner", type=Path)
+parser.add_argument("--project", action="store_true",help="five stations, Chromium, one link loss and a concurrent restore")
 args = parser.parse_args()
 if not __debug__ or (not args.runner) != (not args.arm_host):
     raise SystemExit("Run without -O. Use --arm-host and --runner together.")
@@ -100,7 +101,7 @@ class Node(Device):
         arm = number == 50 and args.arm_host
         super().__init__(root / self.name, arm or args.executable, runner=args.runner if arm else None)
         self.home.mkdir()
-        if number == 70:
+        if number in (70,80):
             # The worker runs as an unprivileged account in an empty HOME.
             os.chown(self.home, 65534, 65534)
             self.runner = [
@@ -122,7 +123,7 @@ class Node(Device):
         with switch(self.namespace):
             return super().request(*values)
 
-    def terminal(self, command, inputs=""):
+    def terminal(self, command, inputs="", *extra):
         # A private PTY is necessary because the CLI deliberately refuses to
         # emit connection codes in non-interactive logs.
         ready = next(
@@ -132,7 +133,7 @@ class Node(Device):
         try:
             with switch(self.namespace):
                 proc = subprocess.Popen(
-                    [*self.runner, str(self.executable.resolve()), command, "--ready-file", str(ready)],
+                    [*self.runner, str(self.executable.resolve()), command, *extra, "--ready-file", str(ready)],
                     stdin=slave,
                     stdout=slave,
                     stderr=slave,
@@ -181,7 +182,7 @@ def verify(stack, root):
         threading.Thread(target=provider.serve_forever, daemon=True).start()
         stack.callback(provider.server_close)
         stack.callback(provider.shutdown)
-    output = host.terminal("--setup-server", f"Server\n{PUBLIC}\n\ny\n")
+    output = host.terminal("--setup-server", f"Server\n{PUBLIC}\n\ny\nn\n")
     code = next(line for line in output.splitlines() if line.startswith("PA1|"))
     assert code.split("|")[1] == ENDPOINT
     assert host.manage("status")["host"]["address"] == "10.50.0.2:18443"
@@ -199,11 +200,18 @@ def verify(stack, root):
             }
         },
     )
+    assert phone.api("overview")["client_access"] == {"devices": True, "backup": False}
+    host.terminal("--client-access", "1\ny\n0\n")
     assert phone.api("overview")["client_access"] == {"devices": False, "backup": False}
+    assert "已改名" in phone.terminal("--rename-device","1\n外出手机\n")
+    assert "外出手机" in host.terminal("--list-devices")
+    assert "移除本机" in phone.terminal("--remove-device","1\nn\n")
+    assert "选择设备序号" in host.terminal("--remove-device","\n")
+    assert len(host.manage("status")["host"]["peers"]) == 1
     assert "已开启" in host.terminal("--client-access", "2\nn\n1\ny\n0\n")
     assert phone.api("overview")["client_access"] == {"devices": True, "backup": False}
     issued = phone.api("members", action="issue")
-    worker.terminal("--join", "执行电脑\n" + issued["code"] + "\ny\n")
+    worker.terminal("--join", "执行电脑\n" + issued["code"] + "\ny\ny\n")
     worker.workspace = worker.manage("current")["active"]["id"]
     assert worker.workspace == phone.workspace
     assert worker.api("overview")["linked"]["id"] == phone.workspace
@@ -218,10 +226,17 @@ def verify(stack, root):
         "PASS: CLI setup, one connection code, configure a model, join a second Linux device. No public UI.",
         flush=True,
     )
-    worker.terminal("--enable-python")
-    wait(lambda: phone.api("targets"))
-    assert phone.api("members", action="list")["peers"][0]["executor"]
+    dest = wait(lambda: phone.api("targets"))[0]
+    members = phone.api("members", action="list")
+    assert members["self_id"] != dest["id"]
+    assert [m["device"]["id"] for m in members["peers"] if m["executor"]] == [dest["id"]]
+    assert "Linux x86-64" in worker.terminal("--list-devices")
     assert "执行端" in host.terminal("--list-devices")
+    if args.project:
+        exercise=runpy.run_path(str(TOOLS / "linux" / "project_journey.py"))["exercise"]
+        exercise(stack, host, phone, worker, Node(stack,80,root), Node(stack,90,root),
+                 switch, ip, ENDPOINT)
+        return
     space = phone.api("create", title="测试项目", kind="project")["id"]
     choice = phone.api("overview")["defaults"]
     phone.api(
@@ -234,6 +249,8 @@ def verify(stack, root):
 
     run = wait(runs)[0]
     assert run["stage"] == "waiting" and not run["granted"]
+    assert "边缘设备" in worker.terminal("--rename-device", "边缘设备\n", dest["id"])
+    assert phone.api("targets")[0]["name"] == "边缘设备"
     phone.api("decide", id=run["ticket"]["id"], fingerprint=run["fingerprint"], decision="allow")
     wait(lambda: runs()[0]["stage"] == "completed")
     assert runs()[0]["output"].splitlines()[-1] == "77"
@@ -245,7 +262,7 @@ def verify(stack, root):
     host.start()
     assert host.manage("status")["host"]["endpoint"] == ENDPOINT
     assert runs()[0]["output"].splitlines()[-1] == "77"
-    member_id = phone.api("members", action="list")["peers"][0]["device"]["id"]
+    member_id = dest["id"]
     phone.api("members", action="remove", id=member_id)
     try:
         worker.api("overview")
@@ -254,6 +271,8 @@ def verify(stack, root):
     else:
         raise AssertionError("Revoked device could still read data")
     assert len(runs()) == 1
+    assert "已移除本机" in worker.terminal("--remove-device", "y\n")
+    assert not worker.manage("current")["pairing"]
     print("PASS: same public endpoint after restart, no duplicate work, revocation by peer.", flush=True)
 
 

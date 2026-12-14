@@ -1,19 +1,23 @@
 import { useEffect, useState } from 'react'
-import { ongoing } from './goal-state'
+import { answering, ongoing, workMessages, liveRun } from './goal-state'
 import {
   Check,
   ChevronRight,
   CircleAlert,
   CircleCheck,
   Clock3,
+  FileDown,
   MonitorPlay,
   Play,
   Square,
   Terminal,
 } from 'lucide-react'
-import { api, deviceApi, describe } from './api'
+import { api, describe } from './api'
+import { platformName as system } from './device-role'
 import { Busy, Header, Icon, Problem, Row, useAction } from './primitives'
 import { useSession } from './workspace'
+import { ModelUse } from './cost'
+import { Markup } from './markup'
 import { useExecutionInput, useResult, Output, SaveResult } from './run-data'
 import { date, newRequest, type DeviceRun, type RunStage, type RunTarget } from './schema'
 import './runs.css'
@@ -33,48 +37,59 @@ const stages: Record<RunStage, string> = {
   uncertain: '无法确认结果',
 }
 const canStop = (s: RunStage) => ['approved', 'received', 'granted', 'running'].includes(s)
-const active = (s: RunStage) => canStop(s) || s === 'stopping' || s === 'waiting'
-const system = (t: RunTarget) =>
-  (t.platform === 'windows' ? 'Windows' : 'Linux') +
-  ' ' +
-  (t.architecture === 'aarch64' ? 'ARM64' : 'x64')
-export type ExecutorStatus = {
-  enabled: boolean
-  ready: boolean
-  problem?: string
-  target?: RunTarget
-}
-
-function Runtime({ target }: { target: RunTarget }) {
+const active = liveRun
+// Action signatures bind the exact JSON. Keep the original if parsing would
+// round a 64-bit value, reorder duplicate keys or change the representation.
+function ToolArguments({ raw, schema }: { raw: string; schema: Record<string, unknown> }) {
+  let params: Record<string, unknown> | undefined
+  try {
+    const parsed = JSON.parse(raw)
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      JSON.stringify(parsed) === raw
+    )
+      params = parsed
+  } catch {
+    /* show the original below */
+  }
+  const visible = (s: string) =>
+    s.replace(
+      /[\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g,
+      (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'),
+    )
+  if (!params)
+    return (
+      <pre className="mcp-args" dir="ltr">
+        {visible(raw)}
+      </pre>
+    )
+  if (!Object.keys(params).length) return <p className="hint">不附带参数</p>
+  const fields = schema.properties as Record<string, { title?: unknown } | undefined> | undefined
   return (
-    <div>
-      <h3>{target.name}</h3>
-      <p className="hint">
-        {system(target)} · {target.runtime}
-      </p>
-    </div>
+    <dl className="mcp-args">
+      {Object.entries(params).map(([k, v]) => {
+        const label = fields?.[k]?.title
+        return (
+          <div key={k}>
+            <dt>
+              {typeof label === 'string' && label !== k && label.trim() && (
+                <bdi>{visible(label)} </bdi>
+              )}
+              <bdi>
+                {visible(k.trim() === k && k && !/[\x00-\x1f]/.test(k) ? k : JSON.stringify(k))}
+              </bdi>
+            </dt>
+            <dd dir="ltr">{visible(JSON.stringify(v, null, 2))}</dd>
+          </div>
+        )
+      })}
+    </dl>
   )
 }
 
-export function ExecutorEntry({ state }: { state?: ExecutorStatus }) {
-  const { panel, info } = useSession()
-  if (info.platform === 'android' && !info.linked) return null
-  return (
-    <Row
-      className="executor-row"
-      icon={<MonitorPlay />}
-      tail={<ChevronRight />}
-      onClick={() => panel({ view: 'executor' })}
-    >
-      {info.platform === 'android' ? '可执行的电脑' : '在本机运行 Python'}
-      {state?.enabled && (
-        <small>{state.ready ? '已开启' : state.problem ? '需要检查' : '检查中'}</small>
-      )}
-    </Row>
-  )
-}
-
-function Targets({ pick, chosen }: { pick?: (t: RunTarget) => void; chosen?: RunTarget }) {
+function Targets({ pick, chosen }: { pick: (t: RunTarget) => void; chosen?: RunTarget }) {
   const [devices, set] = useState<RunTarget[]>()
   const [issue, report] = useState('')
   useEffect(() => {
@@ -83,7 +98,7 @@ function Targets({ pick, chosen }: { pick?: (t: RunTarget) => void; chosen?: Run
       try {
         const list = await api<RunTarget[]>({ op: 'targets' })
         if (live) {
-          set(list)
+          set(list.filter((t) => t.runtime !== 'Local tools'))
           report('')
         }
       } catch (e) {
@@ -100,129 +115,24 @@ function Targets({ pick, chosen }: { pick?: (t: RunTarget) => void; chosen?: Run
   if (issue) return <Problem text={issue} />
   if (!devices) return <Busy />
   if (!devices.length)
-    return <p>没有可用的电脑。在要运行代码的电脑上打开“设置 → 我的设备 → 在本机运行 Python”。</p>
+    return <p>没有可用的执行端。请在目标设备打开“设置 → 我的设备”，点本机，开启“作为执行端”。</p>
   return (
     <div className="stack">
-      {devices.map((t) =>
-        pick ? (
-          <Row
-            key={t.id}
-            icon={<Terminal />}
-            aria-pressed={chosen?.id === t.id}
-            onClick={() => pick(t)}
-            tail={chosen?.id === t.id ? <Check /> : undefined}
-          >
-            {t.name}
-            <small>
-              {system(t)} · {t.runtime}
-            </small>
-          </Row>
-        ) : (
-          <Runtime key={t.id} target={t} />
-        ),
-      )}
+      {devices.map((t) => (
+        <Row
+          key={t.id}
+          icon={<Terminal />}
+          aria-pressed={chosen?.id === t.id}
+          onClick={() => pick(t)}
+          tail={chosen?.id === t.id ? <Check /> : undefined}
+        >
+          {t.name}
+          <small>
+            {system(t)} · {t.platform === 'android' ? 'Python 子集' : t.runtime}
+          </small>
+        </Row>
+      ))}
     </div>
-  )
-}
-
-export function Executor() {
-  const { info } = useSession()
-  const [state, set] = useState<ExecutorStatus>()
-  const { run, busy, error } = useAction()
-  const mobile = info.platform === 'android'
-  const enabled = state?.enabled && !state?.problem
-  useEffect(() => {
-    if (!mobile)
-      void run(async () => {
-        set((await deviceApi<{ executor: ExecutorStatus }>({ op: 'status' })).executor)
-      })
-  }, [])
-  const toggle = (next: boolean) =>
-    run(async () => {
-      const value = await deviceApi<{ executor: ExecutorStatus }>({
-        op: 'executor',
-        enabled: next,
-        workspace: info.linked?.id || '',
-      })
-      set(value.executor)
-    })
-  return (
-    <>
-      <Header title={mobile ? '可执行的电脑' : '在本机运行 Python'} previous />
-      <div className="panel-scroll stack run-view">
-        {mobile ? (
-          <Targets />
-        ) : (
-          <>
-            {state?.target && <Runtime target={state.target} />}
-            {enabled ? (
-              <p>已为{info.linked?.name || '本机'}开启。每次运行仍需你核对代码并允许。</p>
-            ) : (
-              <p>
-                让{info.linked?.name || '本机'}
-                和它已配对的设备在这台电脑上申请计算。每次都要在其中一台设备上确认。
-              </p>
-            )}
-            <p>
-              仅运行 Python 标准库代码。隔离进程不能联网或改动个人文件。最长 20 秒，只回传文字。
-            </p>
-            <p className="hint">
-              模型会收到设备名称、系统和运行环境。追问时可能包含结果节选。只连接你自己的设备。
-            </p>
-            {info.platform === 'windows' ? (
-              <p className="hint">
-                检查和执行使用{' '}
-                <a
-                  href="https://github.com/microsoft/mxc/blob/v1.2.0/docs/telemetry.md"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  微软 MXC
-                </a>
-                。在受支持的系统上，微软会收集必要的运行和错误诊断信息。
-                <a
-                  href="https://privacy.microsoft.com/privacystatement"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  隐私声明
-                </a>
-              </p>
-            ) : (
-              <p className="hint">
-                这台电脑需要系统 Python 3 和 bubblewrap，并允许创建用户命名空间。
-              </p>
-            )}
-            <Problem text={error || state?.problem || ''} />
-            {error.includes('安装') && (
-              <a
-                href="https://github.com/Ann5t/personal-agent/releases"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                查看安装包
-              </a>
-            )}
-          </>
-        )}
-      </div>
-      {!mobile && state && (
-        <footer className="panel-foot">
-          {state.enabled && state.problem && (
-            <button className="quiet" disabled={busy} onClick={() => toggle(false)}>
-              关闭
-            </button>
-          )}
-          <button
-            className={enabled ? 'subtle' : 'primary'}
-            disabled={busy}
-            onClick={() => toggle(!enabled)}
-          >
-            {busy ? <Busy /> : enabled ? '关闭本机执行' : '检查并开启'}
-          </button>
-        </footer>
-      )}
-    </>
   )
 }
 
@@ -230,16 +140,18 @@ export function ProgressButton() {
   const { thread, panel } = useSession()
   const entries = thread?.runs || []
   const goals = ongoing(thread)
-  if (!entries.length && !goals.length) return null
+  const replies = answering(thread)
+  if (!entries.length && !goals.length && !replies.length) return null
   const pending =
     entries.some((x) => x.stage === 'waiting') ||
     goals.some((g) => g.details.progress?.state === 'paused')
   return (
     <Icon
       className={pending ? 'attention' : ''}
-      label={goals.length ? '当前进度' : '设备进度'}
+      label={goals.length || replies.length ? '当前进度' : '设备进度'}
       onClick={() => {
-        if (!goals.length)
+        if (replies.length) panel({ view: 'ongoing' })
+        else if (!goals.length)
           panel({ view: 'progress', id: entries.length === 1 ? entries[0].ticket.id : undefined })
         else if (
           goals.length === 1 &&
@@ -263,6 +175,39 @@ function Status({ stage }: { stage: RunStage }) {
   return <MonitorPlay />
 }
 
+function Generated({ item }: { item: DeviceRun }) {
+  const { panel, thread } = useSession()
+  return item.files?.map((f) => (
+    <Row
+      key={f.id}
+      disabled={!thread?.files.some((d) => d.id === f.id)}
+      onClick={() => panel({ view: 'file', id: f.id, version: f.version })}
+      icon={<FileDown />}
+      tail={<ChevronRight />}
+    >
+      {f.title}
+      {!thread?.files.some((d) => d.id === f.id) && <small>原件不可用</small>}
+    </Row>
+  ))
+}
+function RunReadout({ item, detail = false }: { item: DeviceRun; detail?: boolean }) {
+  const r = item.readout
+  if (!r) return null
+  if (r.phase === 'running' || r.phase === 'pending')
+    return (
+      <p role="status" className="hint reading-result">
+        {active(item.stage) ? '结束后解读文字输出' : '正在解读结果…'}
+      </p>
+    )
+  if (r.phase !== 'complete') return <p className="hint reading-result">{r.body}</p>
+  return (
+    <section className="reading-result">
+      <small>结果解读</small>
+      <Markup text={r.body} links={[]} />
+      {detail && <ModelUse record={{ usage: r.usage, model_calls: 1 }} />}
+    </section>
+  )
+}
 export function RunCard({ item, list = false }: { item: DeviceRun; list?: boolean }) {
   const { panel } = useSession()
   const { ticket, stage, output } = item
@@ -279,6 +224,7 @@ export function RunCard({ item, list = false }: { item: DeviceRun; list?: boolea
           {ticket.proposal.target.name} · {ticket.proposal.title}
         </small>
       </Row>
+      {!list && <Generated item={item} />}
       {preview && !list && (
         <button
           className="result-peek"
@@ -291,6 +237,7 @@ export function RunCard({ item, list = false }: { item: DeviceRun; list?: boolea
           </span>
         </button>
       )}
+      {!list && <RunReadout item={item} />}
     </div>
   )
 }
@@ -302,7 +249,7 @@ function confirmText(target: RunTarget, service?: string) {
     '」的隔离环境中运行一次。最长 20 秒，不联网，不改动个人文件。' +
     (service
       ? '运行状态和输出节选会自动发送给' + service + '，用于继续这项工作。'
-      : '文字结果回到本对话，追问时可能发给模型。')
+      : '结果回到本对话，追问时可能发给模型。')
   )
 }
 
@@ -315,13 +262,19 @@ function Script({ code }: { code: string }) {
 }
 
 export function RunView({ id, previous }: { id?: string; previous: boolean }) {
-  const { thread, refresh, notice, close, offline } = useSession()
+  const { thread, refresh, notice, close, offline, interrupt, pendingStop } = useSession()
   const { busy, run, error } = useAction()
+  const [allowed, setAllowed] = useState<string>()
   const items = thread?.runs || []
   const selected = items.find((x) => x.ticket.id === id)
+  const proposal = selected?.ticket.proposal
+  const tool = proposal?.target.tools?.find((t) => t.key === proposal.tool)
+  const valid = !proposal?.tool || !!tool
   const input = useExecutionInput(
-    selected?.stage === 'waiting' ? selected.ticket.proposal.code : '',
+    selected?.stage === 'waiting' && !proposal?.tool ? selected.ticket.proposal.code : '',
     busy,
+    selected?.ticket.proposal.target.platform,
+    selected?.stage === 'waiting' && tool?.input,
   )
   const resultInfo = useResult(selected)
   if (!id) {
@@ -347,24 +300,49 @@ export function RunView({ id, previous }: { id?: string; previous: boolean }) {
       </>
     )
   const { ticket, stage, output, note } = selected
-  const related = thread?.messages.find((m) => m.id === ticket.message)?.details
+  const related = workMessages(thread).find((m) => m.id === ticket.message)?.details
   const continuing =
     related?.progress?.state === 'waiting' || related?.progress?.state === 'working'
+  const interpreting =
+    selected.readout?.phase === 'pending' || selected.readout?.phase === 'running'
   const {
     proposal: { target, code, title },
   } = ticket
   const decide = (decision: 'allow' | 'skip' | 'stop') =>
     run(async () => {
-      const result = await api<DeviceRun>({
-        op: 'decide',
-        id,
-        fingerprint: selected.fingerprint,
-        decision,
-        ...(decision === 'allow' ? input.selection : {}),
-        ...(continuing && decision === 'allow' ? { recipient: related?.choice.service } : {}),
-      })
+      const send = () =>
+        api<DeviceRun>({
+          op: 'decide',
+          id,
+          fingerprint: selected.fingerprint,
+          decision,
+          ...(decision === 'allow' ? input.selection : {}),
+          ...((continuing || allowed === id) && decision === 'allow'
+            ? {
+                recipient: related?.choice.service,
+                access: allowed === id ? (continuing ? 'read_files' : 'explain') : undefined,
+              }
+            : {}),
+        })
+      const result =
+        decision === 'allow'
+          ? await send()
+          : await interrupt(
+              {
+                id,
+                label: target.name + ' · ' + title,
+                action: { kind: decision, fingerprint: selected.fingerprint },
+              },
+              send,
+            )
+      if (!result) return
       await refresh()
-      notice(stages[result.stage])
+      if (decision !== 'allow')
+        notice(
+          result.readout?.phase === 'stopped' && !active(stage)
+            ? '已停止解读'
+            : stages[result.stage],
+        )
       if (decision !== 'stop') close()
     })
   return (
@@ -374,21 +352,74 @@ export function RunView({ id, previous }: { id?: string; previous: boolean }) {
         <div>
           <h3>{title}</h3>
           <p className="hint">
-            {target.name} · {system(target)} · {target.runtime}
+            {target.name} · {system(target)} ·{' '}
+            {tool?.mcp
+              ? 'MCP'
+              : proposal?.tool
+                ? '本机工具'
+                : target.platform === 'android'
+                  ? 'Python 子集'
+                  : target.runtime}
           </p>
         </div>
+        {!valid && <Problem text="找不到这次请求对应的工具。请跳过并重新发起。" />}
+        {tool && (
+          <div className="device-role">
+            <h4>实际影响</h4>
+            <p>{tool.impact}</p>
+            {tool.mcp && (
+              <>
+                <h4>
+                  {tool.mcp.name} · {tool.mcp.origin === 'stdio' ? '本机程序' : tool.mcp.origin}
+                </h4>
+                <ToolArguments raw={code} schema={tool.mcp.schema} />
+              </>
+            )}
+            <p className="hint">
+              {tool.mcp && tool.mcp.origin !== 'stdio'
+                ? '使用目标服务的权限'
+                : '使用这台设备的系统账号权限'}
+              ，最长 {tool.seconds} 秒。停止后，已发生的操作无法自动撤销。
+            </p>
+          </div>
+        )}
         {stage === 'waiting' ? (
           <>
             <p className="hint">
-              {confirmText(target, continuing ? related?.service_name : undefined)}
+              {proposal?.tool
+                ? continuing && related?.service_name
+                  ? '结果和文件会回到对话，状态和输出节选会自动交给' + related.service_name + '。'
+                  : '结果和文件会回到对话，追问时相关内容可能发给模型。'
+                : confirmText(target, continuing ? related?.service_name : undefined)}
               <br />
               {date(ticket.expires)} 前有效。
             </p>
+            {!proposal?.tool && /\bemit\b/.test(code) && (
+              <p className="hint">程序可将新文件传回对话，原件保持不变。</p>
+            )}
+            {related?.service_name &&
+              (continuing ? !!proposal?.tool || /\bemit\b/.test(code) : !!related.reply_to) && (
+                <label className="return-access">
+                  <input
+                    type="checkbox"
+                    checked={allowed === id}
+                    onChange={(e) => setAllowed(e.target.checked ? id : undefined)}
+                  />
+                  <span>
+                    {continuing
+                      ? '允许「' + related.service_name + '」在这项工作中读取回传文件'
+                      : '将原问题和本次文字输出交给「' + related.service_name + '」解读一次'}
+                  </span>
+                </label>
+              )}
             {input.selector}
-            <Script code={code} />
+            {!proposal?.tool && <Script code={code} />}
           </>
         ) : (
           <>
+            {selected.access === 'read_files' && (
+              <p className="hint">已允许{related?.service_name}在这项工作中读取回传文件。</p>
+            )}
             <div className="run-status" role="status">
               <Status stage={stage} />
               <strong>{stages[stage]}</strong>
@@ -397,13 +428,24 @@ export function RunView({ id, previous }: { id?: string; previous: boolean }) {
             {ticket.input && (
               <p className="run-data-source">
                 {ticket.input.name} · 第 {ticket.input.version} 版
+                {selected.input_removed && ' · 原件已删除'}
+                {ticket.input.window &&
+                  ' · 从偏移 ' +
+                    ticket.input.window.offset +
+                    ' 起的 ' +
+                    ticket.input.window.length +
+                    ' 字节'}
               </p>
             )}
             {stage === 'stopping' && <p>正在等设备确认。已经完成的结果会保留。</p>}
             {stage === 'completed' && selected.stop_requested && (
               <p>设备已完成计算，停止请求未能中断它。</p>
             )}
-            {stage === 'completed' && !output && <p>程序正常退出，没有打印文字。</p>}
+            <Generated item={selected} />
+            <RunReadout item={selected} detail />
+            {stage === 'completed' && !output && !selected.files?.length && (
+              <p>程序正常退出，没有打印文字。</p>
+            )}
             {output && (
               <Output table={resultInfo.view?.table}>
                 <div>
@@ -436,8 +478,8 @@ export function RunView({ id, previous }: { id?: string; previous: boolean }) {
               </>
             )}
             <details>
-              <summary>查看代码和时间</summary>
-              <Script code={code} />
+              <summary>{proposal?.tool ? '查看授权时间' : '查看代码和时间'}</summary>
+              {!proposal?.tool && <Script code={code} />}
               <p className="hint">
                 申请于 {date(selected.created)}
                 <br />
@@ -467,22 +509,30 @@ export function RunView({ id, previous }: { id?: string; previous: boolean }) {
       )}
       {stage === 'waiting' ? (
         <footer className="panel-foot run-actions">
-          <button className="subtle" disabled={busy || offline} onClick={() => decide('skip')}>
-            跳过
+          <button
+            className="subtle"
+            disabled={busy || pendingStop(id)}
+            onClick={() => decide('skip')}
+          >
+            {pendingStop(id) ? '跳过待确认' : '跳过'}
           </button>
           <button
             className="primary"
-            disabled={busy || offline || !input.ready}
+            disabled={busy || offline || pendingStop(id) || !valid || !input.ready}
             onClick={() => decide('allow')}
           >
             {busy ? <Busy /> : '仅允许这次'}
           </button>
         </footer>
-      ) : canStop(stage) ? (
+      ) : canStop(stage) || interpreting ? (
         <footer className="panel-foot">
-          <button className="subtle" disabled={busy || offline} onClick={() => decide('stop')}>
+          <button
+            className="subtle"
+            disabled={busy || pendingStop(id)}
+            onClick={() => decide('stop')}
+          >
             <Square />
-            停止本次运行
+            {pendingStop(id) ? '停止待确认' : active(stage) ? '停止本次运行' : '停止解读'}
           </button>
         </footer>
       ) : resultInfo.view ? (
@@ -496,13 +546,10 @@ export function CodeAction({ message, code }: { message: string; code: string })
   const { panel, info } = useSession()
   if (!code.trim() || info.attention === undefined) return null
   return (
-    <div className="code-action">
-      <span>Python</span>
-      <button className="quiet" onClick={() => panel({ view: 'runCode', message, code })}>
-        <Play />
-        在设备上运行
-      </button>
-    </div>
+    <button className="quiet" onClick={() => panel({ view: 'runCode', message, code })}>
+      <Play />
+      在设备上运行
+    </button>
   )
 }
 
@@ -511,7 +558,7 @@ export function ManualRun({ message, code }: { message: string; code: string }) 
   const [target, select] = useState<RunTarget>()
   const [request, renew] = useState(newRequest)
   const { run, busy, error } = useAction()
-  const input = useExecutionInput(code, busy)
+  const input = useExecutionInput(code, busy, target?.platform)
   const approve = () =>
     run(async () => {
       if (!target) return
@@ -524,9 +571,10 @@ export function ManualRun({ message, code }: { message: string; code: string }) 
       })
       const offered = pending.ticket.proposal
       if (
+        offered.tool ||
         offered.code !== code ||
         (Object.keys(target) as (keyof RunTarget)[]).some(
-          (key) => offered.target[key] !== target[key],
+          (key) => key !== 'name' && key !== 'tools' && offered.target[key] !== target[key],
         )
       ) {
         await refresh()
@@ -557,6 +605,7 @@ export function ManualRun({ message, code }: { message: string; code: string }) 
           }}
         />
         {target && <p className="hint">{confirmText(target)}</p>}
+        {/\bemit\b/.test(code) && <p className="hint">程序可将新文件传回对话，原件保持不变。</p>}
         {input.selector}
         <Script code={code} />
       </div>

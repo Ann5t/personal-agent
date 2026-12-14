@@ -25,7 +25,6 @@ parser.add_argument("--runner", type=Path)
 parser.add_argument("--read-sample", type=Path)
 parser.add_argument("--write-sample", type=Path)
 parser.add_argument("--large", action="store_true")
-args = parser.parse_args()
 secret = "QA only 测试用换机口令 🐳".encode()
 
 
@@ -255,11 +254,16 @@ def roundtrip(home):
                 space=project,
                 files=[upload("over.bin", b"\xaa" * (10 * 1024 * 1024))],
             )
-            call(old, "export", secret, expect=(422,))
-            print(
-                "PASS: 39 MiB originals cross the normal message limit, oversized backup refused"
-            )
+            more = export(old)
+            assert len(more) > 48 * 1024 * 1024
+            largest = device("larger")
+            meta = inspect(largest, more)
+            call(largest, meta["id"] + "/restore")
+            assert len(largest.api("files", space=project)) == 7
+            print("PASS: encrypted exports over the old 48 MiB limit restore intact")
 
 
-with tempfile.TemporaryDirectory() as folder:
-    roundtrip(Path(folder))
+if __name__ == "__main__":
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as folder:
+        roundtrip(Path(folder))

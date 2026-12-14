@@ -2,7 +2,7 @@
 //! endpoint stays in its separate OS container. Only serialized browser actions
 //! go to this process, and the browser keeps its own renderer sandbox enabled.
 use super::{Guard, Stdio};
-use agent_protocol::preview::{Action, Frame, MAX_IMAGE, PAGE_BYTES};
+use agent_protocol::preview::{Action, Frame};
 use anyhow::{Context, Result, ensure};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 const CONTROLLER: &str = include_str!("browser.py");
+const ONLINE: &str = concat!(include_str!("browser.py"), "\n", include_str!("site.py"));
 
 #[cfg(windows)]
 fn programs() -> Result<(PathBuf, PathBuf)> {
@@ -54,12 +55,28 @@ pub struct Browser {
 }
 impl Browser {
     pub fn new() -> Result<Self> {
+        Self::child(false)
+    }
+
+    fn child(online: bool) -> Result<Self> {
         let (python, edge) = programs()?;
         let dir = tempfile::Builder::new().prefix("pa-preview-").tempdir()?;
         let mut cmd = Command::new(python);
-        cmd.args(["-I", "-S", "-B", "-u", "-X", "utf8", "-c", CONTROLLER])
-            .arg(edge)
-            .current_dir(dir.path())
+        cmd.args([
+            "-I",
+            "-S",
+            "-B",
+            "-u",
+            "-X",
+            "utf8",
+            "-c",
+            if online { ONLINE } else { CONTROLLER },
+        ])
+        .arg(edge);
+        if online {
+            cmd.arg("site");
+        }
+        cmd.current_dir(dir.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -125,7 +142,9 @@ impl Browser {
             let mut reader = BufReader::new(output);
             loop {
                 let mut out = Vec::new();
-                let mut limited = reader.by_ref().take((MAX_IMAGE + 512) as u64);
+                let mut limited = reader
+                    .by_ref()
+                    .take((agent_protocol::windows::MAX_FRAME + 2048) as u64);
                 if limited.read_until(b'\n', &mut out).is_err()
                     || out.last() != Some(&b'\n')
                     || tx.send(out).is_err()
@@ -143,24 +162,32 @@ impl Browser {
             _job: job,
         })
     }
+    fn pipe(&self, mut bytes: Vec<u8>, seconds: u64) -> Result<Vec<u8>> {
+        bytes.push(b'\n');
+        self.send
+            .try_send(bytes)
+            .map_err(|_| anyhow::anyhow!("预览控制器没有响应。"))?;
+        Ok(self.frames.recv_timeout(Duration::from_secs(seconds))?)
+    }
+    /// Observations are confined to the blank offline profile. Online Site
+    /// never offers this call and its controller rejects the operation.
+    pub fn observe(&self) -> Result<serde_json::Value> {
+        let bytes = self.pipe(br#"{"action":"observe"}"#.to_vec(), 4)?;
+        ensure!(bytes.len() <= 64 * 1024, "网页内容过多。");
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
     pub fn run(&mut self, action: &Action) -> Result<Frame> {
-        let start = if let Action::Start { html } = action {
+        let start = if let Action::Start { page } = action {
             ensure!(
-                !html.is_empty() && html.len() <= PAGE_BYTES,
+                agent_domain::static_page::valid(page),
                 "网页大小不适合预览。"
             );
             true
         } else {
             false
         };
-        let mut bytes = serde_json::to_vec(action)?;
-        bytes.push(b'\n');
-        self.send
-            .try_send(bytes)
-            .map_err(|_| anyhow::anyhow!("预览控制器没有响应。"))?;
-        let output = self
-            .frames
-            .recv_timeout(Duration::from_secs(if start { 14 } else { 5 }))?;
+        let output = self.pipe(serde_json::to_vec(action)?, if start { 14 } else { 5 })?;
         let frame: Frame = serde_json::from_slice(&output)?;
         ensure!(frame.valid(), "未能获取页面画面。");
         Ok(frame)
@@ -191,7 +218,43 @@ impl Drop for Browser {
 }
 pub fn probe() -> Result<()> {
     Browser::new()?.run(&Action::Start {
-        html: "<!doctype html><title>Preview</title>".into(),
+        page: "<!doctype html><title>Preview</title>".into(),
     })?;
     Ok(())
+}
+
+/// Separate API for the persistent browser. An offline HTML preview cannot
+/// upgrade itself into an authenticated site or receive its input channel.
+pub struct Site(Browser);
+impl Site {
+    pub fn open(
+        profile: &std::path::Path,
+        port: u16,
+        pass: &str,
+    ) -> Result<(Self, agent_protocol::windows::Frame)> {
+        ensure!(
+            profile.is_absolute() && profile.is_dir() && port != 0,
+            "浏览器专用目录或连接不可用。"
+        );
+        let browser = Self(Browser::child(true)?);
+        let first = browser.call(
+            &serde_json::json!({"action":"launch","port":port,"profile":profile,"pass":pass}),
+        )?;
+        Ok((browser, first))
+    }
+    pub fn perform(
+        &self,
+        op: &agent_protocol::windows::Operation,
+    ) -> Result<agent_protocol::windows::Frame> {
+        self.call(&serde_json::to_value(op)?)
+    }
+    fn call(&self, data: &serde_json::Value) -> Result<agent_protocol::windows::Frame> {
+        let output = self.0.pipe(serde_json::to_vec(data)?, 17)?;
+        let frame: agent_protocol::windows::Frame = serde_json::from_slice(&output)?;
+        ensure!(
+            frame.valid(agent_protocol::windows::Kind::Browser),
+            "网页画面无效。"
+        );
+        Ok(frame)
+    }
 }

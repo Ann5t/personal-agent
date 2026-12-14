@@ -1,11 +1,13 @@
 //! Local suggestions are derived from their original messages. A paired client
 //! receives the resulting inbox, never the service credentials or an open proxy.
+mod attachments;
 mod follow;
 mod interests;
-mod pdf;
-pub use pdf::NoticeDownload;
+pub use attachments::NoticeDownload;
 mod related;
+mod review;
 pub use follow::FollowUp;
+pub use review::TopicReview;
 
 use crate::{Store, encode, read_pref, set_pref, spaces};
 use agent_domain::{Invalid, inbox as rules, web};
@@ -26,6 +28,8 @@ struct Settings {
     web_from: i64,
     #[serde(default = "disabled")]
     discovery_from: i64,
+    #[serde(default = "disabled")]
+    review_from: i64,
 }
 fn disabled() -> i64 {
     i64::MAX
@@ -37,8 +41,25 @@ fn settings(db: &Connection) -> Result<Settings> {
         local_from: i64::MAX,
         web_from: i64::MAX,
         discovery_from: i64::MAX,
+        review_from: i64::MAX,
     }))
 }
+pub(crate) fn local(db: &Connection) -> Result<bool> {
+    Ok(settings(db)?.policy.local)
+}
+
+pub(crate) fn withdraw_anchor(db: &Connection, id: &str) -> Result<()> {
+    db.execute("DELETE FROM inbox_interests WHERE anchor=?1", [id])?;
+    db.execute("DELETE FROM topic_review WHERE anchor=?1", [id])?;
+    db.execute("DELETE FROM notices WHERE anchor=?1 OR peer=?1", [id])?;
+    let mut p = settings(db)?;
+    if p.policy.network() {
+        p.version += 1;
+        set_pref(db, "inbox", &p)?;
+    }
+    Ok(())
+}
+
 fn list(db: &Connection, sql: &str) -> Result<Vec<String>> {
     let mut stmt = db.prepare(sql)?;
     Ok(stmt
@@ -50,16 +71,17 @@ pub(crate) fn badge(db: &Connection, now: i64) -> Result<Badge> {
     Ok(Badge {
         unread:db.query_row("SELECT count(*) FROM visible_notices WHERE archived=0 AND seen=0",[],|r|r.get::<_,i64>(0))? as usize,
         latest:db.query_row("SELECT id FROM visible_notices WHERE archived=0 AND seen=0 ORDER BY created DESC,id DESC LIMIT 1",[],|r|r.get(0)).optional()?,
-        quiet:rules::quiet(&p,now),
-        enabled:p.local||p.network(),
+        quiet:(p.local||p.network()) && rules::quiet(&p,now),
+        enabled:p.local||p.network()||db.query_row("SELECT EXISTS(SELECT 1 FROM visible_notices WHERE archived=0 AND seen=0 AND via IN ('定时提醒','定时简报'))",[],|r|r.get::<_,bool>(0))?,
         excluded:list(db,"SELECT space FROM inbox_excluded")?,
     })
 }
 const SELECT: &str = "SELECT id,created,topic,title,summary,url,via,seen,archived,reply,
   scope,anchor,location,other,peer,related,topic IN (SELECT topic FROM inbox_muted),
   url<>'' AND EXISTS(SELECT 1 FROM messages WHERE id=visible_notices.anchor AND role='user'),
-  (SELECT json_group_array(json_object('id',f.id,'name',f.name,'url',f.url,'digest',f.digest,'size',length(f.body)))
-   FROM inbox_pdf f WHERE f.notice=visible_notices.id)
+  (SELECT json_group_array(json_object('id',f.id,'name',f.name,'url',f.url,'digest',f.digest,'size',f.size,'mime',f.mime))
+   FROM inbox_files f WHERE f.notice=visible_notices.id),download_issue,
+      EXISTS(SELECT 1 FROM temp.notice_fetching WHERE id=visible_notices.id),brief
   FROM visible_notices";
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Notice> {
     let mut sources = vec![Origin {
@@ -88,7 +110,10 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Notice> {
         sources,
         muted: r.get(16)?,
         from_chat: r.get(17)?,
-        pdfs: crate::decode(r.get(18)?)?,
+        files: crate::decode(r.get(18)?)?,
+        download_issue: r.get(19)?,
+        downloading: r.get(20)?,
+        brief: crate::decode(r.get(21)?)?,
     })
 }
 fn notice(db: &Connection, id: &str) -> Result<Notice> {
@@ -110,13 +135,26 @@ pub(crate) fn relate(db: &Connection, message: &str) -> Result<()> {
 
 pub(crate) fn forget_source(db: &Connection, id: &str) -> Result<()> {
     let mut s = settings(db)?;
+    if s.policy
+        .topic_model
+        .as_ref()
+        .is_some_and(|m| m.service == id)
+        || s.policy.discovery_source == id
+    {
+        s.version += 1;
+        s.policy.topic_model = None;
+        s.review_from = i64::MAX;
+        db.execute("DELETE FROM topic_review", [])?;
+        set_pref(db, "inbox", &s)?;
+    }
     if s.policy.discovery_source == id {
         s.version += 1;
         s.policy.discovery_source.clear();
         s.policy.discovery_history = false;
         s.policy.offline_pdf &= s.policy.web;
         if !s.policy.offline_pdf {
-            db.execute("DELETE FROM inbox_pdf", [])?;
+            s.policy.offline_extra = false;
+            db.execute("DELETE FROM inbox_files", [])?;
         }
         s.discovery_from = i64::MAX;
         db.execute("DELETE FROM inbox_interests", [])?;
@@ -167,11 +205,14 @@ impl Store {
             notices.insert(0, notice(&db, id)?);
         }
         let (calls, failed, last) = follow::usage(&db, now)?;
+        let (model_calls, model_failed) = review::usage(&db, now)?;
         let topics = follow::topics(&db, &s, now, true)?;
         Ok(Inbox {
             policy: s.policy,
             generation: s.version,
             topics: topics.len(),
+            model_calls,
+            model_failed,
             upcoming: topics.into_iter().map(|t| t.text).collect(),
             calls,
             notices,
@@ -190,6 +231,7 @@ impl Store {
                 Invalid("助手设置已经变更，请重新打开后再试。")
             );
             let now = now_ms();
+            review::configure(db, &mut old, policy, now)?;
             interests::configure(db, &mut old, policy, now)?;
             let start = if policy.history {
                 now - rules::WINDOW
@@ -204,9 +246,7 @@ impl Store {
             if policy.web && (!old.policy.web || policy.history != old.policy.history) {
                 old.web_from = start;
             }
-            if old.policy.offline_pdf && !policy.offline_pdf {
-                db.execute("DELETE FROM inbox_pdf", [])?;
-            }
+            attachments::trim(db, policy)?;
             old.policy = policy.clone();
             old.version += 1;
             set_pref(db, "inbox", &old)?;
@@ -230,6 +270,8 @@ impl Store {
                 s.version+=1;
                 set_pref(db,"inbox",&s)?;
                 if !allow {
+                    crate::reminders::pause_hidden(db,space)?;
+                    db.execute("DELETE FROM topic_review WHERE anchor IN (SELECT m.id FROM messages m JOIN spaces s ON m.space=s.id WHERE s.id=?1 OR s.parent=?1)",[space])?;
                     db.execute("DELETE FROM inbox_interests WHERE anchor IN (SELECT m.id FROM messages m JOIN spaces s ON m.space=s.id WHERE s.id=?1 OR s.parent=?1)",[space])?;
                     db.execute("DELETE FROM notices WHERE anchor IN (SELECT m.id FROM messages m JOIN spaces s ON m.space=s.id WHERE s.id=?1 OR s.parent=?1)
                         OR peer IN (SELECT m.id FROM messages m JOIN spaces s ON m.space=s.id WHERE s.id=?1 OR s.parent=?1)",[space])?;
@@ -309,7 +351,8 @@ pub(crate) fn reply(db: &Connection, send: &Send, id: &str) -> Result<Space> {
     ensure!(
         send.space.is_none()
             && send.uploads.is_empty()
-            && send.reference.is_none()
+            && send.references.is_empty()
+            && send.revises.is_none()
             && send.quote.is_empty()
             && send.choice.web == agent_protocol::WebMode::Off,
         Invalid("请从助手消息下直接发出第一句。")
@@ -328,7 +371,10 @@ pub(crate) fn reply(db: &Connection, send: &Send, id: &str) -> Result<Space> {
         service_name: "助手".into(),
         ..Details::default()
     };
-    let mut body = if item.url.is_empty() {
+    let mut body = if let Some(brief) = &item.brief {
+        details.citations.clone_from(&brief.links);
+        format!("{}\n\n{}", item.title, item.summary)
+    } else if item.url.is_empty() && item.via != "定时提醒" {
         format!("两次讨论提到了“{}”。这里仅带入共同话题。", item.topic)
     } else {
         format!("{}\n\n{}", item.title, item.summary)

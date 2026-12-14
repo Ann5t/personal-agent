@@ -163,7 +163,8 @@ svg {
 }
 ::placeholder {
   opacity: 1;
-  color: #758682;
+  /* Muted body ink reaches WCAG AA 4.5:1 on the light inputs; the old #758682 was 3.83:1. */
+  color: var(--muted);
 }
 ::selection {
   background: #bbdfd5;
@@ -479,6 +480,11 @@ main {
   position: relative;
   min-height: 0;
 }
+.reading-stop {
+  align-self: center;
+  flex: none;
+  min-height: 44px;
+}
 .topbar {
   height: var(--topbar);
   display: flex;
@@ -614,6 +620,7 @@ main {
 }
 .message-contents {
   flex: 1;
+  min-width: 0;
   max-width: 100%;
 }
 .user {
@@ -658,6 +665,24 @@ blockquote,
   overflow: hidden;
   font-size: 14px;
   margin-bottom: 6px;
+}
+.passage {
+  font-size: 15px;
+  margin: 12px 0 0;
+  overflow-wrap: anywhere;
+}
+.passage > span {
+  white-space: pre-wrap;
+}
+.passage .file-link {
+  padding-left: 0;
+  text-align: left;
+  width: fit-content;
+  max-width: 100%;
+}
+.passage .file-link small {
+  flex: none;
+  color: var(--muted);
 }
 .working,
 .state {
@@ -728,6 +753,60 @@ blockquote,
 .markup {
   line-height: 1.72;
   overflow-wrap: anywhere;
+}
+.formula {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  white-space: normal;
+  padding: 0.12em 0;
+}
+.formula[role='button'] {
+  cursor: zoom-in;
+}
+.formula[data-scroll] {
+  --shade-left: 0px;
+  --shade-right: 0px;
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black var(--shade-left),
+    black calc(100% - var(--shade-right)),
+    transparent
+  );
+}
+.formula[data-scroll='both'],
+.formula[data-scroll='left'] {
+  --shade-left: 18px;
+}
+.formula[data-scroll='both'],
+.formula[data-scroll='right'] {
+  --shade-right: 18px;
+}
+.formula .katex {
+  font-size: 1.07em;
+}
+.formula.display-formula {
+  display: block;
+  margin-block: 0.6em;
+  padding: 0.4em 0;
+}
+.formula.display-formula .katex-display {
+  min-width: max-content;
+  margin: 0;
+}
+/* Reserve real horizontal space for equation numbers even in a compact
+   chat bubble. KaTeX normally pins them on top of the right-hand edge. */
+.formula .katex-display > .katex > .katex-html > .katex-tag {
+  position: static;
+  display: inline-block;
+  margin-left: 0.75em;
+}
+.formula.display-formula .katex {
+  font-size: 1.12em;
 }
 .markup > * + * {
   margin-top: 0.82em;
@@ -1041,4 +1120,84 @@ th {
   pointer-events: none;
   border: 1px dashed var(--accent);
   z-index: 2;
+}
+
+.actions-trace summary {
+  cursor: pointer;
+  font-size: 0.94rem;
+  font-weight: 550;
+}
+.actions-trace li {
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+  margin-block: 0.42rem;
+}
+.actions-trace ol {
+  padding-inline-start: 1.4rem;
+}
+
+.execution-check {
+  color: #182623;
+  min-width: 0;
+}
+.execution-check summary {
+  color: var(--muted);
+}
+li.error .execution-check summary {
+  color: var(--alert);
+}
+.execution-check pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: auto;
+  max-height: 32vh;
+  line-height: 1.55;
+  font-size: 0.88rem;
+  padding: 0.8rem;
+  background: var(--soft);
+  border-radius: 0.6rem;
+}
+
+/* Keep both the drag targets and the newest conversations visible on short
+   screens. Retain the same tap height for the four shortcuts. */
+@media (max-height: 720px) {
+  .nav .nav-actions,
+  .nav footer {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 2px;
+  }
+  .nav .nav-actions .row,
+  .nav footer .row {
+    padding-inline: 9px;
+    gap: 7px;
+    min-height: 44px;
+    min-width: 0;
+  }
+  .nav .nav-group {
+    margin: 6px 0 12px;
+  }
+}
+@media (max-height: 440px) {
+  .nav {
+    overflow: auto;
+  }
+  .nav .nav-list {
+    min-height: 148px;
+  }
+  .nav .nav-actions,
+  .nav footer {
+    padding: 0;
+  }
+}
+
+.upload-reference button:first-child {
+  flex: 1;
+  text-align: left;
+  min-width: 0;
+}
+.upload-reference button {
+  font-size: 13px;
+  color: var(--accent);
+  min-height: 38px;
 }

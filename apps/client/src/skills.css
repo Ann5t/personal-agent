@@ -1,0 +1,87 @@
+.skill-list .skill-row,
+.skill-chip {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+}
+.skill-list .skill-row .row {
+  flex: 1;
+  min-width: 0;
+}
+.skill-list .skill-note {
+  white-space: normal;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+.skill-set {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.skill-resources,
+.skill-intro {
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  min-width: 0;
+}
+.skill-resources pre {
+  max-height: 38vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 14px;
+}
+.skill-resources details {
+  padding: 0.5em 0 0.5em 0.5em;
+}
+.skill-list textarea {
+  min-height: 70px;
+  max-height: 38vh;
+  resize: none;
+  display: block;
+  padding: 10px 12px;
+  width: 100%;
+  border: 1px solid #d4e1db;
+  background: var(--paper);
+  color: inherit;
+  border-radius: 11px;
+  font: inherit;
+  line-height: 1.5;
+}
+.skill-list textarea:focus-visible {
+  border-color: #82afa4;
+  box-shadow: 0 0 0 2px #147e6814;
+}
+.skill-used {
+  display: block;
+  font-size: 13px;
+  color: var(--accent);
+  margin-bottom: 4px;
+  overflow-wrap: anywhere;
+}
+.skill-intro {
+  text-align: center;
+  margin: 24px auto;
+  max-width: 310px;
+}
+.skill-intro svg {
+  width: 34px;
+  height: 34px;
+  color: var(--muted);
+}
+.skill-intro p,
+.skill-list .hint {
+  color: var(--muted);
+  font-size: 14px;
+}
+.skill-chip button.quiet {
+  max-width: calc(100% - 50px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+  text-align: left;
+  white-space: nowrap;
+  font-size: 14px;
+}

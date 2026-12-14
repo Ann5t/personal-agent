@@ -1,17 +1,18 @@
 //! Pure validation and workflows. No disk, transport or provider access.
 pub mod goals;
 pub mod inbox;
+pub mod originals;
 pub mod pages;
 mod reading;
+pub mod reminders;
 mod retrieval;
 pub mod runs;
+pub mod static_page;
 pub mod tables;
 pub mod web;
-use agent_protocol::{
-    Api, Choice, MAX_SOURCE_BYTES, MAX_TURN_BYTES, Model, Service, Upload, WebMode,
-};
+use agent_protocol::{Api, Choice, Model, Service, StagedFile, Upload, WebMode};
 use base64::{Engine, engine::general_purpose::STANDARD};
-pub use reading::{excerpt, pdf_text};
+pub use reading::{excerpt, page_requests, pdf_text, source_passage, wants_passage};
 use sha2::{Digest, Sha256};
 use url::{Host, Url};
 
@@ -167,6 +168,13 @@ pub fn check_choice<'a>(
     if !choice.effort.is_empty() && !model.effort.contains(&choice.effort) {
         return Err(Invalid("这个模型不支持所选的思考强度。"));
     }
+    if let Some(team) = &choice.team
+        && team
+            .models()
+            .any(|id| !service.models.iter().any(|m| m.id == id))
+    {
+        return Err(Invalid("有分工模型已移除，请重新选择或改回当前模型。"));
+    }
     if choice.web == WebMode::Model && !model.native_search {
         return Err(Invalid("当前模型没有已接入的内置搜索。"));
     }
@@ -190,9 +198,12 @@ pub fn check_choice<'a>(
 }
 
 pub fn digest(data: &[u8]) -> String {
+    digest_hex(&Sha256::digest(data))
+}
+pub fn digest_hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut output = String::with_capacity(64);
-    for byte in Sha256::digest(data) {
+    for byte in bytes {
         write!(&mut output, "{byte:02x}").expect("string formatting is infallible");
     }
     output
@@ -200,6 +211,7 @@ pub fn digest(data: &[u8]) -> String {
 
 pub struct PreparedFile {
     pub name: String,
+    pub staged: Option<StagedFile>,
     pub mime: String,
     pub data: Vec<u8>,
     pub text: String,
@@ -207,69 +219,8 @@ pub struct PreparedFile {
     pub digest: String,
 }
 
-fn detect(name: &str, data: &[u8]) -> &'static str {
-    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return "image/png";
-    }
-    if data.starts_with(b"\xff\xd8\xff") {
-        return "image/jpeg";
-    }
-    if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
-        return "image/gif";
-    }
-    if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
-        return "image/webp";
-    }
-    if data.starts_with(b"%PDF-") {
-        return "application/pdf";
-    }
-    let ext = name
-        .rsplit('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if matches!(
-        ext.as_str(),
-        "txt"
-            | "md"
-            | "markdown"
-            | "csv"
-            | "tsv"
-            | "json"
-            | "yaml"
-            | "yml"
-            | "ini"
-            | "toml"
-            | "py"
-            | "rs"
-            | "js"
-            | "ts"
-            | "java"
-            | "log"
-            | "xml"
-            | "html"
-            | "htm"
-            | "c"
-            | "h"
-            | "cpp"
-            | "s"
-            | "sh"
-            | "tex"
-            | "css"
-            | "kt"
-            | "go"
-            | "sql"
-    ) && !data.contains(&0)
-        && std::str::from_utf8(data).is_ok()
-    {
-        return if ext == "md" || ext == "markdown" {
-            "text/markdown"
-        } else {
-            "text/plain"
-        };
-    }
-    "application/octet-stream"
-}
+pub mod formats;
+pub mod workfiles;
 
 /// Uploaded files and imported versions use the same name, type and text rules.
 /// The caller passes original bytes. Never trust archived MIME or text copies.
@@ -279,9 +230,6 @@ pub fn prepare_bytes(
     shared: bool,
     pages: &[String],
 ) -> Result<PreparedFile> {
-    if data.len() > MAX_SOURCE_BYTES {
-        return Err(Invalid("单份文件不能超过 16 MB。"));
-    }
     let name = file_name.trim();
     if name.is_empty()
         || name.chars().count() > 255
@@ -293,19 +241,16 @@ pub fn prepare_bytes(
     {
         return Err(Invalid("文件名无效，请重命名后再添加。"));
     }
-    let mime = detect(name, &data);
+    let (mime, raw) = formats::classify(name, &data);
     let text = if mime == "application/pdf" {
         pdf_text(pages)?
-    } else if mime.starts_with("text/") {
-        let raw = std::str::from_utf8(&data)
-            .unwrap_or_default()
-            .trim_start_matches('\u{feff}');
-        raw.chars().take(400_000).collect()
     } else {
-        String::new()
+        raw.map(|s| s.chars().take(400_000).collect())
+            .unwrap_or_default()
     };
     let digest = digest(&data);
     Ok(PreparedFile {
+        staged: None,
         name: name.to_owned(),
         mime: mime.to_string(),
         data,
@@ -319,20 +264,15 @@ pub fn prepare(files: &[Upload]) -> Result<Vec<PreparedFile>> {
     if files.len() > 12 {
         return Err(Invalid("一次最多添加 12 份文件。"));
     }
-    let mut total = 0;
     files
         .iter()
         .map(|file| {
-            if file.data.len() > MAX_SOURCE_BYTES.div_ceil(3) * 4 {
-                return Err(Invalid("单份文件不能超过 16 MB。"));
+            if file.staged.is_some() {
+                return Err(Invalid("需要先核对分块文件。"));
             }
             let data = STANDARD
                 .decode(&file.data)
                 .map_err(|_| Invalid("读取文件失败，请重新选择。"))?;
-            total += data.len();
-            if data.len() > MAX_SOURCE_BYTES || total > MAX_TURN_BYTES {
-                return Err(Invalid("单份不超过 16 MB，一次最多 24 MB。请分批添加。"));
-            }
             prepare_bytes(&file.name, data, file.shared, &file.pages)
         })
         .collect()
@@ -406,6 +346,7 @@ mod tests {
     #[test]
     fn file_type_does_not_come_from_client() {
         let mut upload = Upload {
+            staged: None,
             name: "摘录.txt".into(),
             data: STANDARD.encode("一行文字"),
             pages: vec![],

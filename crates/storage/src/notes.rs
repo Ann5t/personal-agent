@@ -35,7 +35,7 @@ pub(crate) fn check_quote(db: &Connection, project: &Space, send: &Send) -> Resu
     );
     let valid: bool = db.query_row(
         "SELECT EXISTS (SELECT 1 FROM messages m JOIN spaces s ON s.id=m.space
-          WHERE m.id=?1 AND s.id=?2 AND s.kind='chat' AND s.parent=?3 AND s.archived=0
+          WHERE m.id=?1 AND s.id=?2 AND s.kind='chat' AND s.parent=?3 AND s.archived=0 AND s.removed IS NULL
           AND m.phase='complete' AND m.role='assistant' AND substr(m.body,1,2000)=?4)",
         params![link.message, link.space, project.id, send.quote],
         |row| row.get(0),
@@ -75,6 +75,7 @@ impl Store {
             Invalid("笔记需要有内容，最多八万字。")
         );
         let mut file = PreparedFile {
+            staged: None,
             name: if base.is_none() {
                 note_name(title)?
             } else {

@@ -4,9 +4,13 @@ use serde_json::Value;
 
 #[derive(Default)]
 pub struct Output {
+    pub deadline_reported: bool,
+    pub usage: agent_protocol::usage::Usage,
     pub searched: bool,
     pub search_failed: bool,
     pub proposals: Vec<agent_protocol::runs::Proposal>,
+    pub calls: Vec<super::interaction::Call>,
+    pub(super) continuation: super::interaction::Continuation,
     pub text: String,
     pub citations: Vec<Citation>,
 }
@@ -14,7 +18,9 @@ const MAX_RESPONSE: usize = 4 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct Decoder {
+    pub(super) persistent: bool,
     calls: super::tools::Calls,
+    pub(super) enabled: Vec<String>,
     targets: Vec<agent_protocol::runs::Target>,
     pending: Vec<u8>,
     output: Output,
@@ -85,8 +91,12 @@ impl Decoder {
         if !self.done && !self.stopped {
             return Err(Fault::Incomplete);
         }
+        self.output.calls = self.calls.take_local(&self.enabled)?;
         self.output.proposals = self.calls.resolve(&self.targets)?;
-        if self.output.text.trim().is_empty() && self.output.proposals.is_empty() {
+        if self.output.text.trim().is_empty()
+            && self.output.proposals.is_empty()
+            && self.output.calls.is_empty()
+        {
             return Err(Fault::Empty);
         }
         Ok(self.output)
@@ -113,6 +123,8 @@ impl Decoder {
         ) else {
             return;
         };
+        link.page_date =
+            agent_domain::web::page_date(item["published_at"].as_str().unwrap_or_default());
         if let Some(at) = item["end_index"]
             .as_u64()
             .filter(|n| *n > 0 && *n <= MAX_RESPONSE as u64)
@@ -149,9 +161,20 @@ impl Decoder {
     fn output_items(&mut self, response: &Value) {
         let mut full = String::new();
         self.calls.responses(response);
+        self.output
+            .continuation
+            .responses(response, self.persistent);
         for item in response["output"].as_array().into_iter().flatten() {
+            if self.persistent
+                && item["type"] == "reasoning_deadline"
+                && item["deadline"]
+                    .as_str()
+                    .is_some_and(|s| s.len() >= 20 && s.contains('T') && s.ends_with('Z'))
+            {
+                self.output.deadline_reported = true;
+            }
             self.native_call(item);
-            if item["type"] != "message" {
+            if item["type"] != "message" || item["phase"] == "commentary" {
                 continue;
             }
             for part in item["content"].as_array().into_iter().flatten() {
@@ -173,10 +196,47 @@ impl Decoder {
         }
     }
     fn event(&mut self, api: Api, body: Value, stream: bool) -> Result<()> {
+        let data = if body["response"]["usage"].is_object() {
+            &body["response"]["usage"]
+        } else {
+            &body["usage"]
+        };
+        if let (Some(input), Some(output)) = (
+            data["input_tokens"]
+                .as_u64()
+                .or_else(|| data["prompt_tokens"].as_u64()),
+            data["output_tokens"]
+                .as_u64()
+                .or_else(|| data["completion_tokens"].as_u64()),
+        ) {
+            // Repeated cumulative snapshots count once. Cache and reasoning are subsets.
+            let cached = data["input_tokens_details"]["cached_tokens"]
+                .as_u64()
+                .or_else(|| data["prompt_tokens_details"]["cached_tokens"].as_u64())
+                .or_else(|| data["prompt_cache_hit_tokens"].as_u64())
+                .unwrap_or_default()
+                .min(input);
+            let reasoning = data["output_tokens_details"]["reasoning_tokens"]
+                .as_u64()
+                .or_else(|| data["completion_tokens_details"]["reasoning_tokens"].as_u64())
+                .unwrap_or_default()
+                .min(output);
+            self.output.usage = agent_protocol::usage::Usage {
+                reports: 1,
+                input,
+                output,
+                cached,
+                reasoning,
+            };
+        }
         if !body["error"].is_null() {
             return Err(Fault::Rejected);
         }
         if api.responses() {
+            let status = if stream { &body["response"] } else { &body };
+            if status["incomplete_details"]["reason"] == "reasoning_deadline_exceeded" {
+                return Err(Fault::Deadline);
+            }
             if !stream {
                 match body["status"].as_str() {
                     Some("failed" | "cancelled") => return Err(Fault::Rejected),
@@ -203,11 +263,22 @@ impl Decoder {
             }
         } else {
             let choice = &body["choices"][0];
+            // DeepSeek streams tool events beside delta. Gateways can forward
+            // these without the final server_tool_calls snapshot (or vice versa).
+            if api == Api::Deepseek && stream {
+                let event = &choice["server_tool_event"];
+                if event["type"] == "call_completed" {
+                    self.native_call(&event["call"]);
+                }
+            }
             let message = if stream {
                 &choice["delta"]
             } else {
                 &choice["message"]
             };
+            if api == Api::Deepseek {
+                self.output.continuation.deepseek(message)?;
+            }
             if let Some(s) = message["content"]
                 .as_str()
                 .or_else(|| message["refusal"].as_str())
@@ -246,6 +317,34 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deepseek_events_are_not_text_and_do_not_duplicate_the_final_snapshot() {
+        for (snapshot, failed) in [(false, false), (true, false), (false, true)] {
+            let status = if failed { "failed" } else { "completed" };
+            let call = serde_json::json!({"type":"deepseek_web_search","status":status,
+                "sources":[{"url":"https://example.org/news","title":"日报","published_at":"2026-12-14"}]});
+            let mut d = Decoder::default();
+            for event in [
+                serde_json::json!({"delta":{},"server_tool_event":{"type":"call_started","call":call}}),
+                serde_json::json!({"delta":{},"server_tool_event":{"type":"call_completed","call":call}}),
+                serde_json::json!({"delta":{"content":"结果"}}),
+                serde_json::json!({"delta":{"server_tool_calls": if snapshot {vec![serde_json::json!({"calls":[call]})]} else {vec![]}},"finish_reason":"stop"}),
+            ] {
+                let bytes = format!("data: {}\n\n", serde_json::json!({"choices":[event]}));
+                for byte in bytes.bytes() {
+                    d.push(Api::Deepseek, &[byte], |_| {}).unwrap();
+                }
+            }
+            let out = d.finish().unwrap();
+            assert_eq!(out.text, "结果");
+            assert_eq!(out.searched, !failed);
+            assert_eq!(out.search_failed, failed);
+            assert_eq!(out.citations.len(), usize::from(!failed));
+            if !failed {
+                assert_eq!(out.citations[0].page_date, "2026-12-14");
+            }
+        }
+    }
     #[test]
     fn combines_native_annotations_and_reports_only_completed_searches() {
         let row = serde_json::json!({"choices":[{"finish_reason":"stop","message":{

@@ -48,7 +48,7 @@ function NetworkCheck({ remote }: { remote: boolean }) {
           })
         }
       >
-        {busy ? '检测中…' : remote ? '检测主服务网络' : '检测本机网络'}
+        {busy ? '检测中…' : remote ? '检测主设备网络' : '检测本机网络'}
       </button>
       {check && (
         <div role="status" className="hint">
@@ -247,8 +247,8 @@ export function ChatGPT({ service }: { service?: Service }) {
         {here
           ? '授权将加密保存在“' + here + '”，你自己的已连接设备都能使用。'
           : localConnection().registered
-            ? '授权将加密保存在这台主服务上。仅限你自己的设备。'
-            : '尚未连接主服务。此时登录只保存在本机。如要多端使用，请先连接主服务。'}
+            ? '授权将加密保存在这台主设备上。仅限你自己的设备。'
+            : '尚未连接主设备。此时登录只保存在本机。如要多端使用，请先连接主设备。'}
       </p>
       {needsModels ? (
         <p>授权已保存，暂未更新模型列表。</p>

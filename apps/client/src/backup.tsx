@@ -18,7 +18,8 @@ export function TransferLink() {
   const [help, show] = useState(false)
   const remote = info.linked
   const restricted = remote && !info.client_access?.backup
-  const hasData = info.has_local_data || info.spaces.length > 0
+  const hasData =
+    info.has_local_data || info.spaces.length > 0 || !!info.skills || !!info.removed_spaces?.length
   return (
     <>
       <div className="transfer-links">
@@ -42,9 +43,9 @@ export function TransferLink() {
           {help && <BackStep onBack={() => show(false)} />}
           <p className="hint">
             {help
-              ? '返回本机后，在本机与版本里选择备份文件。恢复需要空设备，不会写入主服务。'
+              ? '返回本机后，在本机与版本里选择备份文件。恢复需要空设备，不会写入主设备。'
               : restricted
-                ? '请在主服务“' + remote.name + '”上允许已连接设备导出加密备份。'
+                ? '请在主设备“' + remote.name + '”上允许已连接设备导出加密备份。'
                 : '对话和资料在“' + remote.name + '”，草稿保留在本机。'}
           </p>
           {help && <ReturnLocal saveAll={saveAll} />}
@@ -69,6 +70,7 @@ function Contents({ name, data }: { name: string; data: BackupSummary }) {
     ['文件版本', data.versions],
     ['计算记录', data.runs],
     ['助手消息', data.notices],
+    ['技能', data.skills],
   ] as const
   return (
     <div>
@@ -135,8 +137,8 @@ export function Transfer({ exporting }: { exporting: boolean }) {
     current.current = ''
     clearPassword()
     setError('')
-    if (next && (!next.size || next.size > 48 * 1024 * 1024)) {
-      setError(next.size ? '备份文件不能超过 48 MB。' : '文件是空的，请重新选择。')
+    if (next && !next.size) {
+      setError('文件是空的，请重新选择。')
       return
     }
     setFile(next)
@@ -161,8 +163,7 @@ export function Transfer({ exporting }: { exporting: boolean }) {
       const signal = controller.current.signal
       if (exporting) {
         if (again !== first) throw new Error('两次输入的密码不同，请重新核对。')
-        await saveBackup(first, signal)
-        if (signal.aborted) return
+        if (!(await saveBackup(first, signal))) return
         clearPassword()
         back()
         if (!window.PersonalAgent) notice('已开始下载，请确认文件已保存。')
@@ -193,8 +194,8 @@ export function Transfer({ exporting }: { exporting: boolean }) {
     : '聊天前请重新接入模型。'
   const localHint =
     info.platform === 'android'
-      ? '本机资料不会自动上传。要在手机上使用这些项目，请在空白主服务上恢复这份备份，再连接手机。'
-      : '在接入页选择“在本机创建主服务”，即可打开本机项目。'
+      ? '本机资料不会自动上传。要在手机上使用这些项目，请在空白主设备上恢复这份备份，再连接手机。'
+      : '在接入页选择“将本机设为主设备”，即可打开本机项目。'
   return (
     <>
       <Header title={done ? '恢复完成' : exporting ? '导出备份' : '从备份恢复'} previous={!done} />
@@ -242,13 +243,11 @@ export function Transfer({ exporting }: { exporting: boolean }) {
                 </h3>
                 {info.linked && (
                   <p>
-                    密码会经加密连接交给主服务，主服务加密后将一个文件发回本机。请妥善保存密码。
+                    密码会经加密连接交给主设备，主设备加密后将一个文件发回本机。请妥善保存密码。
                   </p>
                 )}
                 <p>含归档、附件、项目笔记和历史版本。</p>
-                <p className="hint">
-                  不含服务配置、密钥、设备授权和草稿。暂停的工作只保留记录。文件上限 48 MB。
-                </p>
+                <p className="hint">不含服务配置、密钥、设备授权和草稿。暂停的工作只保留记录。</p>
               </div>
             ) : file ? (
               <Row

@@ -103,7 +103,7 @@ async fn network_check_only_reports_confirmed_region_denials() -> Result<()> {
     server.abort();
     assert_eq!(
         check["auth"],
-        "OpenAI 不支持主服务所在的访问地区（HTTP 403）"
+        "OpenAI 不支持主设备所在的访问地区（HTTP 403）"
     );
     assert_eq!(check["models"], "访问被拒绝（HTTP 403）");
     assert!(!check.to_string().contains("private-context"));
@@ -517,7 +517,7 @@ async fn full_loopback_pair_exchange_refresh_logout() -> Result<()> {
             } else if code == "region-denied" {
                 assert_eq!(
                     status["message"],
-                    "授权请求被拒绝（HTTP 403）。OpenAI 不支持主服务所在的访问地区。"
+                    "授权请求被拒绝（HTTP 403）。OpenAI 不支持主设备所在的访问地区。"
                 );
                 assert!(owner.db.overview()?.services.is_empty());
             }

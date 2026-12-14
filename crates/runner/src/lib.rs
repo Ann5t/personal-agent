@@ -1,16 +1,34 @@
-//! Local execution of one reviewed Python script in a disposable environment.
+//! Local execution of one granted check in a disposable environment.
 //! No user-provided executable, command-line arguments, environment or working path.
+#[cfg(not(target_os = "android"))]
+pub mod bundle;
+#[cfg(not(target_os = "android"))]
+mod extract;
+#[cfg(not(target_os = "android"))]
+pub mod guest;
+#[cfg(not(target_os = "android"))]
+pub mod javascript;
+#[cfg(not(target_os = "android"))]
+pub mod laboratory;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(not(target_os = "android"))]
+pub mod media;
+#[cfg(not(target_os = "android"))]
+mod members;
+#[cfg(not(target_os = "android"))]
+pub mod native;
+#[cfg(not(target_os = "android"))]
+pub mod paper;
 pub mod preview;
+#[cfg(not(target_os = "android"))]
+pub mod remote;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 pub use windows::helper;
 
-use agent_protocol::runs::INPUT_LIMIT;
 use anyhow::{Context, Result, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
     io::{Read, Write},
     process::{Child, Stdio},
@@ -20,10 +38,10 @@ use std::{
 
 pub const MAX_SCRIPT: usize = agent_protocol::runs::SCRIPT_LIMIT;
 pub const MAX_OUTPUT: usize = agent_protocol::runs::OUTPUT_LIMIT;
-#[cfg(windows)]
-const MAX_ENVELOPE: usize = (INPUT_LIMIT + MAX_SCRIPT).div_ceil(3) * 4 + 512;
+const MAX_ENVELOPE: usize = 64 * 1024;
 const LIMIT: Duration = Duration::from_secs(20);
 const HEADER: &str = "# coding: utf-8\n";
+const JS_HEADER: &str = "// personal-agent: javascript\n";
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
@@ -62,39 +80,30 @@ fn drain(mut input: impl Read + Send + 'static, queue: mpsc::SyncSender<Vec<u8>>
 /// The caller must check a live, single-use grant before entering. Returning
 /// false from update asks for cancellation and waits for the process to exit.
 pub fn run(script: &str, update: impl FnMut(&str) -> bool) -> Result<Report> {
-    run_with_data(script, None, update)
-}
-
-/// Immutable data travels as a byte literal over the existing input pipe.
-/// No filename, host path or shell interpolation crosses the boundary.
-pub fn run_with_data(
-    script: &str,
-    data: Option<&[u8]>,
-    mut update: impl FnMut(&str) -> bool,
-) -> Result<Report> {
     ensure!(
         !script.trim().is_empty() && script.len() <= MAX_SCRIPT,
         "代码为空或超过 32 KB。"
     );
-    let input = if let Some(bytes) = data {
-        ensure!(
-            !bytes.is_empty() && bytes.len() <= INPUT_LIMIT,
-            "数据文件需要在 1 MB 内。"
-        );
-        format!(
-            "{HEADER}from base64 import b64decode\ninput_data = b64decode('{}')\nexec(compile(b64decode('{}').decode('utf-8'), '<task>', 'exec'), {{'__name__': '__main__', 'input_data': input_data}})\n",
-            STANDARD.encode(bytes),
-            STANDARD.encode(script)
-        )
-    } else {
-        format!("{HEADER}{script}\n")
-    };
+    execute(script, None, None, MAX_OUTPUT, update)
+}
+fn execute(
+    script: &str,
+    directory: Option<&std::path::Path>,
+    node: Option<&std::path::Path>,
+    output_limit: usize,
+    mut update: impl FnMut(&str) -> bool,
+) -> Result<Report> {
+    let header = if node.is_some() { JS_HEADER } else { HEADER };
+    let input = format!("{header}{script}\n");
+    ensure!(input.len() <= MAX_ENVELOPE, "内部运行请求过长。");
     #[cfg(windows)]
     let work = tempfile::tempdir().context("无法创建隔离工作目录。")?;
     #[cfg(windows)]
-    let mut cmd = windows::command(work.path())?;
+    let mut cmd = windows::command(directory.unwrap_or(work.path()), node)?;
     #[cfg(target_os = "linux")]
-    let mut cmd = linux::command()?;
+    let mut cmd = linux::command(directory, node)?;
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = directory;
     #[cfg(not(any(windows, target_os = "linux")))]
     let mut cmd = std::process::Command::new("");
     let mut child = Guard(
@@ -121,14 +130,16 @@ pub fn run_with_data(
             break Outcome::TimedOut;
         }
         if check.elapsed() >= Duration::from_millis(220) {
-            if !update(&String::from_utf8_lossy(&output)) {
+            if !update(&String::from_utf8_lossy(
+                &output[..output.len().min(MAX_OUTPUT)],
+            )) {
                 break Outcome::Stopped;
             }
             check = Instant::now();
         }
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(bytes) => {
-                let free = MAX_OUTPUT - output.len();
+                let free = output_limit - output.len();
                 output.extend_from_slice(&bytes[..bytes.len().min(free)]);
                 if bytes.len() > free {
                     break Outcome::TooMuchOutput;

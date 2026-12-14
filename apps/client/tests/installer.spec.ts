@@ -11,7 +11,7 @@ const owner = {
 const offer = { digest: '3b'.repeat(32), size: 12582912, version: owner.version }
 const client = { platform: 'android', version: '0.11.0', linked: owner, android_update: offer }
 
-test('只接收当前主服务明确提供的较新安卓包，按数值比较版本', () => {
+test('只接收当前主设备明确提供的较新安卓包，按数值比较版本', () => {
   for (const v of [
     '0.9.0',
     '0.11.0',

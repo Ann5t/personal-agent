@@ -381,7 +381,7 @@ impl OpenAI {
         let probe = |req: RequestBuilder, keys: bool| async move {
             let req = req.timeout(Duration::from_secs(7));
             let Ok(response) = req.send().await else {
-                return "连接失败，请检查主服务的网络和系统时间".to_string();
+                return "连接失败，请检查主设备的网络和系统时间".to_string();
             };
             let status = response.status();
             if status == StatusCode::FORBIDDEN {
@@ -390,7 +390,7 @@ impl OpenAI {
                     .unwrap_or_default();
                 let error = serde_json::from_slice(&raw).unwrap_or_default();
                 if errors::code(&error) == Some("unsupported_country_region_territory") {
-                    return "OpenAI 不支持主服务所在的访问地区（HTTP 403）".into();
+                    return "OpenAI 不支持主设备所在的访问地区（HTTP 403）".into();
                 }
                 return "访问被拒绝（HTTP 403）".into();
             }
@@ -634,6 +634,10 @@ fn catalog(value: &Value) -> Result<Vec<Model>> {
             }
         }
         out.push(Model {
+            no_functions: false,
+            persistent: row["supports_persistent_reasoning"]
+                .as_bool()
+                .unwrap_or(id == "gpt-6.3-astra"),
             id,
             name,
             effort,

@@ -4,7 +4,7 @@ use super::{
     Connection, Details, Result, Settings, Store, interests, new_id, now_ms, params, rules,
     settings, web,
 };
-use agent_domain::{Invalid, digest, relevance};
+use agent_domain::{Invalid, digest};
 use agent_protocol::{Citation, Service, WebMode};
 use anyhow::ensure;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -12,6 +12,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 pub struct FollowUp {
     pub service: Service,
     pub terms: String,
+    offset_minutes: i32,
+    day: Option<agent_protocol::SearchDay>,
     id: String,
     anchor: String,
     generation: i64,
@@ -27,19 +29,24 @@ pub(super) struct Topic {
     previous: BTreeSet<String>,
 }
 impl FollowUp {
+    pub fn query(&self) -> String {
+        web::query_for_day(&self.terms, self.day.as_ref())
+    }
     fn viable(&self, c: &Citation) -> bool {
         !c.url.is_empty()
-            && !self.previous.contains(&web::identity(&c.url))
+            && !self.previous.contains(&rules::evidence::identity(c))
+            && self.day.as_ref().is_none_or(|d| web::on_day(c, d))
+            && !rules::evidence::ended(c, self.started, self.offset_minutes)
+            && (self.from_chat || rules::evidence::related(&self.terms, &self.previous, c))
             && rules::viable(&c.title, &c.excerpt)
             && (!self.from_chat
                 || rules::interests::matches(&self.terms, &c.title, &c.excerpt, self.started))
     }
-    pub fn best_match(&self, hits: &[Citation]) -> usize {
+    pub fn best_match(&self, hits: &[Citation]) -> Option<rules::evidence::Priority> {
         hits.iter()
             .filter(|c| self.viable(c))
-            .map(|c| relevance(&self.terms, &c.title, &c.excerpt))
+            .map(|c| rules::evidence::priority(&self.terms, c))
             .max()
-            .unwrap_or(0)
     }
 }
 
@@ -81,7 +88,7 @@ pub(super) fn topics(db: &Connection, s: &Settings, now: i64, manual: bool) -> R
             .citations
             .iter()
             .filter(|c| !c.url.is_empty())
-            .map(|c| web::identity(&c.url));
+            .map(rules::evidence::identity);
         if let Some(old) = work.iter_mut().find(|t| t.text == d.public_query) {
             old.previous.extend(prior);
             continue;
@@ -206,6 +213,8 @@ impl Store {
                             id,
                             service,
                             terms: topic.text.clone(),
+                            offset_minutes:s.policy.offset_minutes,
+                            day:web::calendar(&topic.text,now,s.policy.offset_minutes)?.1,
                             from_chat:topic.from_chat,
                             anchor: topic.anchor.clone(),
                             generation: s.version,
@@ -263,8 +272,8 @@ impl Store {
                 .into_iter()
                 .filter(|c| request.viable(c))
                 .collect::<Vec<_>>();
-            ranked.sort_by_key(|c| {
-                std::cmp::Reverse(relevance(&request.terms, &c.title, &c.excerpt))
+            ranked.sort_by_cached_key(|c| {
+                std::cmp::Reverse(rules::evidence::priority(&request.terms, c))
             });
             let mut sent = None;
             let recent: bool = db.query_row(
@@ -273,16 +282,21 @@ impl Store {
                 |r| r.get(0),
             )?;
             for c in ranked {
-                let key = digest(format!("web:{}", web::identity(&c.url)).as_bytes());
-                let fresh = db.execute(
-                    "INSERT OR IGNORE INTO inbox_visited VALUES(?1,?2)",
-                    params![key, request.started],
-                )? == 1;
-                if !fresh {
-                    db.execute(
-                        "UPDATE inbox_visited SET observed=?1 WHERE identity=?2",
-                        params![request.started, key],
-                    )?;
+                let key = digest(format!("web:{}", rules::evidence::identity(&c)).as_bytes());
+                let headline = rules::evidence::headline(&c);
+                let mut fresh = true;
+                for identity in std::iter::once(&key).chain(headline.iter()) {
+                    let inserted = db.execute(
+                        "INSERT OR IGNORE INTO inbox_visited VALUES(?1,?2)",
+                        params![identity, request.started],
+                    )? == 1;
+                    if !inserted {
+                        fresh = false;
+                        db.execute(
+                            "UPDATE inbox_visited SET observed=max(observed,?1) WHERE identity=?2",
+                            params![request.started, identity],
+                        )?;
+                    }
                 }
                 if sent.is_some() || recent || !fresh {
                     continue;
@@ -338,7 +352,7 @@ fn allowed(db: &Connection, request: &FollowUp) -> Result<bool> {
         if !s.policy.discovery()
             || s.policy.discovery_source != request.service.id
             || !db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM inbox_interests WHERE anchor=?1 AND term=?2)",
+                "SELECT EXISTS(SELECT 1 FROM follow_topics WHERE anchor=?1 AND term=?2)",
                 params![request.anchor, request.terms],
                 |r| r.get::<_, bool>(0),
             )?

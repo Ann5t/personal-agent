@@ -21,10 +21,10 @@ pub(super) fn code(body: &Value) -> Option<&str> {
 impl Stage {
     pub fn offline(self) -> Invalid {
         Invalid(match self {
-            Self::Exchange => "交换授权时连不上 auth.openai.com。请检测主服务网络。",
-            Self::Refresh => "续期时连不上 auth.openai.com。请检测主服务网络。",
-            Self::Keys => "无法获取 OpenAI 的签名公钥。请检测主服务网络后重新登录。",
-            Self::Models => "读取模型时连不上 api.openai.com。请检测主服务网络。",
+            Self::Exchange => "交换授权时连不上 auth.openai.com。请检测主设备网络。",
+            Self::Refresh => "续期时连不上 auth.openai.com。请检测主设备网络。",
+            Self::Keys => "无法获取 OpenAI 的签名公钥。请检测主设备网络后重新登录。",
+            Self::Models => "读取模型时连不上 api.openai.com。请检测主设备网络。",
         })
     }
 
@@ -40,16 +40,16 @@ impl Stage {
                 "OpenAI 未接受这次登录请求，请关闭旧授权页，重新生成登录链接。"
             }
             (Self::Models, 403, Some("unsupported_country_region_territory")) => {
-                "读取模型被拒绝（HTTP 403）。OpenAI 不支持主服务所在的访问地区。"
+                "读取模型被拒绝（HTTP 403）。OpenAI 不支持主设备所在的访问地区。"
             }
             (_, 403, Some("unsupported_country_region_territory")) => {
-                "授权请求被拒绝（HTTP 403）。OpenAI 不支持主服务所在的访问地区。"
+                "授权请求被拒绝（HTTP 403）。OpenAI 不支持主设备所在的访问地区。"
             }
             (_, 403, Some("subscription_sharing_user_not_eligible")) => {
                 "OpenAI 明确表示所选账号、工作区或策略不允许使用 ChatGPT 套餐（HTTP 403）。"
             }
             (_, 403, Some("subscription_sharing_route_not_supported")) => {
-                "OpenAI 不支持当前套餐请求路径（HTTP 403）。请检查主服务版本。"
+                "OpenAI 不支持当前套餐请求路径（HTTP 403）。请检查主设备版本。"
             }
             (
                 _,
@@ -61,16 +61,16 @@ impl Stage {
                 ),
             ) => "OpenAI 未接受这次请求的授权范围（HTTP 403）。请检查应用授权。",
             (Self::Exchange, 403, _) => {
-                "交换授权被拒绝（HTTP 403）。请检测主服务到 auth.openai.com 的连接和访问限制。"
+                "交换授权被拒绝（HTTP 403）。请检测主设备到 auth.openai.com 的连接和访问限制。"
             }
             (Self::Refresh, 403, _) => {
-                "续期被拒绝（HTTP 403）。请检查主服务对 auth.openai.com 的访问限制。"
+                "续期被拒绝（HTTP 403）。请检查主设备对 auth.openai.com 的访问限制。"
             }
             (Self::Keys, 403, _) => {
-                "获取签名公钥被拒绝（HTTP 403）。请检测主服务到 auth.openai.com 的连接。"
+                "获取签名公钥被拒绝（HTTP 403）。请检测主设备到 auth.openai.com 的连接。"
             }
             (Self::Models, 403, _) => {
-                "读取模型被拒绝（HTTP 403）。请检测主服务到 api.openai.com 的连接和访问限制。"
+                "读取模型被拒绝（HTTP 403）。请检测主设备到 api.openai.com 的连接和访问限制。"
             }
             (Self::Exchange, 400 | 401, _) => "OpenAI 未接受这次授权交换。请生成新的登录链接。",
             (Self::Models, 401, _) => "读取模型时授权未被接受（HTTP 401）。请核对登录的账号。",
