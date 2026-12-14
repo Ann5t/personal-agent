@@ -69,3 +69,29 @@ jobs:
           Push-Location apps/client
           try { npm test -- --reporter=line } finally { Pop-Location }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/client/package-lock.json
+      - name: Show locked Rust toolchain
+        run: |
+          rustup show
+          cargo --version
+          node --version
+      - name: Install locked client dependencies
+        working-directory: apps/client
+        run: npm ci
+      - name: Type check and build UI on Linux
+        working-directory: apps/client
+        run: |
+          npm run typecheck
+          npm run build
+      - name: Linux workspace tests
+        run: cargo test --locked --workspace --quiet
