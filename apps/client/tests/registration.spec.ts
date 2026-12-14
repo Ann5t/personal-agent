@@ -68,7 +68,7 @@ test('无桌面主服务给首台手机发码。手机配置服务后给另一�
     await paste(desktop, another, '家里的电脑')
     await button(desktop, '选择本条消息的模型和联网').click()
     await button(desktop, '多源搜索').click()
-    await expect(desktop.getByText('资料检索')).toBeVisible()
+    await expect(desktop.getByRole('checkbox', { name: '资料检索' })).toBeChecked()
     await button(desktop, '关闭选择').click()
     await button(desktop, '设置').click()
     await expect(button(desktop, '接入模型')).toBeVisible()
