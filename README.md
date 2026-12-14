@@ -2,9 +2,7 @@
 
 一套自己搭建的个人 AI 助手。选一台电脑或服务器保存对话、项目和资料，手机和其他电脑用连接码加入。出门后可以在手机上追问、看结果，也可以把一次计算交给指定的电脑。
 
-> **当前仓库是 0.16.0 本地体验候选快照，尚未发布。** 下面和发布页的下载链接仍是已发布的旧版 0.15.3；0.16.0 候选的变更与限制见 [0.16.0 体验候选版](docs/releases/0.16.0-preview.md)。
-
-[下载 0.15.3 预览版](https://github.com/Ann5t/personal-agent/releases/tag/v0.15.3) · [更新和卸载](#更新和卸载) · [本版验收](docs/releases/0.15.3.md) · [能做哪些事](#现在可以用到哪一步)
+[下载 0.16.0 正式版](https://github.com/Ann5t/personal-agent/releases/tag/v0.16.0) · [更新和卸载](#更新和卸载) · [本版说明](docs/releases/0.16.0.md) · [能做哪些事](#现在可以用到哪一步)
 
 ## 从哪一步开始
 
@@ -15,9 +13,9 @@
 
 | 设备 | 安装包 | 步骤 |
 | --- | --- | --- |
-| 安卓 8.0 及以上 | [通用 APK](https://github.com/Ann5t/personal-agent/releases/download/v0.15.3/personal-agent-0.15.3-android.apk) | [安卓](#安卓) |
-| Windows | [x64 安装程序](https://github.com/Ann5t/personal-agent/releases/download/v0.15.3/personal-agent-0.15.3-windows-x64-setup.exe) · [ARM64 安装程序](https://github.com/Ann5t/personal-agent/releases/download/v0.15.3/personal-agent-0.15.3-windows-arm64-setup.exe) | [Windows](#windows) |
-| Linux 服务器或桌面 | [x64 单文件安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.15.3/personal-agent-0.15.3-linux-x64.run) · [ARM64 单文件安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.15.3/personal-agent-0.15.3-linux-arm64.run) | [Linux](#linux) |
+| 安卓 8.0 及以上 | [通用 APK](https://github.com/Ann5t/personal-agent/releases/download/v0.16.0/personal-agent-0.16.0-android.apk) | [安卓](#安卓) |
+| Windows | [x64 安装程序](https://github.com/Ann5t/personal-agent/releases/download/v0.16.0/personal-agent-0.16.0-windows-x64-setup.exe) · [ARM64 安装程序](https://github.com/Ann5t/personal-agent/releases/download/v0.16.0/personal-agent-0.16.0-windows-arm64-setup.exe) | [Windows](#windows) |
+| Linux 服务器或桌面 | [x64 单文件安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.16.0/personal-agent-0.16.0-linux-x64.run) · [ARM64 单文件安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.16.0/personal-agent-0.16.0-linux-arm64.run) | [Linux](#linux) |
 
 安装包公开下载，不需要 GitHub 账号或开发工具。名称和图标暂用占位。Windows ARM64 版已交叉构建，尚未在真机上运行。
 
@@ -38,17 +36,17 @@
 <details>
 <summary>怎么核对下载文件？Windows 免安装版怎么用？</summary>
 
-Windows 安装包没有商业代码签名。核对发布页的 [SHA256SUMS.txt](https://github.com/Ann5t/personal-agent/releases/download/v0.15.3/SHA256SUMS.txt) 与文件的 SHA-256。下例使用 x64，ARM64 请换对应文件名。结果不一致请停止安装。
+Windows 安装包没有商业代码签名。核对发布页的 [SHA256SUMS.txt](https://github.com/Ann5t/personal-agent/releases/download/v0.16.0/SHA256SUMS.txt) 与文件的 SHA-256。下例使用 x64，ARM64 请换对应文件名。结果不一致请停止安装。
 
 ```powershell
-Get-FileHash .\personal-agent-0.15.3-windows-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\personal-agent-0.16.0-windows-x64-setup.exe -Algorithm SHA256
 ```
 
 ```sh
-sha256sum personal-agent-0.15.3-linux-x64.run
+sha256sum personal-agent-0.16.0-linux-x64.run
 ```
 
-[发布页](https://github.com/Ann5t/personal-agent/releases/tag/v0.15.3)另有 Windows 免安装版。x64 可以运行单个 EXE。ARM64 请完整解压 ZIP，再打开里面的程序。要在这台电脑上使用内置隔离计算和网页预览，推荐安装版。
+[发布页](https://github.com/Ann5t/personal-agent/releases/tag/v0.16.0)另有 Windows 免安装版。x64 可以运行单个 EXE。ARM64 请完整解压 ZIP，再打开里面的程序。要在这台电脑上使用内置隔离计算和网页预览，推荐安装版。
 
 </details>
 
@@ -61,20 +59,20 @@ sha256sum personal-agent-0.15.3-linux-x64.run
 x64
 
 ```sh
-curl -fL -o personal-agent-0.15.3-linux-x64.run \
-  https://github.com/Ann5t/personal-agent/releases/download/v0.15.3/personal-agent-0.15.3-linux-x64.run &&
-sh personal-agent-0.15.3-linux-x64.run
+curl -fL -o personal-agent-0.16.0-linux-x64.run \
+  https://github.com/Ann5t/personal-agent/releases/download/v0.16.0/personal-agent-0.16.0-linux-x64.run &&
+sh personal-agent-0.16.0-linux-x64.run
 ```
 
 ARM64
 
 ```sh
-curl -fL -o personal-agent-0.15.3-linux-arm64.run \
-  https://github.com/Ann5t/personal-agent/releases/download/v0.15.3/personal-agent-0.15.3-linux-arm64.run &&
-sh personal-agent-0.15.3-linux-arm64.run
+curl -fL -o personal-agent-0.16.0-linux-arm64.run \
+  https://github.com/Ann5t/personal-agent/releases/download/v0.16.0/personal-agent-0.16.0-linux-arm64.run &&
+sh personal-agent-0.16.0-linux-arm64.run
 ```
 
-服务器下载慢时，可在电脑上先下载上表的文件。以 x64 为例，在 Windows 下载文件夹打开 PowerShell，替换用户名和 IP 后运行 `scp .\personal-agent-0.15.3-linux-x64.run user@服务器公网IP:~/`。再登录服务器运行上面的 `sh` 那一行。
+服务器下载慢时，可在电脑上先下载上表的文件。以 x64 为例，在 Windows 下载文件夹打开 PowerShell，替换用户名和 IP 后运行 `scp .\personal-agent-0.16.0-linux-x64.run user@服务器公网IP:~/`。再登录服务器运行上面的 `sh` 那一行。
 
 **按用途选择**。如果已安装过，选“更新或修复当前安装”即可，数据和配置保留。
 
@@ -148,11 +146,11 @@ ChatGPT 的两个接口都使用 HTTPS。HTTP 代理地址应由服务的 `HTTPS
 <details>
 <summary>没有用户 systemd 或要从另一台电脑打开本机管理界面</summary>
 
-可在[发布页](https://github.com/Ann5t/personal-agent/releases/tag/v0.15.3)下载同架构的 `.tar.gz`，解压后在终端前台运行。x64 示例
+可在[发布页](https://github.com/Ann5t/personal-agent/releases/tag/v0.16.0)下载同架构的 `.tar.gz`，解压后在终端前台运行。x64 示例
 
 ```sh
 dir=$(mktemp -d "$HOME/personal-agent.XXXXXXXX") &&
-tar -xzf personal-agent-0.15.3-linux-x64.tar.gz -C "$dir" &&
+tar -xzf personal-agent-0.16.0-linux-x64.tar.gz -C "$dir" &&
 "$dir/personal-agent" --headless --port 18741
 ```
 
