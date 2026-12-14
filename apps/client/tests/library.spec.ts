@@ -110,7 +110,9 @@ test('整批导入多于十二份项目资料，丢掉上传回执后重开浮�
   await button(page, '项目资料').click()
   lose = false
   await button(page, '继续上传').click()
-  await expect(dialog(page)).toContainText('备注.txt', { timeout: 30000 })
+  // “备注.txt”也出现在“正在保存”的提示里。等它成为真正的资料按钮再核对请求，
+  // 否则高负载下会在最后一份仍上传时就提前断言。
+  await expect(dialog(page).getByRole('button', { name: /备注\.txt/ })).toBeVisible({ timeout: 30000 })
   expect(committed).toEqual(all.map((f) => f.name))
   expect(offsets).toEqual([0, size, size, size, 2 * size])
   await expect(button(page, '继续上传')).toHaveCount(0)
