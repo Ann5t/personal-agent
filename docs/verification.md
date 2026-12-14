@@ -1,0 +1,34 @@
+# 验证与发布信任说明
+
+这份文件把“怎么独立复核”写清楚。它不是“已经绝对安全”的保证；没有商业代码签名或独立审计的地方会明确标注。
+
+## 公开 CI
+
+- 工作流：`.github/workflows/ci.yml`；所有 job 权限仅 `contents: read`，不含发布密钥，也不发版。
+- Windows Rust job：Rust 格式检查、Clippy 全目标 `-D warnings`、全工作区测试；先 npm ci/build 生成编译期内嵌 UI。
+- Windows Web job：npm ci、typecheck、构建、编译调试宿主、默认 Playwright 套件。
+- Ubuntu Linux job：npm ci、typecheck、构建、Rust 全工作区测试、安装 Playwright Chromium、构建 Linux 宿主、运行默认 Playwright。
+- 2026-12-15 的实际绿记录：run [49390865465](https://github.com/Ann5t/personal-agent/actions/runs/49390865465) 的 rust/web/linux 三个 job 全部成功，Linux UI 用例实际运行；之前的 run 49387805664 三平台成功。结果以 Actions 当前页面为准。
+- 默认 CI 不含完整安装版隔离运行、本机转写等需要额外环境/媒体模型的用例，这些在默认套件中按环境跳过。维护者发布前的完整验收（0.16.0/0.16.1 的本地164项）不是由默认CI复现的；真实账号/云/真机仍未验证。
+
+## 发布资产怎么核对
+
+- 正式 Release 的 `SHA256SUMS.txt` 覆盖所有平台包、Android APK、LICENSE 和 THIRD-PARTY；`SHA256SUMS.sig` 是发布者 Ed25519 签名（message前缀 `personal-agent-sums-v1`）。
+- 内置校验使用 `tools/release-key.txt` 的公钥。该文件与本仓库同处一个信任域：如果 GitHub 账号/仓库被完全攻陷，攻击者可同时改资产和仓库中的公钥。**这不是独立信任根**；高保证场景应联系维护者，通过独立渠道比对公钥指纹，或采用 Windows商业代码签名/外部可验证的签名日志。
+- 发布公钥文件SHA-256（方便人工比对；同样需要从独立渠道确认才有防替换意义）：`0db75ef661a1a2aa774a7582b7a25c27919dfad9fe6ebfe3d3784968f7e3b58c`。
+- GitHub Release 是发布者账号控制下的分发渠道；GitHub 自动生成的源码归档带许可证，预编译资产由上述私钥签名的清单校验。
+
+## 本地可复核命令（需自备构建环境）
+
+- `cargo fmt --all -- --check`
+- `cargo clippy --locked --workspace --all-targets -- -D warnings`（先构建客户端 dist）
+- `cargo test --locked --workspace`
+- `cd apps/client; npm ci; npm run typecheck; npm run build; npm test`
+- `python -B tools/windows/verify.py <解压到ASCII路径的发布目录>`（NSIS静默安装/升级/卸载保留）
+- `cargo test -p agent-hub --lib releases::tests::packaged_manifest -- --ignored`（设 `PA_TEST_RELEASE` 指向已签发布目录，用内置公钥验签整张清单）
+
+## 已知未闭环
+
+- Windows安装器无商业Authenticode签名；Android使用正式Android签名证书但未上架商店。
+- 没有独立第三方安全审计；真实账号、外部模型/搜索、阿里云实网、Android/Windows ARM64真机以及Android/iOS/鸿蒙多机型未验收。
+- 跨版本协议兼容、设备细粒度权限、Slint完整客户端迁移仍为后续工作；Slint目前只在 `prototypes/slint-native`（不随产品构建）。
