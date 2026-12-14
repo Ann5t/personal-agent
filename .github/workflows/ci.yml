@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Show locked Rust toolchain
+        shell: pwsh
+        run: |
+          rustup show
+          cargo --version
+          node --version
+      - name: Rust format
+        run: cargo fmt --all -- --check
+      - name: Rust clippy (all targets)
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Rust tests
+        run: cargo test --locked --workspace --quiet
+
+  web:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/client/package-lock.json
+      - name: Install locked client dependencies
+        working-directory: apps/client
+        run: npm ci
+      - name: Type check and build UI
+        working-directory: apps/client
+        run: |
+          npm run typecheck
+          npm run build
+      - name: Build desktop host for default Playwright run
+        run: cargo build --locked -p agent-hub --bin personal-agent
+      - name: Playwright default suite (environment-dependent cases self-skip)
+        shell: pwsh
+        run: |
+          $lab = Join-Path $env:RUNNER_TEMP 'pa-ci-lab'
+          New-Item -ItemType Directory -Force -Path $lab | Out-Null
+          $env:PA_LAB = $lab
+          $env:PA_TEST_OUTPUT = Join-Path $lab 'results'
+          $env:PA_APP = Join-Path $env:GITHUB_WORKSPACE 'target\debug\personal-agent.exe'
+          Write-Host 'Testing app:' $env:PA_APP
+          Push-Location apps/client
+          try { npm test -- --reporter=line } finally { Pop-Location }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
