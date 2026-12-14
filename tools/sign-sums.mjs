@@ -18,7 +18,7 @@ for (const line of manifest.toString('utf8').trimEnd().split('\n')) {
   const match=/^([a-f0-9]{64})  ([A-Za-z0-9_.-]+)$/.exec(line)
   if (!match || names.has(match[2])) throw Error('Invalid manifest entry')
   const [,digest,file]=match
-  if (file!=='THIRD-PARTY.txt' && !file.startsWith('personal-agent-'+version+'-')) throw Error('Unexpected release file')
+  if (!['THIRD-PARTY.txt','LICENSE'].includes(file) && !file.startsWith('personal-agent-'+version+'-')) throw Error('Unexpected release file')
   const actual=createHash('sha256').update(readFileSync(join(folder,file))).digest('hex')
   if(actual!==digest)throw Error(file+' changed')
   names.add(file)

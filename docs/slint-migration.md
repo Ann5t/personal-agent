@@ -15,7 +15,7 @@ Slint 官方 licensing 说明（2026-12-15 核对）：<https://github.com/slint
 - 开源应用可按 GPLv3 使用；应用自有源码可保持 MIT，但与 Slint 组合后对外分发的成品须遵守 GPLv3。当前项目已经采用 MIT，若编入 Slint并分发二进制，需要在发布说明/许可清单明确整个二进制组合的 GPLv3 义务，或
 - 按 Royalty-free License（面向闭源桌面/移动/Web应用，不含嵌入式）使用时必须按条款展示 Slint（如在 About 对话框放 AboutSlint 或网站 badge），需逐条确认其条款；或
 - 购买商业许可用于不满足上述模式的闭源/嵌入式分发。
-本阶段的 `prototypes/slint-native` 尚未进入正式构建、未改变当前0.16.0 MIT代码/二进制依赖；在明确选定许可路径前，不应把 Slint 直接并入正式客户端或发布包。
+本阶段的 `prototypes/slint-native` 尚未进入正式构建、未改变当前 MIT 自有代码/二进制依赖；在明确选定许可路径前，不应把 Slint 直接并入正式客户端或发布包。
 
 ## 3. 本阶段实际完成的验证
 

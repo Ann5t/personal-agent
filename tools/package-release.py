@@ -127,6 +127,7 @@ if os.getenv("PA_SIGNING_PATH"):
     assets.extend(out / f"{name}-linux-{arch}.run" for arch in ("x64", "arm64"))
 if args.notices:
     copy(args.notices, "THIRD-PARTY.txt")
+copy(ROOT / "LICENSE", "LICENSE")
 sums = "".join(f"{digest(asset)}  {asset.name}\n" for asset in assets)
 (out / "SHA256SUMS.txt").write_text(sums, encoding="utf-8", newline="\n")
 for asset in assets:
