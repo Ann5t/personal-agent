@@ -8,8 +8,8 @@
 - Windows Rust job：Rust 格式检查、Clippy 全目标 `-D warnings`、全工作区测试；先 npm ci/build 生成编译期内嵌 UI。
 - Windows Web job：npm ci、typecheck、构建、编译调试宿主、默认 Playwright 套件。
 - Ubuntu Linux job：npm ci、typecheck、构建、Rust 全工作区测试、安装 Playwright Chromium、构建 Linux 宿主、运行默认 Playwright。
-- 2026-12-15 的实际绿记录：run [49390865465](https://github.com/Ann5t/personal-agent/actions/runs/49390865465) 的 rust/web/linux 三个 job 全部成功，Linux UI 用例实际运行；之前的 run 49387805664 三平台成功。结果以 Actions 当前页面为准。
-- 默认 CI 不含完整安装版隔离运行、本机转写等需要额外环境/媒体模型的用例，这些在默认套件中按环境跳过。维护者发布前的完整验收（0.16.0/0.16.1 的本地164项）不是由默认CI复现的；真实账号/云/真机仍未验证。
+- 2026-12-15 的实际绿记录：**0.16.3 最终源码提交 `82acc64` 的 run [49394503982](https://github.com/Ann5t/personal-agent/actions/runs/49394503982) 的 rust/web/linux 三个 job 全部成功**，Linux job 的安装 Chromium、构建宿主和默认 Playwright 均成功。此前 `4009e0d` 的 run 49390865465 与0.16.2 `238889c` 的 run 49387805664 也三平台成功；这些是前一提交的证据，不拿来代替最终提交。结果以 Actions 当前页面为准。
+- 默认 CI 不含完整安装版隔离运行、本机转写等需要额外环境/媒体模型的用例，这些在默认套件中按环境跳过。维护者发布前在对应完整安装版上的本地164项验收（0.16.0/0.16.1/0.16.2/0.16.3）不是由默认CI复现的；真实账号/云/真机仍未验证。
 
 ## 发布资产怎么核对
 
