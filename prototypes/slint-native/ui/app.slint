@@ -1,0 +1,35 @@
+import { Button, VerticalBox, HorizontalBox, LineEdit } from "std-widgets.slint";
+
+export component AppWindow inherits Window {
+    title: "个人助手 · Slint 原生原型";
+    width: 420px;
+    height: 640px;
+    default-font-family: "Microsoft YaHei UI";
+    background: #f6faf8;
+    property <string> status: "这是原生 Slint 界面，不启动 WebView。";
+    in-out property <string> draft: "";
+    VerticalBox {
+        padding: 24px;
+        spacing: 16px;
+        Text { text: "个人助手"; font-size: 26px; font-weight: 700; color: #182623; }
+        Text { text: "原生客户端可行性验证"; color: #096b5e; font-size: 15px; }
+        Rectangle {
+            height: 120px; border-radius: 14px; background: #e3f2ed;
+            VerticalBox {
+                padding: 18px; spacing: 6px;
+                Text { text: "一个窗口，一个助手"; font-size: 19px; font-weight: 600; color: #133d36; }
+                Text { text: "Windows · Linux · Android（分阶段）"; color: #364b46; }
+                Text { text: "不依赖 WebView2 / 系统 WebView"; color: #364b46; }
+            }
+        }
+        Text { text: "试输入并点击原生按钮"; color: #526a63; }
+        LineEdit { placeholder-text: "发送消息…"; text <=> root.draft; }
+        HorizontalBox {
+            spacing: 10px;
+            Button { text: "测试原生按钮"; clicked => { root.status = root.draft == "" ? "原生按钮工作正常" : "原生按钮收到：" + root.draft; } }
+            Button { text: "清空"; clicked => { root.draft = ""; root.status = "已清空"; } }
+        }
+        Text { text: root.status; color: #096b5e; wrap: word-wrap; }
+        Text { text: "此窗口只验证 Slint 原生壳能编译、显示和交互；聊天/资料界面的完整迁移仍是后续工作。"; color: #61736f; font-size: 13px; wrap: word-wrap; }
+    }
+}
