@@ -84,13 +84,17 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
   const failed = useRef(new Set<string>())
   const enabledRef = useRef(enabled)
   enabledRef.current = enabled
+  const flushRef = useRef<(key: string) => void>(() => {})
   const persist = useCallback(async (key: string, current: Compose) => {
+    if (!enabledRef.current) return false
     const { attachments, originals: _originals, ...draft } = current
     const files =
       stored.current.get(key) === attachments ? undefined : await uploads(attachments, false)
+    if (!enabledRef.current) return false
     await api<void>({ op: 'save_draft', space: key || null, draft, uploads: files })
     stored.current.set(key, attachments)
     failed.current.delete(key)
+    return true
   }, [])
   const flush = useCallback(
     (key: string) => {
@@ -100,14 +104,29 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
       const current = slots.current.get(key)
       if (!current) return
       chain.current = chain.current
-        .then(() => (enabledRef.current ? persist(key, current) : undefined))
+        .then(async () => {
+          const saved = await persist(key, current)
+          if (!saved)
+            queued.current.set(
+              key,
+              setTimeout(() => flushRef.current(key), 190),
+            )
+        })
         .catch(() => {
+          if (!enabledRef.current) {
+            queued.current.set(
+              key,
+              setTimeout(() => flushRef.current(key), 190),
+            )
+            return
+          }
           failed.current.add(key)
           notice('草稿暂未保存，请保持窗口打开。')
         })
     },
     [notice, persist],
   )
+  flushRef.current = flush
   useEffect(() => {
     if (enabled && queued.current.size) for (const key of queued.current.keys()) flush(key)
   }, [enabled, flush])
@@ -209,8 +228,10 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
       if (!enabledRef.current) throw new Error('主设备协议不一致，当前不能保存分享草稿。')
       if (queued.current.has(key)) flush(key)
       const save = chain.current.then(async () => {
+        if (!enabledRef.current) throw new Error('主设备协议不一致，当前不能保存分享草稿。')
         if (!slots.current.has(key)) {
           const previous = await readDraft(key)
+          if (!enabledRef.current) throw new Error('主设备协议不一致，当前不能保存分享草稿。')
           if (!slots.current.has(key)) {
             slots.current.set(key, previous)
             stored.current.set(key, previous.attachments)
@@ -224,10 +245,11 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
           ? [...prev.attachments, ...files.map((file) => ({ file, shared: false }))]
           : prev.attachments
         if (files.length) await uploads(attachments, false)
+        if (!enabledRef.current) throw new Error('主设备协议不一致，分享草稿未保存。')
         if (sending.has(key) || slots.current.get(key) !== prev)
           throw new Error('草稿有变动，请重新确认。')
         const next = { ...prev, text: merged, attachments }
-        await persist(key, next)
+        if (!(await persist(key, next))) throw new Error('主设备协议不一致，分享草稿未保存。')
         slots.current.set(key, next)
         render((n) => n + 1)
       })
