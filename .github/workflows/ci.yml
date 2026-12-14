@@ -26,6 +26,12 @@ jobs:
           node --version
       - name: Rust format
         run: cargo fmt --all -- --check
+      - name: Install locked client dependencies for generated UI assets
+        working-directory: apps/client
+        run: npm ci
+      - name: Build client bundle before Rust compile-time embedding
+        working-directory: apps/client
+        run: npm run build
       - name: Rust clippy (all targets)
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Rust tests
