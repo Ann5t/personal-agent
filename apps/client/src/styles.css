@@ -532,6 +532,29 @@ main {
   background: #fff5df;
   color: #7b4e1f;
 }
+.protocol-block {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 14px;
+  padding: 32px;
+  background: #fff5df;
+  color: #4d3119;
+  text-align: center;
+}
+.protocol-block h2 {
+  margin: 0;
+  font-size: 20px;
+}
+.protocol-block p {
+  max-width: 520px;
+  margin: 0;
+  line-height: 1.65;
+}
 .reader {
   position: relative;
   flex: 1;

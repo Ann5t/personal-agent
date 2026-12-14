@@ -294,6 +294,7 @@ function App() {
     )
   const modal = pages.at(-1)
   const side = modal && area(modal) === 'side'
+  const incompatible = connected && info.protocol !== PROTOCOL
   return (
     <Context.Provider
       value={{
@@ -319,7 +320,7 @@ function App() {
       <div
         className={'shell' + (collapsed ? ' collapsed' : '') + (side ? ' split' : '')}
         data-platform={info.platform}
-        inert={!!share && connected}
+        inert={(!!share && connected) || incompatible}
         onPointerDownCapture={toast ? () => say('') : undefined}
         onKeyDownCapture={toast ? () => say('') : undefined}
       >
@@ -337,11 +338,6 @@ function App() {
                 {info.linked && problem.includes('连不上主设备')
                   ? '连不上主设备，正在重试。草稿保存在本机。'
                   : problem || '正在重新连接…'}
-              </div>
-            )}
-            {info.protocol !== PROTOCOL && (
-              <div className="offline" role="alert">
-                本机界面支持协议 {PROTOCOL}，主设备使用协议 {info.protocol ?? '未知'}。请先把各端一起升级到同版；不保证当前能正确显示或保存。草稿仍保存在本机。
               </div>
             )}
             <InterruptNotice />
@@ -412,6 +408,13 @@ function App() {
           </div>
         )}
       </div>
+      {incompatible && (
+        <div className="protocol-block" role="alertdialog" aria-modal="true" aria-labelledby="protocol-block-title">
+          <h2 id="protocol-block-title">主设备与这本端协议不一致</h2>
+          <p>本机界面支持协议 {PROTOCOL}，主设备使用协议 {info.protocol ?? '未知'}。</p>
+          <p>为避免不兼容的数据修改，当前已停止此界面的读写操作。请把各端一起升级到同版；本机已保存的草稿不会被清除。</p>
+        </div>
+      )}
       {share && connected && (
         <ShareSheet
           key={share.id}
