@@ -4,7 +4,7 @@ import { restoreAttachments, uploads } from './api'
 import type { Attachment, Upload } from './schema'
 import { createContext, useContext, useEffect, useState, useRef, useCallback } from 'react'
 import type { Choice, Compose, Draft, Overview, Panel, Space, Thread, Message } from './schema'
-import { emptyChoice, newRequest } from './schema'
+import { emptyChoice, newRequest, PROTOCOL } from './schema'
 import {
   api,
   changed,
@@ -82,6 +82,8 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
   const [, render] = useState(0)
   const chain = useRef(Promise.resolve())
   const failed = useRef(new Set<string>())
+  const enabledRef = useRef(enabled)
+  enabledRef.current = enabled
   const persist = useCallback(async (key: string, current: Compose) => {
     const { attachments, originals: _originals, ...draft } = current
     const files =
@@ -92,12 +94,13 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
   }, [])
   const flush = useCallback(
     (key: string) => {
+      if (!enabledRef.current) return
       clearTimeout(queued.current.get(key))
       queued.current.delete(key)
       const current = slots.current.get(key)
       if (!current) return
       chain.current = chain.current
-        .then(() => persist(key, current))
+        .then(() => (enabledRef.current ? persist(key, current) : undefined))
         .catch(() => {
           failed.current.add(key)
           notice('草稿暂未保存，请保持窗口打开。')
@@ -105,6 +108,9 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
     },
     [notice, persist],
   )
+  useEffect(() => {
+    if (enabled && queued.current.size) for (const key of queued.current.keys()) flush(key)
+  }, [enabled, flush])
   useEffect(() => {
     const all = () => {
       for (const key of queued.current.keys()) flush(key)
@@ -139,6 +145,7 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
   }, [space, flush, notice, enabled])
   const update = useCallback(
     (change: Partial<Compose>) => {
+      if (!enabledRef.current) return
       const prev = slots.current.get(space)
       if (!prev) return
       const value = { ...prev, ...change }
@@ -199,6 +206,7 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
   // Commit text and attachments together. A failed read or write must leave the old slot alone.
   const appendShared = useCallback(
     async (key: string, text: string, files: File[]) => {
+      if (!enabledRef.current) throw new Error('主设备协议不一致，当前不能保存分享草稿。')
       if (queued.current.has(key)) flush(key)
       const save = chain.current.then(async () => {
         if (!slots.current.has(key)) {
@@ -269,7 +277,8 @@ export function useWorkspace(current: string, notice: Notice) {
   // A local project, a restored backup and a saved pairing are not an active connection.
   const connected =
     !!info && (!!info.linked || (info.platform !== 'android' && localConnection().registered))
-  const data = useDraft(current, notice, connected)
+  const compatible = connected && info?.protocol === PROTOCOL
+  const data = useDraft(current, notice, compatible)
 
   const refresh = useCallback(async () => {
     const key = requested.current

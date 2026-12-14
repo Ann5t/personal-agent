@@ -246,7 +246,7 @@ function App() {
       notice('请先连接主设备，再从原应用分享。')
     }
     window.receiveInbox = (id) => {
-      if (!connected) return
+      if (!connected || incompatible) return
       showPicker(null)
       setDrawer(false)
       stack([{ view: 'inbox', focus: id || undefined }])
