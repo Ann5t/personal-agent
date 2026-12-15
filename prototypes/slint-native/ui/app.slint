@@ -1,35 +1,61 @@
-import { Button, VerticalBox, HorizontalBox, LineEdit } from "std-widgets.slint";
+import { Button, LineEdit, ListView } from "std-widgets.slint";
 
 export component AppWindow inherits Window {
-    title: "个人助手 · Slint 原生原型";
-    width: 420px;
-    height: 640px;
+    title: "个人助手 · Slint 真实数据视图试点";
+    width: 960px;
+    height: 680px;
     default-font-family: "Microsoft YaHei UI";
-    background: #f6faf8;
-    property <string> status: "这是原生 Slint 界面，不启动 WebView。";
-    in-out property <string> draft: "";
-    VerticalBox {
-        padding: 24px;
-        spacing: 16px;
-        Text { text: "个人助手"; font-size: 26px; font-weight: 700; color: #182623; }
-        Text { text: "原生客户端可行性验证"; color: #096b5e; font-size: 15px; }
-        Rectangle {
-            height: 120px; border-radius: 14px; background: #e3f2ed;
-            VerticalBox {
-                padding: 18px; spacing: 6px;
-                Text { text: "一个窗口，一个助手"; font-size: 19px; font-weight: 600; color: #133d36; }
-                Text { text: "Windows · Linux · Android（分阶段）"; color: #364b46; }
-                Text { text: "不依赖 WebView2 / 系统 WebView"; color: #364b46; }
+    background: #f4f8f6;
+    in-out property <[string]> project-titles: [];
+    in-out property <[string]> project-summaries: [];
+    in-out property <int> selected-index: -1;
+    in-out property <string> filter: "";
+    in-out property <string> selected-title: "请从左侧选择项目";
+    in-out property <string> selected-summary: "列表与详情来自本地 Hub 真实 overview 快照；本原型只读，不支持编辑。";
+    in-out property <string> source-label: "";
+    in-out property <string> load-label: "";
+    callback filter-changed(string);
+    callback select(int);
+
+    Text { x: 24px; y: 18px; text: "个人助手 · Slint 数据视图试点"; font-size: 26px; font-weight: 700; color: #172622; }
+    Text { x: 24px; y: 57px; width: 900px; text: root.source-label; color: #32695e; font-size: 13px; wrap: word-wrap; }
+
+    Rectangle {
+        x: 24px; y: 88px; width: 360px; height: 530px; border-radius: 14px; background: #ffffff;
+        Rectangle { x: 12px; y: 12px; width: 316px; height: 38px; border-radius: 10px; background: #e8f1ed; }
+        LineEdit {
+            x: 12px; y: 12px; width: 336px; height: 38px;
+            text <=> root.filter;
+            placeholder-text: "输入关键字筛选（如 300 / 试点）";
+            edited(text) => { root.filter-changed(text); }
+        }
+        Text { x: 16px; y: 57px; text: "匹配项目：" + root.project-titles.length; color: #47655e; font-size: 13px; }
+        ListView {
+            x: 0px; y: 82px; width: 360px; height: 436px;
+            for title[index] in root.project-titles : Rectangle {
+                height: 46px;
+                background: index == root.selected-index ? #d5eee5 : #ffffff;
+                Text { x: 16px; y: 0px; width: 328px; height: 46px; vertical-alignment: center; text: title; color: #20352f; font-size: 15px; wrap: word-wrap; }
+                TouchArea { clicked => { root.selected-index = index; root.select(index); } }
             }
         }
-        Text { text: "试输入并点击原生按钮"; color: #526a63; }
-        LineEdit { placeholder-text: "发送消息…"; text <=> root.draft; }
-        HorizontalBox {
-            spacing: 10px;
-            Button { text: "测试原生按钮"; clicked => { root.status = root.draft == "" ? "原生按钮工作正常" : "原生按钮收到：" + root.draft; } }
-            Button { text: "清空"; clicked => { root.draft = ""; root.status = "已清空"; } }
-        }
-        Text { text: root.status; color: #096b5e; wrap: word-wrap; }
-        Text { text: "此窗口只验证 Slint 原生壳能编译、显示和交互；聊天/资料界面的完整迁移仍是后续工作。"; color: #61736f; font-size: 13px; wrap: word-wrap; }
     }
+
+    Rectangle {
+        x: 400px; y: 88px; width: 536px; height: 250px; border-radius: 14px; background: #e2f2eb;
+        Text { x: 24px; y: 20px; text: "选中的真实本地项目"; font-size: 13px; color: #4d7065; }
+        Text { x: 24px; y: 44px; width: 488px; height: 72px; text: root.selected-title; font-size: 22px; font-weight: 600; color: #11362e; wrap: word-wrap; }
+        Text { x: 24px; y: 126px; width: 488px; height: 80px; text: root.selected-summary; color: #35554c; font-size: 15px; wrap: word-wrap; }
+    }
+
+    Rectangle {
+        x: 400px; y: 354px; width: 536px; height: 264px; border-radius: 14px; background: #ffffff;
+        Text { x: 24px; y: 18px; text: "这个试点实际验证了什么"; font-size: 16px; font-weight: 600; color: #173c34; }
+        Text {
+            x: 24px; y: 50px; width: 488px; height: 190px; font-size: 14px; color: #39554e;
+            text: "① 从真实本地 Hub API 导出的 overview 快照解析 300 个项目\n② Slint VecModel 驱动 ListView，可滚动并点击选中\n③ 中文 LineEdit 输入关键字实时筛选\n④ 右侧详情由真实项目标题/id/revision 驱动\n\n限制：这是只读数据视图，不包含 WebView 页面里的全部业务；暂不做登录、发送、附件、Markdown、IME/无障碍/Android 结论。";
+            wrap: word-wrap;
+        }
+    }
+    Text { x: 24px; y: 631px; width: 912px; text: root.load-label; color: #61736f; font-size: 13px; wrap: word-wrap; }
 }
