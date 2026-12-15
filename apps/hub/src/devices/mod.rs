@@ -161,18 +161,10 @@ struct Remote {
 }
 // These switches apply equally to all paired clients. They are never supplied
 // by a joining device or encoded in an invitation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct ClientAccess {
     devices: bool,
     backup: bool,
-}
-impl Default for ClientAccess {
-    fn default() -> Self {
-        Self {
-            devices: false,
-            backup: false,
-        }
-    }
 }
 fn migrate_client_access(db: &Store, existed: bool, config: &mut Config) -> Result<()> {
     if !config.client_access_closed_by_default {
