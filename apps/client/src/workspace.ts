@@ -128,11 +128,12 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
   )
   flushRef.current = flush
   useEffect(() => {
-    if (enabled && queued.current.size) for (const key of queued.current.keys()) flush(key)
+    if (enabled)
+      for (const key of new Set([...queued.current.keys(), ...failed.current])) flush(key)
   }, [enabled, flush])
   useEffect(() => {
     const all = () => {
-      for (const key of queued.current.keys()) flush(key)
+      for (const key of new Set([...queued.current.keys(), ...failed.current])) flush(key)
     }
     document.addEventListener('visibilitychange', all)
     window.addEventListener('pagehide', all)
@@ -219,7 +220,8 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
   const saveAll = useCallback(async () => {
     for (const id of new Set([...failed.current, ...queued.current.keys()])) flush(id)
     await chain.current
-    if (failed.current.size) throw new Error('有草稿尚未保存，请稍后再切换设备。')
+    if (failed.current.size || queued.current.size)
+      throw new Error('有草稿尚未保存，请先确认各端协议兼容，稍后再切换设备。')
   }, [flush])
   // The draft may belong to a different project, including one not opened since launch.
   // Commit text and attachments together. A failed read or write must leave the old slot alone.
