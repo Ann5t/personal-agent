@@ -82,6 +82,8 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
   const [, render] = useState(0)
   const chain = useRef(Promise.resolve())
   const failed = useRef(new Set<string>())
+  // Shared-draft writes whose merged text is not in `slots`; never flush the old draft as if it saved.
+  const blocked = useRef(new Set<string>())
   const enabledRef = useRef(enabled)
   enabledRef.current = enabled
   const flushRef = useRef<(key: string) => void>(() => {})
@@ -98,7 +100,7 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
   }, [])
   const flush = useCallback(
     (key: string) => {
-      if (!enabledRef.current) return
+      if (!enabledRef.current || blocked.current.has(key)) return
       clearTimeout(queued.current.get(key))
       queued.current.delete(key)
       const current = slots.current.get(key)
@@ -207,6 +209,7 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
     slots.current.set(key, initial())
     stored.current.delete(key)
     failed.current.delete(key)
+    blocked.current.delete(key)
     render((n) => n + 1)
   }, [])
   const consume = useCallback(
@@ -222,7 +225,7 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
       for (const id of new Set([...failed.current, ...queued.current.keys()])) flush(id)
       const tail = chain.current
       await tail
-      if (failed.current.size || queued.current.size)
+      if (failed.current.size || queued.current.size || blocked.current.size)
         throw new Error('有草稿尚未保存，请先确认各端协议兼容，稍后再切换设备。')
       if (chain.current === tail) return
       // An update or event queued another flush while we waited. Wait for the new tail too.
@@ -260,10 +263,11 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
         const next = { ...prev, text: merged, attachments }
         if (!(await persist(key, next))) throw new Error('主设备协议不一致，分享草稿未保存。')
         slots.current.set(key, next)
+        blocked.current.delete(key)
         render((n) => n + 1)
       })
       chain.current = save.catch(() => {
-        if (writeAttempted) failed.current.add(key)
+        if (writeAttempted) blocked.current.add(key)
       })
       await save
     },
