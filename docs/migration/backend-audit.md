@@ -31,6 +31,8 @@
 
 ### F1 高：revision 长轮询的通知不是单一真相，存在确定的漏唤醒路径
 
+**状态：已在 `slint-rewrite` 的 `bf469b7` 修复并由主代理复核。** Store observer 在真实提交并释放锁后通知；Hub watch 只向前；持久化设备配置按序列化前/后实际差异决定 bump；新增 observer/长轮询回归与重复no-op不唤醒断言。`cargo fmt --check`、storage/hub clippy -D warnings、全量测试通过。F2 仍待做。
+
 **归类：迁移前必修（在 `client-core` 依赖「等 revision 变化 → 刷新快照」之前）。**
 
 **位置**
