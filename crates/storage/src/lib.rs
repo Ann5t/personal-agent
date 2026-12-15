@@ -56,6 +56,7 @@ pub struct Store {
     db: Arc<Mutex<Connection>>,
     vault: Arc<vault::Vault>,
     location: PathBuf,
+    observer: Option<Arc<dyn Fn(i64) + Send + Sync>>,
 }
 
 type Extractor = fn(fs::File, &str) -> Result<String>;
@@ -159,6 +160,7 @@ impl Store {
             db: Arc::new(Mutex::new(db)),
             vault,
             location: path,
+            observer: None,
         })
     }
 
@@ -169,20 +171,42 @@ impl Store {
         self.extractor = Some(extract);
         self
     }
+    /// Called exactly when a committed write advances the global revision:
+    /// the argument is the new revision, the store lock has already been
+    /// released, and reads or no-op writes never invoke it. Notification is
+    /// deliberately tied to `bump`, so revision remains the single truth.
+    pub fn with_observer(mut self, observer: impl Fn(i64) + Send + Sync + 'static) -> Self {
+        self.observer = Some(Arc::new(observer));
+        self
+    }
+    fn notify_revision(&self, revision: i64) {
+        if let Some(observer) = &self.observer {
+            observer(revision);
+        }
+    }
     fn lock(&self) -> Result<MutexGuard<'_, Connection>> {
         self.db
             .lock()
             .map_err(|_| anyhow::anyhow!("应用数据暂时不可用，请重启。"))
     }
     fn write<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
-        let mut db = self.lock()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let before = tx.total_changes();
-        let out = f(&tx)?;
-        if tx.total_changes() != before {
-            bump(&tx)?;
+        let (out, next) = {
+            let mut db = self.lock()?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let before = tx.total_changes();
+            let out = f(&tx)?;
+            let next = if tx.total_changes() != before {
+                bump(&tx)?;
+                Some(revision(&tx)?)
+            } else {
+                None
+            };
+            tx.commit()?;
+            (out, next)
+        };
+        if let Some(next) = next {
+            self.notify_revision(next);
         }
-        tx.commit()?;
         Ok(out)
     }
     pub fn revision(&self) -> Result<i64> {

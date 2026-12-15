@@ -30,13 +30,22 @@ impl Store {
     pub fn save_device_settings(&self, value: &impl Serialize, publish: bool) -> Result<()> {
         let text = Zeroizing::new(serde_json::to_string(value)?);
         let sealed = self.vault.seal(LINK_KEY, &text)?;
-        let mut db = self.lock()?;
-        let tx = db.transaction()?;
-        set_pref(&tx, LINK_KEY, &sealed)?;
-        if publish {
-            crate::bump(&tx)?;
+        let next = {
+            let mut db = self.lock()?;
+            let tx = db.transaction()?;
+            set_pref(&tx, LINK_KEY, &sealed)?;
+            let next = if publish {
+                crate::bump(&tx)?;
+                Some(crate::revision(&tx)?)
+            } else {
+                None
+            };
+            tx.commit()?;
+            next
+        };
+        if let Some(next) = next {
+            self.notify_revision(next);
         }
-        tx.commit()?;
         Ok(())
     }
     pub fn peer_draft(&self, server: &str, space: Option<&str>) -> Result<(Draft, Vec<Upload>)> {

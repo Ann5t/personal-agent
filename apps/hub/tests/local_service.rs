@@ -183,3 +183,51 @@ async fn partial_response_is_kept_and_a_stopped_response_cannot_overwrite() {
     tokio::time::sleep(Duration::from_millis(720)).await;
     assert_eq!(s.wait_for(&b["space"], "stopped").await["body"], "");
 }
+
+#[tokio::test]
+async fn changes_long_poll_wakes_after_device_setting_change() {
+    let s = Session::open().await;
+    let (root, key) = s.root();
+    let before = s.call(json!({"op":"overview"})).await["revision"]
+        .as_i64()
+        .unwrap();
+    let long_poll = {
+        let client = s.client.clone();
+        let url = format!("{root}api/changes?after={before}");
+        let key = key.to_string();
+        tokio::spawn(async move {
+            client
+                .get(url)
+                .bearer_auth(key)
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        })
+    };
+    // CreateLocal is a device settings change that used to neither bump the
+    // revision nor wake a waiter.
+    let response = s
+        .client
+        .post(format!("{root}api/devices"))
+        .bearer_auth(key)
+        .json(&json!({"op":"create_local"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        response.status().is_success(),
+        "create_local failed: {}",
+        response.text().await.unwrap()
+    );
+    let changed = tokio::time::timeout(Duration::from_secs(2), long_poll)
+        .await
+        .expect("the /api/changes waiter was not woken")
+        .unwrap();
+    assert!(
+        changed["revision"].as_i64().unwrap() > before,
+        "a real device setting change must publish a newer revision: {changed}"
+    );
+}

@@ -336,10 +336,16 @@ impl Links {
         if !config.page_preview || config.selected {
             config.page_checks = None;
         }
-        let publish = config.client_access != self.config.client_access
-            || config.host.as_ref().map(|h| &h.device)
-                != self.config.host.as_ref().map(|h| &h.device);
-        db.save_device_settings(&config, publish)?;
+        // Revision is the change counter for every UI snapshot. Any real
+        // change to persisted device settings (executor, page checks, preview,
+        // programs, names, peers, workspace selection, ...) must advance it;
+        // an identical re-commit must not. Compare serde values rather than
+        // individual fields so a new setting cannot silently fall out again.
+        // Scope: this covers persisted settings. Ephemeral handshake fields
+        // (invite/pending/waiting/worker leases) are not part of the revision
+        // log and keep their existing snapshot/explicit-wakeup behaviour.
+        let changed = serde_json::to_value(&self.config)? != serde_json::to_value(&config)?;
+        db.save_device_settings(&config, changed)?;
         if self.config.windows != config.windows {
             self.windows_changed(&config.windows);
             self.presence_changed.notify_one();
@@ -537,5 +543,206 @@ mod tests {
         let fresh = Config::default();
         assert!(!fresh.client_access.devices);
         assert!(!fresh.client_access.backup);
+    }
+
+    async fn expect_revision_wake(rx: &mut tokio::sync::watch::Receiver<i64>, revision: i64) {
+        tokio::time::timeout(Duration::from_millis(500), rx.changed())
+            .await
+            .expect("revision waiter must be woken")
+            .expect("clock channel must remain open");
+        assert_eq!(*rx.borrow_and_update(), revision);
+    }
+
+    async fn commit_device_config(app: &Arc<App>, change: impl FnOnce(&mut Config)) -> i64 {
+        let mut links = app.links.lock().await;
+        let mut next = links.config.clone();
+        change(&mut next);
+        links.commit(&app.db, next).unwrap();
+        drop(links);
+        app.db.revision().unwrap()
+    }
+
+    #[tokio::test]
+    async fn device_setting_changes_bump_revision_and_wake_waiters_only_when_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Arc::new(App::open(dir.path(), None).unwrap());
+        let mut rx = app.clock.subscribe();
+        let mut revision = app.db.revision().unwrap();
+
+        // Any Store write that advances revision must reach the clock observer;
+        // this path does not call App::changed().
+        let _ = app
+            .db
+            .create_space(agent_protocol::SpaceKind::Project, "审计")
+            .unwrap();
+        let next = app.db.revision().unwrap();
+        assert_eq!(next, revision + 1);
+        expect_revision_wake(&mut rx, next).await;
+        revision = next;
+
+        // These persisted settings used to be saved with publish=false, so their
+        // callers' changed() was a no-op and revision never moved.
+        let next = commit_device_config(&app, |config| config.page_preview = true).await;
+        assert_eq!(next, revision + 1, "page_preview must bump revision");
+        expect_revision_wake(&mut rx, next).await;
+        revision = next;
+
+        let next = commit_device_config(&app, |config| config.page_checks = Some(new_id())).await;
+        assert_eq!(next, revision + 1, "page_checks must bump revision");
+        expect_revision_wake(&mut rx, next).await;
+        revision = next;
+
+        let target = agent_protocol::runs::Target {
+            tools: vec![],
+            id: "local-audit-device".into(),
+            name: "审计设备".into(),
+            platform: "linux".into(),
+            architecture: "x86_64".into(),
+            runtime: "Python 3.14".into(),
+        };
+        let next = commit_device_config(&app, |config| {
+            config.executor = Some(super::jobs::Binding {
+                owner: String::new(),
+                target,
+            });
+        })
+        .await;
+        assert_eq!(next, revision + 1, "executor must bump revision");
+        expect_revision_wake(&mut rx, next).await;
+        revision = next;
+
+        let next = commit_device_config(&app, |config| config.auto_checks = true).await;
+        assert_eq!(next, revision + 1, "auto_checks must bump revision");
+        expect_revision_wake(&mut rx, next).await;
+        revision = next;
+
+        let next = commit_device_config(&app, |config| {
+            config.programs.push(super::programs::Registration {
+                tool: agent_protocol::runs::Tool {
+                    mcp: None,
+                    key: "audit-key".into(),
+                    title: "审计工具".into(),
+                    impact: "只读审计".into(),
+                    seconds: 10,
+                    input: false,
+                },
+                path: std::path::PathBuf::from("audit-tool.py"),
+                digest: "audit-digest".into(),
+            });
+        })
+        .await;
+        assert_eq!(next, revision + 1, "programs must bump revision");
+        expect_revision_wake(&mut rx, next).await;
+        revision = next;
+
+        // Renaming a non-primary device also commits a changed config without
+        // calling App::changed() itself.
+        let local_id = app.links.lock().await.config.local_device.id.clone();
+        {
+            let mut links = app.links.lock().await;
+            links.rename(&app, &local_id, "改名后的本机").unwrap();
+        }
+        let next = app.db.revision().unwrap();
+        assert_eq!(next, revision + 1, "rename must bump revision");
+        expect_revision_wake(&mut rx, next).await;
+        revision = next;
+
+        // CreateLocal used to return early without ever calling changed().
+        app.devices(Action::CreateLocal { name: None })
+            .await
+            .unwrap();
+        let next = app.db.revision().unwrap();
+        assert_eq!(next, revision + 1, "CreateLocal must bump revision");
+        expect_revision_wake(&mut rx, next).await;
+        revision = next;
+
+        // Preview and Executor take early returns from App::devices; their
+        // helpers call changed(), which used to be a no-op without a bump.
+        app.devices(Action::Preview {
+            enabled: false,
+            workspace: String::new(),
+        })
+        .await
+        .unwrap();
+        let next = app.db.revision().unwrap();
+        assert_eq!(next, revision + 1, "disabling preview must bump revision");
+        expect_revision_wake(&mut rx, next).await;
+        revision = next;
+
+        app.devices(Action::Executor {
+            enabled: false,
+            workspace: String::new(),
+        })
+        .await
+        .unwrap();
+        let next = app.db.revision().unwrap();
+        assert_eq!(
+            next,
+            revision + 1,
+            "disabling the executor must bump revision"
+        );
+        expect_revision_wake(&mut rx, next).await;
+        revision = next;
+
+        // Host starts a loopback listener. Turning it on used to return without
+        // changed(); approving a peer and shutting it down did the same.
+        app.devices(Action::Host {
+            name: "审计主机".into(),
+            ip: std::net::Ipv4Addr::LOCALHOST,
+            endpoint: None,
+            replacing: None,
+        })
+        .await
+        .unwrap();
+        let next = app.db.revision().unwrap();
+        assert_eq!(next, revision + 1, "Host must bump revision");
+        expect_revision_wake(&mut rx, next).await;
+        revision = next;
+
+        let peer = Device::new("审计手机").unwrap();
+        let peer_id = peer.id.clone();
+        {
+            let mut links = app.links.lock().await;
+            links.pending = Some(Pending {
+                ticket: new_id(),
+                issuer: None,
+                peer: Peer {
+                    device: peer,
+                    roles: super::directory::Roles::default(),
+                    digest: [7u8; 32],
+                    since: now_ms(),
+                },
+                end: Instant::now() + Duration::from_secs(60),
+                preapproved: false,
+            });
+        }
+        app.devices(Action::Approve {
+            id: peer_id,
+            allow: true,
+        })
+        .await
+        .unwrap();
+        let next = app.db.revision().unwrap();
+        assert_eq!(next, revision + 1, "Approve must bump revision");
+        expect_revision_wake(&mut rx, next).await;
+        revision = next;
+
+        app.devices(Action::Shutdown).await.unwrap();
+        let next = app.db.revision().unwrap();
+        assert_eq!(next, revision + 1, "Shutdown must bump revision");
+        expect_revision_wake(&mut rx, next).await;
+        revision = next;
+
+        // A commit with an identical config must neither bump nor wake.
+        {
+            let mut links = app.links.lock().await;
+            let same = links.config.clone();
+            links.commit(&app.db, same).unwrap();
+        }
+        assert_eq!(app.db.revision().unwrap(), revision);
+        assert!(
+            !rx.has_changed().unwrap(),
+            "an identical commit must not wake"
+        );
     }
 }

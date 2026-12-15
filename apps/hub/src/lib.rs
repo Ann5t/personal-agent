@@ -75,10 +75,18 @@ impl App {
         #[cfg(not(target_os = "android"))]
         let db = db.with_extractor(agent_runner::paper::extract);
         let (clock, _) = watch::channel(db.revision()?);
+        // Every committed revision bump wakes revision long polls directly.
+        // Doing this at the Store boundary means callers cannot forget a
+        // notification, while reads and no-op writes never send one.
+        let db = {
+            let clock = clock.clone();
+            db.with_observer(move |revision| advance_revision(&clock, revision))
+        };
+        let links = devices::Links::load(&db, dir)?;
         Ok(App {
             plan: Arc::new(chatgpt::Plan::new()?),
             transfers: Arc::default(),
-            links: Arc::new(tokio::sync::Mutex::new(devices::Links::load(&db, dir)?)),
+            links: Arc::new(tokio::sync::Mutex::new(links)),
             db,
             http: Transport::new()?,
             clock,
@@ -88,14 +96,7 @@ impl App {
 
     fn changed(&self) {
         if let Ok(rev) = self.db.revision() {
-            self.clock.send_if_modified(|r| {
-                if *r < rev {
-                    *r = rev;
-                    true
-                } else {
-                    false
-                }
-            });
+            advance_revision(&self.clock, rev);
         }
     }
 
@@ -114,6 +115,17 @@ impl App {
         let server = tokio::spawn(async move { axum::serve(listener, router).await });
         Ok(Running { url, server })
     }
+}
+
+fn advance_revision(clock: &watch::Sender<i64>, revision: i64) {
+    clock.send_if_modified(|current| {
+        if *current < revision {
+            *current = revision;
+            true
+        } else {
+            false
+        }
+    });
 }
 
 pub fn runtime() -> Result<tokio::runtime::Runtime> {
