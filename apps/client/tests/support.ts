@@ -41,6 +41,7 @@ async function launchHost(
   const lab = await realpath(process.env.PA_LAB || tmpdir())
   const data = await mkdtemp(join(lab, 'pa-ui-'))
   let task: ReturnType<typeof spawn> | undefined
+  let hostDiagnostics = ''
   let cycle = 0
   const host: Host = {
     data,
@@ -54,8 +55,10 @@ async function launchHost(
       })
       task = process
       let error = ''
+      hostDiagnostics = ''
       process.stderr.on('data', (buf) => {
         error += String(buf)
+        hostDiagnostics += String(buf)
       })
       await expect
         .poll(
@@ -86,7 +89,13 @@ async function launchHost(
       await Promise.all(context.pages().map((page) => page.unrouteAll({ behavior: 'wait' })))
     }
   } finally {
+    const exitedBeforeStop = task && (task.exitCode !== null || task.signalCode !== null)
+      ? `exit=${task.exitCode}, signal=${task.signalCode}`
+      : ''
     await host.stop()
+    if (hostDiagnostics || exitedBeforeStop) {
+      console.log(`Test host diagnostics (${exitedBeforeStop || 'running until fixture teardown'}):\n${hostDiagnostics || '(no stderr captured)'}`)
+    }
     if (testInfo.status !== testInfo.expectedStatus || process.env.PA_KEEP_TEST_DATA === '1') {
       console.log('Test data in ' + data)
     } else {
