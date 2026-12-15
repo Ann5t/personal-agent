@@ -71,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "agent-domain"
-version = "0.16.14"
+version = "0.16.15"
 dependencies = [
  "agent-protocol",
  "base64 0.22.1",
@@ -90,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "agent-hub"
-version = "0.16.14"
+version = "0.16.15"
 dependencies = [
  "agent-domain",
  "agent-protocol",
@@ -139,7 +139,7 @@ dependencies = [
 
 [[package]]
 name = "agent-mobile-runner"
-version = "0.16.14"
+version = "0.16.15"
 dependencies = [
  "agent-protocol",
  "jni 0.21.1",
@@ -150,7 +150,7 @@ dependencies = [
 
 [[package]]
 name = "agent-protocol"
-version = "0.16.14"
+version = "0.16.15"
 dependencies = [
  "serde",
  "serde_json",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "agent-providers"
-version = "0.16.14"
+version = "0.16.15"
 dependencies = [
  "agent-domain",
  "agent-protocol",
@@ -173,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "agent-runner"
-version = "0.16.14"
+version = "0.16.15"
 dependencies = [
  "agent-domain",
  "agent-protocol",
@@ -197,7 +197,7 @@ dependencies = [
 
 [[package]]
 name = "agent-storage"
-version = "0.16.14"
+version = "0.16.15"
 dependencies = [
  "aead-stream",
  "aes-gcm",
