@@ -109,3 +109,36 @@ jobs:
         run: |
           mkdir -p "$PA_LAB"
           npm test -- --reporter=line
+
+  release-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/client/package-lock.json
+      - name: Build client bundle for release compile-time assets
+        working-directory: apps/client
+        run: |
+          npm ci
+          npm run build
+      - name: Build Windows release binary (headless smoke target)
+        run: cargo build --locked --release -p agent-hub --bin personal-agent
+      - name: Launch release binary, verify API/content/draft/search and schema path
+        shell: pwsh
+        run: |
+          $pkg = Get-Content apps/client/package.json -Raw | ConvertFrom-Json
+          $version = $pkg.version
+          Write-Host "Release binary version: $version"
+          python -B tools/verify-binary.py --version $version target\release\personal-agent.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-FileHash -Algorithm SHA256 target\release\personal-agent.exe | Format-List
+      - name: Upload smoke-tested portable release executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: personal-agent-release-windows-x64-${{ github.sha }}
+          path: target/release/personal-agent.exe
+          if-no-files-found: error
