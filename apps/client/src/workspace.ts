@@ -234,6 +234,7 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
     async (key: string, text: string, files: File[]) => {
       if (!enabledRef.current) throw new Error('主设备协议不一致，当前不能保存分享草稿。')
       if (queued.current.has(key)) flush(key)
+      let writeAttempted = false
       const save = chain.current.then(async () => {
         if (!enabledRef.current) throw new Error('主设备协议不一致，当前不能保存分享草稿。')
         if (!slots.current.has(key)) {
@@ -251,6 +252,7 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
         const attachments = files.length
           ? [...prev.attachments, ...files.map((file) => ({ file, shared: false }))]
           : prev.attachments
+        writeAttempted = true
         if (files.length) await uploads(attachments, false)
         if (!enabledRef.current) throw new Error('主设备协议不一致，分享草稿未保存。')
         if (sending.has(key) || slots.current.get(key) !== prev)
@@ -260,7 +262,9 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
         slots.current.set(key, next)
         render((n) => n + 1)
       })
-      chain.current = save.catch(() => {})
+      chain.current = save.catch(() => {
+        if (writeAttempted) failed.current.add(key)
+      })
       await save
     },
     [persist, flush, sending],
