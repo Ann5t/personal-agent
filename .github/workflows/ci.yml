@@ -4,7 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  release:
+    types: [published]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional release tag to verify; empty means latest published release'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -142,3 +149,66 @@ jobs:
           name: personal-agent-release-windows-x64-${{ github.sha }}
           path: target/release/personal-agent.exe
           if-no-files-found: error
+
+  release-verify:
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve release tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_INPUT: ${{ inputs.release_tag }}
+          RELEASE_EVENT_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          TAG="${RELEASE_INPUT:-$RELEASE_EVENT_TAG}"
+          if [ -z "$TAG" ]; then TAG="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"; fi
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION=${TAG#v}" >> "$GITHUB_ENV"
+      - name: Download official signed assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/verify/$RELEASE_VERSION"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/verify/$RELEASE_VERSION"
+      - name: Verify public-key signature and all SHA-256 hashes (no private key)
+        shell: bash
+        run: node tools/verify-release.mjs "$RUNNER_TEMP/verify/$RELEASE_VERSION" "$RELEASE_VERSION"
+
+  release-install-verify:
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve release tag
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_INPUT: ${{ inputs.release_tag }}
+          RELEASE_EVENT_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          $tag = if ($env:RELEASE_INPUT) { $env:RELEASE_INPUT } else { $env:RELEASE_EVENT_TAG }
+          if (-not $tag) { $tag = gh release view --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName }
+          $version = $tag.TrimStart('v')
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RELEASE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Download official signed assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "verify/$env:RELEASE_VERSION"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          gh release download $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --dir $dir
+      - name: Verify signature, hashes and official Windows silent install/upgrade/uninstall
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "verify/$env:RELEASE_VERSION"
+          node tools/verify-release.mjs $dir $env:RELEASE_VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B tools/windows/verify.py $dir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
