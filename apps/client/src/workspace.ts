@@ -218,10 +218,15 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
   )
   const draft = slots.current.get(space)
   const saveAll = useCallback(async () => {
-    for (const id of new Set([...failed.current, ...queued.current.keys()])) flush(id)
-    await chain.current
-    if (failed.current.size || queued.current.size)
-      throw new Error('有草稿尚未保存，请先确认各端协议兼容，稍后再切换设备。')
+    for (;;) {
+      for (const id of new Set([...failed.current, ...queued.current.keys()])) flush(id)
+      const tail = chain.current
+      await tail
+      if (failed.current.size || queued.current.size)
+        throw new Error('有草稿尚未保存，请先确认各端协议兼容，稍后再切换设备。')
+      if (chain.current === tail) return
+      // An update or event queued another flush while we waited. Wait for the new tail too.
+    }
   }, [flush])
   // The draft may belong to a different project, including one not opened since launch.
   // Commit text and attachments together. A failed read or write must leave the old slot alone.
