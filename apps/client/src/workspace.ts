@@ -168,6 +168,10 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
   const update = useCallback(
     (change: Partial<Compose>) => {
       if (!enabledRef.current) return
+      if (blocked.current.has(space)) {
+        notice('上一条分享尚未保存。请清空这段草稿后重新分享；当前修改不会写入主设备。')
+        return
+      }
       const prev = slots.current.get(space)
       if (!prev) return
       const value = { ...prev, ...change }
@@ -201,7 +205,7 @@ function useDraft(space: string, notice: Notice, enabled: boolean) {
         )
       }
     },
-    [space, flush],
+    [space, flush, notice],
   )
   const clear = useCallback((key: string) => {
     clearTimeout(queued.current.get(key))
