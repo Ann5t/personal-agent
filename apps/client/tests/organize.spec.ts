@@ -86,6 +86,10 @@ test('项目要求只作用于本项目，删除后可恢复、彻底删除不�
   await page.locator('main .title').click()
   await button(page, '删除项目').click()
   await button(page, '移到最近删除').click()
+  // The delete click starts an async edit+refresh and a later effect clears the old selection.
+  // A real user sees the project leave the nav first; opening the archive before that effect
+  // races with the effect's close() and loses the dialog. Wait for visible deletion completion.
+  await expect(page.locator('nav:visible .nav-list')).not.toContainText('模型课')
   await bin()
   await button(page, '彻底删除 模型课').click()
   await button(page, '确认彻底删除').click()

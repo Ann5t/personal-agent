@@ -34,5 +34,6 @@
 
 - Windows安装器无商业Authenticode签名；Android使用正式Android签名证书但未上架商店。
 - 2026-12-15内部安全复核修复：普通已连接设备的“管理设备”权限此前默认开放，与README默认关闭承诺冲突；现默认`devices:false,backup:false`，并在升级时对旧配置一次性关闭`devices`（保留用户已开启的`backup`，主设备可再开启）。已有配置迁移保留手动再启用的设置，测试见`devices::tests`与peers/registration。
+- Playwright稳定性的一个已复现根因：`organize.spec`在第二次删除项目后未等待删除/刷新完成就立即打开归档，随后`useWorkspace`的 unavailable effect调用`close()`清掉刚打开的dialog，导致60s等不到“最近删除”。测试已在删除后用用户可见状态（nav不再含项目）同步；修复前repeat16 2败，修复后48/48通过。详见工作台交接10；这不代表所有旧flake都已解释。
 - 没有独立第三方安全审计；真实账号、外部模型/搜索、阿里云实网、Android/Windows ARM64真机以及Android/iOS/鸿蒙多机型未验收。
 - 跨版本协议兼容、设备细粒度权限、Slint完整客户端迁移仍为后续工作；Slint目前只在 `prototypes/slint-native`（不随产品构建）。
