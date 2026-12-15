@@ -161,7 +161,7 @@ struct Remote {
 }
 // These switches apply equally to all paired clients. They are never supplied
 // by a joining device or encoded in an invitation.
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct ClientAccess {
     devices: bool,
     backup: bool,
@@ -169,11 +169,22 @@ struct ClientAccess {
 impl Default for ClientAccess {
     fn default() -> Self {
         Self {
-            devices: true,
+            devices: false,
             backup: false,
         }
     }
 }
+fn migrate_client_access(db: &Store, existed: bool, config: &mut Config) -> Result<()> {
+    if !config.client_access_closed_by_default {
+        config.client_access.devices = false;
+        config.client_access_closed_by_default = true;
+        if existed {
+            db.save_device_settings(config, true)?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Serialize, Deserialize, Default)]
 struct Config {
     // Creating the local workspace does not open any network listeners.
@@ -185,6 +196,10 @@ struct Config {
     local_device: Device,
     #[serde(default)]
     client_access: ClientAccess,
+    // One-way migration from versions whose undeclared default allowed every paired device
+    // to invite/remove devices. Existing hosts are closed on first load; the owner can re-enable.
+    #[serde(default)]
+    client_access_closed_by_default: bool,
     #[serde(default)]
     page_preview: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -257,7 +272,10 @@ fn expiry(end: Instant) -> i64 {
 
 impl Links {
     pub(super) fn load(db: &Store, _dir: &std::path::Path) -> Result<Self> {
-        let mut config = db.device_settings::<Config>()?.unwrap_or_default();
+        let stored = db.device_settings::<Config>()?;
+        let existed = stored.is_some();
+        let mut config = stored.unwrap_or_default();
+        migrate_client_access(db, existed, &mut config)?;
         if let Some(host) = config.host.as_mut() {
             host.device.version = VERSION.to_owned()
         }
@@ -474,5 +492,58 @@ impl App {
                 links.host_problem = Some("原网络地址不可用，请重新打开连接或选择地址。".into())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn legacy_open_device_management_is_closed_once_but_explicit_reenable_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Store::open(dir.path()).unwrap();
+        // Shape stored by <=0.16.15: full Config serialized before the one-time marker existed;
+        // devices defaulted true, backup may have been enabled by owner.
+        let mut legacy = serde_json::to_value(Config::default()).unwrap();
+        legacy["client_access"] = json!({"devices":true,"backup":true});
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("client_access_closed_by_default");
+        db.save_device_settings(&legacy, false).unwrap();
+        let stored: Option<Config> = db.device_settings().unwrap();
+        assert!(stored.is_some());
+        let mut config = stored.unwrap();
+        assert!(config.client_access.devices);
+        migrate_client_access(&db, true, &mut config).unwrap();
+        assert!(!config.client_access.devices);
+        assert!(config.client_access.backup);
+        assert!(config.client_access_closed_by_default);
+        let migrated: Config = db.device_settings().unwrap().unwrap();
+        assert!(!migrated.client_access.devices);
+        assert!(migrated.client_access.backup);
+        // The migration is one-time: an owner re-enabling the switch after upgrade keeps it.
+        let mut reenabled = migrated;
+        reenabled.client_access.devices = true;
+        db.save_device_settings(&reenabled, false).unwrap();
+        let mut reloaded: Config = db.device_settings().unwrap().unwrap();
+        migrate_client_access(&db, true, &mut reloaded).unwrap();
+        assert!(reloaded.client_access.devices);
+    }
+
+    #[test]
+    fn fresh_client_access_is_closed_by_default() {
+        assert_eq!(
+            ClientAccess::default(),
+            ClientAccess {
+                devices: false,
+                backup: false
+            }
+        );
+        let fresh = Config::default();
+        assert!(!fresh.client_access.devices);
+        assert!(!fresh.client_access.backup);
     }
 }

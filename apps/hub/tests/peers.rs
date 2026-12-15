@@ -397,7 +397,7 @@ async fn explicit_ports_do_not_enable_wildcard_listeners_or_unconfirmed_internet
 }
 
 #[tokio::test]
-async fn each_peer_can_invite_and_remove_other_peers_but_not_itself_or_the_host() {
+async fn peer_device_management_is_closed_by_default_and_cannot_self_authorize() {
     let host = Device::open().await;
     host.host().await;
     let mut phone = Device::open().await;
@@ -410,9 +410,9 @@ async fn each_peer_can_invite_and_remove_other_peers_but_not_itself_or_the_host(
     let initial = phone.data(json!({"op":"overview"})).await;
     assert_eq!(
         initial["client_access"],
-        json!({"devices":true,"backup":false})
+        json!({"devices":false,"backup":false})
     );
-    assert!(phone.data(issue.clone()).await["code"].is_string());
+    assert!(!phone.call("api", issue.clone()).await.0.is_success());
     host.devices(access(false)).await;
     assert!(!phone.call("api", issue.clone()).await.0.is_success());
     assert!(!phone.call("api", access(true)).await.0.is_success());
@@ -539,6 +539,9 @@ async fn same_name_is_not_identity_and_renames_reach_every_device() {
     let mut b = Device::open().await;
     join_with_code(&mut a, &host).await;
     join_with_code(&mut b, &host).await;
+    // Peer device management is closed by default; this test covers behavior after the host enables it.
+    host.devices(json!({"op":"set_client_access","permission":"devices","enabled":true}))
+        .await;
     let list = json!({"op":"members","action":"list"});
     let all = a.data(list.clone()).await;
     let x = &all["peers"][0];

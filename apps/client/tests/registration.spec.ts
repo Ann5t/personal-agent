@@ -57,6 +57,12 @@ test('无桌面主设备给首台手机发码。手机配置服务后给另一�
   await expect(
     dialog(page).locator('.device-item').filter({ hasText: '我的服务器' }),
   ).toContainText('主设备')
+  // Device management is closed by default; the host owner explicitly permits the paired phone first.
+  await local(request, host.url, {
+    op: 'set_client_access',
+    permission: 'devices',
+    enabled: true,
+  })
   await button(page, '添加设备').click()
   const created = page.waitForResponse(
     (r) => r.url().endsWith('/api') && r.request().postDataJSON()?.action === 'issue',
@@ -133,6 +139,8 @@ test('三台设备同名也能分清，改名和移除只影响选中的设备',
   test.setTimeout(45_000)
   const name = '我的设备'
   await local(request, host.url, { op: 'host', name, ip: '127.0.0.1' })
+  // This test covers peer management after the host explicitly grants it.
+  await local(request, host.url, { op: 'set_client_access', permission: 'devices', enabled: true })
   const issue = async () => (await local(request, host.url, { op: 'issue_code' })).code
   const other = await browser.newPage({ viewport: { width: 1180, height: 820 } })
   try {
@@ -252,10 +260,11 @@ test('主设备单独开启导出后，已绑定手机能保存加密备份，�
     await expect(dialog(phone)).toContainText('允许已连接设备导出加密备份')
     await button(page, '查看已连接设备').click()
     await page.getByText('已连接设备的权限', { exact: true }).click()
-    await expect(page.getByLabel('管理设备（添加和移除）')).toBeChecked()
+    await expect(page.getByLabel('管理设备（添加和移除）')).not.toBeChecked()
+    await expect(page.getByLabel('导出加密备份')).not.toBeChecked()
     await page.getByLabel('导出加密备份').click()
     await expect(page.getByLabel('导出加密备份')).toBeChecked()
-    await expect(page.getByLabel('管理设备（添加和移除）')).toBeChecked()
+    await expect(page.getByLabel('管理设备（添加和移除）')).not.toBeChecked()
     await button(phone, '导出备份').click()
     await expect(dialog(phone)).toContainText('家里的电脑')
     await noClipping(phone)
