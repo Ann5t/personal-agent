@@ -1,0 +1,269 @@
+import {ScrollView} from "std-widgets.slint";
+import {Tool} from "chrome.slint";
+import {Ink} from "transcript.slint";
+import {ReadingTrack} from "compose.slint";
+
+export struct Note { line:int, text:string }
+export struct Asset {
+    retry:bool,notes:[Note],id:int,name:string,label:string,size:string,
+    removable:bool,pdf:bool,parsing:bool,copies:int,shared:bool,source:string,
+}
+export struct Room { continued:bool,followed:bool,origin:string,date:string,rank:int,excerpt:string,kind:int,project:int,id:int,title:string,folder:string,mark:string }
+
+// A single vertical surface. Expanding the list never creates a second scroll area.
+export component ProjectBody inherits Rectangle {
+    in property<bool> supports-files;
+    in property <[Asset]> assets;
+    in property <[Room]> rooms;
+    in property <int> scope;
+    in property <bool> overview;
+    in property <bool> reviewing;
+    in property <bool> available;
+    in property <bool> writable;
+    in property <length> gutter;
+    in-out property <string> duplicate;
+    in-out property <int> notes-id:-1;
+    callback file(string,int);
+    callback manage(string,int,string);
+    callback enter(int);
+
+    private property <bool> adding;
+    private property <bool> all;
+    private property <int> selected-id:-1;
+    private property <int> slot:-1;
+    private property <length> anchor;
+    private property <string> ask;
+    private property <int> confirmed;
+    private property <bool> panel:slot>=0 && slot<assets.length && assets[slot].id==selected-id;
+    private property <int> initial-rows:max(2, floor(self.height*0.46 / (Ink.target + 14px)));
+    // Incoming alert notes can belong to a section not visible at the top.
+    private property <bool> expanded:all || notes-id>0 || !overview || assets.length<=initial-rows + 1;
+    private property <length> side:max(8px,gutter);
+    clip:true;
+    function reset(){
+        root.selected-id=-1;root.slot=-1;root.ask="";root.adding=false;
+        root.all=false;url.text="";list.content-y=0px;root.notes-id=-1;
+    }
+    public function back()->bool {
+        if root.ask!="" {root.ask="";return true;}
+        if root.panel {root.slot=-1;return true;}
+        if root.adding {root.adding=false;return true;}
+        if root.notes-id>0 {root.notes-id=-1;return true;}
+        return false;
+    }
+    public function link-hit(x:float,y:float)->bool {
+        return root.visible && root.adding && !root.panel && x*1px>=url.absolute-position.x
+            && x*1px<url.absolute-position.x+url.width && y*1px>=url.absolute-position.y
+            && y*1px<url.absolute-position.y+url.height;
+    }
+    changed scope=>{root.reset();}
+    changed visible=>{if self.visible {root.slot=-1;root.ask="";}}
+    changed overview=>{root.reset();}
+    changed panel=>{if !root.panel {root.ask="";}}
+    changed notes-id=>{if root.notes-id>0 {list.content-y=0px;}}
+    Timer {running:root.duplicate!="";interval:4200ms;triggered=>{root.duplicate="";}}
+    list:=ScrollView {
+        content-width:self.visible-width;horizontal-scrollbar-policy:always-off;vertical-scrollbar-policy:always-off;
+        VerticalLayout {
+            alignment:start;
+            padding-left:root.side;padding-right:root.side;padding-bottom:18px;
+            HorizontalLayout {
+                spacing:6px;
+                Text {
+                    text:root.overview || root.reviewing?"资料":"对话附件";color:Ink.text;
+                    font-size:16px;font-weight:600;vertical-alignment:center;horizontal-stretch:0;
+                }
+                if root.assets.length>0 && root.duplicate=="":Text {
+                    text:root.assets.length;color:Ink.dim;font-size:13px;vertical-alignment:center;horizontal-stretch:0;
+                }
+                Text {
+                    text:root.duplicate!=""?"已存在 · "+root.duplicate:"";color:Ink.dim;
+                    font-size:13px;overflow:elide;horizontal-stretch:1;vertical-alignment:center;
+                }
+                if !root.reviewing:Tool {
+                    label:root.adding?"收起":"添加";enabled:root.available && (root.overview || root.writable);
+                    icon:root.adding?@image-url("icons/up.svg"):@image-url("icons/plus.svg");
+                    go=>{
+                        if root.overview {root.adding=!root.adding;list.content-y=0px;}
+                        else {root.file("pick",0);}
+                    }
+                }
+            }
+            Rectangle {
+                height:root.adding ? Ink.target + 24px : 0px;visible:root.adding;clip:true;
+                HorizontalLayout {
+                    spacing:8px;padding-top:6px;padding-bottom:10px;
+                    if root.supports-files:Rectangle {
+                        height:Ink.target + 4px;vertical-stretch:0;
+                        background:Ink.soft;border-radius:10px;
+                        width:Ink.target + 66px;
+                        Tool {width:parent.width;label:"选择文件";icon:@image-url("icons/document.svg");enabled:root.available;
+                          go=>{root.adding=false;root.file("share",0);}}
+                    }
+                    Rectangle {
+                        height:Ink.target + 4px;horizontal-stretch:1;clip:true;
+                        border-width:1px;border-color:url.has-focus?Ink.accent:Ink.rule;border-radius:10px;
+                        HorizontalLayout {
+                            padding-left:12px;padding-right:3px;
+                            Rectangle {
+                                clip:true;horizontal-stretch:1;
+                                if url.text=="":Text {x:0px;text:"粘贴链接";font-size:14px;color:Ink.dim;}
+                                url:=TextInput {
+                                    enabled:root.visible && root.adding;
+                                    single-line:true;font-size:14px;color:Ink.text;vertical-alignment:center;
+                                    accepted=>{if send-url.enabled {send-url.go();}}
+                                    key-pressed(e)=>{if e.text==Key.Escape {root.adding=false;return accept;}return reject;}
+                                }
+                            }
+                            send-url:=Tool {
+                                label:"添加链接";visible:url.text!="";compact:true;icon:@image-url("icons/up.svg");
+                                filled:true;enabled:root.available && url.text!="" && !url.text.starts-with("http://");
+                                go=>{root.manage("source_link",root.scope,url.text);url.text="";root.adding=false;}
+                            }
+                        }
+                    }
+                }
+            }
+            if root.adding && url.text.starts-with("http://"):Text {text:"需要 HTTPS 链接";font-size:13px;color:Ink.warning;}
+            if root.assets.length==0 && !root.adding:Text {
+                text:root.overview ? Ink.touch?"还没有资料":"可直接拖入文件" : "还没有附件";
+                horizontal-alignment:left;height:Ink.target;color:Ink.dim;font-size:14px;
+            }
+            if root.notes-id>0:VerticalLayout {
+                for entry in root.assets:VerticalLayout {
+                    if entry.id==root.notes-id:VerticalLayout {
+                        HorizontalLayout {
+                            Text {text:entry.name;vertical-alignment:center;color:Ink.dim;overflow:elide;font-size:13px;horizontal-stretch:1;}
+                            Tool {label:"收起";go=>{root.notes-id=-1;}}
+                        }
+                        for hint in entry.notes:Rectangle {
+                            height:max(Ink.target,statement.preferred-height + 14px);
+                            background:verify.has-hover?Ink.soft:transparent;border-radius:8px;
+                            statement:=Text {x:8px;width:parent.width - 16px;text:hint.text+"  ›";wrap:word-wrap;font-size:14px;color:Ink.link;}
+                            verify:=TouchArea {enabled:root.available;mouse-cursor:pointer;clicked=>{root.manage("preview",entry.id,""+hint.line);}}
+                        }
+                    }
+                }
+            }
+            if root.assets.length>0:VerticalLayout {
+                padding-top:7px;
+                Rectangle {
+                    border-color:Ink.rule;border-radius:13px;border-width:1px;clip:true;
+                    height:stack.preferred-height + 2px;
+                    stack:=VerticalLayout {
+                        x:1px;y:1px;width:parent.width - 2px;
+                        for item[i] in root.assets:Rectangle {
+                            private property <bool> shown:root.expanded || i<root.initial-rows;
+                            visible:self.shown;
+                            height:self.shown ? Ink.target + (item.label!=""?26px:14px) : 0px;
+                            background:tap.pressed ? Ink.active-row : tap.has-hover || menu.hot || (root.panel && root.slot==i) ? Ink.soft : transparent;
+                            animate background {duration:Ink.speed;}
+                            if i>0:Rectangle {x:44px;y:0px;height:1px;width:parent.width - 44px;background:Ink.rule;}
+                            tap:=TouchArea {enabled:root.available;mouse-cursor:pointer;clicked=>{root.file("preview",item.id);}}
+                            HorizontalLayout {
+                                padding-left:14px;padding-right:6px;spacing:10px;
+                                Rectangle {width:20px;
+                                    Image {source:item.source=="link"?@image-url("icons/link.svg"):@image-url("icons/document.svg");
+                                        width:19px;height:19px;colorize:Ink.dim;}
+                                }
+                                VerticalLayout {
+                                    alignment:center;spacing:2px;horizontal-stretch:1;
+                                    Text {text:item.name;font-size:15px;color:Ink.text;overflow:elide;}
+                                    if item.label!="":Text {text:item.label;font-size:12px;color:item.retry ? Ink.warning : Ink.dim;overflow:elide;}
+                                }
+                                if item.retry:Tool {height:parent.height;label:"重试";enabled:root.available;go=>{root.manage("retry_source",item.id,"");}}
+                                if item.notes.length>0:Tool {height:parent.height;label:"提示";selected:root.notes-id==item.id;
+                                    go=>{root.notes-id=root.notes-id==item.id?-1:item.id;}}
+                                menu:=Tool {height:parent.height;
+                                    label:"管理"+item.name;compact:true;muted:true;icon:@image-url("icons/more.svg");
+                                    go=>{root.ask="";root.selected-id=item.id;root.slot=i;root.anchor=self.absolute-position.y - root.absolute-position.y;}
+                                }
+                            }
+                        }
+                        if root.overview && root.assets.length>root.initial-rows + 1:Rectangle {
+                            height:Ink.target;
+                            Rectangle {y:0px;height:1px;background:Ink.rule;}
+                            Tool {x:6px;wide:true;width:parent.width - 12px;muted:true;
+                                label:root.expanded?"收起资料":"查看全部 "+root.assets.length+" 份资料";
+                                icon:root.expanded?@image-url("icons/chevron-up.svg"):@image-url("icons/down.svg");
+                                go=>{root.all=!root.expanded;root.notes-id=-1;}}
+                        }
+                    }
+                }
+            }
+            if root.overview && root.rooms.length>0:VerticalLayout {
+                if recent.preferred-height>0px:VerticalLayout {
+                    padding-top:root.height<340px?12px:24px;
+                    Text {text:"对话";font-size:16px;color:Ink.text;font-weight:600;height:Ink.target;vertical-alignment:center;}
+                }
+                recent:=VerticalLayout {
+                    for entry in root.rooms:Rectangle {
+                        visible:entry.kind==0 && entry.project==root.scope && entry.folder=="inbox";
+                        height:self.visible ? Ink.target + 8px : 0px;clip:true;
+                        Tool {wide:true;width:parent.width;height:parent.height;label:entry.title;go=>{root.enter(entry.id);}}
+                    }
+                }
+            }
+        }
+    }
+    ReadingTrack {
+        transient:Ink.touch;dim:Ink.dim;viewport:list.visible-height;extent:list.content-height;offset:list.content-y;
+        x:parent.width - self.width + 4px;
+        scroll-to(y)=>{list.content-y=clamp(y,min(0px,list.visible-height - list.content-height),0px);}
+    }
+    if root.panel:Rectangle {
+
+        TouchArea {clicked=>{root.slot=-1;}}
+        Rectangle {
+            width:min(root.width - 12px,root.ask!="" ? 316px : 208px);
+            height:min(root.height - 6px,ops.preferred-height + 12px);
+            x:root.width - self.width - min(12px,root.side);
+            y:clamp(root.anchor + Ink.target + self.height<parent.height ? root.anchor + Ink.target:root.anchor - self.height,2px,max(2px,parent.height - self.height - 2px));
+            background:Ink.paper;border-radius:12px;border-width:1px;border-color:Ink.rule;
+            drop-shadow-blur:18px;drop-shadow-color:#0002;drop-shadow-offset-y:4px;
+            pane:=ScrollView {
+                property <Asset> file-info:root.assets[root.slot];
+                x:6px;y:6px;width:parent.width - 12px;height:parent.height - 12px;
+                horizontal-scrollbar-policy:always-off;vertical-scrollbar-policy:always-off;content-width:self.visible-width;
+                ops:=VerticalLayout {
+                    alignment:start;
+                    if root.ask=="":VerticalLayout {
+                        if pane.file-info.pdf:Tool {
+                            wide:true;icon:@image-url("icons/document.svg");label:pane.file-info.parsing?"正在解析":"用 MinerU 解析";
+                            enabled:root.available && !pane.file-info.parsing;go=>{root.ask="cloud";}
+                        }
+                        Tool {wide:true;icon:@image-url("icons/download.svg");label:"另存原件";enabled:root.available;
+                            go=>{root.file("download",root.selected-id);root.slot=-1;}}
+                        if pane.file-info.removable:Tool {
+                            wide:true;label:"移除";icon:@image-url("icons/trash.svg");
+                            enabled:root.available && !pane.file-info.parsing;
+                            go=>{root.confirmed=pane.file-info.copies;root.ask="remove";}
+                        }
+                    }
+                    if root.ask!="":VerticalLayout {
+                        padding:6px;spacing:6px;
+                        Text {text:pane.file-info.name;font-size:14px;font-weight:600;color:Ink.text;overflow:elide;}
+                        Text {
+                            text:root.ask=="cloud" ? "将原始 PDF 发送给 MinerU 解析。"
+                                : pane.file-info.shared ? (root.confirmed>1?"同时移除项目中的 "+root.confirmed+" 份相同文件。":"从项目中移除这份资料。")+"原有引用将无法打开。"
+                                : "从这次待发送的消息中移除？";
+                            wrap:word-wrap;font-size:14px;color:Ink.dim;
+                        }
+                        HorizontalLayout {
+                            alignment:end;spacing:8px;
+                            Tool {label:"取消";go=>{root.slot=-1;}}
+                            Tool {
+                                primary:true;danger:root.ask!="cloud";label:root.ask=="cloud"?"发送解析":"确认移除";enabled:root.available;
+                                go=>{
+                                    if root.ask=="cloud" {root.file("mineru",root.selected-id);}
+                                    else {root.manage("discard",root.selected-id,""+root.confirmed);}
+                                    root.slot=-1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

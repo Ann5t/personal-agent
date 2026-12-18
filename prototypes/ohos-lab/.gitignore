@@ -1,0 +1,13 @@
+**/build/
+**/oh_modules/
+**/.hvigor/
+.idea/
+local.properties
+*.log
+*.p12
+*.p7b
+*.cer
+entry/libs/
+build-profile.json5
+*.lock.json5
+.sign/

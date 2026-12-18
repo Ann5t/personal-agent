@@ -1,0 +1,127 @@
+import {ScrollView} from "std-widgets.slint";
+
+export component ReadingTrack inherits Rectangle {
+    in property <bool> transient;
+    private property <bool> scrolling;
+    changed offset => {
+        if root.transient {
+            root.scrolling=true;
+            idle.restart();idle.start();
+        }
+    }
+    idle:=Timer {running:false;interval:520ms;triggered=>{self.stop();root.scrolling=false;}}
+    in property <length> viewport;
+    in property <length> extent;
+    in property <length> offset;
+    in property <duration> speed:135ms;
+    in property <color> dim:#5c6869;
+    callback scroll-to(length);
+    property <length> overflow-y:max(0px,extent - viewport);
+    visible:overflow-y>0.5px;
+    width:16px;
+    property <length> thumb-size: min(self.height,max(26px,self.height*root.viewport/max(1px,root.extent)));
+    property <length> travel: self.height - thumb-size;
+    property <length> top: clamp(-root.offset / max(1px,root.overflow-y),0,1)*travel;
+    Rectangle {
+        y:parent.top; x:(parent.width - self.width)/2;
+        width:root.transient ? 3px : track.has-hover || track.pressed ? 8px : 5px;
+        height:parent.thumb-size; border-radius:5px;
+        background:root.dim;
+        opacity:root.transient ? (root.scrolling ? 0.32 : 0) : track.pressed ? 0.85 : track.has-hover ? 0.46 : 0.19;
+        animate opacity,width {duration:root.speed;}
+    }
+    track:=TouchArea {
+        enabled:!root.transient;
+        property <length> grab;
+        pointer-event(e)=>{
+            if e.kind==PointerEventKind.down && e.button==PointerEventButton.left {
+                if self.mouse-y < parent.top || self.mouse-y > parent.top + parent.thumb-size {
+                    self.grab=parent.thumb-size/2;
+                    root.scroll-to(-(self.mouse-y - self.grab)/max(1px,parent.travel)*root.overflow-y);
+                }else{self.grab=self.mouse-y - parent.top;}
+            }
+        }
+        moved=>{if self.pressed {root.scroll-to(-(self.mouse-y - self.grab)/max(1px,parent.travel)*root.overflow-y);}}
+    }
+}
+
+export component Compose inherits Rectangle {
+    in property <bool> touch;
+    in property <bool> night;
+    in property <color> ink:#202728;
+    in property <int> size:15;
+    in property <color> dim:#5c6869;
+    in property <color> rule:#dee4df;
+    in property <color> accent:#086956;
+    in property <color> paper:#fcfcfa;
+    in property <duration> speed:135ms;
+    in property <string> hint;
+    in property <bool> writable:true;
+    in property <bool> submit-on-enter:false;
+    callback edited(string);
+    callback submit();
+    callback focused();
+    forward-focus:input;
+    horizontal-stretch:1;
+    min-width:0px;
+    in-out property <string> draft;
+    in property <length> limit;
+    in property<bool> embedded;
+    out property<bool> typing:input.has-focus;
+    background: root.embedded ? transparent : root.night ? #202627 : #ffffff;
+    border-radius: 14px;
+    border-width: root.embedded ? 0px : 1px;
+    border-color: input.has-focus ? root.dim : root.rule;
+    height: clamp(input.preferred-height + 18px, 40px, limit);
+    property <length> overflow-y: max(0px, view.content-height - view.visible-height);
+    property <length> line: root.size * 1.65px;
+    function scroll-to(offset:length) {
+        view.content-y = clamp(offset, -overflow-y, 0px);
+    }
+    changed overflow-y => {scroll-to(view.content-y);}
+    view := ScrollView {
+        x:12px; y:(parent.height - self.height)/2; width:parent.width - 28px;
+        height:root.touch && parent.height - 18px < root.line * 1.5 ? min(parent.height - 18px,root.size * 1.4px) : parent.height - 18px;
+        horizontal-scrollbar-policy:always-off;
+        vertical-scrollbar-policy:always-off;
+        content-width:self.visible-width;
+        content-height:max(self.visible-height,input.preferred-height);
+        input:=TextInput {
+            enabled:root.writable;
+            changed has-focus => {if self.has-focus {root.focused();}}
+            accessible-label:"输入消息";
+            edited=>{root.edited(self.text);}
+            key-pressed(e)=>{
+                if root.submit-on-enter && e.text==Key.Return && !e.modifiers.shift {
+                    root.submit(); return accept;
+                }
+                return reject;
+            }
+            width:view.visible-width; height:view.content-height;
+            text<=>root.draft; single-line:false;wrap:word-wrap;
+            color:root.ink; font-size:root.size*1px;line-height-factor:1.12;
+            selection-background-color:root.accent;selection-foreground-color:root.paper;
+            page-height:view.visible-height;
+            cursor-position-changed(pos)=>{
+                if pos.y + view.content-y < 0px {root.scroll-to(-pos.y);}
+                else if pos.y + view.content-y + root.line > view.visible-height {
+                    root.scroll-to(view.visible-height - pos.y - root.line);
+                }
+            }
+        }
+    }
+    for side in 2: Rectangle {
+        x:view.x; width:view.width; height:view.height < root.line * 1.5 ? 3px : 13px;
+        y:side==0 ? view.y : view.y + view.height - self.height;
+        visible:side==0 ? view.content-y < -1px : root.overflow-y + view.content-y > 1px;
+        background:@linear-gradient(side==0 ? 180deg : 0deg, root.night ? #202627 : #fff, root.night ? #20262700 : #ffffff00);
+    }
+    if draft=="": Text {x:12px;y:9px;height:22px;vertical-alignment:center;text:root.hint;overflow:elide;width:parent.width - 24px;color:root.dim;font-size:root.size*1px;}
+    ReadingTrack {
+        transient:root.touch;
+        x:parent.width - 17px; y:10px; height:parent.height - 20px;
+        viewport:view.visible-height; extent:view.content-height; offset:view.content-y;
+        speed:root.speed; dim:root.dim;
+        scroll-to(y)=>{root.scroll-to(y);}
+    }
+}

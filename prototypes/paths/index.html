@@ -1,0 +1,1979 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:"
+  />
+  <title>Personal Agent · 体验原型</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--bg);
+      font:
+        15px/1.6 "Segoe UI",
+        "Microsoft YaHei UI",
+        sans-serif;
+      --bg: #faf9f5;
+      --ink: #1e3532;
+      --mut: #62716f;
+      --line: #dedfd7;
+      --acc: #126355;
+      --tint: #e4efe9;
+      --paper: #fff;
+      --fade: #f2f3ed;
+      --shadow: 0 12px 40px #1e42350b, 0 2px 6px #1e423506;
+      --radius: 20px;
+    }
+    body.B {
+      --bg: #f2f4f8;
+      --ink: #202c46;
+      --mut: #616d82;
+      --acc: #325bc1;
+      --tint: #e7edfc;
+      --line: #dce1eb;
+      --fade: #f3f6fb;
+      --radius: 12px;
+    }
+    button,
+    textarea,
+    input,
+    select {
+      font: inherit;
+      color: inherit;
+      border: 0;
+      background: none;
+    }
+    button,
+    select {
+      cursor: pointer;
+    }
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 36px;
+      padding: 6px 11px;
+      border-radius: 9px;
+      font-size: 14px;
+      text-align: left;
+      transition: background 0.14s;
+    }
+    button:hover {
+      background: var(--fade);
+      color: var(--acc);
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    button.on,
+    .on:hover {
+      background: var(--tint);
+      color: var(--acc);
+      font-weight: 600;
+    }
+    .primary,
+    .primary:hover {
+      background: var(--acc);
+      color: white;
+    }
+    .primary:hover {
+      filter: brightness(1.09);
+    }
+    svg.i {
+      width: 19px;
+      height: 19px;
+      flex: none;
+    }
+    button:focus-visible,
+    select:focus-visible {
+      outline: 2px solid var(--acc);
+      outline-offset: 2px;
+    }
+    ::selection {
+      background: #f6dda9;
+      color: #152a27;
+    }
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: var(--line) transparent;
+      caret-color: var(--acc);
+    }
+    h1,
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font-size: 32px;
+      letter-spacing: -0.035em;
+      line-height: 1.35;
+    }
+    h2 {
+      font-size: 21px;
+      letter-spacing: -0.025em;
+    }
+    h3 {
+      font-size: 16px;
+    }
+    small,
+    .sub {
+      font-size: 13px;
+      color: var(--mut);
+    }
+    .row,
+    header,
+    .tools,
+    .brand,
+    .between {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .between {
+      justify-content: space-between;
+    }
+    .grow {
+      flex: 1;
+      min-width: 0;
+    }
+    .trim {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .icon {
+      padding: 8px;
+      position: relative;
+    }
+    .dot:after {
+      content: "";
+      position: absolute;
+      right: 6px;
+      top: 5px;
+      border: 2px solid var(--bg);
+      background: #db6948;
+      width: 7px;
+      height: 7px;
+      border-radius: 100%;
+    }
+    #app {
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      flex: none;
+      padding: 13px 3vw;
+      gap: 12px;
+    }
+    .brand {
+      font-weight: 650;
+      font-size: 17px;
+      letter-spacing: -0.04em;
+      white-space: nowrap;
+    }
+    .brand svg {
+      width: 32px;
+      height: 32px;
+    }
+    .brand:hover {
+      background: transparent;
+    }
+    .switch {
+      display: flex;
+      background: #e7e9e5;
+      border-radius: 10px;
+      padding: 3px;
+    }
+    .B .switch {
+      background: #e5e9f0;
+    }
+    .switch button {
+      font-size: 13px;
+      min-height: 29px;
+      padding: 3px 12px;
+      border-radius: 7px;
+      color: var(--mut);
+    }
+    .switch .chosen {
+      background: white;
+      color: var(--ink);
+      box-shadow: 0 1px 4px #172d3315;
+      font-weight: 600;
+    }
+    main {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      position: relative;
+    }
+    .B header {
+      padding: 9px 20px;
+      border-bottom: 1px solid var(--line);
+      background: white;
+    }
+    .B main {
+      gap: 14px;
+      padding: 14px 16px 16px 0;
+    }
+    aside {
+      width: 211px;
+      flex: none;
+      overflow: auto;
+      padding: 5px 0 0 14px;
+    }
+    aside button {
+      width: 100%;
+      justify-content: flex-start;
+      min-height: 40px;
+    }
+    aside .primary {
+      justify-content: center;
+      margin-bottom: 8px;
+    }
+    aside small {
+      display: block;
+      margin: 25px 10px 6px;
+      font-weight: 600;
+    }
+    #center {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      overflow: hidden;
+    }
+    .B #center,
+    .B #pane {
+      background: white;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+    }
+    .scroll {
+      overflow: auto;
+      min-height: 0;
+      flex: 1;
+      overscroll-behavior: contain;
+    }
+    .wrap {
+      max-width: 748px;
+      margin: auto;
+      width: 100%;
+      padding: 0 24px;
+    }
+    .home {
+      display: flex;
+      min-height: 100%;
+      align-items: center;
+      justify-content: center;
+      padding: 18px 0 6vh;
+    }
+    .home h1 {
+      text-align: center;
+      font-family: "Songti SC", "SimSun", serif;
+      font-size: 34px;
+      letter-spacing: 0.04em;
+      margin: 6px 0 28px;
+    }
+    .scene {
+      display: block;
+      width: min(430px, 100%);
+      height: auto;
+      margin: auto;
+    }
+    .composer {
+      border: 1px solid #cdd5cc;
+      box-shadow: var(--shadow);
+      border-radius: var(--radius);
+      background: var(--paper);
+      padding: 14px 14px 11px;
+    }
+    .B .composer {
+      border-color: #d2dbea;
+    }
+    .composer:focus-within {
+      border-color: var(--acc);
+      box-shadow: 0 0 0 3px var(--tint);
+    }
+    textarea {
+      display: block;
+      width: 100%;
+      resize: none;
+      outline: none;
+      min-height: 55px;
+      max-height: 130px;
+      padding: 1px 5px;
+      font-size: 16px;
+      line-height: 1.6;
+    }
+    textarea::placeholder,
+    input::placeholder {
+      color: #858f90;
+    }
+    .tools {
+      gap: 3px;
+    }
+    .tools button:not(.primary) {
+      color: var(--mut);
+    }
+    .send {
+      width: 37px;
+      height: 37px;
+      padding: 6px;
+      border-radius: 50%;
+    }
+    .B .send {
+      border-radius: 9px;
+    }
+    .tools select {
+      font-size: 13px;
+      max-width: 140px;
+    }
+    .recent {
+      margin-top: 32px;
+    }
+    .line {
+      border-bottom: 1px solid var(--line);
+      padding: 13px 4px;
+      border-radius: 0;
+      width: 100%;
+      text-align: left;
+      justify-content: start;
+      gap: 12px;
+    }
+    .line span.grow {
+      display: block;
+    }
+    .line:last-child {
+      border-bottom: 0;
+    }
+    .line small {
+      display: block;
+      font-weight: 400;
+    }
+    .line .i {
+      color: var(--mut);
+    }
+    .line:hover {
+      background: transparent;
+    }
+    .line:hover .i {
+      color: var(--acc);
+    }
+    .line .badge {
+      color: #a6462a;
+      font-size: 12px;
+    }
+    .title {
+      flex: none;
+      padding: 12px 21px;
+      min-height: 62px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .A .title {
+      max-width: 750px;
+      margin: auto;
+      width: 100%;
+    }
+    .conversation {
+      padding: 22px 25px 32px;
+      max-width: 748px;
+      margin: auto;
+      overflow-wrap: anywhere;
+    }
+    .me {
+      width: fit-content;
+      margin: 22px 0 22px auto;
+      background: var(--tint);
+      border-radius: 17px 17px 4px 17px;
+      padding: 11px 17px;
+      max-width: 86%;
+      white-space: pre-wrap;
+    }
+    .answer {
+      margin-bottom: 24px;
+      line-height: 1.85;
+      font-size: 16px;
+    }
+    .answer p {
+      margin: 10px 0;
+    }
+    .answer h2 {
+      margin: 16px 0 8px;
+    }
+    .cite {
+      background: var(--fade);
+      font-size: 13px;
+      color: var(--acc);
+      min-height: 29px;
+      padding: 3px 8px;
+      margin: 3px 0;
+    }
+    .cite .i {
+      width: 15px;
+    }
+    .foot {
+      padding: 8px 20px 16px;
+      flex: none;
+    }
+    .foot textarea {
+      min-height: 34px;
+    }
+    .foot .composer {
+      padding: 10px;
+    }
+    .foot .sub {
+      margin-bottom: 6px;
+    }
+    #pane {
+      display: flex;
+      flex-direction: column;
+      width: 36%;
+      max-width: 530px;
+      min-width: 310px;
+      flex: none;
+      background: white;
+    }
+    .A #pane {
+      border-left: 1px solid var(--line);
+    }
+    #pane .scroll {
+      padding: 18px 23px 42px;
+    }
+    #pane h2 {
+      margin: 5px 0 14px;
+    }
+    #pane p {
+      margin: 12px 0;
+      line-height: 1.85;
+    }
+    .field {
+      background: var(--fade);
+      padding: 11px;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .field input {
+      width: 100%;
+      outline: none;
+    }
+    .field:focus-within {
+      border-color: var(--acc);
+    }
+    .B .home {
+      align-items: start;
+      padding: 0;
+    }
+    .B .wrap {
+      max-width: 880px;
+    }
+    .cover {
+      background: #173466;
+      color: white;
+      border-radius: 14px;
+      overflow: hidden;
+      position: relative;
+      padding: 28px;
+      margin: 24px 0 22px;
+    }
+    .cover > svg {
+      pointer-events: none;
+      position: absolute;
+      right: 0;
+      top: 0;
+      height: 100%;
+      max-width: 65%;
+    }
+    .cover h1,
+    .cover p,
+    .cover button {
+      position: relative;
+    }
+    .cover p {
+      color: #dce7ff;
+      font-size: 14px;
+    }
+    .cover button {
+      background: white;
+      color: #25498e;
+      margin-top: 18px;
+    }
+    .cover h1 {
+      margin: 7px 0;
+      font-size: 27px;
+    }
+    .tabs {
+      display: flex;
+      border-bottom: 1px solid var(--line);
+      gap: 18px;
+    }
+    .tabs button {
+      border-radius: 0;
+      padding: 10px 1px;
+      border-bottom: 2px solid transparent;
+    }
+    .tabs .sel {
+      color: var(--acc);
+      border-color: currentColor;
+      font-weight: 600;
+    }
+    .note {
+      border-left: 3px solid var(--acc);
+      background: var(--fade);
+      padding: 12px 16px;
+      margin: 15px 0;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .muted {
+      color: var(--mut);
+    }
+    .space {
+      margin: 20px 0;
+    }
+    .sm {
+      font-size: 13px;
+    }
+    .link {
+      color: var(--acc);
+      padding: 4px 6px;
+    }
+    .thin {
+      border: 1px solid var(--line);
+    }
+    .wrapbtn {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    mark {
+      background: #ffe6a2;
+      color: #232e3a;
+    }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      font-variant-numeric: tabular-nums;
+    }
+    td,
+    th {
+      text-align: left;
+      border-bottom: 1px solid var(--line);
+      padding: 8px;
+    }
+    code {
+      display: block;
+      background: var(--fade);
+      padding: 12px;
+      border-radius: 8px;
+      white-space: pre-wrap;
+    }
+    #pop {
+      position: fixed;
+      z-index: 6;
+      bottom: 22px;
+      left: 50%;
+      transform: translateX(-50%);
+      border-radius: 12px;
+      background: #223339;
+      color: white;
+      padding: 10px 16px;
+      max-width: 90%;
+      width: max-content;
+    }
+    #pop:empty {
+      display: none;
+    }
+    #ask {
+      position: fixed;
+      z-index: 9;
+      box-shadow: var(--shadow);
+    }
+    .mobile {
+      display: none;
+    }
+    .strip {
+      font-size: 13px;
+      background: #fff2d8;
+      text-align: center;
+      color: #74460f;
+      padding: 4px;
+    }
+    .strip button {
+      min-height: 20px;
+      text-decoration: underline;
+    }
+    .scope {
+      font-size: 13px;
+      color: var(--mut);
+      padding-left: 6px;
+    }
+    .status {
+      font-size: 13px;
+      color: var(--acc);
+      line-height: 1.6;
+    }
+    .tag {
+      font-size: 12px;
+      color: var(--mut);
+      padding: 0 8px;
+    }
+    .banner {
+      padding: 10px 14px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      margin: 14px 0;
+    }
+    .banner button {
+      color: var(--acc);
+    }
+    @media (max-width: 1100px) {
+      .B:has(#pane) aside {
+        display: none;
+      }
+      .B:has(#pane) .mobile {
+        display: inline-flex;
+      }
+    }
+    @media (max-width: 840px) {
+      aside,
+      .wide,
+      .tag {
+        display: none;
+      }
+      .mobile {
+        display: inline-flex;
+      }
+      .B main {
+        padding: 0;
+      }
+      .B #center,
+      .B #pane {
+        border-radius: 0;
+        border: 0;
+      }
+      header,
+      .B header {
+        padding: 9px 12px;
+        gap: 4px;
+      }
+      #pane {
+        position: absolute;
+        inset: 0;
+        max-width: none;
+        width: 100%;
+        min-width: 0;
+        z-index: 3;
+      }
+      .title {
+        padding: 8px 12px;
+        min-height: 52px;
+      }
+      .home {
+        padding: 8px 0 30px;
+      }
+      .conversation {
+        padding: 10px 17px 30px;
+      }
+      .wrap,
+      .foot {
+        padding-left: 16px;
+        padding-right: 16px;
+      }
+      .foot {
+        padding-bottom: 10px;
+      }
+      .cover {
+        margin: 16px 0;
+        padding: 19px;
+      }
+      .home h1 {
+        font-size: 28px;
+      }
+      .switch button {
+        padding: 4px 8px;
+      }
+      .brand {
+        padding: 2px;
+      }
+      .brand svg {
+        width: 28px;
+      }
+      .tools select {
+        max-width: 110px;
+      }
+      .recent {
+        margin-top: 20px;
+      }
+      .line {
+        padding: 11px 2px;
+      }
+      .B .cover h1 {
+        font-size: 23px;
+      }
+      .me {
+        margin: 12px 0 16px auto;
+      }
+    }
+    @media (max-width: 550px) {
+      .brand span,
+      .optional {
+        display: none;
+      }
+      .tools {
+        gap: 0;
+      }
+      .tools button {
+        padding: 7px;
+      }
+      .switch button {
+        font-size: 12px;
+      }
+      .scene {
+        width: 92%;
+      }
+      .cover > svg {
+        opacity: 0.5;
+      }
+      .home h1 {
+        font-size: 26px;
+      }
+      .title .icon {
+        padding: 6px;
+      }
+      .B .wrap .between h2 {
+        font-size: 18px;
+      }
+      .foot .composer {
+        padding: 7px;
+      }
+      .line {
+        gap: 8px;
+      }
+      header .icon {
+        padding: 7px;
+      }
+      .composer {
+        padding: 10px;
+      }
+      .scope {
+        max-width: 95px;
+      }
+      .tabs {
+        gap: 17px;
+      }
+      .answer {
+        font-size: 15px;
+      }
+    }
+    @media (max-height: 530px) {
+      header,
+      .B header {
+        padding: 3px 10px;
+      }
+      .title {
+        min-height: 38px;
+        padding: 2px 12px;
+      }
+      .foot {
+        padding: 4px 12px;
+      }
+      .foot .composer {
+        display: flex;
+        align-items: center;
+        padding: 2px;
+      }
+      .foot textarea {
+        min-height: 26px;
+        max-height: 56px;
+      }
+      .foot .tools .grow,
+      .foot .tools .scope,
+      .scene {
+        display: none;
+      }
+      .home h1 {
+        margin: 10px auto 16px;
+      }
+      #pane {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        max-width: none;
+        z-index: 3;
+      }
+      .B main {
+        padding: 0;
+      }
+    }
+    .preview {
+      font-size: 14px;
+      line-height: 1.85;
+      color: var(--mut);
+      margin: 6px 0 14px;
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .docpaper {
+      padding: 20px 0;
+      border-top: 1px solid var(--line);
+      margin-top: 22px;
+    }
+    .docpaper small {
+      letter-spacing: 0.06em;
+    }
+    .docpaper .note {
+      font-size: 16px;
+      line-height: 1.95;
+    }
+    .B .cover {
+      padding: 23px;
+    }
+    .B .cover button {
+      gap: 10px;
+    }
+    .B .cover > svg {
+      right: -18px;
+    }
+    .B .title {
+      min-width: 0;
+    }
+    .B #pane {
+      width: 32%;
+      min-width: 295px;
+    }
+    @media (max-width: 840px) {
+      .B #pane {
+        width: 100%;
+        min-width: 0;
+      }
+      .tools .optional {
+        display: flex;
+      }
+      .B .cover {
+        padding: 18px;
+      }
+    }
+    @media (max-width: 500px) {
+      .B .cover > svg {
+        right: -75px;
+      }
+      .tools .optional {
+        font-size: 0;
+        gap: 0;
+      }
+      .home h1 {
+        font-size: 24px;
+      }
+      .tools select {
+        min-width: 0;
+      }
+      .brand {
+        gap: 0;
+      }
+    }
+    @media (max-height: 530px) {
+      .B #pane {
+        width: 100%;
+      }
+      .foot .tools select {
+        display: none;
+      }
+    }
+    @media (max-width: 840px), (max-height: 530px) {
+      main:has(#pane) #center {
+        visibility: hidden;
+      }
+      main:has(#pane) aside {
+        display: none;
+      }
+    }
+    @media (max-height: 530px) {
+      .B .cover {
+        margin: 8px 0;
+        padding: 10px 14px;
+      }
+      .cover p {
+        display: none;
+      }
+      .B .cover h1 {
+        font-size: 21px;
+        margin: 0;
+      }
+      .cover button {
+        margin-top: 6px;
+      }
+      .foot .tools .optional {
+        display: none;
+      }
+    }
+  </style>
+  <div id="app"></div>
+  <div id="pop" role="status"></div>
+  <button hidden id="ask" class="primary" style="display: none">单独问一句</button>
+  <script>
+    const $ = (s) => document.querySelector(s),
+      esc = (t) =>
+        String(t ?? "")
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;")
+          .replaceAll('"', "&quot;");
+    const paths = {
+      plus: "M12 5v14M5 12h14",
+      send: "M12 20V4M5 11l7-7 7 7",
+      hist: "M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v6l3 2",
+      search: "M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0M15.5 16l5.5 5",
+      book: "M3 5q5-2 9 1 4-3 9-1v15q-5-2-9 0-4-2-9 0ZM12 6v14",
+      x: "M6 6l12 12M18 6 6 18",
+      doc: "M5 3h9l5 5v13H5ZM14 3v6h5M8 13h8M8 17h5",
+      folder: "M2 5h8l2 3h10v12H2Z",
+      arrow: "M4 12h16m-6-6 6 6-6 6",
+      back: "M20 12H4m6 6-6-6 6-6",
+      chat: "M21 11a9 8 0 0 1-12 8l-6 2 1.5-5A9 8 0 1 1 21 11Z",
+      spark: "M11 3Q10 12 2 13q8 1 9 9 1-8 9-9-8-1-9-10ZM19 2v6m-3-3h6",
+      clip: "M9 13l6-6a2 2 0 0 1 3 3L9 19a4 4 0 0 1-6-6L14 2a6 6 0 0 1 8 8L11 21",
+      more: "M4 12h1m6 0h1m6 0h1",
+      archive: "M3 4h18v5H3ZM5 9v11h14V9M10 13h4",
+      switch: "M5 5h16L17 1M19 19H3l4 4",
+      menu: "M3 6h18M3 12h18M3 18h18",
+      play: "M7 4v16l13-8Z",
+      stop: "M5 5h14v14H5Z",
+      help: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 4 2.8q-1 .3-1 2.2m0 3v.1",
+      lab: "M8 3h8m-6 0v7L3 20q0 1 2 1h14q2 0 2-1l-7-10V3M7 15h10",
+      monitor: "M2 4h20v13H2ZM8 21h8m-4-4v4",
+    };
+    function icon(n) {
+      return n
+        ? '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' +
+            paths[n] +
+            '"/></svg>'
+        : "";
+    }
+    function btn(act, label = "", ic = "", cl = "", tip = "") {
+      return (
+        '<button data-do="' +
+        act +
+        '" class="' +
+        cl +
+        '" ' +
+        (tip ? 'title="' + tip + '" aria-label="' + tip + '"' : "") +
+        ">" +
+        icon(ic) +
+        label +
+        "</button>"
+      );
+    }
+    const ib = (a, i, t, c = "") => btn(a, "", i, "icon " + c, t);
+    function scene() {
+      let r = 43,
+        rand = () => (r = (r * 16807) % 2147483647) / 2147483647;
+      let o =
+        '<svg class="scene" viewBox="0 0 600 164" aria-hidden="true"><defs><linearGradient id="fog" x2="0" y2="1"><stop stop-color="#faf9f5" stop-opacity="0"/><stop offset="1" stop-color="#faf9f5"/></linearGradient><linearGradient id="fade"><stop stop-color="white" stop-opacity="0"/><stop offset=".28" stop-color="white"/><stop offset=".72" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></linearGradient><mask id="edges"><rect width="600" height="164" fill="url(#fade)"/></mask></defs><g mask="url(#edges)"><circle cx="352" cy="65" r="32" fill="#e99865"/>';
+      for (let k = 0; k < 5; k++) {
+        let d = "M0 164",
+          trees = "";
+        for (let x = 0; x <= 600; x += 2) {
+          let y =
+            68 +
+            14 * k +
+            12 * Math.sin(x / 34 + k * 2) +
+            9 * Math.sin(x / 55 - k) +
+            5 * Math.sin(x / 13 + k) +
+            rand() * 3 +
+            11 * Math.cos((x - 300) / 60);
+          d += "L" + x + " " + y.toFixed(1);
+          if (k > 1 && rand() > 0.32) {
+            let h = 3 + rand() * (k * 4);
+            trees += "M" + x + " " + y + "l2 -" + h + " 2 " + h + "Z";
+          }
+        }
+        o +=
+          '<path fill="' +
+          ["#d3dcd3", "#abc6bd", "#82aca0", "#48857c", "#195e56"][k] +
+          '" d="' +
+          d +
+          "L600 164Z" +
+          trees +
+          '"/><rect y="' +
+          (56 + 14 * k) +
+          '" width="600" height="75" fill="url(#fog)"/>';
+      }
+      return (
+        o +
+        '<rect y="126" width="600" height="39" fill="url(#fog)"/><path stroke="#32534b" fill="none" stroke-width="2" d="M228 42q8-3 13 4 3-8 13-9M265 22q6-2 10 3 3-6 9-6M260 50q5-2 9 2 2-5 7-6"/></g></svg>'
+      );
+    }
+    function lens() {
+      let s =
+        '<svg viewBox="0 0 340 190" aria-hidden="true"><path stroke="#96cef6" opacity=".5" d="M0 100h340M195 0v190"/>';
+      for (let i = 0; i < 32; i++)
+        s +=
+          '<ellipse cx="' +
+          (168 + 2 * i) +
+          '" cy="96" rx="' +
+          (37 + i * 1.8) +
+          '" ry="89" transform="rotate(' +
+          (i * 2 - 26) +
+          ' 204 96)" stroke="' +
+          (i % 5 ? "#7cadee" : "#a5eeec") +
+          '" opacity="' +
+          (0.26 + i * 0.014) +
+          '" stroke-width=".9" fill="none"/>';
+      return s + '<circle cx="195" cy="100" r="4" fill="#d2fbff"/></svg>';
+    }
+    const logo =
+      '<svg viewBox="0 0 32 32" fill="currentColor" style="color:var(--acc)">' +
+      Array.from(
+        { length: 8 },
+        (_, i) => '<ellipse cx="16" cy="8" rx="3.15" ry="7" transform="rotate(' + i * 45 + ' 16 16)"/>',
+      ).join("") +
+      "</svg>";
+    const projects = ["独立对话", "光学实验", "相机标定", "周末计划"];
+    const docs = [
+      {
+        p: 1,
+        t: "实验课通知 · 初版",
+        date: "12 月 10 日",
+        body: "请于周三上午 9:00 到 A201 集合。实验准备要求另行通知。",
+      },
+      {
+        p: 1,
+        t: "实验课通知 · 更正",
+        date: "12 月 15 日",
+        body: "原定周三的实验调整至周五下午 3:30，地点改为 B307。请带上实验报告。原通知中的时间和地点作废。",
+      },
+      {
+        p: 1,
+        t: "测量记录",
+        date: "12 月 15 日",
+        body: "同一组条件下，三次读数依次为 2 mm、4 mm、6 mm。仪器分辨率没有记录。",
+      },
+      {
+        p: 2,
+        t: "标定试跑记录",
+        date: "12 月 14 日",
+        body: "第一组平均重投影误差 0.48 px，边缘有两个异常点。第二组尚未完成。",
+      },
+      {
+        p: 3,
+        t: "周末备忘",
+        date: "12 月 13 日",
+        body: "周六下午有空。出门之前先看是否有票，不想为了赶场跑太远。",
+      },
+    ];
+    const schedule =
+      "<h2>周五 15:30，B307 实验室</h2><p>带上实验报告。周三上午去 A201 是原来的安排，老师后来改了时间和地点。</p>";
+    const measure =
+      '<h2>三次读数的均值是 4 毫米</h2><p>三次测量的条件相同，可以先用算术平均值估计。</p><table><tr><th>测量</th><th>读数（mm）</th></tr><tr><td>第一次</td><td>2</td></tr><tr><td>第二次</td><td>4</td></tr><tr><td>第三次</td><td>6</td></tr></table><h2>计算过程</h2><p>把三次读数加起来，再除以测量次数。</p><p style="font:24px Georgia,serif">x̄ = (2 + 4 + 6) / 3 = 4 mm</p><code>sum([2, 4, 6]) / 3  # 4.0</code><h2>能判断误差吗？</h2><p>最大值和最小值差了 4 毫米，这描述的是读数的分散程度。要判断是否存在系统偏差，还需要仪器分辨率和参考值。</p>';
+    const news =
+      "研究回放有权限限制，但公开摘要里有一个容易忽略的区别。用 AI 写完一段文字后能否马上复述，和借助 AI 查资料后能否记住知识，测的并非同一件事。复习时可以试试合上资料，用自己的话说出关键步骤。";
+    const init = () => ({
+      docs,
+      rooms: [
+        {
+          p: 1,
+          t: "实验课到底改到什么时候？",
+          q: "老师后来怎么说的？我要带什么？",
+          a: schedule,
+          refs: [1, 0],
+          time: "刚刚",
+        },
+        {
+          p: 2,
+          t: "复核相机标定结果",
+          q: "第二组数据要重跑吗？",
+          a: "第一组边缘有两个异常点。建议先在相同条件下重跑，再比较误差。",
+          refs: [3],
+          time: "昨天",
+        },
+        {
+          p: 3,
+          t: "周六下午去哪里？",
+          q: "不想赶场，有什么安排？",
+          a: "先留出一个下午，只选一个地方。出发前再查有没有票。",
+          refs: [4],
+          time: "周一",
+        },
+        {
+          p: 1,
+          t: "三次测量的均值和误差",
+          q: "三次读数怎么算？",
+          a: measure,
+          refs: [2],
+          arch: true,
+          time: "上周",
+        },
+        { p: 0, t: "AI 会影响我们记住知识吗？", q: "", a: news, refs: [], time: "新发现", hidden: true },
+      ],
+      draft: {},
+      pos: {},
+      task: null,
+      read: false,
+      offline: false,
+    });
+    let db;
+    try {
+      db = JSON.parse(localStorage.getItem("paPathsV1"));
+    } catch {}
+    db = db || init();
+    let mode = location.hash == "#B" ? "B" : "A",
+      id = -1,
+      p = mode == "A" ? 0 : 1,
+      pane = "",
+      tab = "work",
+      doc = 1,
+      query = "",
+      side = "",
+      timer,
+      mark = "",
+      toastTimer,
+      historyStack = [],
+      home = true;
+    function save() {
+      try {
+        localStorage.setItem("paPathsV1", JSON.stringify(db));
+      } catch {}
+    }
+    function toast(t) {
+      clearTimeout(toastTimer);
+      $("#pop").textContent = t;
+      toastTimer = setTimeout(() => ($("#pop").textContent = ""), 2600);
+    }
+    const key = () => (id < 0 ? "new" + p : "room" + id),
+      room = () => db.rooms[id],
+      draft = () => db.draft[key()] || "";
+    function remember() {
+      let el = $("#reading");
+      if (el) db.pos[key()] = el.scrollTop;
+      save();
+    }
+    function nav(i, project, rememberLast = true) {
+      remember();
+      if (rememberLast) historyStack.push([id, p, home, tab]);
+      id = i;
+      p = project ?? room()?.p ?? 0;
+      home = i < 0;
+      tab = "work";
+      pane = "";
+      query = "";
+      mark = "";
+      if (mode == "B" && p && innerWidth >= 1150 && innerHeight > 530) {
+        doc = room()?.refs[0] ?? db.rooms[latest(p)[0]]?.refs[0] ?? db.docs.findLastIndex((d) => d.p == p);
+        pane = "doc";
+      }
+      if (id == 4) {
+        db.read = true;
+        room().hidden = false;
+      }
+      draw();
+    }
+    function renderTop() {
+      return (
+        "<header>" +
+        btn("home", logo + "<span>Personal Agent</span>", "", "brand", "返回首页") +
+        '<div class="grow"></div><div class="switch" aria-label="体验方案">' +
+        ["A", "B"]
+          .map((s, i) => btn(s, s + (i ? " 项目" : " 对话"), "", mode == s ? "chosen" : ""))
+          .join("") +
+        '</div><div class="grow"></div>' +
+        (mode == "B"
+          ? ib("recent", "menu", "项目与历史", "mobile")
+          : ib("search", "search", "搜索历史 Ctrl K")) +
+        ib("news", "spark", "助手消息", db.read ? "" : "dot") +
+        ib("guide", "help", "试用说明与模拟操作") +
+        "</header>"
+      );
+    }
+    function sidebar() {
+      return (
+        "<aside>" +
+        btn("new", "新对话", "plus", "primary") +
+        btn("search", "查找对话", "search") +
+        btn("recent", "最近使用", "hist") +
+        "<small>我的项目</small>" +
+        projects
+          .map((t, i) =>
+            i ? btn("project:" + i, t, ["", "book", "lab", "folder"][i], p == i ? "on" : "") : "",
+          )
+          .join("") +
+        "<small>其他</small>" +
+        btn("archive", "已归档", "archive") +
+        btn("guide", "体验说明", "help") +
+        "</aside>"
+      );
+    }
+    function list(i, q = "") {
+      let r = db.rooms[i],
+        text = esc(r.t),
+        snip = "";
+      if (q) {
+        let content = [r.t, r.q, r.a, ...(r.more || []).map((m) => m.text)]
+            .join(" ")
+            .replace(/<[^>]*>/g, " "),
+          at = content.toLowerCase().indexOf(q.toLowerCase());
+        if (at < 0) return "";
+        snip =
+          '<small class="trim">' +
+          esc(content.slice(Math.max(at - 8, 0), at)) +
+          "<mark>" +
+          esc(content.slice(at, at + q.length)) +
+          "</mark>" +
+          esc(content.slice(at + q.length, at + 32)) +
+          "</small>";
+      }
+      return btn(
+        "room:" + i,
+        '<span class="grow"><span class="trim" style="display:block">' +
+          text +
+          "</span>" +
+          snip +
+          "</span><small>" +
+          (r.arch ? "归档" : r.time) +
+          "</small>",
+        r.arch ? "archive" : i == 4 ? "spark" : "chat",
+        "line",
+      );
+    }
+    function latest(scope) {
+      return db.rooms
+        .map((r, i) => i)
+        .filter((i) => !db.rooms[i].arch && !db.rooms[i].hidden && (scope == null || scope == db.rooms[i].p))
+        .sort((a, b) => (db.rooms[b].touched || -b) - (db.rooms[a].touched || -a));
+    }
+    function recent(scope) {
+      return (
+        latest(scope)
+          .map((i) => list(i))
+          .join("") || '<p class="sub space">还没有对话，直接问一句就好。</p>'
+      );
+    }
+    function composer() {
+      return (
+        '<div class="composer"><textarea id="input" rows="1" aria-label="消息" placeholder="' +
+        (id == 4 ? "回复这条发现…" : p ? "问问" + projects[p] + "里的事…" : "输入问题，或接着上次聊…") +
+        '">' +
+        esc(draft()) +
+        '</textarea><div class="tools">' +
+        ib("add", "plus", "添加资料或附件") +
+        (id < 0
+          ? '<select aria-label="对话范围" id="scope">' +
+            projects
+              .map(
+                (x, i) => '<option value="' + i + '" ' + (i == p ? "selected" : "") + ">" + x + "</option>",
+              )
+              .join("") +
+            "</select>"
+          : '<span class="scope trim">' + projects[p] + "</span>") +
+        btn("docs", "资料", "folder", "optional") +
+        '<div class="grow"></div>' +
+        ib("send", "send", "发送", "primary send") +
+        "</div></div>"
+      );
+    }
+    function doclist() {
+      return (
+        db.docs
+          .map((d, i) =>
+            d.p == p
+              ? btn(
+                  "doc:" + i,
+                  '<span class="grow">' + esc(d.t) + "<small>" + d.date + "</small></span>" + icon("arrow"),
+                  "doc",
+                  "line",
+                )
+              : "",
+          )
+          .reverse()
+          .join("") || '<p class="sub space">此处还没有资料。</p>'
+      );
+    }
+    function task() {
+      let t = db.task;
+      if (!t) return "";
+      return (
+        '<div class="banner between"><span class="status">' +
+        icon("monitor") +
+        " " +
+        esc(t.state) +
+        "</span>" +
+        btn("task", "查看进度", "arrow") +
+        "</div>"
+      );
+    }
+    function start() {
+      if (mode == "A" || !p || !home)
+        return (
+          '<div class="home"><div class="wrap">' +
+          scene() +
+          "<h1>今天想聊点什么？</h1>" +
+          composer() +
+          task() +
+          '<div class="recent"><div class="between"><strong>接着聊</strong>' +
+          btn("recent", "全部对话", "hist", "link") +
+          "</div>" +
+          latest()
+            .slice(0, 3)
+            .map((i) => list(i))
+            .join("") +
+          "</div></div></div>"
+        );
+      return (
+        '<div class="wrap"><div class="cover">' +
+        lens() +
+        "<p>项目空间</p><h1>" +
+        projects[p] +
+        "</h1>" +
+        btn("resume", latest(p).length ? "继续上次的讨论" : "开始讨论", "arrow") +
+        '</div><div class="tabs">' +
+        [
+          ["work", "讨论"],
+          ["docs", "资料"],
+          ["log", "结果"],
+        ]
+          .map(([k, t]) => btn("tab:" + k, t, "", k == tab ? "sel" : ""))
+          .join("") +
+        "</div>" +
+        (tab == "docs"
+          ? doclist() + btn("add", "添加项目资料", "plus", "link")
+          : tab == "log"
+            ? task() +
+              (p == 1
+                ? btn("room:3", "测量均值和误差 · 已归档", "archive", "line")
+                : p == 2
+                  ? btn("run", "重跑标定对比", "play", "line")
+                  : '<p class="space">暂无任务结果</p>')
+            : recent(p) +
+              (latest(p).length
+                ? '<div class="preview">' +
+                  esc(
+                    (db.rooms[latest(p)[0]].more?.at(-1)?.text || db.rooms[latest(p)[0]].a).replace(
+                      /<[^>]*>/g,
+                      " ",
+                    ),
+                  ) +
+                  "</div>"
+                : "") +
+              (p == 1
+                ? '<div class="docpaper"><small>归档中的相关结果</small>' + list(3) + "</div>"
+                : p == 2 && !db.task
+                  ? btn("run", "重跑标定对比", "play", "line")
+                  : "") +
+              task()) +
+        "</div>"
+      );
+    }
+    function cite(i) {
+      return btn("doc:" + i, esc(db.docs[i].t) + " " + icon("arrow"), "doc", "cite");
+    }
+    function reply(m) {
+      return m.mine
+        ? '<div class="me">' + esc(m.text) + "</div>"
+        : '<div class="answer">' + esc(m.text) + (m.refs || []).map(cite).join("") + "</div>";
+    }
+    function thread() {
+      const r = room();
+      return (
+        '<div class="conversation">' +
+        (r.q ? reply({ mine: true, text: r.q }) : '<p class="sub">助手发现 · 示例消息</p>') +
+        '<div class="answer">' +
+        (id == 0 ? schedule : id == 3 ? measure : esc(r.a)) +
+        '<div class="wrapbtn">' +
+        r.refs.map(cite).join("") +
+        "</div></div>" +
+        (r.a.includes("还没有实验资料") ? btn("optics", "打开光学实验", "book", "thin") : "") +
+        (id == 4 ? btn("bring", "引用到已有对话", "arrow", "thin") : "") +
+        (id == 1 ? btn("run", "重跑标定对比", "play", "thin") : "") +
+        (id == 1 || db.task?.room == id ? task() : "") +
+        (r.more || []).map(reply).join("") +
+        "</div>"
+      );
+    }
+    function content() {
+      return (
+        '<section id="center">' +
+        (id < 0
+          ? ""
+          : '<div class="title">' +
+            ib("back", "back", "返回") +
+            '<div class="grow trim"><small>' +
+            projects[p] +
+            '</small><h3 class="trim">' +
+            esc(room().t) +
+            "</h3></div>" +
+            ib("docs", "book", "查看资料") +
+            ib("options", "more", "对话选项") +
+            "</div>") +
+        '<div class="scroll" id="reading">' +
+        (id < 0 ? start() : thread()) +
+        "</div>" +
+        (room()?.arch
+          ? '<div class="foot wrap">' + btn("restore", "恢复后继续对话", "archive", "primary") + "</div>"
+          : id >= 0 || (mode == "B" && home && p)
+            ? '<div class="foot wrap">' + composer() + "</div>"
+            : "") +
+        "</section>"
+      );
+    }
+    function searchHits() {
+      return (
+        db.rooms
+          .map((r, i) => (!r.hidden ? list(i, query) : ""))
+          .reverse()
+          .join("") || '<p class="space muted">没有找到“' + esc(query) + "”。试试换个关键词。</p>"
+      );
+    }
+    function panel() {
+      let t = "",
+        s = "";
+      if (!pane) return "";
+      if (pane == "search") {
+        t = "查找对话";
+        s =
+          '<div class="field">' +
+          icon("search") +
+          '<input id="find" placeholder="搜正文，例如 B307" value="' +
+          esc(query) +
+          '"></div><p class="sub">所有项目 · 包含归档</p><div id="hits">' +
+          searchHits() +
+          "</div>";
+      }
+      if (pane == "recent") {
+        t = "全部对话";
+        s =
+          '<div class="wrapbtn">' +
+          btn("new", "新对话", "plus", "thin") +
+          btn("search", "查找", "search", "thin") +
+          btn("archive", "归档", "archive", "thin") +
+          '</div><p class="sub">项目</p>' +
+          projects.map((v, i) => (i ? btn("project:" + i, v, "folder", "line") : "")).join("") +
+          '<p class="sub">最近对话</p>' +
+          recent();
+      }
+      if (pane == "archive") {
+        t = "已归档";
+        s = db.rooms.map((r, i) => (r.arch ? list(i) : "")).join("") || "<p>还没有归档内容。</p>";
+      }
+      if (pane == "options") {
+        t = "对话选项";
+        s =
+          btn(
+            room()?.arch ? "restore" : "archiveIt",
+            room()?.arch ? "恢复对话" : "移入归档",
+            "archive",
+            "line",
+          ) +
+          btn("new", "另起对话", "plus", "line") +
+          btn("search", "查找对话", "search", "line");
+      }
+      if (pane == "docs") {
+        t = projects[p] + " · 资料";
+        s = p
+          ? '<p class="sub">本项目的所有对话都可使用。</p>' +
+            doclist() +
+            btn("add", "添加项目资料", "plus", "thin")
+          : "<p>独立对话不共享项目资料。</p>" +
+            btn("add", "添加到当前对话", "plus", "thin") +
+            '<p class="sub">也可以去项目里查看共享资料</p>' +
+            projects.map((v, i) => (i ? btn("project:" + i, v, "folder", "line") : "")).join("");
+      }
+      if (pane == "doc") {
+        let d = db.docs[doc];
+        t = "查阅原文";
+        s =
+          '<p class="sub">' +
+          projects[d.p] +
+          " / " +
+          d.date +
+          "</p><h2>" +
+          esc(d.t) +
+          '</h2><div class="note">' +
+          esc(d.body) +
+          "</div>" +
+          (doc < 2 ? btn("doc:" + (1 - doc), doc ? "对照初版" : "查看后来的更正", "switch", "link") : "") +
+          '<div class="space wrapbtn">' +
+          btn("askDoc", "在这里追问", "chat", "thin") +
+          btn("close", id < 0 ? "返回" : "回到对话", "back", "link") +
+          "</div>" +
+          '<div class="docpaper"><small>项目资料</small>' +
+          doclist() +
+          "</div>";
+      }
+      if (pane == "add") {
+        t = "添加文本";
+        s =
+          '<p class="sub">演示只保存在本机，请使用模拟内容。</p><div class="field"><textarea id="paste" placeholder="粘贴内容，或使用下方示例"></textarea></div><div class="wrapbtn space">' +
+          btn("sample", "填入示例", "", "thin") +
+          btn("attach", "放入输入框", "clip", "thin") +
+          (p ? btn("share", "存入" + projects[p], "folder", "primary") : "") +
+          "</div>";
+      }
+      if (pane == "news") {
+        t = "助手发现";
+        s =
+          '<p class="sub">阅读约 20 秒 · 示例</p><h2>' +
+          db.rooms[4].t +
+          "</h2><p>" +
+          news +
+          '</p><div class="wrapbtn">' +
+          btn("room:4", "去回复", "chat", "primary") +
+          btn("bring", "引用到对话", "arrow", "thin") +
+          "</div><p>" +
+          btn("read", "知道了，返回", "", "link") +
+          "</p>";
+      }
+      if (pane == "bring") {
+        t = "引用到哪次讨论？";
+        s =
+          '<p class="sub">只放入草稿，不会直接发送。</p>' +
+          db.rooms
+            .map((r, i) => (i != 4 && !r.arch ? btn("bringTo:" + i, esc(r.t), "chat", "line") : ""))
+            .join("");
+      }
+      if (pane == "side") {
+        t = "单独追问";
+        s =
+          '<p class="sub">不会追加到主对话</p><div class="note">' +
+          esc(mark) +
+          '</div><div id="mini">' +
+          esc(side) +
+          '</div><div class="field space"><input id="follow" placeholder="这里是什么意思？"></div>' +
+          btn("follow", "追问", "send", "primary");
+      }
+      if (pane == "task") {
+        t = "标定对比 · 模拟";
+        let a = db.task;
+        if (db.offline && a) a = { ...a, done: false, stop: false, state: "离线，暂时无法确认执行进度" };
+        s = a
+          ? "<h2>" +
+            esc(a.state) +
+            "</h2><p>" +
+            (a.done
+              ? "第二组平均误差 0.31 px，比第一组低 0.17 px。仍需查看边缘异常点。"
+              : a.stop
+                ? "已保留第一组结果，可重新开始。"
+                : "第一组结果已保存。可以离开，任务仍会继续。") +
+            '</p><div class="wrapbtn">' +
+            (a.done
+              ? btn("room:1", "打开结果", "arrow", "primary")
+              : a.stop
+                ? btn("run", "重新开始", "play", "primary")
+                : btn("stop", "停止", "stop", "thin") +
+                  btn("adjust", "补充边缘检查", "plus", "thin") +
+                  btn("finish", "模拟完成", "play", "primary")) +
+            "</div>"
+          : btn("run", "开始标定对比", "play", "primary");
+        s +=
+          "<p>" +
+          btn("network", db.offline ? "模拟恢复网络" : "模拟断网", "switch", "thin") +
+          btn("device", "模拟换设备", "monitor", "thin") +
+          "</p>";
+      }
+      if (pane == "guide") {
+        t = "体验说明";
+        s =
+          '<h2>用同一件事试试两种走法</h2><p>A 随手问，B 从项目接着做。顶部切换会回到对应首页，记录和草稿共用。</p><p class="sub">仅本地模拟。无真实模型、上传、连接或设备操作。请勿填写敏感信息。</p>' +
+          btn("room:0", "找最终安排，核对更正", "book", "line") +
+          btn("news", "写到一半，查看新发现", "spark", "line") +
+          btn("task", "让标定任务在后台运行", "lab", "line") +
+          btn("search", "搜“均值”，恢复旧对话", "search", "line") +
+          "<p>选中一句话可以单独追问。Ctrl / ⌘ K 查找，Esc 返回。</p>" +
+          btn("network", db.offline ? "恢复网络" : "模拟断网", "switch", "thin") +
+          btn("connect", "模拟首次连接", "monitor", "thin") +
+          "<p>" +
+          btn("reset", "重置本机演示", "", "link") +
+          "</p>";
+      }
+      if (pane == "connect") {
+        t = "连接服务端";
+        s =
+          "<h2>个人工作台</h2><p>这是连接流程演示，不读取任何账号或设备信息。</p>" +
+          btn("connectOk", "连接模拟设备", "monitor", "primary") +
+          btn("offline", "稍后再说", "", "link");
+      }
+      if (pane == "reset") {
+        t = "重置演示？";
+        s =
+          "<p>将清除这份原型里的草稿和模拟更改。</p>" +
+          btn("resetOk", "重置演示", "", "primary") +
+          btn("close", "取消", "", "link");
+      }
+      return (
+        '<section id="pane"><div class="title"><h3 class="grow trim">' +
+        t +
+        "</h3>" +
+        ib("close", "x", "关闭并返回") +
+        '</div><div class="scroll">' +
+        s +
+        "</div></section>"
+      );
+    }
+    function draw(end = false) {
+      document.body.className = mode;
+      $("#ask").style.display = "none";
+      $("#app").innerHTML =
+        renderTop() +
+        (db.offline
+          ? '<div class="strip">离线 · 草稿仅在本机保存 ' + btn("network", "重新连接") + "</div>"
+          : "") +
+        "<main>" +
+        (mode == "B" ? sidebar() : "") +
+        content() +
+        panel() +
+        "</main>";
+      if ($("#input")) autosize();
+      let box = $("#reading");
+      box.scrollTop = end ? box.scrollHeight : db.pos[key()] || 0;
+      if (pane == "search") $("#find").focus();
+      if (query && id >= 0 && !pane) {
+        let found = Array.from(box.querySelectorAll(".answer,.me,p")).find((e) =>
+          e.textContent.toLowerCase().includes(query.toLowerCase()),
+        );
+        if (found) {
+          found.style.background = "var(--tint)";
+          found.scrollIntoView({ block: "center" });
+        }
+      }
+      save();
+    }
+    function autosize() {
+      let t = $("#input");
+      t.style.height = "auto";
+      t.style.height = t.scrollHeight + "px";
+    }
+    function change(t) {
+      db.draft[key()] = t;
+      save();
+      if ($("#input")) {
+        $("#input").value = t;
+        autosize();
+        $("#input").focus();
+      }
+    }
+    function append(i, text, mine = false, refs = []) {
+      (db.rooms[i].more ??= []).push({ mine, text, refs });
+      db.rooms[i].time = "刚刚";
+      db.rooms[i].touched = Date.now();
+    }
+    function send() {
+      let s = draft().trim();
+      if (!s) return $("#input").focus();
+      if (db.offline) return toast("尚未发送，重新连接后可继续。");
+      let answer = "这是交互原型，没有调用模型。你可以试问“实验改到哪里了？”或“怎么算均值？”",
+        refs = [];
+      if (id == 4 || /记忆|AI|摘要/.test(s))
+        answer = "可以先自己回答一道题，再只查卡住的步骤。隔天不看资料再答一次，才能看出哪些内容留住了。";
+      else if (/均值|误差|测量/.test(s) && p == 1) {
+        answer = "均值是 4 毫米，计算是 (2 + 4 + 6) ÷ 3。";
+        refs = [2];
+      } else if (/标定|相机/.test(s) || p == 2) {
+        answer = db.task?.done
+          ? "第二组 0.31 px，比第一组低 0.17 px。"
+          : "第一组误差 0.48 px，第二组可以重跑。";
+        if (p == 2) refs = [3];
+      } else if (/周末|门票|约会/.test(s) || p == 3) {
+        answer = "周六下午留给一个地方，出发前先核对余票。";
+        if (p == 3) refs = [4];
+      } else if (p == 1 && /实验|教室|几点|更正|安排|时间|上课|哪里/.test(s)) {
+        answer = "周五下午 3:30，在 B307，记得带实验报告。周三的安排已经作废。";
+        refs = [1, 0];
+      } else if (!p && /实验|教室|上课/.test(s))
+        answer = "独立对话还没有实验资料。打开光学实验项目，在项目里提问就能查到更正。";
+      db.draft[key()] = "";
+      if (id < 0) {
+        let i =
+          db.rooms.push({ p, t: s.slice(0, 34), time: "刚刚", touched: Date.now(), q: s, a: answer, refs }) -
+          1;
+        nav(i, p);
+      } else {
+        append(id, s, true);
+        append(id, answer, false, refs);
+        draw(true);
+      }
+    }
+    function finish() {
+      let t = db.task;
+      if (!t || t.stop || t.done) return;
+      t.done = true;
+      t.state = "对比已完成";
+      append(
+        1,
+        "第二组平均误差 0.31 px，比第一组低 0.17 px。" + (t.extra ? "边缘仍有一个异常点，请复查。" : ""),
+      );
+      save();
+      if (!db.offline) {
+        let el = $("#input"),
+          focus = document.activeElement == el;
+        remember();
+        if (!pane || pane == "task" || pane == "doc") draw();
+        if (focus) $("#input")?.focus();
+        toast("标定对比已完成，结果保存在原对话。");
+      }
+    }
+    function choose(a) {
+      let [k, v] = a.split(":"),
+        i = Number(v);
+      remember();
+      if (["A", "B"].includes(k)) {
+        if (mode == k) boot();
+        else location.hash = k;
+        return;
+      }
+      if (k == "room") {
+        let q = query;
+        nav(i);
+        query = q;
+        if (q) pane = "";
+        draw();
+        query = "";
+        return;
+      }
+      if (k == "project") {
+        nav(-1, i);
+        if (mode == "A") pane = "docs";
+      } else if (k == "home") {
+        nav(-1, mode == "A" ? 0 : 1);
+        return;
+      } else if (k == "new") {
+        nav(-1, 0);
+        $("#input")?.focus();
+        return;
+      } else if (k == "optics") {
+        nav(0);
+        return;
+      } else if (k == "resume") {
+        nav(latest(p)[0] ?? -1, p);
+        return;
+      } else if (k == "back") {
+        let a = historyStack.pop() || [-1, mode == "A" ? 0 : 1, true, "work"];
+        [id, p, home, tab] = a;
+        pane = "";
+      } else if (k == "tab") {
+        tab = v;
+        db.pos[key()] = 0;
+      } else if (k == "doc") {
+        pane = "doc";
+        doc = i;
+      } else if (k == "send") return send();
+      else if (k == "close") {
+        pane = "";
+        query = "";
+      } else if (k == "restore") {
+        room().arch = false;
+        pane = "";
+        toast("已恢复，可以继续提问");
+      } else if (k == "archiveIt") {
+        room().arch = true;
+        pane = "";
+        toast("已归档，仍可从历史中恢复");
+      } else if (k == "search") {
+        pane = "search";
+        query = "";
+      } else if (k == "read") {
+        db.read = true;
+        db.rooms[4].hidden = false;
+        pane = "";
+      } else if (k == "bringTo") {
+        db.read = true;
+        db.rooms[4].hidden = false;
+        nav(i);
+        change(draft() + "\n引用「" + db.rooms[4].t + "」" + news + "\n");
+        return;
+      } else if (k == "sample") {
+        $("#paste").value = "补充说明：实验报告要附原始记录。";
+        return;
+      } else if (k == "attach" || k == "share") {
+        let val = $("#paste").value.trim();
+        if (!val) return toast("先输入要添加的内容");
+        pane = "";
+        if (k == "share") {
+          db.docs.push({ p, t: "补充资料 " + (db.docs.length + 1), date: "刚刚", body: val });
+          pane = "docs";
+        } else {
+          draw();
+          change(draft() + val + "\n");
+          return;
+        }
+      } else if (k == "askDoc") {
+        mark = db.docs[doc].body;
+        side = "";
+        pane = "side";
+      } else if (k == "follow") {
+        let t = $("#follow").value.trim();
+        if (!t) return $("#follow").focus();
+        side =
+          t +
+          "\n\n" +
+          (/B307|周三|实验课/.test(mark)
+            ? "以最新更正为准，周三的旧安排已经取消。"
+            : /误差|均值|毫米/.test(mark)
+              ? "均值是三次读数相加再除以 3。分散程度和测量偏差是两回事。"
+              : "模拟追问已留在这里，没有改变主对话。");
+      } else if (k == "run") {
+        if (db.offline) return toast("离线，尚未启动");
+        if (!db.task || db.task.done || db.task.stop) {
+          db.task = { state: "服务端已接收 · 正在对比", room: 1, until: Date.now() + 30000 };
+          clearTimeout(timer);
+          timer = setTimeout(finish, 30000);
+        }
+        pane = "task";
+      } else if (k == "finish") {
+        if (db.offline) return toast("请先重新连接");
+        finish();
+        pane = "task";
+      } else if (k == "stop" || k == "adjust") {
+        if (db.offline) return toast("当前离线，操作尚未送达");
+        if (k == "stop") {
+          db.task.stop = true;
+          db.task.state = "已停止";
+        } else {
+          db.task.extra = true;
+          db.task.state = "已接收 · 补查边缘误差";
+        }
+      } else if (k == "network" || k == "offline" || k == "connectOk") {
+        db.offline = k == "offline" || (k == "network" && !db.offline);
+        pane = "";
+        toast(db.offline ? "已模拟断网，输入会保留" : "已重新连接模拟服务");
+      } else if (k == "device") {
+        if (db.offline) db.offline = false;
+        nav(1);
+        pane = "task";
+        draw();
+        toast("模拟另一台设备打开同一任务");
+        return;
+      } else if (k == "resetOk") {
+        clearTimeout(timer);
+        db = init();
+        historyStack = [];
+        id = -1;
+        p = mode == "A" ? 0 : 1;
+        home = true;
+        tab = "work";
+        pane = "";
+        query = "";
+        draw();
+        return;
+      } else pane = k;
+      draw();
+    }
+    document.addEventListener("click", (e) => {
+      let b = e.target.closest("[data-do]");
+      if (b) choose(b.dataset.do);
+    });
+    document.oninput = (e) => {
+      if (e.target.id == "input") {
+        db.draft[key()] = e.target.value;
+        autosize();
+        save();
+      }
+      if (e.target.id == "find") {
+        query = e.target.value.trim();
+        $("#hits").innerHTML = searchHits();
+      }
+    };
+    document.onchange = (e) => {
+      if (e.target.id == "scope") {
+        let text = draft(),
+          next = +e.target.value;
+        if (text && db.draft["new" + next]) {
+          toast("目标已有草稿，原草稿已留在原处");
+        } else {
+          db.draft[key()] = "";
+          db.draft["new" + next] = text || db.draft["new" + next] || "";
+        }
+        nav(-1, next);
+        $("#input")?.focus();
+      }
+    };
+    document.onkeydown = (e) => {
+      if (e.isComposing) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() == "k") {
+        e.preventDefault();
+        choose("search");
+      }
+      if (e.key == "Escape") {
+        if (pane) choose("close");
+        else if (id >= 0) choose("back");
+      }
+      if (e.key == "Enter" && !e.shiftKey && e.target.id == "input") {
+        e.preventDefault();
+        send();
+      }
+      if (e.key == "Enter" && e.target.id == "follow") choose("follow");
+    };
+    document.onselectionchange = () => {
+      let s = getSelection(),
+        el = $("#ask");
+      if (!s.rangeCount || s.isCollapsed || !$(".conversation")?.contains(s.anchorNode)) {
+        el.style.display = "none";
+        return;
+      }
+      mark = s.toString();
+      let r = s.getRangeAt(0).getBoundingClientRect();
+      el.style.cssText =
+        "display:block;left:" +
+        Math.min(innerWidth - 130, Math.max(6, r.x)) +
+        "px;top:" +
+        Math.max(8, r.y - 45) +
+        "px";
+    };
+    $("#ask").onpointerdown = (e) => e.preventDefault();
+    $("#ask").onclick = () => {
+      side = "";
+      choose("side");
+    };
+    function boot() {
+      mode = location.hash == "#B" ? "B" : "A";
+      historyStack = [];
+      nav(-1, mode == "B" ? 1 : 0, false);
+    }
+    window.onhashchange = boot;
+    window.onpagehide = () => {
+      remember();
+      try {
+        sessionStorage.setItem("route", JSON.stringify({ id, p, mode, tab, query, pane, doc }));
+      } catch {}
+    };
+    function restorePage() {
+      if (performance.getEntriesByType("navigation")[0]?.type == "reload") {
+        let path;
+        try {
+          path = JSON.parse(sessionStorage.getItem("route"));
+        } catch {}
+        if (path?.mode == mode && (path.id < 0 || db.rooms[path.id])) {
+          id = path.id;
+          p = path.p;
+          home = id < 0;
+          tab = path.tab;
+          query = path.query;
+          doc = path.doc;
+          pane = ["search", "doc", "docs", "task"].includes(path.pane) ? path.pane : "";
+          draw();
+          return;
+        }
+      }
+      boot();
+    }
+    restorePage();
+    if (db.task && !db.task.stop && !db.task.done)
+      timer = setTimeout(finish, Math.max(0, db.task.until - Date.now()));
+  </script>
+</html>

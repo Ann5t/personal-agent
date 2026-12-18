@@ -38,3 +38,7 @@
 Thumbs.db
 /.idea/
 /.vscode/
+
+# Local system notification registrations and project service accounts
+harmony-push.json
+push-targets.sqlite3*

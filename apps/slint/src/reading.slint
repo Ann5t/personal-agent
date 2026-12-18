@@ -1,0 +1,19 @@
+// Shared by the chat window and the standalone reading experiment.
+// Theme-independent sizing and the light palette used in both views.
+export global Reading {
+    out property <int> size:15;
+    out property <color> paper:#fcfcfa;
+    out property <color> text:#202728;
+    out property <color> prompt:#eaf4f1;
+    out property <color> code:#f1f3f0;
+    out property <length> radius:14px;
+    pure public function measure(size:int)->length {return clamp(size * 48px,672px,816px);}
+    pure public function heading(size:int,level:int)->length {
+        return (size + (level==1 ? 7 : level==2 ? 4 : level==3 ? 2 : 1))*1px;
+    }
+    pure public function cell-font(base:int)->length {return max(13px,(base - 1) * 1px);}
+    pure public function tabular(space:length,count:int,ems:float,base:int)->bool {
+        return count>0 && space>=ems * Reading.cell-font(base) + 12px + max(0,count - 1)*8px;
+    }
+    pure public function mono(size:int)->length {return max(13,size - 1)*1px;}
+}

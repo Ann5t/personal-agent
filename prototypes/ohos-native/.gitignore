@@ -1,0 +1,6 @@
+artifacts/
+target/
+*.log
+*.png
+src/flow.rs
+src/quantities.rs

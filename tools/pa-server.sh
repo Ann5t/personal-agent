@@ -1,0 +1,98 @@
+#!/bin/sh
+set -eu
+umask 077
+base=${PA_SERVER_HOME:-"$HOME/.local/share/personal-agent"}
+export CODEX_HOME="${PA_CODEX_HOME:-$base/codex}"
+db="$base/data"
+app="$base/bin/agent-chat-service"
+addr=${PA_LISTEN:-127.0.0.1:38126}
+unit=${PA_UNIT:-personal-agent-chat}
+case "$unit" in ""|*[!a-zA-Z0-9_-]*) exit 2;; esac
+service="$HOME/.config/systemd/user/$unit.service"
+case "${1:-}" in
+ upgrade)
+    exec python3 -B "$(dirname "$0")/pa_maintenance.py" upgrade "$base" "$(dirname "$0")" ;;
+ backup|verify|restore|doctor|rollback)
+    mode=$1
+    shift
+    exec python3 -B "$base/bin/pa_maintenance.py" "$mode" "$base" "$@" ;;
+ install)
+    if [ -e "$app" ]; then echo "Existing installation: use upgrade" >&2; exit 1; fi
+    mkdir -p "$base/bin" "$db"
+    install -m 700 "${2:-$(dirname "$0")/agent-chat-service}" "$base/bin/service.new"
+    mv -f "$base/bin/service.new" "$app"
+    for helper in pa_maintenance.py media_job.py project_review.py memory_discovery.py discovery_job.py notification_review.py history_terms.py explore.py; do
+        if [ -f "$(dirname "$0")/$helper" ]; then
+            install -m 600 "$(dirname "$0")/$helper" "$base/bin/$helper.new"
+            mv -f "$base/bin/$helper.new" "$base/bin/$helper"
+        fi
+    done
+    install -m 700 "$0" "$base/bin/pa.new"
+    mv -f "$base/bin/pa.new" "$base/bin/pa"
+    echo "Installed: $base/bin/pa"
+    ;;
+ enable)
+    test -x "$app" || { echo "Run install first" >&2; exit 1; }
+    cli=$(command -v codex) || { echo "Install Codex CLI first" >&2; exit 1; }
+    systemctl --user show-environment >/dev/null
+    mkdir -p "$(dirname "$service")"
+    if [ -e "$service" ] && ! grep -Fxq '# Personal Agent managed unit' "$service"; then
+        echo "Refusing to replace unmanaged unit" >&2; exit 1
+    fi
+    # Store paths only. Do not copy the login shell environment into the unit.
+    for value in "$base" "$CODEX_HOME" "$cli" "$addr"; do
+        case "$value" in *'"'*|*'\\'*|*'%'*|*'$'*|*'
+'*) echo "Unsupported unit path or address" >&2; exit 1;; esac
+    done
+    tmp=$(mktemp "$service.XXXXXX")
+    cat > "$tmp" <<EOF
+# Personal Agent managed unit
+[Unit]
+Description=Personal Agent chat
+[Service]
+ExecStart="$base/bin/pa" start
+Environment="PA_SERVER_HOME=$base" "PA_CODEX_HOME=$CODEX_HOME" "PA_LISTEN=$addr"
+Environment="PATH=$(dirname "$cli"):/usr/local/bin:/usr/bin:/bin"
+EnvironmentFile=-$base/service.env
+Restart=on-failure
+RestartSec=3
+UMask=0077
+[Install]
+WantedBy=default.target
+EOF
+    mv "$tmp" "$service"
+    systemctl --user daemon-reload
+    systemctl --user enable "$unit.service"
+    systemctl --user restart "$unit.service"
+    ;;
+ disable)
+    grep -Fxq '# Personal Agent managed unit' "$service" || exit 1
+    systemctl --user disable --now "$unit.service"
+    rm -- "$service"
+    systemctl --user daemon-reload ;;
+ status) exec systemctl --user status "$unit.service" --no-pager ;;
+ login) exec codex login ;;
+ start) command -v codex >/dev/null || { echo "Install Codex CLI first" >&2; exit 1; }
+    if [ -f "$base/bin/media_job.py" ]; then
+        export PA_MEDIA_WORKER="${PA_MEDIA_WORKER:-$base/bin/media_job.py}"
+        interpreter="$base/media/bin/python"
+        if [ ! -x "$interpreter" ]; then interpreter=python3; fi
+        export PA_MEDIA_PYTHON="${PA_MEDIA_PYTHON:-$interpreter}"
+    fi
+    if [ -f "$base/bin/discovery_job.py" ]; then
+        export PA_DISCOVERY_WORKER="${PA_DISCOVERY_WORKER:-$base/bin/discovery_job.py}"
+        export PA_DISCOVERY_PYTHON="${PA_DISCOVERY_PYTHON:-python3}"
+    fi
+    exec "$app" --listen "$db" "$addr" ;;
+ invite-file)
+    file=$(mktemp "$base/invite-XXXXXXXX.pa1")
+    if "$app" --invite "$db" "${2:-$addr}" > "$file"; then
+        printf '%s\n' "$file"
+    else
+        rm -- "$file"; exit 1
+    fi ;;
+ invite) exec "$app" --invite "$db" "${2:-$addr}" ;;
+ devices) exec "$app" --devices "$db" ;;
+ revoke|restore-device) exec "$app" "--$1" "$db" "${2:?device id required}" ;;
+ *) echo "pa install [binary] | upgrade | rollback TAG | backup DIR | verify DIR | restore DIR NEW_HOME | doctor | login | start | enable | disable | status | invite [host:port] | invite-file [host:port] | devices | revoke ID | restore-device ID" ;;
+esac

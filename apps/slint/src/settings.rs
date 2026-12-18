@@ -1,0 +1,120 @@
+use crate::platform::{Services,Native};
+use crate::{Chat, HOME, Ink, Peer, cached, direct_mode, invitation, persist, write};
+use serde_json::{Value, json};
+use slint::{ComponentHandle, VecModel};
+use std::rc::Rc;
+
+pub fn load(ui: &Chat) {
+    if !direct_mode() || HOME.get().is_none() {
+        return;
+    }
+    let mode = cached("appearance")
+        .and_then(|v| v["mode"].as_i64())
+        .unwrap_or(0)
+        .clamp(0, 2);
+    ui.global::<Ink>().set_mode(mode as i32);
+    let saved = cached("connection").unwrap_or_default();
+    let address=saved["address"].as_str().unwrap_or("");
+    let host=address.rsplit_once(':').map_or("",|(host,_)|host.trim_matches(['[',']']));
+    let local=host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified());
+    let public=cached("invite-endpoint").unwrap_or_default();
+    let endpoint=if local && public["pin"]==saved["pin"] {public["address"].as_str().unwrap_or("")}
+        else if local {""} else {address};
+    ui.set_endpoint(endpoint.into());
+}
+
+thread_local! { static CURRENT:std::cell::RefCell<String>=const{std::cell::RefCell::new(String::new())}; }
+fn clear(ui:&Chat){
+    CURRENT.take();
+    ui.set_pairing_image(Default::default());
+    ui.set_pairing_code("".into());
+}
+fn qr_image(line:&str)->Option<slint::Image>{
+    let qr=qrcode::QrCode::new(line.as_bytes()).ok()?;
+    let n=qr.width()+8;
+    let mut buf=slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(n as u32,n as u32);
+    for (i,p) in buf.make_mut_slice().iter_mut().enumerate(){
+        let (x,y)=(i%n,i/n);
+        let ink=x>=4 && y>=4 && x<n-4 && y<n-4 && qr[(x-4,y-4)]==qrcode::Color::Dark;
+        let v=if ink {0} else {255};
+        *p=slint::Rgb8Pixel::new(v,v,v);
+    }
+    Some(slint::Image::from_rgb8(buf))
+}
+pub fn install(ui: &Chat) {
+    let weak = ui.as_weak();
+    ui.on_theme(move |mode| {
+        if let Some(ui) = weak.upgrade()
+            && direct_mode()
+            && HOME.get().is_some()
+            && persist("appearance", &json!({"mode":mode})).is_err()
+        {
+            ui.set_peer_feedback("无法保存当前外观".into());
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_device_action(move |action,code,text|{
+        let Some(ui)=weak.upgrade() else{return};
+        if action=="export" {CURRENT.with_borrow(|v|if !v.is_empty(){Native::export(&ui,v)});return;}
+        if action=="close" || action=="discard" || action=="invite" {clear(&ui);}
+        if action=="discard" {return;}
+        if action=="close"{ui.set_peers(Default::default());}
+        if !direct_mode() {
+            ui.set_peer_feedback("连接独立服务端后可管理设备".into());
+            return;
+        }
+        if !write(json!({"op":"peers","action":action.as_str(),"peer":code.as_str(),"value":text.as_str()})) && action!="close"{
+            ui.set_peer_feedback("正在重新连接…".into());
+        }
+    });
+}
+pub fn receive(ui: &Chat, v: &Value) {
+    if !ui.get_prefs_open() {
+        return;
+    }
+    if v["event"] == "peers" {
+        let rows = v["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| {
+                let s = |key: &str| r[key].as_str().unwrap_or("").into();
+                Peer {
+                    code: s("id"),
+                    name: s("name"),
+                    online: r["online"] == true,
+                    local: r["self"] == true,
+                    platform: s("platform"),
+                    blocked: r["disabled"] == true,
+                    last: s("last"),
+                }
+            })
+            .collect::<Vec<_>>();
+        ui.set_peers(Rc::new(VecModel::from(rows)).into());
+    } else if v["event"] == "ticket"
+        && let Some(line) = v["value"].as_str()
+        && invitation(line).is_ok()
+    {
+        if let Some(code)=v["short"].as_str().filter(|s|s.len()==11 && s.bytes().all(|c|c.is_ascii_digit()))
+            && let Some(image)=qr_image(line){
+            let addr=line.split_whitespace().nth(1).unwrap_or("");
+            if let Some(saved)=cached("connection"){
+                let _=persist("invite-endpoint",&json!({"pin":saved["pin"],"address":addr}));
+                ui.set_endpoint(addr.into());
+            }
+            CURRENT.set(line.to_owned());
+            ui.set_pairing_image(image);
+            ui.set_pairing_code(format!("{}  {}  {}",&code[..3],&code[3..7],&code[7..]).into());
+            ui.set_peer_feedback("".into());
+            let weak=ui.as_weak();
+            let current=code.to_owned();
+            slint::Timer::single_shot(std::time::Duration::from_secs(600),move||{
+                if let Some(ui)=weak.upgrade() && ui.get_pairing_code().replace(' ',"")==current {
+                    clear(&ui);ui.set_peer_feedback("连接码已过期，请重新生成".into());
+                }
+            });
+        }else{Native::export(ui,line);}
+    } else {
+        ui.set_peer_feedback("操作未完成，请检查设备状态或服务端地址".into());
+    }
+}

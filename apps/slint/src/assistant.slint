@@ -1,0 +1,122 @@
+import {ScrollView} from "std-widgets.slint";
+import {Room} from "project.slint";
+import {Tool} from "chrome.slint";
+import {ReadingTrack} from "compose.slint";
+import {Ink, FlowText} from "transcript.slint";
+
+export component AssistantFeed inherits Rectangle {
+    in property<[Room]> entries;
+    in property<[Room]> scopes;
+    in property<bool> available;
+    in property<bool> configured;
+    in property<bool> subscribed;
+    in property<bool> sidebar;
+    in property<length> inset-left;
+    in property<length> inset-right;
+    callback navigate();
+    callback close();
+    callback read(int);
+    callback choose(int,bool);
+    background:Ink.paper;
+    private property<bool> editing;
+    private property<length> side:max(8px,(self.width - root.inset-left - root.inset-right - 680px)/2);
+    changed visible=>{if !self.visible {self.editing=false;}}
+    public function back()->bool{
+        if root.editing { root.editing=false; return true; }
+        return false;
+    }
+    TouchArea {}
+    VerticalLayout {
+        x:0px;y:0px;width:root.width;height:root.height;
+        padding-left:root.inset-left;padding-right:root.inset-right;
+        HorizontalLayout {
+            height:Ink.touch ? 50px : 56px;spacing:4px;
+            padding-top:max(0px, (self.height - Ink.target)/2);
+            padding-bottom:max(0px, (self.height - Ink.target)/2);
+            padding-left:root.side;padding-right:root.side;
+            if !root.sidebar:Tool {compact:true;icon:@image-url("icons/panel.svg");label:"导航";go=>{root.navigate();}}
+            Text {text:root.editing ? "跟进范围" : "助手";font-size:18px;font-weight:600;color:Ink.text;vertical-alignment:center;horizontal-stretch:1;}
+            Tool {label:root.editing?"完成":"跟进范围";muted:!root.editing;primary:root.editing;
+                go=>{root.editing=!root.editing;feed.content-y=0px;}}
+            if !root.editing:Tool {label:"返回";icon:@image-url("icons/close.svg");compact:true;muted:true;go=>{root.close();}}
+        }
+        Rectangle {
+            clip:true;min-height:0px;vertical-stretch:1;
+            feed:=ScrollView {
+                vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;content-width:self.visible-width;
+                VerticalLayout {
+                    alignment:start;padding-left:root.side;padding-right:root.side;padding-bottom:20px;
+                    if !root.editing && root.entries.length==0:VerticalLayout {
+                        padding-top:30px;spacing:10px;
+                        Text {text:"还没有新发现";font-size:16px;font-weight:600;color:Ink.text;}
+                        if !root.subscribed || !root.configured:Text {text:root.configured?"在「跟进范围」里选择想让助手留意的项目。":"当前服务端未启用后台探索。";font-size:14px;color:Ink.dim;wrap:word-wrap;}
+                    }
+                    if !root.editing:VerticalLayout {
+                        alignment:start;
+                        for item[i] in root.entries:Rectangle {
+                            height:content.preferred-height;
+                            border-radius:12px;background:hit.pressed ? Ink.active-row : hit.has-hover && !Ink.touch ? Ink.soft : transparent;
+                            animate background {duration:Ink.speed;}
+                            if i>0:Rectangle {x:10px;y:0px;height:1px;width:parent.width - 20px;background:Ink.rule;}
+                            content:=VerticalLayout {
+                                width:parent.width;spacing:6px;padding-top:16px;padding-bottom:16px;padding-left:10px;padding-right:10px;
+                                HorizontalLayout {
+                                    spacing:8px;
+                                    if item.mark!="":Rectangle {width:8px;Rectangle {height:7px;width:7px;border-radius:4px;background:Ink.accent;}}
+                                    Text {text:item.origin;overflow:elide;horizontal-stretch:1;font-size:13px;color:Ink.dim;vertical-alignment:center;}
+                                    Text {text:item.date;font-size:13px;color:Ink.dim;}
+                                }
+                                FlowText {value:item.title;size:Ink.size + 2;strong:true;}
+                                if item.excerpt!="":FlowText {value:item.excerpt;}
+                                Text {text:item.continued?"继续对话  ›":"回复  ›";font-size:14px;color:Ink.accent;}
+                            }
+                            hit:=TouchArea {
+                                enabled:root.available;mouse-cursor:pointer;
+                                accessible-role:button;accessible-label:item.title+"，"+(item.continued?"继续对话":"回复");
+                                accessible-action-default=>{if root.available {root.read(item.id);}}
+                                clicked=>{root.read(item.id);}
+                            }
+                        }
+                    }
+                    if root.editing:VerticalLayout {
+                        padding-top:14px;alignment:start;
+                        Text {text:root.configured ? "所选对话和资料会交给当前模型。助手按需使用公开关键词联网，发现值得留意的事才会提醒你。" : "当前服务端没有安装后台探索组件。";
+                            wrap:word-wrap;color:Ink.dim;font-size:14px;}
+                        Rectangle {height:14px;}
+                        for s[i] in root.scopes:Rectangle {
+                            height:Ink.target + (s.excerpt!="" ? 26px : 12px);
+                            background:press.pressed ? Ink.active-row : !Ink.touch && press.has-hover ? Ink.soft : transparent;
+                            border-radius:9px;
+                            animate background {duration:Ink.speed;}
+                            if i>0:Rectangle {x:10px;y:0px;height:1px;width:parent.width - 20px;background:Ink.rule;}
+                            HorizontalLayout {
+                                padding-left:10px;padding-right:12px;spacing:12px;
+                                Rectangle {width:19px;Image {source:s.id==0 ? @image-url("icons/write.svg") : @image-url("icons/folder.svg");width:18px;height:18px;colorize:Ink.dim;}}
+                                VerticalLayout {horizontal-stretch:1;alignment:center;spacing:3px;
+                                    Text {text:s.title;color:Ink.text;font-size:15px;overflow:elide;}
+                                    if s.excerpt!="":Text {text:s.excerpt;color:Ink.warning;font-size:12px;overflow:elide;}
+                                }
+                                Rectangle {width:20px;
+                                    Rectangle {width:19px;height:19px;border-radius:6px;
+                                        background:s.followed ? Ink.accent : transparent;border-color:s.followed? Ink.accent:Ink.dim;border-width:1px;
+                                        animate background {duration:Ink.speed;}
+                                        if s.followed:Image {source:@image-url("icons/tick.svg");width:15px;height:15px;colorize:Ink.paper;}
+                                    }
+                                }
+                            }
+                            press:=TouchArea {
+                                enabled:root.available && root.configured;mouse-cursor:pointer;
+                                accessible-role:checkbox;accessible-label:s.title;accessible-checked:s.followed;
+                                accessible-action-default=>{if self.enabled {root.choose(s.id,!s.followed);}}
+                                clicked=>{root.choose(s.id,!s.followed);}
+                            }
+                        }
+                    }
+                }
+            }
+            ReadingTrack {transient:Ink.touch;dim:Ink.dim;viewport:feed.visible-height;extent:feed.content-height;offset:feed.content-y;
+                x:parent.width - self.width + 4px;
+                scroll-to(y)=>{feed.content-y=clamp(y,min(0px,feed.visible-height - feed.content-height),0px);}}
+        }
+    }
+}

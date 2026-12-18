@@ -1,0 +1,79 @@
+import {Ink} from "transcript.slint";
+
+export component Tool inherits Rectangle {
+    in property<image> icon;
+    in property<string> label;
+    in property<bool> selected;
+    in property<bool> filled;
+    // The painted disc can sit inside the dock without shrinking its hit area.
+    in property<length> disc-inset;
+    in property<bool> primary;
+    in property<bool> danger;
+    private property<color> button-color:danger ? (Ink.night ? #ffb1a7 : #a72f27) : Ink.accent;
+    in property<bool> section;
+    in property<bool> quiet;
+    in property<bool> compact;
+    in property<bool> enabled:true;
+    in property<bool> wide;
+    in property<bool> muted;
+    out property<bool> hot:hit.has-hover || focus.has-focus;
+    callback go();
+    accessible-role:button;
+    accessible-label:label;
+    accessible-enabled:enabled;
+    accessible-action-default=>{if enabled {go();}}
+    height:Ink.target;
+    min-width:wide ? 0px : compact ? Ink.target : caption.preferred-width + (icon.width>0 ? 42px : (primary ? 30px : 18px));
+    horizontal-stretch:wide ? 1 : 0;
+    border-radius:filled ? self.height/2 : 8px;
+    background:primary ? (hit.pressed ? button-color.darker(0.2) : hit.has-hover ? button-color.brighter(0.1) : button-color) : filled ? transparent : hit.pressed ? Ink.active-row : selected && !quiet ? Ink.wash : hit.has-hover && enabled ? Ink.rule : transparent;
+    animate background {duration:Ink.speed;}
+    if root.filled:Rectangle {
+        x:root.disc-inset;y:root.disc-inset;
+        width:parent.width - 2*root.disc-inset;height:parent.height - 2*root.disc-inset;
+        border-radius:self.height/2;
+        background:root.enabled ? (hit.pressed ? Ink.accent.darker(0.2) : Ink.accent) : Ink.rule;
+        animate background {duration:Ink.speed;}
+    }
+    property<color> tone:primary || (filled && enabled) ? Ink.paper : !enabled || muted ? Ink.dim : danger || selected ? button-color : Ink.text;
+    opacity:enabled || filled ? 1 : 0.52;
+    border-width:focus.has-focus ? 1px : 0px;
+    border-color:Ink.accent;
+    property<length> glyph:hit.pressed ? 16px : 18px;
+    animate glyph {duration:Ink.speed;}
+    Image {source:root.icon;width:root.glyph;height:root.glyph;y:(parent.height - self.height)/2;x:root.compact ? (parent.width - self.width)/2 : 9px;colorize:root.tone;}
+    caption:=Text {
+        visible:!root.compact;
+        x:root.icon.width>0 ? 36px : 9px;width:max(0px,parent.width - self.x - 6px);
+        text:root.compact ? "" : root.label;overflow:elide;
+        horizontal-alignment:root.primary && root.icon.width==0 ? center : left;color:root.tone;font-size:root.section ? 13px : 14px;font-weight:root.section || root.selected || root.primary ? 600 : 400;
+    }
+    focus:=FocusScope {
+        enabled:root.enabled;
+        key-pressed(e)=>{if e.text==Key.Return || e.text==" " {root.go();return accept;}return reject;}
+    }
+    hit:=TouchArea {enabled:root.enabled;mouse-cursor:pointer;clicked=>{root.go();}}
+}
+
+// Touch scrolling stays with the host until a long press delivers a pointer down.
+export component NavHit inherits TouchArea {
+    callback activate();
+    callback move-row(length);
+    callback finish(bool);
+    in property<bool> sortable;
+    private property<bool> moving;
+    mouse-cursor: self.moving && self.pressed ? move : pointer;
+    moved=>{
+        if self.pressed && self.sortable && (self.moving || abs(self.mouse-y - self.pressed-y)>5px) {
+            self.moving=true;
+            self.move-row(self.absolute-position.y+self.mouse-y);
+        }
+    }
+    pointer-event(e)=>{
+        if e.kind==PointerEventKind.down {self.moving=false;}
+        if e.kind==PointerEventKind.up || e.kind==PointerEventKind.cancel {
+            if self.moving {self.finish(e.kind==PointerEventKind.up);}
+        }
+    }
+    clicked=>{if !self.moving {self.activate();}}
+}

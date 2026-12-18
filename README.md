@@ -1,5 +1,13 @@
 # 个人助手
 
+**Slint 开发分支 · 2026 年 12 月 18 日**
+
+电脑发完消息就关窗，手机点通知回到同一条对话。已用独立服务端和鸿蒙真机走通，锁屏提醒仍待完善。
+
+[本次更新与实测](docs/releases/2026-12-18-slint-preview.md) · [试用与维护](docs/独立服务端与直连.md) · [首版进度](docs/首版盘点.md)
+
+> 下方介绍的是已发布的 0.16.16。它的安装包、WebView 界面和连接流程与这个开发分支不同。
+
 [![CI](https://github.com/Ann5t/personal-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Ann5t/personal-agent/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 **让你的手机调用自己的电脑，让 AI 在你离开后继续工作。**

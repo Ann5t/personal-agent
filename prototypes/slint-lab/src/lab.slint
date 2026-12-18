@@ -1,0 +1,417 @@
+import {Ink, Action, Piece, ChatTurn, Message, Turn, Equation, Run, CodeBand, LayoutResult, Pick} from "../../../apps/slint/src/transcript.slint";
+export {Message, Turn, Equation, Run, CodeBand, LayoutResult, Pick}
+import {Compose} from "../../../apps/slint/src/compose.slint";
+import {Palette, ScrollView} from "std-widgets.slint";
+
+import {Reading} from "../../../apps/slint/src/reading.slint";
+
+component Mark inherits Rectangle {
+    background: Ink.accent;
+    border-radius: self.width * 0.28;
+    Path {
+        x: parent.width * 0.15; y: parent.height * 0.15;
+        width: parent.width * 0.7; height: parent.height * 0.7;
+        viewbox-width: 32; viewbox-height: 32;
+        stroke: Ink.paper; stroke-width: parent.width * 0.049;
+        commands: "M 2 25 L 12 6 Q 16 -1 20 6 L 30 25 M 6 19 Q 16 32 26 19 M 3 15 L 29 15";
+    }
+}
+
+component Body inherits TextInput {
+    read-only: true; single-line: false; wrap: word-wrap;
+    color: Ink.text; font-size: Ink.size * 1px;
+    selection-background-color: Ink.accent; selection-foreground-color: Ink.paper;
+    height: self.preferred-height;
+}
+
+component Diagram inherits Rectangle {
+    in-out property <float> at: 0.69;
+    background: Ink.night ? #192f30 : #edf6f2;
+    border-radius: 14px;
+    height: 216px;
+    out property <length> axis: 101px;
+    out property <length> fx: at * self.width;
+    property <length> lens: self.width * 0.32;
+    for i in 17: Rectangle {
+        x: (i+1) * parent.width / 18; y: 22px; width: 1px; height: 154px;
+        background: Ink.night ? #ffffff0a : #2056440a;
+    }
+    Rectangle {x: 18px; width: parent.width - 36px; y: root.axis; height: 1px; background: Ink.dim;}
+    for j in 4: Rectangle {
+        x: 0px; y: 0px; width: root.width; height: 180px;
+
+        Path {
+            x: 0px; y: 0px; width:root.width; height:180px;
+            viewbox-width: root.width / 1px; viewbox-height:180;
+            stroke: Ink.accent; stroke-width: 1.5px;
+            MoveTo {x: 20; y: 101 + ((j - 1.5) * 36);}
+            LineTo {x: root.lens / 1px; y: 101 + ((j - 1.5) * 36);}
+            LineTo {x: root.fx / 1px; y: 101;}
+            LineTo {x: root.fx / 1px + 44; y: 101 - ((j - 1.5) * 36) * 44px / (root.fx - root.lens);}
+        }
+    }
+    Path {
+        x: root.lens - 70px; y: 25px; width: 140px; height: 152px;
+        viewbox-width: 140; viewbox-height: 152;
+        stroke: Ink.accent; stroke-width: 1.5px; fill: Ink.night ? #7cd8c568 : #99d7cda0;
+        commands: "M 70 1 Q " + (70 - 10/(root.at - 0.32)) + " 76 70 151 Q " + (70 + 10/(root.at - 0.32)) + " 76 70 1 Z";
+    }
+    Rectangle {
+        property <length> d: drag.pressed ? 36px : 28px;
+        animate d {duration: Ink.speed;}
+        x: root.fx - d/2; y: root.axis - d/2; width: d; height: d; border-radius: d/2;
+        background: #f19b4545;
+        Rectangle {width: 12px; height: 12px; border-radius: 6px; background: #df7625; border-width: 2px; border-color: #fff;}
+    }
+
+    Text {x: 18px; y: 177px; height: 28px; text:"拖动橙色焦点"; color: Ink.dim; font-size:13px;}
+
+    drag := TouchArea {
+        x: max(root.lens, root.fx - 28px); width: 56px; y: 64px; height: 74px;
+
+        moved => {if self.pressed {root.at = clamp((self.mouse-x + self.x) / root.width, 0.49, 0.84);}}
+    }
+}
+
+component Group inherits HorizontalLayout {
+    in property <string> title;
+    in property <int> selected;
+    in property <[string]> options;
+    callback choose(int);
+    spacing: 3px;
+    Text {text: root.title; color: Ink.dim; font-size: 14px; min-width: 54px; vertical-alignment:center;}
+    for item[i] in root.options: Action {horizontal-stretch:1;label:item; active:root.selected == i;go=>{root.choose(i);}}
+}
+
+component EdgeShade inherits Rectangle {
+    in property <length> offset;
+    in property <length> overflow;
+    z:2;
+    for side in 2:Rectangle {
+        height:9px;
+        y:side==0 ? 0px : parent.height - self.height;
+        visible:side==0 ? root.offset < -1px : root.overflow + root.offset > 1px;
+        background:@linear-gradient(side==0 ? 180deg : 0deg, Ink.paper, Ink.paper.transparentize(1));
+    }
+}
+export component Lab inherits Window {
+    in-out property <string> face <=> Ink.face;
+
+    in property <[Turn]> rows;
+    in property <[Message]> tail;
+    in property <[Message]> sample;
+    in property <image> shot;
+    property <bool> viewing;
+    in-out property <bool> history:true;
+    in-out property <bool> touch-mode <=> Ink.touch;
+    in property <float> safe-left;
+    in property <float> safe-right;
+    public function optical-end(){opt.content-y=min(0px,opt.visible-height - opt.content-height);}
+    public function editor-height()->float{return composer.height/1px;}
+    in-out property <bool> playing;
+    in-out property <bool> paused;
+    in-out property <string> draft;
+    in-out property <bool> follow;
+    callback play();
+    callback switch-draft(bool);
+    changed history=>{root.switch-draft(root.history);}
+    // Record the visible turn on deliberate scrolling, before the next reflow.
+    property <int> scan;
+    property <int> seek;
+    out property <int> current-turn:-1;
+    out property <float> restored-depth;
+    property <float> portion;
+    property <bool> at-end;
+    public function capture-position(){
+        if history {
+            at-end=logview.content-height>logview.height && logview.content-height + logview.content-y <= logview.height + 2px;
+            scan+=1;
+        }
+    }
+    changed rows=>{current-turn=-1;at-end=false;}
+    function reflow(){
+        if Pick.selected || Pick.dragging {Pick.clear-range();}
+        if history && (current-turn>=0 || at-end){reanchor.restart();reanchor.start();}
+    }
+    changed area=>{reflow();}
+    changed height=>{reflow();}
+    changed type-size=>{reflow();}
+    changed spacing-size=>{reflow();}
+    reanchor:=Timer {running:false;interval:36ms;triggered=>{
+        self.stop();
+        if root.history {
+            if root.at-end || root.follow {root.bottom();}
+            else {root.seek+=1;}
+        }
+    }}
+    public function bottom(){root.at-end=true;root.follow=true;logview.content-y=min(0px,logview.visible-height - logview.content-height);}
+    public function travel(t:float){root.at-end=false;root.current-turn=-1;root.follow=false;logview.content-y=min(0px,logview.visible-height - logview.content-height)*t;}
+    public function slide(d:length) {
+        if root.history {
+            root.follow=false;
+            logview.content-y=clamp(logview.content-y + d,min(0px,logview.height - logview.content-height),0px);root.capture-position();
+        }else{
+            opt.content-y=clamp(opt.content-y + d,min(0px,opt.height - opt.content-height),0px);
+            reading-end=opt.content-height + opt.content-y <= opt.height + 2px;
+            reading-below=fig.absolute-position.y + fig.height < root.bar;
+        }
+    }
+    public function bar-height()->float {return root.bar/1px;}
+    public function offset()->float{return logview.content-y/1px;}
+
+    in-out property <bool> splash: true;
+    in-out property <bool> controls: false;
+    in-out property <bool> note;
+    in-out property <float> focus-point <=> fig.at;
+    in-out property <int> theme <=> Ink.mode;
+    in-out property <int> type-size <=> Ink.size;
+    in-out property <int> spacing-size <=> Ink.gap;
+    in-out property <bool> reduced <=> Ink.calm;
+    callback replay();
+    title:"阅读实验 · Personal Agent";
+    preferred-width: 952px; preferred-height: 772px;
+    min-width: 400px; min-height: root.touch-mode ? 240px : 490px;
+    property <bool> short-view: self.height < 490px;
+    // Keep controls clear of curved corners even when a host reports no radius.
+    property <bool> low-landscape: touch-mode && short-view && self.width > self.height;
+    property <length> bar: low-landscape ? 60px : short-view ? 52px : 56px;
+    public function hits-focus(x:float,y:float)->bool {
+        return !Pick.selected && !root.history && !root.controls && y*1px >= root.bar && abs(x*1px - fig.absolute-position.x - fig.fx)<32px && abs(y*1px - fig.absolute-position.y - fig.axis)<40px;
+    }
+    public function shift-focus(dx:float){fig.at=clamp(fig.at + dx*1px/max(1px,fig.width),0.49,0.84);}
+    pure callback derivation(int)->[Message];
+    pure callback math-label(string)->image;
+    property <int> focal: round((fig.at - 0.32)*200);
+    function center-lens(){
+        if short-view && !root.history {root.slide(root.bar + 5px - fig.absolute-position.y);}
+    }
+    property <bool> reading-end;
+    property <bool> reading-below;
+    changed short-view => {align-lens.start();}
+    align-lens:=Timer {running:false; interval:60ms; triggered=>{
+        self.stop();
+        if !root.history {
+            if root.reading-end {root.optical-end();}
+            else if !root.reading-below {root.center-lens();}
+        }
+    }}
+    background: Ink.paper;
+    default-font-family: Ink.face;
+    default-font-size: 16px;
+    property <bool> wide: self.width >= 920px && !short-view;
+    property <length> area: self.width - (controls && wide ? 322px : 0px);
+    // One measure for the conversation, lens, attachments and composer.
+    property <length> left-limit: safe-left * 1px;
+    property <length> right-limit: wide && controls ? 0px : safe-right * 1px;
+    property <length> available: area - left-limit - right-limit;
+    property <length> gutter: clamp(available * 0.045,16px,40px);
+    property <length> measure: Reading.measure(Ink.size);
+    property <length> margin: max(gutter, (available - measure)/2);
+    out property <length> content-left: max(left-limit + gutter/3, margin + left-limit/2);
+    out property <length> content-right: max(right-limit + gutter/3, margin + right-limit/2);
+    property <length> content-width: area - content-left - content-right;
+    property <bool> compact: self.width < 620px;
+    property <length> edge: low-landscape ? clamp((self.width - 360px)/2, 8px, 36px) : compact ? 8px : 16px;
+    if Pick.selected && root.touch-mode:HorizontalLayout {
+        x:root.edge; y:(root.bar - Ink.target)/2; height:Ink.target; width:root.width - 2*root.edge; spacing:6px;
+        Action {label:"调起点";active:Pick.adjust-start;go=>{Pick.adjust-start=true;}}
+        Action {label:"调终点";active:!Pick.adjust-start;go=>{Pick.adjust-start=false;}}
+        Rectangle {horizontal-stretch:1;}
+        Action {label:"取消";go=>{Pick.clear-range();}}
+        Action {label:"复制";solid:true;go=>{Pick.copy-range();Pick.clear-range();}}
+    }
+    HorizontalLayout {
+        visible:!Pick.selected || !root.touch-mode;
+        x:root.edge;y:(root.bar - Ink.target)/2; height:Ink.target;width:root.width - 2*root.edge;spacing:root.compact ? 2px : 6px;
+        if !root.compact:Mark {width: 30px; height:30px;y:(parent.height - self.height)/2;}
+        Action {label:"长对话";active:root.history;go=>{root.controls=false;root.history=true;}}
+        Action {label:"透镜实验";active:!root.history;go=>{root.controls=false;root.history=false;root.reading-end=false;root.reading-below=false;root.center-lens();if root.short-view {align-lens.start();}}}
+        Rectangle {horizontal-stretch:1;}
+        if root.history && !root.controls:Action {label:"开头";go=>{root.travel(0);}}
+        if root.history && !root.controls:Action {label:"最新";go=>{root.bottom();}}
+        if root.history && !root.touch-mode && !root.controls:Action {label:root.playing ? "暂停" : root.paused ? "继续" : root.compact ? "回放" : "回放末条";go=>{root.play();if root.playing {root.bottom();}}}
+        if !root.compact:Rectangle {width:1px;height:18px;y:(parent.height - self.height)/2;background:Ink.rule;}
+        if !root.compact:Action { label: Ink.night ? "浅色" : "深色"; go=>{Ink.mode = Ink.night ? 1 : 2;}}
+        Action { label: root.controls ? "完成" : "外观"; active: root.controls;go=>{root.controls = !root.controls;}}
+    }
+    Rectangle {y:root.bar - 2px;height:1px;background:Ink.rule;}
+    Rectangle {
+        visible: !root.history && (root.wide || !root.controls);
+        x:0px; y:root.bar; width: root.area; height: root.height - root.bar - (root.touch-mode ? 4px : 20px) - (root.touch-mode ? 0px : composer.height);
+        Rectangle {
+            x:parent.width - 8px; width:3px; border-radius:1.5px;
+            height:min(opt.height,max(28px,opt.height*opt.height/max(1px,opt.content-height)));
+            y:opt.y - opt.content-y*( opt.height - self.height)/max(1px,opt.content-height - opt.height);
+            visible:opt.content-height > opt.height; background:Ink.dim; opacity:0.24;
+            z:3;
+        }
+        Timer {
+            interval:25ms; running:Pick.dragging && !root.history;
+            triggered=>{
+                let dy = Pick.py - opt.absolute-position.y;
+                let speed = clamp(24px - dy,0px,28px) - clamp(dy - opt.height + 24px,0px,28px);
+                if speed != 0px {
+                    opt.content-y=clamp(opt.content-y + speed,min(0px,opt.height - opt.content-height),0px);
+                    Pick.mark(Pick.px/1px,Pick.py/1px,false);
+                }
+            }
+        }
+        EdgeShade {offset:opt.content-y;overflow:opt.content-height - opt.height;}
+        opt:=ScrollView {
+            horizontal-scrollbar-policy:always-off;vertical-scrollbar-policy:always-off;
+            width:parent.width; height:parent.height; content-width:self.visible-width;
+            VerticalLayout {
+                width: parent.content-width;
+                padding-left:root.content-left; padding-right:root.content-right;
+                padding-top:22px; padding-bottom:34px; spacing:Ink.gap * 1px;
+                HorizontalLayout {
+                    Rectangle {horizontal-stretch:1;}
+                    Rectangle {
+                        background:Ink.soft;border-radius:14px;
+                        width:min(root.content-width - 14px, prompt.preferred-width + 32px);
+                        height:prompt.preferred-height + 22px;
+                        prompt := Text {x:16px; y:11px;width:parent.width - 32px; text:"把双凸透镜的两面磨得更平，焦点往哪走？";wrap:word-wrap;font-size:Ink.size * 1px;color:Ink.text;}
+                    }
+                }
+
+                Body {text:"保持材料和口径不变，把两个表面磨得更平，光线偏折就会减弱，焦点会往右移，离透镜更远。";}
+                fig := Diagram {
+                    Image {x:parent.fx - 6px;y:62px;width:16px;height:16px;source:root.math-label("F");colorize:Ink.text;image-fit:contain;}
+                    Image {x:parent.width - 118px;y:184px;width:98px;height:16px;source:root.math-label("f=" + root.focal + "\\,\\mathrm{mm}");colorize:Ink.accent;image-fit:contain;}
+                }
+                if !root.short-view:Body {text:"向右拖动焦点，透镜表面随之变平，出射光线偏折减小。形状为示意，光线按近轴薄透镜模型绘制。";}
+                HorizontalLayout {
+                    Action {label:"74 mm";math:root.math-label("74\\,\\mathrm{mm}");active:abs(fig.at - 0.69) < 0.0025;go=>{fig.at=0.69;}}
+                    Action {label:"100 mm";math:root.math-label("100\\,\\mathrm{mm}");active:abs(fig.at - 0.82) < 0.0025;go=>{fig.at=0.82;}}
+                    Rectangle {horizontal-stretch:1;}
+                    Action {label:root.note ? "收起推导  −" : "展开推导  ＋";active:root.note;go=>{root.note=!root.note;}}
+                }
+                Rectangle {
+                    visible:root.note;clip:true; height:root.note ? detail.preferred-height + 28px : 0px;
+                    animate height {duration:Ink.calm ? 0ms : 190ms; easing:ease-out-quad;}
+                    background:Ink.soft;border-radius:10px;
+                    detail := VerticalLayout {x:14px;y:14px;width:parent.width - 28px;
+                        for part in root.note ? root.derivation(root.focal) : [] : Piece {block:part;skip:true;}
+                    }
+                }
+                Rectangle {height:1px;background:Ink.rule;}
+                VerticalLayout {
+                    spacing:0px;
+                    for msg[i] in root.sample:Piece {
+                        block:msg;
+                        skip:i==0;
+                        follows-heading:i>0 && root.sample[i - 1].kind=="heading";
+                    }
+                }
+            }
+        }
+    }
+    Rectangle {
+        visible:root.history && (root.wide || !root.controls);
+        x:0px; y:root.bar; width:root.area; height: root.height - root.bar - (root.touch-mode ? 4px : 20px) - (root.touch-mode ? 0px : composer.height);
+        Rectangle {
+            x:parent.width - 8px; width:3px; border-radius:1.5px;
+            height:min(logview.height,max(28px,logview.height*logview.height/max(1px,logview.content-height)));
+            y:logview.y - logview.content-y*( logview.height - self.height)/max(1px,logview.content-height - logview.height);
+            visible:logview.content-height > logview.height; background:Ink.dim; opacity:0.24;
+            z:3;
+        }
+        Timer {
+            interval:25ms; running:Pick.dragging && root.history;
+            triggered=>{
+                let dy = Pick.py - logview.absolute-position.y;
+                let speed = clamp(24px - dy,0px,28px) - clamp(dy - logview.height + 24px,0px,28px);
+                if speed != 0px {
+                    logview.content-y=clamp(logview.content-y + speed,min(0px,logview.height - logview.content-height),0px);root.capture-position();
+                    Pick.mark(Pick.px/1px,Pick.py/1px,false);
+                }
+            }
+        }
+        EdgeShade {offset:logview.content-y;overflow:logview.content-height - logview.height;}
+        logview:=ScrollView {
+            horizontal-scrollbar-policy:always-off;vertical-scrollbar-policy:always-off;
+            x:0px;y:0px;width:parent.width;height:parent.height;
+            content-width:self.visible-width;
+            scrolled=>{root.follow=self.content-height+self.content-y<=self.visible-height + 18px;root.capture-position();}
+            changed content-height=>{if root.follow {root.bottom();}}
+            changed visible-height=>{if root.follow {root.bottom();}}
+            VerticalLayout {
+                width:parent.content-width;alignment:start;
+                padding-left:root.content-left;padding-right:root.content-right;padding-top:root.short-view ? 2px : 8px;padding-bottom:16px;
+                spacing:0px;
+                for msg[i] in root.rows:ChatTurn {
+                    property <int> capture:root.scan;
+                    property <int> restore:root.seek;
+                    changed capture=>{
+                        let depth=12px - logview.content-y - self.y;
+                        if depth>=0px && depth<self.height {
+                            root.current-turn=i;
+                            root.portion=depth/max(self.height,1px);
+                        }
+                    }
+                    changed restore=>{
+                        if root.current-turn==i && root.history && !root.follow {
+                            logview.content-y=clamp(12px - self.y - root.portion*self.height,min(0px,logview.height - logview.content-height),0px);
+                            root.restored-depth=(self.y + root.portion*self.height + logview.content-y)/1px;
+                        }
+                    }
+                    turn:msg;follows-heading:i>0 && root.rows[i - 1].first.kind=="heading";skip: i > 0 && msg.first.bullet && root.rows[i - 1].first.bullet;}
+                if root.shot.width>0:Rectangle {
+                    height:50px;
+                    Rectangle {
+                        x:0px; y:5px; width:min(194px,parent.width); height:40px;border-radius:9px;
+                        background:open.has-hover ? Ink.wash : Ink.soft;
+                        Image {x:6px;y:5px;width:38px;height:30px;source:root.shot;image-fit:cover;}
+                        Text {x:53px;text:"preview.png";color:Ink.text;font-size:14px;vertical-alignment:center;}
+                        Text {x:parent.width - 23px;text:"↗";color:Ink.dim;vertical-alignment:center;}
+                        open:=TouchArea {mouse-cursor:pointer;clicked=>{root.viewing=true;}}
+                    }
+                }
+                for msg in root.tail:Piece {block:msg;}
+            }
+        }
+    }
+    if viewing:Rectangle {
+        z:12;background:#121619ef;
+        TouchArea {clicked=>{root.viewing=false;}}
+        Image {source:root.shot;image-fit:contain;width:parent.width - 24px;height:parent.height - 84px;y:58px;}
+        Action {x:parent.width - 86px;y:12px;width:72px;active:true;label:"关闭";go=>{root.viewing=false;}}
+        FocusScope {init=>{self.focus();} key-pressed(e)=>{if e.text==Key.Escape {root.viewing=false;return accept;}return reject;}}
+    }
+    composer:=Compose {
+        night:Ink.night; ink:Ink.text; size:Ink.size; dim:Ink.dim; rule:Ink.rule;
+        accent:Ink.accent; paper:Ink.paper; speed:Ink.speed;
+        hint:"试写消息 · 仅本窗口保留";
+        limit:min(300px,root.height * 0.39);
+        visible:!root.touch-mode && (root.wide || !root.controls);
+        x:root.content-left; y:root.height - self.height - 12px;
+        width:root.content-width;
+        draft<=>root.draft;
+    }
+    if controls: Rectangle {
+        x:root.wide ? root.area : 0px; y:root.bar;width:root.wide ? 322px : root.width; height:root.height - root.bar;
+        background:Ink.paper;
+        Rectangle {width:1px;background:Ink.rule;x:0px;}
+        VerticalLayout {
+            width:min(420px,parent.width);x:(parent.width - self.width)/2;height:parent.height;
+            padding:root.short-view ? 10px : 18px;spacing:root.short-view ? 6px : 12px;
+            if !root.short-view:Text {text:"阅读与动效";font-size:18px;font-weight:700;color:Ink.text;height:36px;}
+            Group {title:"主题";options:["系统","浅色","深色"];selected:Ink.mode;choose(i)=>{Ink.mode=i;}}
+            Group {title:"字号";options:["14","15","16","18"];selected:Ink.size==18 ? 3 : Ink.size - 14;choose(i)=>{Ink.size=i==3 ? 18 : 14+i;}}
+            Group {title:"间距";options:["紧凑","标准","宽松"];selected:(Ink.gap - 10)/6;choose(i)=>{Ink.gap=10 + 6*i;}}
+            Group {title:"动效";options:["正常","减少"];selected:Ink.calm ? 1 : 0;choose(i)=>{Ink.calm=i == 1;}}
+            if !root.touch-mode:Action {horizontal-stretch:1;label:"重播启动过渡"; go=>{root.replay();}}
+            Rectangle {height:1px;background:Ink.rule;}
+            Rectangle {vertical-stretch:1;}
+        }
+    }
+    Rectangle {
+        opacity: root.splash ? 1 : 0;
+        visible: self.opacity > 0;
+        animate opacity {duration: root.splash || Ink.calm ? 0ms : 310ms; easing:ease-out-quad;}
+        background:Ink.paper;
+        Mark {width:74px;height:74px;y:parent.height/2 - 62px;}
+        Text {y:parent.height/2 + 30px;height:34px;horizontal-alignment:center;text:"Personal Agent";font-size:23px;font-weight:700;color:Ink.text;}
+        TouchArea {enabled:root.splash;clicked=>{root.splash=false;}}
+    }
+}

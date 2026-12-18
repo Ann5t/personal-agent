@@ -1,0 +1,121 @@
+import {ScrollView} from "std-widgets.slint";
+import {Ink} from "transcript.slint";
+import {Tool} from "chrome.slint";
+import {Room} from "project.slint";
+import {ReadingTrack} from "compose.slint";
+
+// Keep the operation name, destination and consequence together, also when
+// the on-screen keyboard leaves very little height. Background taps only cancel.
+export component Destination inherits Rectangle {
+    in property<[Room]> scopes;
+    in property<bool> allowed;
+    in property<length> cap;
+    in property<length> foot;
+    private property<length> pane-height:max(0px,root.height - root.cap - root.foot);
+    in property<length> safe-left;
+    in property<length> safe-right;
+    private property<int> room;
+    private property<int> origin;
+    private property<int> target:-2;
+    private property<string> caption;
+    private property<string> name;
+    private property<bool> followed;
+    private property<bool> destructive;
+    private property<string> version;
+    out property<bool> opened:root.room>0;
+    private property<bool> inserting:!root.destructive && root.target == -1;
+    private property<bool> choose:!root.destructive && root.target == -2;
+    private property<bool> compressed:root.pane-height<214px;
+    private property<bool> valid:root.allowed && (!root.inserting || title.text!="");
+    callback act(string,int,string);
+    callback closed();
+    visible:root.opened;
+    background:Ink.night?#0007:#18243136;
+    public function edit(id:int,project:int,caption:string,destination:int,name:string,granted:bool){
+        root.destructive=false;root.target=destination;root.followed=granted;root.name=name;
+        root.room=id;root.origin=project;root.caption=caption;items.content-y=0px;title.text="";
+        keys.focus();
+    }
+    public function erase(id:int,caption:string,seq:string){
+        root.room=id;root.caption=caption;root.version=seq;root.destructive=true;root.target=-2;
+        keys.focus();
+    }
+    public function in-input(x:float,y:float)->bool{
+        return root.inserting && root.opened && y*1px>=title.absolute-position.y && y*1px<title.absolute-position.y+title.height;
+    }
+    public function cancel(){
+        root.room=0;root.closed();
+    }
+    function submit(){
+        if root.valid && !root.choose {
+            root.act(root.destructive?"purge":"relocate",root.room,root.destructive?root.version:
+                root.origin+":"+(root.inserting?"new:"+title.text:""+root.target));
+            root.room=0;
+        }
+    }
+    keys:=FocusScope {
+        key-pressed(event)=>{if event.text==Key.Escape {root.cancel();return accept;}return reject;}
+    }
+    TouchArea {clicked=>{root.cancel();}}
+    panel:=Rectangle {
+        width:min(380px,root.width - root.safe-left - root.safe-right - 28px);
+        height:min(max(80px,root.pane-height - (root.compressed ? 8px : 32px)),layout.preferred-height);
+        x:root.safe-left + (root.width - root.safe-left - root.safe-right - self.width)/2;
+        y:root.cap + (root.pane-height - self.height)*0.48;
+        background:Ink.paper;border-radius:17px;clip:true;
+        drop-shadow-blur:24px;drop-shadow-color:#0002;drop-shadow-offset-y:5px;
+        TouchArea {}
+        layout:=VerticalLayout {
+            padding-left:18px;padding-right:18px;
+            padding-top:root.compressed ? 4px : 15px;padding-bottom:root.compressed ? 4px : 14px;
+            spacing:root.compressed ? 3px : 7px;
+            if !root.compressed || root.choose:HorizontalLayout {
+                height:Ink.target;
+                Text {text:root.destructive?"彻底删除对话？":root.inserting?"新建项目并移入":root.choose?"移动对话":"移到"+(root.target==0?"独立对话":"项目");font-weight:600;font-size:17px;color:Ink.text;vertical-alignment:center;horizontal-stretch:1;}
+                if root.choose:Tool {compact:true;icon:@image-url("icons/close.svg");muted:true;label:"取消";go=>{root.cancel();}}
+            }
+            if !root.compressed:Text {
+                text:root.choose || root.destructive || root.inserting ? root.caption : root.caption+"  →  "+root.name;
+                color:Ink.dim;overflow:elide;font-size:14px;
+            }
+            area:=Rectangle {
+                visible:root.choose;vertical-stretch:1;min-height:0px;
+                preferred-height:root.choose ? min(max(0,root.scopes.length - 1)*Ink.target,Ink.target*9) : 0px;
+                items:=ScrollView{
+                    horizontal-scrollbar-policy:always-off;vertical-scrollbar-policy:always-off;content-width:self.visible-width;
+                    VerticalLayout {
+                        alignment:start;padding-right:5px;
+                        for scope in root.scopes:Rectangle {
+                            visible:scope.id!=root.origin;height:self.visible ? Ink.target : 0px;
+                            Tool {width:parent.width;wide:true;label:scope.title;icon:scope.id==0?@image-url("icons/write.svg"):@image-url("icons/folder.svg");
+                                go=>{root.target=scope.id;root.name=scope.title;root.followed=scope.followed;}}
+                        }
+                    }
+                }
+                ReadingTrack {transient:Ink.touch;dim:Ink.dim;viewport:items.visible-height;extent:items.content-height;
+                    offset:items.content-y;x:parent.width - self.width + 3px;
+                    scroll-to(y)=>{items.content-y=clamp(y,min(0px,items.visible-height - items.content-height),0px);}}
+            }
+            if root.choose:Tool {wide:true;icon:@image-url("icons/plus.svg");label:"新建项目";go=>{root.target=-1;title.focus();}}
+            Rectangle {
+                height:root.inserting ? Ink.target : 0px;visible:root.inserting;
+                background:Ink.paper;border-radius:9px;border-width:1px;border-color:title.has-focus ? Ink.accent : Ink.rule;
+                if title.text=="":Text {x:12px;text:"项目名称";color:Ink.dim;font-size:14px;}
+                title:=TextInput {x:12px;width:parent.width - 24px;single-line:true;vertical-alignment:center;color:Ink.text;font-size:15px;
+                    accepted=>{root.submit();}key-pressed(e)=>{if e.text==Key.Escape {root.cancel();return accept;}return reject;}}
+            }
+            if !root.choose && (!root.compressed || !root.inserting):Text {
+                text:root.destructive ? "对话及随附文件将从服务端删除，无法恢复。项目共享资料会保留。" :
+                    (root.compressed?"移到「"+root.name+"」。":"")+
+                    (root.origin>0?"附件随对话移动，原项目的共享资料留在原处。":"对话和随附文件会一起移入。")+
+                    (root.followed && !root.inserting?"助手可以在新位置跟进这段对话。":"");
+                wrap:word-wrap;color:Ink.text;font-size:14px;
+            }
+            if !root.choose:HorizontalLayout {
+                spacing:10px;alignment:end;
+                Tool {label:"取消";muted:true;go=>{root.cancel();}}
+                Tool {primary:true;danger:root.destructive;label:root.destructive?"彻底删除":root.inserting?"创建并移入":"移动";enabled:root.valid;go=>{root.submit();}}
+            }
+        }
+    }
+}

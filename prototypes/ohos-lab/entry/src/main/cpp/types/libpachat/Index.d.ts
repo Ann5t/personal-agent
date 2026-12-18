@@ -1,0 +1,14 @@
+export const bindApp: (filesDir: string) => number;
+export const surface: (id: string) => number;
+export const resolve: (physical: number[]) => number[];
+export const render: (width: number, height: number, scale: number, left: number, right: number) => number;
+export const input: (kind: number, x: number, y: number) => number;
+export const text: (value: string) => number;
+export const takeCopy: () => string;
+export const delay: () => number;
+export const paper: () => number;
+export const diagnostics: () => number;
+export const sample: () => ArrayBuffer | undefined;
+export const watchAlerts: (handler: (event: string) => void) => number;
+export const stopAlerts: () => number;
+export const alertState: (event: string) => number;

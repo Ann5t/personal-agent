@@ -1,0 +1,7 @@
+// Distances are logical pixels. The app can query each occupied vertical
+// band independently. Nothing about the hardware is inferred from a model name.
+export struct ScreenEdge {
+    upper: length, lower: length, horizontal: length,
+    top: length, bottom: length,
+    depth: length, cut-start: length, cut-end: length
+}

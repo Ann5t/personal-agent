@@ -1,0 +1,196 @@
+import {ScrollView} from "std-widgets.slint";
+import {Ink} from "transcript.slint";
+import {Tool} from "chrome.slint";
+import {ReadingTrack} from "compose.slint";
+
+export struct Peer { code:string, name:string, online:bool, local:bool, platform:string, blocked:bool, last:string }
+
+// On a phone settings temporarily take the reading surface. On a large
+// screen the same content stays near the center while the conversation waits.
+export component Preferences inherits Rectangle {
+    in property<length> cap;
+    in property<length> foot;
+    private property<length> pane-height:max(0px,root.height - root.cap - root.foot);
+    in property<[Peer]> devices;
+    in property<bool> online;
+    in property<string> endpoint;
+    in property<image> qr;
+    in property<string> digits;
+    property<bool> issued:invite && digits!="";
+    changed issued => {if self.issued {keys.focus();}}
+    in-out property<string> feedback;
+    in property<length> left;
+    in property<length> right;
+    callback action(string,string,string);
+    callback theme(int);
+    in property<bool> supports-files;
+    in property<bool> supports-alerts;
+    in property<bool> alerts-enabled;
+    callback toggle-alerts();
+    private property<int> page;
+    private property<Peer> selected;
+    private property<bool> invite:page==2;
+    private property<bool> typing:page==1 || (page==2 && !issued);
+    private property<bool> compact:(root.width - root.left - root.right<530px || root.pane-height<460px) && (root.page==4 || root.pane-height<320px);
+    private property<length> space:root.width - root.left - root.right;
+    out property<bool> opened:page>0;
+    visible:root.opened;
+    background:root.compact ? Ink.paper : Ink.night ? #0006 : #18243136;
+    // 1 name, 2 new invitation, 3 confirm access, 4 preferences
+    public function show(){
+        root.page=4;root.feedback="";root.action("watch","","");
+        body.content-y=0px;keys.focus();
+    }
+    public function close(){
+        root.page=0;root.feedback="";root.action("close","","");
+    }
+    public function back(){
+        if root.page==4 {root.close();} else {if root.invite {root.action("discard","","");}root.page=4;root.feedback="";keys.focus();}
+    }
+    public function input-at(y:float)->bool {
+        return root.typing && y*1px>=field.absolute-position.y && y*1px<field.absolute-position.y+field.height;
+    }
+    function save(){
+        if !root.online {return;}
+        if root.invite {
+            if field.text!="" {root.feedback="正在准备邀请…";root.action("invite","",field.text);}
+        }else{
+            root.action(root.page==1 ? "name" : root.selected.blocked ? "enable" : "disable",root.selected.code,field.text);
+            root.back();
+        }
+    }
+    TouchArea {clicked=>{if !root.compact {root.close();}}}
+    keys:=FocusScope {key-pressed(e)=>{if e.text==Key.Escape {root.back();return accept;}return reject;}}
+    shell:=Rectangle {
+        width:root.compact?root.space:min(root.page==4 ? 490px : 406px,root.space - 28px);
+        height:root.compact ? root.pane-height : min(root.pane-height - 30px,root.page==4 ?
+            min(716px,240px + Ink.target + (max(Ink.target + 16px,58px) + 6px)*root.devices.length + (root.feedback=="" ? 0px : 28px)) :
+            form.preferred-height);
+        x:root.left + (root.width - root.left - root.right - self.width)/2;y:root.cap + (root.pane-height - self.height)/2;
+        background:Ink.paper;border-radius:root.compact ? 0px : 18px;
+        clip:true;
+        TouchArea {}
+        form:=VerticalLayout {
+            padding-left:root.compact ? 14px : 25px;padding-right:root.compact ? 14px : 25px;
+            padding-top:root.compact ? 4px : 15px;padding-bottom:root.compact ? 5px : 18px;
+            spacing:6px;
+            HorizontalLayout {
+                height:Ink.target;spacing:5px;
+                if root.page!=4 && root.compact:Tool {label:"返回";icon:@image-url("icons/back.svg");compact:true;go=>{root.back();}}
+                Text {
+                    text:root.page==4 ? "设置" : root.invite ? "连接新设备" : root.page==1 ? "设备名称" : root.selected.blocked ? "恢复这台设备？" : "停用这台设备？";
+                    font-size:18px;font-weight:600;horizontal-stretch:1;vertical-alignment:center;color:Ink.text;
+                }
+                if root.page==4:Tool {label:"关闭";icon:@image-url("icons/close.svg");compact:true;muted:true;go=>{root.close();}}
+            }
+            if root.page!=4 && root.page!=1 && root.pane-height>320px:Text {
+                overflow:elide;text:root.issued?field.text:root.invite?"填写新设备可访问的服务端地址和端口。":root.selected.name;
+                color:Ink.dim;font-size:14px;wrap:word-wrap;
+            }
+            Rectangle {
+                visible:root.typing;height:self.visible ? Ink.target : 0px;
+                border-width:1px;border-radius:9px;border-color:field.has-focus?Ink.accent:Ink.rule;
+                if field.text=="":Text {x:11px;text:root.invite?"地址和端口":"设备名称";color:Ink.dim;font-size:14px;}
+                field:=TextInput {
+                    x:11px;width:parent.width - 22px;single-line:true;vertical-alignment:center;
+                    font-size:15px;color:Ink.text;accepted=>{if self.text!="" {root.save();}}
+                    key-pressed(e)=>{if e.text==Key.Escape {root.back();return accept;}return reject;}
+                }
+            }
+            if root.issued:HorizontalLayout {
+                alignment:center;spacing:12px;
+                if root.pane-height>440px || root.space>520px:Image {
+                    width:min(192px,max(96px,root.pane-height - 250px));height:self.width;
+                    source:root.qr;image-rendering:pixelated;
+                }
+                if root.pane-height<=440px && root.space>520px:VerticalLayout {
+                    alignment:center;
+                    Text {text:field.text;color:Ink.dim;font-size:14px;}
+                    Text {text:root.digits;color:Ink.text;font-size:20px;font-weight:600;}
+                }
+            }
+            if root.issued && (root.pane-height>440px || root.space<=520px):Text {
+                text:root.digits;color:Ink.text;font-size:22px;font-weight:600;horizontal-alignment:center;
+            }
+            if root.page!=4 && (root.pane-height>250px || root.page==3):Text {
+                text:root.invite ? "仅限自己的设备使用。连接后可访问聊天、资料及管理设备。邀请 10 分钟内有效，仅可用一次。" :
+                    root.page==1 ? "只在 Personal Agent 中显示。" :
+                    root.selected.blocked ? "原有配对将重新生效。设备上线后可再次访问你的对话和资料。" :
+                    "这台设备会断开，无法再读取和发送消息。已经离线保存的内容不能远程擦除。";
+                color:Ink.text;wrap:word-wrap;font-size:14px;
+            }
+            if root.issued:HorizontalLayout {
+                height:Ink.target;alignment:end;spacing:8px;
+                Tool {label:"修改地址";muted:true;go=>{root.action("discard","","");root.feedback="";field.focus();}}
+                if root.supports-files:Tool {label:"保存邀请文件";muted:true;go=>{root.action("export","","");}}
+                Tool {label:"完成";primary:true;go=>{root.back();}}
+            }
+            if root.page!=4 && !root.issued:HorizontalLayout {
+                height:Ink.target;spacing:8px;alignment:end;
+                Tool {label:"取消";muted:true;go=>{root.back();}}
+                Tool {label:root.invite ? "生成连接码" : root.page==1 ? "保存" : root.selected.blocked?"恢复连接":"确认停用";
+                    danger:root.page==3 && !root.selected.blocked;primary:true;
+                    enabled:root.online && (!root.typing || field.text!="");go=>{root.save();}}
+            }
+            if !root.online || root.feedback!="":Text {
+                text:!root.online?"正在重新连接…":root.feedback;wrap:word-wrap;color:Ink.dim;font-size:14px;
+            }
+            Rectangle {
+                visible:root.page==4;vertical-stretch:root.page==4?1:0;min-height:0px;preferred-height:0px;
+                body:=ScrollView {
+                    vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;content-width:self.visible-width;
+                    VerticalLayout {
+                        alignment:start;padding-right:5px;spacing:5px;
+                        Text {text:"外观";height:30px;font-weight:600;font-size:14px;vertical-alignment:center;color:Ink.text;}
+                        Rectangle {
+                            height:Ink.target + 6px;background:Ink.night ? #252c30 : #eef0f2;border-radius:11px;
+                            HorizontalLayout {
+                                padding:3px;spacing:3px;
+                                for entry[i] in ["跟随系统","浅色","深色"]:Rectangle {
+                                    horizontal-stretch:1;
+                                    border-radius:8px;background:Ink.mode==i?Ink.paper:shade.pressed?Ink.rule:transparent;
+                                    animate background {duration:Ink.speed;}
+                                    Text {text:entry;font-size:14px;horizontal-alignment:center;color:Ink.mode==i?Ink.text:Ink.dim;font-weight:Ink.mode==i ? 600 : 400;}
+                                    accessible-role:button;accessible-label:entry;accessible-action-default=>{root.theme(i);}
+                                    shade:=TouchArea {mouse-cursor:pointer;clicked=>{root.theme(i);}}
+                                }
+                            }
+                        }
+                        if root.supports-alerts:HorizontalLayout {
+                            height:Ink.target;spacing:8px;
+                            Text {text:Ink.touch?"系统通知":"后台任务栏提醒";vertical-alignment:center;horizontal-stretch:1;font-size:14px;color:Ink.text;}
+                            Tool {label:root.alerts-enabled?"已开启":"开启";selected:root.alerts-enabled;quiet:true;go=>{root.toggle-alerts();}}
+                        }
+                        Rectangle {height:9px;}
+                        HorizontalLayout {
+                            height:Ink.target;
+                            Text {text:"我的设备";font-weight:600;font-size:14px;horizontal-stretch:1;color:Ink.text;vertical-alignment:center;}
+                            Tool {label:"连接新设备";icon:@image-url("icons/plus.svg");enabled:root.online;
+                                go=>{root.page=2;root.feedback="";field.text=root.endpoint;if field.text=="" {field.focus();} else {root.save();}}}
+                        }
+                        for peer in root.devices:VerticalLayout {
+                            Rectangle {height:1px;background:Ink.rule;}
+                            HorizontalLayout {
+                                spacing:6px;height:max(58px,Ink.target + 16px);
+                                Rectangle {width:25px;
+                                    Image {width:20px;height:20px;source:peer.platform=="Android"?@image-url("icons/phone.svg"):@image-url("icons/computer.svg");colorize:Ink.dim;}
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch:1;alignment:center;spacing:4px;
+                                    Text {text:peer.name;overflow:elide;font-size:15px;color:Ink.text;}
+                                    Text {text:peer.local?"这台设备":peer.blocked?"已停用":peer.online && root.online?"在线":"上次连接  "+peer.last;overflow:elide;font-size:12px;color:peer.online && root.online?Ink.accent:Ink.dim;}
+                                }
+                                Tool {compact:true;icon:@image-url("icons/write.svg");muted:true;label:"修改设备名";enabled:root.online;
+                                    go=>{root.selected=peer;root.feedback="";root.page=1;field.text=peer.name;field.focus();field.select-all();}}
+                                if !peer.local:Tool {label:peer.blocked?"恢复":"停用";muted:!peer.blocked;selected:peer.blocked;quiet:true;enabled:root.online;
+                                    go=>{root.selected=peer;root.page=3;root.feedback="";keys.focus();}}
+                            }
+                        }
+                    }
+                }
+                ReadingTrack {transient:Ink.touch;dim:Ink.dim;viewport:body.visible-height;extent:body.content-height;offset:body.content-y;x:parent.width - self.width + 5px;
+                    scroll-to(y)=>{body.content-y=clamp(y,min(0px,body.visible-height - body.content-height),0px);}}
+            }
+        }
+    }
+}

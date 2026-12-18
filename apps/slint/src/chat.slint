@@ -1,0 +1,1210 @@
+import {ScreenEdge} from "regions.slint";
+export {ScreenEdge}
+import {Preferences,Peer} from "settings.slint";
+export {Peer}
+import {Destination} from "relocate.slint";
+import {Matches} from "find.slint";
+import {AssistantFeed} from "assistant.slint";
+import {ProjectBody, Asset, Note, Room} from "project.slint";
+import {Tool, NavHit} from "chrome.slint";
+import {Compose, ReadingTrack} from "compose.slint";
+import {TextEdit, LineEdit, Button, ScrollView, ComboBox} from "std-widgets.slint";
+import {Reading} from "reading.slint";
+import {Ink, Action, Piece, ChatTurn, Message, Turn, Equation, Run, CodeBand, LayoutResult, Pick} from "transcript.slint";
+export {Message, Turn, Equation, Run, CodeBand, LayoutResult, Pick, Ink}
+export struct Cue {seconds:int,label:string,body:string}
+export {Note, Asset, Room}
+export component Chat inherits Window {
+ in property<[Peer]> peers;
+ in property<string> endpoint;
+ in-out property<string> peer-feedback;
+ out property<bool> prefs-open:prefs.opened;
+ callback device-action(string,string,string);
+ callback theme(int);
+ in property<bool> alerts-enabled;
+ callback toggle-alerts();
+ in-out property<int> alert-room;
+ in property<string> alert-seq;
+ in property<string> alert-label;
+ public pure function tail-visible()->bool {
+    return !root.disabled-device && !root.pairing && !root.show-assistant && !root.library && !root.previewing
+      && !prefs.opened && !root.options && (!root.sidebar || root.split) && !target-dialog.opened
+      && !root.newer && !root.busy && root.writable && root.mode==0 && !root.reflow && view.visible-height>10px
+      && view.content-height + view.content-y<=view.visible-height + 5px;
+ }
+ private property<bool> alert-ready:root.alert-room>0 && root.can-alert();
+ public pure function can-alert()->bool {
+    return !root.disabled-device && !root.pairing && !prefs.opened && !target-dialog.opened && !root.options
+      && !Pick.selected && root.mode==0 && !root.editing-project && root.moving==0
+      && (root.sidebar || (!root.short-input && !root.previewing && !root.show-assistant));
+ }
+ in property<bool> opening-reply;
+ public function accept-alert(room:int,seq:string){
+    root.manage("activate",room,seq);
+ }
+ public function show-alert-page(){
+    root.alert-room=0;root.clear-settings();target-dialog.cancel();root.clear-nav();
+    root.show-assistant=false;root.overview=false;root.drawer=false;root.library=false;root.previewing=false;
+    root.bucket=0;Pick.clear-range();
+ }
+ public function clear-settings(){if prefs.opened {prefs.close();}}
+ in property<bool> supports-scan;
+ in property<bool> supports-files;
+ in property<bool> supports-alerts;
+ // Measure the toolbar, scrolling content, composer and full-height panes
+ // independently. A width reserved for a camera does not belong to a toolbar
+ // above it. Do not infer orientation from an IME-shortened viewport.
+ in property<ScreenEdge> display-left;
+ in property<ScreenEdge> display-right;
+ pure callback clearance(ScreenEdge,length,length,length)->length;
+ pure callback rounded-clearance(ScreenEdge,length,length,length,length)->length;
+ in property<int> window-orientation;
+ in property<length> under-top;
+ in property<length> under-bottom;
+ in property<bool> keyboard-resized;
+ private property<length> pane-height:max(0px,root.height - root.under-top - root.under-bottom);
+ private property<bool> landscape-touch:touch-mode && (root.window-orientation==2 || (root.window-orientation==0 && root.width>root.pane-height));
+ private property<length> edge:landscape-touch ? 6px : root.width<500px ? 8px : 14px;
+ private property<length> top-gap:max(0px,(root.landscape-touch ? 4px : root.edge) - root.display-left.top);
+ // The physical navigation band already separates the dock from the
+ // screen edge. An IME needs its own thin visual gap, never a second bar.
+ private property<length> bottom-gap:root.keyboard-resized ? min(4px,root.pane-height*0.012)
+    : max(0px,(root.landscape-touch ? 4px : root.edge) - root.display-left.bottom);
+ private property<length> nav-gap:landscape-touch ? 4px : 10px;
+ private property<float> safe-left:root.clearance(root.display-left,root.nav-gap,root.nav-gap,root.pane-height)/1px;
+ private property<float> safe-right:root.clearance(root.display-right,root.nav-gap,root.nav-gap,root.pane-height)/1px;
+ private property<length> usable:max(0px,root.width - (safe-left + safe-right)*1px);
+ private property<bool> short-input:touch-mode && root.pane-height<Ink.target*5 && !root.library && !root.show-assistant && !root.previewing;
+ private property<bool> toolbar-shown:!root.short-input && !root.previewing;
+ private property<length> title-end:max(0px,root.pane-height - root.top-gap - Ink.target);
+ private property<length> title-left:max(root.edge,root.pinned ? 0px : root.clearance(root.display-left,root.top-gap,root.title-end,root.pane-height));
+ private property<length> title-right:max(root.edge,root.pinned ? 0px : root.clearance(root.display-right,root.top-gap,root.title-end,root.pane-height));
+ private property<length> body-top:root.toolbar-shown ? root.top-gap + Ink.target : root.short-input ? 0px : root.top-gap;
+ private property<bool> has-editor:(root.writable || root.active==0) && (!root.library || root.on-project);
+ private property<length> body-bottom:root.bottom-gap + (root.has-editor ? Ink.target : 0px);
+ private property<length> left-reserve:root.pinned ? 0px : root.clearance(root.display-left,root.body-top,root.body-bottom,root.pane-height);
+ private property<length> right-reserve:root.pinned ? 0px : root.clearance(root.display-right,root.body-top,root.body-bottom,root.pane-height);
+ // Keep a stable input width as the draft wraps. Only the reserved editor
+ // band can change that width. It is independent of the text column.
+ private property<length> dock-limit:root.short-input ? max(Ink.target,root.pane-height * 0.28) : root.pane-height * 0.32;
+ private property<length> dock-top:max(0px,root.pane-height - root.bottom-gap - max(Ink.target,root.dock-limit) - (root.short-input ? 0px : 8px));
+ private property<length> dock-radius:root.touch-mode ? 23px : 20px;
+ private property<length> dock-safe:max(root.rounded-clearance(root.display-left,root.dock-top,root.bottom-gap,root.pane-height,root.dock-radius),
+      root.rounded-clearance(root.display-right,root.dock-top,root.bottom-gap,root.pane-height,root.dock-radius));
+ private property<length> dock-edge:root.touch-mode && !root.pinned ? max(root.dock-safe + root.edge,root.landscape-touch ? 12px : 14px,(root.width - Reading.measure(Reading.size))/2) : root.edge + root.compose-inner;
+ in-out property<string> face<=>Ink.face;
+ default-font-family:root.face;
+ private property<length> scroll-y:view.content-y;
+ changed scroll-y=>{Pick.scroll=root.scroll-y;}
+ private property<length> upper:view.absolute-position.y;
+ private property<length> lower:root.upper + view.height;
+ private property<length> bubble-x: clamp((Pick.ax + Pick.bx)/2 - 68px,main.absolute-position.x + root.left-reserve + 10px,root.width - root.safe-right*1px - 146px);
+ private property<length> bubble-y:clamp(Pick.top-y>=root.upper + 94px ? Pick.top-y - 90px : Pick.bottom-y + 44px,root.upper + 3px,root.lower - 49px);
+ private property<bool> floating:!root.show-assistant && root.touch-mode && Pick.selected && !root.library && !root.previewing && (!root.sidebar || root.split);
+ public function in-tools(x:float,y:float)->bool {
+    return root.floating && x*1px>=bubble-x && x*1px<=bubble-x + 136px && y*1px>=bubble-y && y*1px<=bubble-y + 46px;
+ }
+ // 0 none, 1 normal text, 2 numeric secret, 3 endpoint. Both mobile
+ // hosts use the actual fields, including in a short landscape window.
+ pure function pair-field(x:float,y:float)->int {
+    if !fields.visible || root.connecting || !root.pairing {return 0;}
+    if x*1px>=code-box.absolute-position.x && x*1px<code-box.absolute-position.x+code-box.width
+        && y*1px>=code-box.absolute-position.y && y*1px<code-box.absolute-position.y+code-box.height {return 2;}
+    if x*1px>=address-box.absolute-position.x && x*1px<address-box.absolute-position.x+address-box.width
+        && y*1px>=address-box.absolute-position.y && y*1px<address-box.absolute-position.y+address-box.height {return 3;}
+    return 0;
+ }
+ public function keyboard-at(x:float,y:float)->int {
+    if root.disabled-device || root.storage-error!="" {return 0;}
+    if root.pairing {return root.pair-field(x,y);}
+    return root.hits-editor(x,y) ? 1 : 0;
+ }
+ function hits-editor(x:float,y:float)->bool {
+    if root.disabled-device || root.storage-error!="" {return false;}
+    if prefs.opened {return prefs.input-at(y);}
+    if target-dialog.opened {return target-dialog.in-input(x,y);}
+    if root.pairing {return root.pair-field(x,y)>0;}
+    if !root.show-assistant && (!root.sidebar || root.split) && materials.link-hit(x,y) {return true;}
+    if root.sidebar && root.mode==2 {return y*1px>=new-name.absolute-position.y && y*1px<new-name.absolute-position.y+new-name.height;}
+    if root.show-assistant && (!root.sidebar || root.split) && x*1px>=main.absolute-position.x {return false;}
+    if root.on-project && (!root.sidebar || root.split) && x*1px>=main.absolute-position.x {return (x*1px>=editor.absolute-position.x && x*1px<editor.absolute-position.x+editor.width && y*1px>=editor.absolute-position.y && y*1px<editor.absolute-position.y+editor.height) || (root.editing-project && y*1px>=rename-box.absolute-position.y && y*1px<rename-box.absolute-position.y+rename-box.height);}
+    if root.sidebar && root.mode!=0 && x*1px>=query.absolute-position.x && x*1px<query.absolute-position.x + query.width && y*1px>=query.absolute-position.y && y*1px<query.absolute-position.y + query.height {return true;}
+    return (!root.sidebar || root.split) && x*1px>=editor.absolute-position.x && x*1px<editor.absolute-position.x+editor.width && y*1px>=editor.absolute-position.y && y*1px<editor.absolute-position.y+editor.height;
+ }
+ public function in-chat(x:float,y:float)->bool {
+    return !root.disabled-device && !prefs.opened && !target-dialog.opened && !root.show-assistant && !root.pairing && (!root.sidebar || root.split) && !root.library && !root.previewing && x*1px>=view.absolute-position.x && x*1px<=view.absolute-position.x+view.width && y*1px>=view.absolute-position.y && y*1px<view.absolute-position.y+view.height;
+ }
+ title:"Personal Agent · 聊天";
+ preferred-width:960px; preferred-height:680px; min-width:340px; min-height:140px;
+ background:Ink.paper;
+ in property <[Turn]> messages;
+ in-out property <bool> touch-mode <=> Ink.touch;
+ in property <[Room]> rooms;
+ in property <string> last-prompt;
+ in property <bool> long-answer;
+ in property <int> active;
+ in property <int> project;
+ in property <[string]> projects;
+ in property <[Asset]> assets;
+ in property <[Asset]> shared-files;
+ in property <[Asset]> local-files;
+ in property <bool> waiting;
+ in property <string> pending;
+ private property <length> column:min(Reading.measure(Reading.size),main-width - (root.landscape-touch ? 28px : main-width < 500px ? 48px : 62px));
+ private property<length> compose-inner:max(0px,(root.main-width - root.column)/2 - (root.landscape-touch ? root.edge : 14px));
+ private property <length> space:root.column - 28px;
+ in-out property <bool> library:false;
+ private property<bool> reviewing;
+ changed library=>{if !root.library {root.overview=false;root.reviewing=false;root.notes-id=-1;root.duplicate="";}}
+ in property <string> news-title;
+ in property <int> news-id;
+ private property <int> notes-id:-1;
+ changed project=>{root.duplicate="";if root.project>0 {root.expand(root.project,false);root.hide-projects=false;}root.notes-id=-1;}
+ private property <bool> citing:false;
+ private property <float> before-reference;
+ function close-reference(){
+    root.previewing=false;root.library=false;
+    if root.citing {root.citing=false;root.restore(root.before-reference);}
+ }
+ in property <string> warning;
+ in property <int> preview-id;
+ in property<bool> evidence;
+ in property<bool> calculation;
+ in property<[Turn]> exchange;
+ in property <string> alternate;
+ in property <string> alternate-title;
+ in property <int> alternate-id;
+ in property <int> focus-y;
+ in property <int> part;
+ in property <int> last-part;
+ in property <bool> paged;
+ in property <string> position;
+ in-out property <string> preview-text;
+ in-out property <string> readable;
+ in-out property <bool> raw-view;
+ in-out property <image> photo;
+ in-out property <bool> previewing:false;
+ in property <[Cue]> cues;
+ in-out property <string> playing;
+ private property <string> current-cue;
+ changed previewing=>{root.enlarged=false;if !root.previewing && root.audio-player {root.manage("stop_audio",0,"");}}
+ property <bool> enlarged:false;
+
+
+ callback file(string,int);
+ callback website(string);
+
+ in property <string> title-text:"新对话";
+ private property<bool> inline-status:root.touch-mode && !root.connected && root.draft=="" && root.status!="";
+ in-out property<string> file-notice;
+ in-out property<string> duplicate;
+ in property <string> status:"正在连接…";
+ in property <bool> ready;
+ in property <bool> writable;
+ in property <bool> more;
+ in property <bool> busy;
+ in property <bool> stoppable;
+ in-out property <string> draft;
+ private property <bool> split: root.usable >= 740px && root.pane-height>=490px;
+ private property <bool> drawer;
+ private property <bool> collapsed;
+ private property <bool> sidebar: !root.disabled-device && (split ? !collapsed : drawer);
+ private property<bool> pinned:root.sidebar && root.split;
+ private property<length> rail-width:260px;
+ private property<length> drawer-width:min(root.width - root.safe-right*1px,root.safe-left*1px + min(340px,max(252px,root.usable - Ink.target)));
+ private property<length> main-width:root.pinned ? root.usable - root.rail-width : root.width - root.left-reserve - root.right-reserve;
+ changed split => {root.drawer=false;}
+ in-out property <bool> follow:true;
+ public function reading() -> float { return root.follow ? -1 : -view.content-y / 1px; }
+ public function content-size() -> float { return view.content-height / 1px; }
+ public function restore(y:float){
+    root.tracking=false;root.follow=y<0;
+    if root.follow {root.bottom();} else {view.content-y=max(min(0px,view.visible-height - view.content-height), -y * 1px);}
+ }
+ private property<int> bucket;
+ private property<string> current-folder:"inbox";
+ public function display-folder(next:string,switched:bool) {
+    if (switched || next!=root.current-folder) && root.mode!=1 && (next!="inbox" || root.current-folder!="inbox") {
+        root.bucket=next=="trash" ? 2 : next=="archive" ? 1 : 0;
+        root.history-tools=root.bucket!=0;
+    }
+    root.current-folder=next;
+ }
+ private property<int> stored-count:root.bucket==2 ? root.trash-count : root.archive-count;
+ in property<int> trash-count;
+ in property<int> archive-count;
+ changed bucket=>{tree.content-y=0px;root.options=false;}
+ private property<int> mode; // 0 closed, 1 search, 2 create project, 3 rename
+ private property<bool> options;
+ in property<bool> newer;
+ in-out property<bool> finding;
+ in-out property<bool> search-failed;
+ in-out property<int> find-next;
+ in-out property<[Room]> matches;
+ out property<bool> search-trash:root.bucket==2;
+ out property<string> looking-for:root.mode==1 ? query.text : "";
+ private property<string> requested;
+ in-out property<string> highlight;
+ in-out property<string> revealed;
+ in-out property<float> highlight-ratio;
+ Timer {interval:2300ms;running:root.highlight!="";triggered=>{root.highlight="";}}
+ changed looking-for=>{
+   root.matches=[];root.find-next=0;root.search-failed=false;root.finding=root.looking-for!="";
+   if root.looking-for=="" {root.requested="";}
+ }
+ changed connected=>{if !root.connected {root.requested="";root.matches=[];root.find-next=0;}}
+ Timer {
+   running:root.ready && root.connected && root.looking-for!="" && root.looking-for!=root.requested;
+   interval:240ms;triggered=>{root.find(0);}
+ }
+ function find(before:int){
+    if root.connected && root.ready && root.looking-for!="" {
+        root.finding=true;root.search-failed=false;root.requested=root.looking-for;
+        root.manage("search",before,root.looking-for);
+    }
+ }
+
+ in property<[Room]> inbox;
+ in property<[Room]> scopes;
+ in property<bool> configured;
+ in property<bool> subscribed;
+ private property<bool> show-assistant;
+ in-out property<bool> hover-file;
+ public function accepts-drop()->bool {
+    return !prefs.opened && !target-dialog.opened && root.on-project && !root.show-assistant && (!root.drawer || root.split) && root.connected && !root.busy && root.project>0;
+ }
+ private property<int> moving;
+ private property<string> ghost;
+ private property<length> pointer-y;
+ private property<int> move-scope;
+ private property<int> move-index;
+ private property<int> destination;
+ private property<int> relocation:-2;
+ private property<string> location;
+ private property<bool> watched;
+ in property<string> version;
+ public function changed-scope(){
+    root.previewing=false;root.options=false;root.library=false;root.overview=false;
+    if target-dialog.opened {target-dialog.cancel();}
+    Pick.clear-range();
+ }
+ public function show-moved(project:int){
+    root.changed-scope();root.show-assistant=false;root.drawer=false;root.bucket=0;root.history-tools=false;
+    if project>0 {root.hide-projects=false;root.expand(project,false);}else{root.hide-chats=false;}
+ }
+ private property<bool> can-sort:root.ready && root.connected && root.mode==0 && root.bucket==0;
+ function track(room:Room,y:length){
+    if root.moving!=room.id {
+        root.relocation=-2;root.moving=room.id;root.ghost=room.title;root.move-scope=room.project;
+        root.move-index=room.rank;root.destination=room.rank;
+    }
+    root.pointer-y=y;
+ }
+ function drop-row(ok:bool){
+    let shift=root.destination - root.move-index;
+    if ok && root.can-sort {
+        if root.relocation>=0 && root.moving>0 {
+          target-dialog.edit(root.moving,root.move-scope,root.ghost,root.relocation,root.location,root.watched);
+        }else if shift!=0 {root.manage("reorder",root.moving,""+shift);}
+    }
+    root.relocation=-2;
+    root.moving=0;
+ }
+ private property<bool> history-tools;
+ public function drag-handle(x:float,y:float)->bool {
+    return !prefs.opened && !target-dialog.opened && root.sidebar && root.can-sort && x*1px>=tree.absolute-position.x && x*1px<tree.absolute-position.x+tree.width && y*1px>=tree.absolute-position.y && y*1px<tree.absolute-position.y+tree.height;
+ }
+ in property<int> revision;
+ callback expand(int,bool);
+ pure callback is-open(int,int)->bool;
+ private property<length> menu-y;
+ private property<bool> overview;
+ private property<bool> on-project:root.overview && root.library && root.project>0 && !root.previewing;
+ private property<bool> editing-project;
+ changed on-project=>{root.editing-project=false;}
+ function open-folder(id:int){
+    if root.on-project && !root.show-assistant && root.project==id && root.mode==0 {
+        root.expand(id,true);
+    } else {root.visit(id);}
+ }
+ function visit(id:int){
+    root.editing-project=false;root.clear-nav();root.drawer=false;root.show-assistant=false;root.previewing=false;
+    root.overview=true;root.library=true;root.bucket=0;root.expand(id,false);
+    root.manage("project",id,"");
+ }
+ private property<bool> hide-chats;
+ private property<bool> hide-projects;
+ function start-chat(scope:int){
+    root.show-assistant=false;root.overview=false;
+    root.bucket=0;root.hide-chats=false;
+    if scope>0 {root.expand(scope,false);}
+    if scope==root.project {root.open-chat(0);}
+    else {
+        root.clear-nav();root.library=false;root.previewing=false;root.drawer=false;
+        root.focus-after-open=!root.touch-mode;
+        root.manage("project",scope,"");
+    }
+ }
+ private property<bool> fresh:root.active==0 && root.messages.length==0 && !root.library && !root.busy && root.pending=="" && root.connected;
+ public function back()->bool {
+    if prefs.opened {prefs.back();return true;}
+    if target-dialog.opened {target-dialog.cancel();return true;}
+    if root.pairing {
+        if root.manual-pair && !root.connecting {root.manual-pair=false;root.pair-error="";return true;}
+        return false;
+    }
+    if root.sidebar && root.mode!=0 {root.clear-nav();return true;}
+    if root.sidebar && root.options {root.options=false;return true;}
+    if root.drawer {root.drawer=false;return true;}
+    if root.show-assistant {if !assistant.back(){root.show-assistant=false;}return true;}
+    if root.editing-project {root.editing-project=false;return true;}
+    if root.library && root.previewing {if root.citing {root.close-reference();}else{root.previewing=false;}return true;}
+    if root.library && materials.back() {return true;}
+    if root.previewing || root.library {root.close-reference();return true;}
+    return false;
+ }
+ function clear-nav(){
+    if root.mode==1 {root.manage("search",0,"");}
+    root.mode=0;root.options=false;query.text="";new-name.text="";
+ }
+ function edit-nav(kind:int){
+    root.clear-nav();root.mode=kind;
+    if kind==3 {query.text=root.title-text;}
+    if kind==2 {root.hide-projects=false;tree.content-y=0px;new-name.focus();}else{query.focus();}
+ }
+ function apply-nav(){
+    if !root.connected || !root.ready {return;}
+    if root.mode==1 {root.find(0);return;}
+    if root.mode==2 {query.text=new-name.text;}
+    if query.text!="" {
+        if root.mode==2 {root.hide-projects=false;root.bucket=0;root.drawer=false;root.overview=true;root.show-assistant=false;root.library=true;root.previewing=false;root.manage("project",-1,query.text);}
+        if root.mode==3 && root.idle && root.writable {root.manage("rename",root.active,query.text);}
+        root.clear-nav();
+    }
+ }
+ private property <string> folder: root.bucket == 0 ? "inbox" : root.bucket == 1 ? "archive" : "trash";
+ private property <bool> idle: root.connected && root.ready && !root.busy;
+ function bottom(){root.follow=true;view.content-y=min(0px,view.visible-height - view.content-height);}
+ in property <bool> connected;
+ in property <int> queued;
+ in property <int> generation;
+ callback save-draft(string);
+ callback remember(int,float,string,float);
+ private property <int> scan;
+ private property <string> read-anchor;
+ private property <float> read-ratio;
+ private property <length> current-column:root.column;
+ changed active=>{root.read-anchor="";root.reflow=false;
+   if root.active>0 && root.overview && !root.previewing {root.overview=false;root.library=false;}
+ }
+ private property <bool> reflow;
+ changed current-column=>{
+    if Pick.selected {Pick.clear-range();}
+    if !root.follow && root.read-anchor!="" {root.reflow=true;}
+ }
+ Timer {interval:80ms;running:root.reflow;triggered=>{
+    root.reflow=false;
+    if !root.follow && root.read-anchor!="" {root.seek-to(root.read-anchor,root.read-ratio);}
+ }}
+
+ private property <bool> tracking;
+ public function flush-scroll() {
+    if !root.reflow && root.tracking && !root.follow && root.seek=="" {root.scan+=1;}
+    root.tracking=false;
+ }
+ private property <string> seek;
+ private property <float> portion;
+ public function seek-to(tag:string,ratio:float){
+    root.seek=tag;root.portion=ratio;root.scan+=1;
+ }
+ callback send(string);
+ callback stop();
+ callback manage(string,int,string);
+ private property<bool> focus-after-open;
+ changed ready=>{
+   if root.ready && root.focus-after-open {
+     root.focus-after-open=false;
+     if root.writable && root.mode==0 && !root.drawer {editor.focus();}
+   }
+ }
+ function open-chat(id:int){
+   root.show-assistant=false;root.overview=false;
+   root.previewing=false;root.library=false;root.clear-nav();
+   root.drawer=false;
+   root.focus-after-open=!root.touch-mode;
+   root.manage(id>0 ? "navigate" : "open",id,"");
+ }
+ in property<bool> disabled-device;
+ changed disabled-device=>{
+    if root.disabled-device {root.changed-scope();root.show-assistant=false;root.drawer=false;root.clear-settings();root.clear-nav();locked.focus();}
+ }
+ in property<bool> pairing;
+ in property<string> storage-error;
+ callback retry-storage();
+ in property<bool> audio-player;
+ in-out property<bool> connecting;
+ in-out property<string> pair-error;
+ in-out property<string> invitation;
+ in-out property<string> invited-host;
+ callback pair(string);
+ callback import-invite();
+ callback scan-invite();
+ in property<image> pairing-image;
+ in property<string> pairing-code;
+ in-out property<string> pairing-address;
+ private property<bool> manual-pair;
+ private property<bool> methods:root.supports-scan && root.touch-mode && !root.manual-pair && root.invited-host=="" && !root.disabled-device;
+ pure callback check-pair(string)->string;
+ private property<bool> flat-pair:root.usable>=478px && root.pane-height<270px;
+ private property<string> pair-input:root.invited-host!="" || root.invitation.starts-with("pa1 ") ? root.invitation : "short:"+root.pairing-address+"|"+root.invitation;
+ private property<string> pair-problem:root.check-pair(root.pair-input);
+ private property<string> pair-help:root.invitation=="" && (!invite.has-focus || root.pairing-address=="") ? "" : root.pair-problem;
+ function submit-invite(){
+    if !root.connecting {
+        if root.pair-problem!="" {root.pair-error=root.pair-problem; return;}
+        root.connecting=true;root.pair-error="";root.pair(root.pair-input);
+    }
+ }
+ forward-focus:editor;
+ // Dock navigation beside a wide workspace. A temporary drawer never
+ // shrinks the conversation or changes its reading position.
+ Rectangle {
+  visible:!root.pairing && !root.disabled-device && root.storage-error=="";
+  x:root.pinned ? root.safe-left*1px : 0px;width:root.pinned ? root.usable : root.width;height:root.height;
+  if root.sidebar && !root.pinned:Rectangle {
+    z:1;width:parent.width;height:parent.height;background:Ink.night ? #0007 : #13222542;
+    TouchArea {clicked=>{root.clear-nav();root.drawer=false;editor.focus();}}
+  }
+  navigation:=Rectangle {
+   z:2;visible:root.sidebar; x:0px;y:0px;height:parent.height;
+   width:root.pinned ? root.rail-width : root.drawer-width;
+   clip:true;background:Ink.night ? #202123 : #f6f7f8;
+   TouchArea {}
+   VerticalLayout {
+    x:0px;y:0px;width:parent.width;height:parent.height;
+    padding:10px;spacing:4px;
+    padding-left:root.pinned ? 10px : max(10px,root.safe-left*1px + 4px);
+    padding-top:root.under-top + max(0px,root.nav-gap - root.display-left.top);
+    padding-bottom:root.under-bottom + max(0px,root.nav-gap - root.display-left.bottom);
+    if root.mode==0 || root.mode==2:HorizontalLayout {
+     Tool {wide:true;muted:true;icon:@image-url("icons/search.svg");label:"搜索";enabled:root.ready && root.connected;go=>{root.edit-nav(1);}}
+     Tool {muted:true;icon:root.split ? @image-url("icons/panel.svg") : @image-url("icons/close.svg");compact:true;label:"收起侧栏";go=>{root.clear-nav();root.drawer=false;root.collapsed=root.split;editor.focus();}}
+    }
+    Rectangle {
+     visible:root.mode==1 || root.mode==3;height:root.mode==0 || root.mode==2 ? 0px : Ink.target;
+     background:Ink.paper;border-radius:10px;
+     HorizontalLayout {
+      padding-left:9px;
+      Rectangle {
+       horizontal-stretch:1;clip:true;
+       if query.text=="":Text {text:root.mode==1 ? (root.search-trash?"在回收站中查找":"搜索标题或正文") : root.mode==2 ? "项目名称" : "对话名称";color:Ink.dim;font-size:14px;}
+       query:=TextInput {
+        single-line:true;color:Ink.text;font-size:14px;vertical-alignment:center;
+        accepted=>{root.apply-nav();}
+        key-pressed(e)=>{if e.text==Key.Escape {root.clear-nav();editor.focus();return accept;}return reject;}
+       }
+      }
+      Tool {compact:true;label:"确认";icon:root.mode==1 ? @image-url("icons/search.svg") : @image-url("icons/tick.svg");enabled:root.connected && root.ready;go=>{root.apply-nav();}}
+      Tool {compact:true;label:"取消";icon:@image-url("icons/close.svg");go=>{root.clear-nav();editor.focus();}}
+     }
+    }
+    if root.mode==1:Matches {
+     entries:root.matches;loading:root.finding;failed:root.search-failed;query:root.looking-for;
+     available:root.connected && root.ready;more:root.find-next>0;trash:root.search-trash;
+     retry=>{root.find(0);}next=>{root.find(root.find-next);}
+     open(row)=>{
+       root.show-assistant=false;root.overview=false;root.previewing=false;root.library=false;
+       root.bucket=row.folder=="trash" ? 2 : row.folder=="archive" ? 1 : 0;
+       root.history-tools=root.bucket!=0;root.drawer=false;
+       if row.project>0 {root.hide-projects=false;root.expand(row.project,false);}else{root.hide-chats=false;}
+       root.manage("locate",row.id,row.rank+":"+row.kind);
+       root.clear-nav();
+     }
+    }
+    tree:=ScrollView {
+     visible:root.mode!=1;max-height:root.mode==1 ? 0px : root.pane-height;min-height:0px;
+     vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
+     content-width:self.visible-width;
+     VerticalLayout {
+      alignment:start;spacing:0px;
+      if root.bucket!=0 && root.stored-count==0:Text {
+       height:64px;text:root.bucket==2 ? "回收站为空" : "还没有归档的对话";horizontal-alignment:center;color:Ink.dim;font-size:14px;
+      }
+      if root.bucket==0:Rectangle {
+       height:Ink.target;
+       Tool {width:parent.width;section:true;muted:!root.show-assistant;selected:root.show-assistant;label:"助手";
+        go=>{root.clear-nav();root.show-assistant=true;root.drawer=false;Pick.clear-range();assistant-focus.focus();}}
+       if root.news-id>0:Rectangle {x:parent.width - 20px;width:7px;height:7px;border-radius:4px;background:Ink.accent;}
+      }
+      if root.bucket==0:HorizontalLayout {
+       padding-top:10px;
+       Tool {wide:true;muted:true;section:true;label:"项目";go=>{root.hide-projects=!root.hide-projects;}}
+       Tool {label:"新建项目";compact:true;muted:true;icon:@image-url("icons/plus.svg");enabled:root.ready && root.connected;
+        go=>{root.edit-nav(2);}}
+      }
+      Rectangle {
+       visible:root.mode==2;height:root.mode==2 ? Ink.target : 0px;
+       background:Ink.paper;border-color:Ink.accent;border-width:1px;border-radius:9px;
+       HorizontalLayout {
+        padding-left:10px;
+        Rectangle {
+         horizontal-stretch:1;clip:true;
+         if new-name.text=="":Text {x:0px;text:"项目名称";color:Ink.dim;font-size:14px;}
+         new-name:=TextInput {single-line:true;vertical-alignment:center;color:Ink.text;font-size:14px;
+          accepted=>{root.apply-nav();}
+          key-pressed(e)=>{if e.text==Key.Escape {root.clear-nav();return accept;}return reject;}}
+        }
+        Tool {compact:true;icon:@image-url("icons/tick.svg");label:"创建";enabled:new-name.text!="";go=>{root.apply-nav();}}
+        Tool {compact:true;icon:@image-url("icons/close.svg");label:"取消";go=>{root.clear-nav();}}
+       }
+      }
+      // kind: 0 conversation, 1 assistant discovery, 3 project, 4 independent chats title.
+      for room in root.rooms:VerticalLayout {
+       property<bool> sibling:root.moving!=0 && (room.kind==3 ? root.moving<0 : room.kind==0 && root.moving>0 && room.project==root.move-scope);
+       property<length> local-y:root.pointer-y - self.absolute-position.y;
+       property<int> area:room.kind==4?0:room.project;
+       property<bool> transfer:root.moving>0 && room.kind>=3 && self.shown && root.move-scope!=self.area &&
+          self.local-y>=(room.kind==4 ? 12px : 0px) && self.local-y<self.height;
+       changed transfer=>{
+         if self.transfer {
+            root.destination=root.move-index;root.location=room.kind==4?"独立对话":room.title;
+            root.relocation=self.area;root.watched=room.kind==4 ? root.scopes[0].followed : room.followed;
+         }else if root.relocation==self.area && room.kind>=3 {root.relocation=-2;}
+       }
+       property<bool> candidate:self.sibling && self.shown && self.local-y>=0px && self.local-y<Ink.target;
+       changed candidate=>{if self.candidate {root.destination=room.rank;}}
+
+       property<bool> shown:root.bucket!=0 ? room.kind<2 && room.folder==root.folder : room.kind==4 || (room.kind==3 ? (!root.hide-projects || root.mode==1) :
+          room.folder==root.folder && (root.mode==1 || root.bucket!=0 || (room.kind==1 ? false :
+          room.project==0 ? !root.hide-chats : !root.hide-projects && root.is-open(room.project,root.revision))));
+       visible:self.shown;
+       height:!self.shown ? 0px : room.kind==4 ? Ink.target + 12px :
+          Ink.target + (root.bucket!=0 ? 18px : 0px);
+       if room.kind==4:VerticalLayout {
+        padding-top:12px;
+        HorizontalLayout {
+         Tool {wide:true;muted:root.relocation!=0;selected:root.relocation==0;section:true;label:"对话";
+          go=>{root.hide-chats=!root.hide-chats;}}
+         Tool {label:"新对话";compact:true;muted:true;icon:@image-url("icons/plus.svg");
+          enabled:root.ready && root.connected;
+          go=>{root.start-chat(0);}}
+        }
+       }
+       if room.kind==3:HorizontalLayout {
+        property<bool> opened:root.is-open(room.project,root.revision);
+        Rectangle {
+         property<bool> current:root.overview && root.library && room.project==root.project && !root.show-assistant;
+         property<bool> expanded:parent.opened;
+         height:Ink.target;horizontal-stretch:1;border-radius:8px;
+         background:root.relocation==room.project ? Ink.wash : project-hit.pressed ? Ink.active-row : self.current ? Ink.wash : project-hit.has-hover ? Ink.rule : transparent;
+         animate background {duration:Ink.speed;}
+         Image {x:9px;width:18px;height:18px;source:parent.expanded?@image-url("icons/folder-open.svg"):@image-url("icons/folder.svg");colorize:parent.current ? Ink.accent : Ink.dim;}
+         Text {x:36px;width:max(0px,parent.width - 50px);text:room.title;font-size:14px;overflow:elide;color:parent.current?Ink.accent:Ink.text;}
+         if !root.is-open(room.project,root.revision) && room.mark!="":Rectangle {width:6px;height:6px;border-radius:3px;x:parent.width - 11px;background:Ink.accent;}
+         accessible-role:button;accessible-label:room.title;
+         accessible-action-default=>{if root.ready && root.connected {root.open-folder(room.project);}}
+         project-hit:=NavHit {enabled:root.ready && root.connected;sortable:root.can-sort;
+          activate=>{root.open-folder(room.project);}move-row(y)=>{root.track(room,y);}finish(ok)=>{root.drop-row(ok);}}
+         if root.moving<0 && room.rank==root.destination && root.destination!=root.move-index:Rectangle {height:2px;y:root.destination>root.move-index ? parent.height - 2px : 0px;background:Ink.accent;}
+        }
+        if root.is-open(room.project,root.revision) && !(root.overview && room.project==root.project):Tool {compact:true;muted:true;icon:@image-url("icons/plus.svg");label:"在项目中新建对话";enabled:root.connected && root.ready;go=>{root.start-chat(room.project);}}
+       }
+       if room.kind<2:HorizontalLayout {
+        if root.bucket==0 && (room.project>0 || room.kind==1):Rectangle {
+         width:30px;Rectangle {x:18px;width:1px;background:Ink.rule;}
+        }
+       Rectangle {
+        clip:true;height:Ink.target+(root.bucket!=0 ? 18px : 0px);horizontal-stretch:1;
+        background:tap.pressed ? Ink.active-row : room.id==root.active && !root.show-assistant ? (Ink.night ? #34383a : #e5e9ed) : tap.has-hover ? (Ink.night ? #2d3033 : #eceef1) : transparent;
+        animate background {duration:Ink.speed;}
+        border-radius:8px;
+        if root.bucket!=0:Text {x:10px;y:parent.height/2;width:max(0px,parent.width - 64px);height:20px;
+         text:room.origin!=""?room.origin:room.kind==1?"助手":"独立对话";font-size:12px;overflow:elide;color:Ink.dim;}
+        Text {x:10px;y:root.bucket==0?0px:parent.height/2 - 19px;height:root.bucket==0?parent.height:20px;width:max(0px,parent.width - 20px - (room.id==root.active && !root.show-assistant ? Ink.target : room.mark!="" ? 14px : 0px));text:room.title;vertical-alignment:center;overflow:elide;color:Ink.text;font-size:14px;}
+        if room.mark!="" && room.id!=root.active:Rectangle {
+         x:parent.width - 17px;width:6px;height:6px;border-radius:3px;background:Ink.accent;
+        }
+        tap:=NavHit {enabled:root.ready;sortable:root.can-sort && room.kind==0;activate=>{root.open-chat(room.id);}
+         move-row(y)=>{root.track(room,y);}finish(ok)=>{root.drop-row(ok);}}
+        if root.moving>0 && room.project==root.move-scope && room.rank==root.destination && root.destination!=root.move-index:Rectangle {height:2px;y:root.destination>root.move-index ? parent.height - 2px : 0px;background:Ink.accent;}
+        if room.id==root.active && !root.show-assistant:Tool {x:parent.width - self.width;width:Ink.target;compact:true;label:"管理对话";icon:@image-url("icons/more.svg");go=>{root.menu-y=self.absolute-position.y;root.options=true;}}
+       }
+
+       }
+      }
+     }
+    }
+    if root.alert-ready:HorizontalLayout {
+     spacing:4px;
+     Tool {icon:@image-url("icons/spark.svg");label:root.alert-label+" · 查看";wide:true;enabled:root.ready && root.connected;selected:true;go=>{root.accept-alert(root.alert-room,root.alert-seq);}}
+     Tool {icon:@image-url("icons/close.svg");label:"收起提醒";compact:true;muted:true;go=>{root.alert-room=0;}}
+    }
+    if root.history-tools && root.mode!=1:HorizontalLayout {
+      for name[i] in ["当前","归档","回收站"]:Tool {
+       label:name;quiet:true;selected:root.bucket==i;muted:root.bucket!=i;
+       go=>{root.bucket=i;root.options=false;root.history-tools=i!=0;root.hide-projects=false;root.hide-chats=false;}
+      }
+    }
+    if !root.history-tools && root.mode!=1:HorizontalLayout {
+     Tool {wide:true;muted:true;label:"历史记录";icon:@image-url("icons/history.svg");go=>{root.history-tools=!root.history-tools;}}
+     Tool {compact:true;muted:true;label:"设置";icon:@image-url("icons/controls.svg");
+        go=>{root.options=false;Pick.clear-range();prefs.show();}}
+
+    }
+   }
+  }
+  main:=Rectangle {
+   x:root.pinned ? root.rail-width : 0px;y:root.under-top;width:parent.width - self.x;height:root.pane-height;clip:true;
+   VerticalLayout {
+    padding:root.edge;spacing:root.short-input ? 0px : root.landscape-touch ? 4px : 10px;
+    padding-top:root.short-input ? 0px : root.top-gap;
+    padding-bottom:root.bottom-gap;
+    padding-left:root.edge + root.left-reserve;
+    padding-right:root.edge + root.right-reserve;
+    Rectangle {
+     visible:root.toolbar-shown;height:self.visible ? Ink.target : 0px;
+     if root.alert-ready && !root.sidebar:HorizontalLayout {
+        x:root.title-left - root.edge - root.left-reserve;y:0px;
+        width:parent.width + root.left-reserve + root.right-reserve + 2*root.edge - root.title-left - root.title-right;
+        spacing:4px;
+        Tool {label:"对话与项目";icon:@image-url("icons/panel.svg");compact:true;go=>{if root.split {root.collapsed=false;}else{root.drawer=true;}}}
+        Tool {label:root.alert-label+" · 查看";wide:true;enabled:root.ready && root.connected;selected:true;go=>{root.accept-alert(root.alert-room,root.alert-seq);}}
+        Tool {icon:@image-url("icons/close.svg");label:"收起提醒";compact:true;muted:true;go=>{root.alert-room=0;}}
+     }
+     toolbar:=HorizontalLayout {
+     visible:!root.alert-ready || root.sidebar;
+     property<length> inset:root.on-project && root.sidebar && root.split ? max(18px,root.compose-inner) : 0px;
+     x:root.title-left - root.edge - root.left-reserve + self.inset;y:0px;
+     width:parent.width + root.left-reserve + root.right-reserve + 2*root.edge - root.title-left - root.title-right - self.inset;
+     spacing:4px;
+     if !root.sidebar:Tool {label:"对话与项目";selected:root.news-id>0;icon:@image-url("icons/panel.svg");compact:true;go=>{if root.split {root.collapsed=false;}else{root.drawer=true;}}}
+     if root.project>0 && root.projects[root.project]!="" && root.main-width>590px && !root.fresh && !root.library:Text {text:root.projects[root.project]+"  /  ";max-width:root.main-width*0.26;horizontal-stretch:0;overflow:elide;font-size:14px;color:Ink.dim;vertical-alignment:center;}
+     Rectangle {
+      visible:root.on-project;horizontal-stretch:root.on-project ? 1 : 0;max-width:root.on-project ? root.main-width : 0px;height:Ink.target;
+      HorizontalLayout { x:0px;width:parent.width;height:parent.height;
+       alignment:start;spacing:4px;
+       Rectangle {
+        width:min(parent.width - 54px,root.editing-project ? max(160px,name-text.preferred-width + 48px) : name-text.preferred-width + 6px);
+        clip:true;border-width:root.editing-project ? 1px : 0px;border-color:Ink.accent;border-radius:8px;
+        name-text:=Text {visible:!root.editing-project;x:0px;width:parent.width;text:root.projects[root.project];font-size:root.touch-mode?18px:21px;font-weight:600;color:Ink.text;overflow:elide;}
+        rename-box:=TextInput {visible:root.editing-project;x:6px;width:parent.width - 12px;single-line:true;color:Ink.text;font-size:16px;vertical-alignment:center;
+         accepted=>{if self.text!="" {root.manage("rename_project",root.project,self.text);root.editing-project=false;}}
+         key-pressed(e)=>{if e.text==Key.Escape {root.editing-project=false;return accept;}return reject;}}
+       }
+       Tool {compact:true;muted:true;label:root.editing-project?"保存":"重命名项目";icon:root.editing-project ? @image-url("icons/tick.svg") : @image-url("icons/write.svg");
+        go=>{if root.editing-project {if rename-box.text!="" {root.manage("rename_project",root.project,rename-box.text);}root.editing-project=false;}
+        else{root.editing-project=true;rename-box.text=root.projects[root.project];rename-box.focus();}}}
+      }
+     }
+     if !root.on-project:Text {text:root.library && root.project>0 ? root.projects[root.project] : root.fresh && root.pane-height>410px && root.draft=="" ? "" : root.project>0 && root.main-width<=590px && root.active==0 ? root.projects[root.project] : root.title-text;overflow:elide;horizontal-alignment:left;vertical-alignment:center;font-size:15px;font-weight:600;color:Ink.text;horizontal-stretch:1;}
+     if !Pick.selected && (!root.follow || root.newer) && !root.library:Tool {
+        visible:root.newer || view.content-height + view.content-y > view.visible-height + 2px;
+        label:root.main-width<480px?"最新":"回到最新";
+        enabled:!root.newer || (root.connected && root.ready);
+        go=>{if root.newer {root.manage("latest",root.active,"");}else{root.bottom();}
+             root.remember(root.active,-1,"",0);if root.writable && !root.touch-mode {editor.focus();}}
+     }
+     if root.follow && !root.newer && root.long-answer && !root.busy && !root.library:Tool {label:root.main-width<480px?"开头":"本轮开头";go=>{root.follow=false;root.seek-to(root.last-prompt,0);root.remember(root.active,root.reading(),root.last-prompt,0);}}
+     if !root.library && root.local-files.length>0 && root.pending=="":Tool {
+         icon:@image-url("icons/document.svg");label:root.main-width>540px ? "对话附件 "+root.local-files.length : ""+root.local-files.length;
+         go=>{root.overview=false;root.library=true;}
+     }
+     if root.library && !root.on-project && !root.previewing:Tool {icon:@image-url("icons/close.svg");compact:true;label:"关闭";go=>{root.overview=false;root.close-reference();}}
+     if !root.sidebar && !root.library:Tool {label:"新对话";icon:@image-url("icons/plus.svg");compact:true;enabled:root.ready;go=>{root.start-chat(0);}}
+    }
+    }
+    Rectangle {
+     vertical-stretch:1;min-height:0px;clip:true;
+     if root.library && root.previewing:VerticalLayout {
+      padding-left:max(0px,root.title-left - root.edge - root.left-reserve);
+      padding-right:max(0px,root.title-right - root.edge - root.right-reserve);
+      width:parent.width;height:parent.height;spacing:6px;
+      HorizontalLayout {
+       spacing:4px;
+       Tool {label:root.citing?"返回对话":"返回资料";icon:@image-url("icons/back.svg");compact:root.main-width<440px;
+         go=>{if root.citing {root.close-reference();}else{root.previewing=false;}}}
+       Text {text:root.evidence ? (root.last-part>1 ? "相关对话   "+root.part+" / "+root.last-part : "相关对话") : root.position;vertical-alignment:center;overflow:elide;horizontal-stretch:1;color:Ink.dim;font-size:14px;}
+       if root.last-part>1:Tool {icon:@image-url("icons/back.svg");label:"上一段";compact:true;enabled:root.ready && root.part>1;go=>{root.manage(root.evidence?"trace":root.calculation?"calculation":"preview",root.preview-id,(root.evidence||root.calculation?"":"#")+(root.part - 1));}}
+       if root.last-part>1:Tool {icon:@image-url("icons/right.svg");label:"下一段";compact:true;enabled:root.ready && root.part<root.last-part;go=>{root.manage(root.evidence?"trace":root.calculation?"calculation":"preview",root.preview-id,(root.evidence||root.calculation?"":"#")+(root.part + 1));}}
+      }
+      if root.evidence || root.calculation:Rectangle {
+        vertical-stretch:1;clip:true;
+        previous:=ScrollView {
+          vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
+          width:min(parent.width,root.column + 34px);x:(parent.width - self.width)/2;
+          content-width:self.visible-width;
+          property<int> at:root.part;
+          changed at=>{self.content-y=0px;}
+          VerticalLayout {
+            padding-left:8px;padding-right:12px;alignment:start;
+            for exchange-turn in root.exchange:ChatTurn {turn:exchange-turn;}
+            Rectangle {height:18px;}
+            if root.warning!="":Text {text:root.warning;color:Ink.dim;font-size:13px;wrap:word-wrap;}
+          }
+        }
+        ReadingTrack {transient:Ink.touch;dim:Ink.dim;viewport:previous.visible-height;extent:previous.content-height;offset:previous.content-y;
+          x:parent.width - self.width + 4px;
+          scroll-to(y)=>{previous.content-y=clamp(y,min(0px,previous.visible-height - previous.content-height),0px);}}
+      }
+      if !root.evidence && !root.calculation && (root.alternate!="" || root.preview-text=="" || (root.readable!="" && root.cues.length==0) || (root.last-part>1 && root.width>860px)):HorizontalLayout {
+       if root.alternate!="":Tool {enabled:root.ready;label:root.alternate-title;go=>{root.manage("preview",root.alternate-id,root.alternate);}}
+       Rectangle {horizontal-stretch:1;}
+       if root.preview-text=="":Tool {label:root.enlarged?"适应窗口":"放大";go=>{root.enlarged=!root.enlarged;}}
+       if root.readable!="" && root.cues.length==0:Tool {label:root.raw-view?"排版":"原文";go=>{root.raw-view=!root.raw-view;}}
+       if root.last-part>1 && root.width>860px && !root.evidence:LineEdit {width:110px;enabled:root.ready;placeholder-text:root.paged?"跳至页码":"跳至行号";accepted=>{root.manage("preview",root.preview-id,self.text);self.text="";}}
+      }
+      if root.cues.length>0:VerticalLayout {
+        HorizontalLayout {
+          height:34px;
+          Text {vertical-alignment:center;text:root.playing==""?"点击时间回听 · 转写可能有误":root.playing=="正在回听原音"?root.current-cue+"  正在回听":root.playing;color:Ink.dim;horizontal-stretch:1;overflow:elide;}
+          if root.playing!="":Button {text:root.playing=="正在回听原音"?"停止":root.playing=="加载原音…"?"取消":"关闭";clicked=>{root.manage("stop_audio",0,"");}}
+        }
+        ScrollView {
+          vertical-stretch:1;vertical-scrollbar-policy:always-off;
+          content-width:self.visible-width;
+          property <string> excerpt:root.preview-text;
+          changed excerpt=>{self.content-y=0px;}
+          cue-list:=VerticalLayout {
+            spacing:7px;
+            for cue in root.cues:HorizontalLayout {
+              spacing:8px;
+              if cue.seconds>=0 && !root.audio-player:Text {text:cue.label;color:Ink.dim;font-size:14px;}
+              if cue.seconds>=0 && root.audio-player:Action {height:root.touch-mode ? 40px : 32px;label:cue.label;opacity:root.connected?1:0.5;active:true;solid:root.current-cue==cue.label && root.playing=="正在回听原音";go=>{if !root.connected{return;}root.current-cue=cue.label;root.manage("listen",root.preview-id,""+cue.seconds);}}
+              TextInput {text:cue.body;vertical-alignment:center;font-size:Reading.size*1px;wrap:word-wrap;single-line:false;read-only:true;horizontal-stretch:1;color:Ink.text;}
+            }
+          }
+        }
+      }
+      if !root.evidence && !root.calculation && root.preview-text!="" && root.cues.length==0:TextEdit {vertical-stretch:1;font-size:Reading.size*1px;read-only:true;text:root.raw-view||root.readable==""?root.preview-text:root.readable;changed text=>{self.content-y=0px;}wrap:word-wrap;}
+      if !root.evidence && root.preview-text=="" && root.warning!="":Text {text:root.warning;color:Ink.warning;wrap:word-wrap;}
+      if !root.evidence && root.preview-text=="":ScrollView {
+         vertical-stretch:1;vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;
+         content-width:root.enlarged ? self.visible-width*1.8 : self.visible-width;
+         content-height: root.enlarged || root.paged?self.content-width * root.photo.height / max(1,root.photo.width):self.visible-height;
+         property <int> page: root.part;
+         property <int> focus-point: root.focus-y;
+         function center-citation() {
+             self.content-y = min(0px,max(self.visible-height - self.content-height,self.visible-height / 2 - self.content-height * self.focus-point / 1000));
+         }
+         init => {self.center-citation();}
+         changed page => {self.center-citation();}
+         changed focus-point => {self.center-citation();}
+         changed visible-height => {self.center-citation();}
+         Image {source:root.photo;width:parent.content-width;height:parent.content-height;image-fit:contain;}
+      }
+    }
+    materials:=ProjectBody {
+        supports-files:root.supports-files;
+     visible:root.library && !root.previewing;
+     width:parent.width;height:parent.height;
+     scope:root.project;overview:root.overview && root.library;available:root.idle;writable:root.writable;
+     reviewing:root.reviewing;
+     assets:root.overview || root.reviewing ? root.shared-files : root.local-files;
+     rooms:root.rooms;
+     gutter:root.main-width>520px ? max(18px,root.compose-inner) : 6px;
+     duplicate<=>root.duplicate;notes-id<=>root.notes-id;
+     enter(id)=>{root.open-chat(id);}
+     file(op,id)=>{root.citing=false;root.file(op,id);}
+     manage(op,id,arg)=>{root.citing=false;root.manage(op,id,arg);}
+    }
+    Rectangle {
+     visible:!root.library;width:parent.width;height:parent.height;
+     if root.fresh && root.pane-height>410px && root.draft=="":VerticalLayout {
+      alignment:root.touch-mode ? center : end;spacing:10px;padding-bottom:12px;
+      Rectangle {height:36px;Rectangle {width:36px;height:36px;border-radius:12px;background:Ink.wash;
+       Image {source:@image-url("icons/logo.svg");width:26px;height:26px;colorize:Ink.accent;}}
+      }
+      Text {text:root.project>0 ? root.projects[root.project] : "新对话";overflow:elide;font-size:21px;font-weight:600;color:Ink.text;horizontal-alignment:center;}
+     }
+     Timer {
+        interval:25ms;running:Pick.dragging;
+        triggered=>{
+          let dy=Pick.py - view.absolute-position.y;
+          let speed=clamp(24px - dy,0px,28px) - clamp(dy - view.height + 24px,0px,28px);
+          if speed!=0px {
+            view.content-y=clamp(view.content-y + speed,min(0px,view.height - view.content-height),0px);
+            root.follow=view.content-height+view.content-y<=view.visible-height + 2px;root.tracking=!root.follow;
+            Pick.mark(Pick.px/1px,Pick.py/1px,false);
+          }
+        }
+     }
+     view:=ScrollView {
+      vertical-scrollbar-policy:always-off;
+      horizontal-scrollbar-policy:always-off;
+      content-width:self.visible-width;
+      width:min(parent.width,root.column + 34px);x:(parent.width - self.width)/2;
+      scrolled=>{root.follow=self.content-height+self.content-y<=self.visible-height + 20px;root.seek="";if root.follow && !root.newer {root.remember(root.active,-1,"",0);}else{root.follow=false;root.tracking=true;}}
+      // Only publish user movement. Reflow on a passive device must not overwrite another reader.
+      changed content-height=>{if root.follow {root.bottom();}}
+      changed visible-height=>{if root.follow {root.bottom();}}
+      VerticalLayout {
+       width:parent.content-width;alignment:start;spacing:0px;padding:5px;padding-top:root.short-input ? 0px : 5px;padding-bottom:root.short-input ? 0px : 5px;padding-right:root.touch-mode ? 5px : 16px;
+       if root.more && root.connected:Tool {label:"查看更早的消息";muted:true;enabled:root.ready;go=>{root.follow=false;root.manage("more",root.active,"");}}
+       for entry[index] in root.messages:Rectangle {
+        property <Message> msg:entry.first;
+        if root.highlight!="" && msg.anchor==root.highlight:Rectangle {
+           width:3px;height:max(8px,min(parent.height - 10px,view.visible-height - 12px));
+           x:-5px;y:clamp(root.highlight-ratio * parent.height,2px,max(2px,parent.height - self.height));
+           border-radius:2px;background:Ink.accent;
+        }
+        height:msg.kind=="export" ? Ink.target + 14px : msg.kind=="website" ? Ink.target + 2px : msg.asset>0 ? max(Ink.target,34px) : turn.height;
+        property <int> tick: root.scan;
+        changed tick => {
+          if root.seek!="" {
+            if msg.anchor==root.seek && self.visible {
+              root.read-anchor=msg.anchor;root.read-ratio=root.portion;
+              let context=root.highlight==msg.anchor ? min(view.visible-height*0.3,130px) : 0px;
+              root.restore(max(0,(self.y + root.portion*self.height - context)/1px));root.seek="";
+              if context>0px {root.remember(root.active,root.reading(),msg.anchor,root.portion);}
+            }
+          } else if !root.follow && self.visible && self.y+view.content-y<=5px && self.y+self.height+view.content-y> -3px {
+            root.read-anchor=msg.anchor;
+            root.read-ratio=max(0,(-view.content-y - self.y)/max(1px,self.height));
+            root.remember(root.active,root.reading(),msg.anchor,root.read-ratio);
+          }
+        }
+        visible:msg.kind!="thead" || Reading.tabular(self.width,msg.cells.length,msg.table-em,Ink.size);
+        turn:=ChatTurn {
+          reveal:root.revealed!="" && parent.msg.anchor==root.revealed;
+          width:parent.width;turn:entry;visible:parent.msg.asset==0 && parent.msg.kind!="website";
+          follows-heading:index>0 && root.messages[index - 1].first.kind=="heading";
+          skip:entry.first.bullet;
+          will-toggle(expanding)=>{
+            root.follow=false;
+            root.seek="";
+            if parent.y+view.content-y<0px {view.content-y=-parent.y;}
+            root.tracking=true;
+          }
+        }
+          if entry.first.kind=="website":Rectangle {
+            height:Ink.target;
+            x:2px;width:min(root.space,host.preferred-width + label.preferred-width + 46px);
+            border-radius:8px;
+            background:visit.pressed ? Ink.active-row : visit.has-hover ? Ink.soft : transparent;
+            HorizontalLayout {
+                padding-left:2px;padding-right:4px;spacing:7px;
+                Rectangle {width:16px;Image {width:16px;height:16px;source:@image-url("icons/link.svg");colorize:Ink.link;}}
+                host:=Text {text:entry.first.label;overflow:elide;vertical-alignment:center;horizontal-stretch:0;font-size:13px;color:Ink.link;}
+                label:=Text {text:entry.first.body;vertical-alignment:center;overflow:elide;font-size:13px;color:Ink.dim;}
+            }
+            visit:=TouchArea {mouse-cursor:pointer;accessible-role:button;accessible-label:"在浏览器打开 "+entry.first.label+" "+entry.first.body;
+              clicked=>{root.website(entry.first.location);}}
+          }
+          if entry.first.kind=="trace" || entry.first.kind=="calculation":Tool {
+              x:0px;height:max(Ink.target,34px);muted:true;label:entry.first.body+"  ›";enabled:root.ready && root.connected;
+              go=>{
+                root.before-reference=view.content-height+view.content-y<=view.visible-height+2px ? -1 : -view.content-y/1px;
+                root.follow=root.before-reference<0;root.citing=true;root.library=true;
+                root.manage(entry.first.kind,entry.first.asset,"1");
+              }
+          }
+          if entry.first.kind=="export":Rectangle {
+             x:0px;width:min(root.space,386px);height:Ink.target + 8px;
+             border-radius:11px;border-width:1px;border-color:Ink.rule;
+             background:Ink.soft;
+             HorizontalLayout {
+               padding:4px;spacing:4px;
+               Tool {label:entry.first.body;wide:true;icon:@image-url("icons/document.svg");enabled:root.ready && root.connected;
+                 go=>{
+                    root.before-reference=view.content-height+view.content-y<=view.visible-height+2px ? -1 : -view.content-y/1px;
+                    root.follow=root.before-reference<0;root.citing=true;root.library=true;
+                    root.manage("preview",entry.first.asset,"1");
+                 }
+               }
+               if root.supports-files:Tool {label:"另存为";icon:@image-url("icons/download.svg");compact:root.space<340px;
+                 enabled:root.ready && !root.busy && root.connected;go=>{root.file("download",entry.first.asset);}}
+             }
+          }
+          if entry.first.asset>0 && entry.first.kind!="trace" && entry.first.kind!="calculation" && entry.first.kind!="export":Rectangle {
+            x:2px;width:min(root.space, citation-label.preferred-width + 110px);height:30px;
+            background:link.has-hover ? Ink.rule : Ink.link-paper;
+            border-color:Ink.rule;border-width:1px;border-radius:6px;
+            HorizontalLayout {
+              padding-left:10px;padding-right:10px;spacing:8px;
+              Text {vertical-alignment:center;text:"查看原文";font-weight:700;color:Ink.link;font-size:14px;}
+              citation-label:=Text {vertical-alignment:center;text:entry.first.body;overflow:elide;horizontal-stretch:1;color:Ink.link;font-size:13px;}
+              Text {vertical-alignment:center;text:"→";color:Ink.link;font-size:18px;}
+            }
+            link:=TouchArea {
+              enabled:root.ready && root.connected;mouse-cursor:pointer;
+              accessible-role:button;accessible-label:"查看原文 "+entry.first.body;
+              clicked=>{if !root.citing {
+                 root.before-reference=view.content-height+view.content-y<=view.visible-height+2px ? -1 : -view.content-y/1px;
+                 root.follow=root.before-reference<0;
+              }
+              root.citing=true;root.library=true;root.manage("preview",entry.first.asset,entry.first.location);}
+            }
+          }
+       }
+       if root.newer && root.connected:Tool {
+           muted:true;label:"继续往后读";enabled:root.ready;
+           go=>{root.follow=false;root.manage("later",root.active,"");}
+       }
+      }
+     }
+     ReadingTrack {
+      transient:root.touch-mode;
+      x:parent.width - self.width + (root.touch-mode ? root.edge : 0px); y:4px; height:parent.height - 8px;
+      dim:Ink.dim;
+      viewport:view.visible-height; extent:view.content-height; offset:view.content-y;
+      scroll-to(y)=>{
+        view.content-y=clamp(y,min(0px,view.visible-height - view.content-height),0px);
+        root.follow=view.content-height+view.content-y<=view.visible-height + 20px;
+        root.seek="";
+        if root.follow && !root.newer {root.remember(root.active,-1,"",0);}else{root.follow=false;root.tracking=true;}
+      }
+     }
+
+    }
+    }
+    if root.file-notice!="":HorizontalLayout {
+      Text {text:root.file-notice;wrap:word-wrap;color:Ink.warning;vertical-alignment:center;horizontal-stretch:1;}
+      Tool {label:"关闭提示";icon:@image-url("icons/close.svg");compact:true;go=>{root.file-notice="";}}
+    }
+    if root.pending!="" && (!root.library || root.on-project):Tool {wide:true;label:(root.waiting?"正在解析 · ":"待发送 · ")+root.pending;icon:@image-url("icons/clip.svg");go=>{root.overview=false;root.library=true;}}
+    if root.busy && root.draft!="":HorizontalLayout {
+      padding-left:root.compose-inner;padding-right:root.compose-inner;
+      Text {text:root.status;font-size:13px;color:Ink.dim;vertical-alignment:center;horizontal-stretch:1;overflow:elide;}
+      Tool {label:"停止";icon:@image-url("icons/stop.svg");enabled:root.connected && root.stoppable;go=>{root.stop();}}
+    }
+    if root.queued>0:HorizontalLayout {
+      Text {text:"排队中 · "+root.queued; color:Ink.dim;}
+      if !root.busy:Button {text:"继续队列"; enabled:root.idle;clicked=>{root.manage("continue_queue",root.active,"");}}
+    }
+    if root.status!="" && !root.inline-status && !(root.busy && root.draft!=""):Text {text:root.status;color:root.busy ? Ink.dim : Ink.warning;wrap:word-wrap;}
+    if !root.writable && root.active>0 && !root.library:HorizontalLayout {
+        alignment:center;spacing:10px;
+        Text {text:root.current-folder=="trash" ? "对话在回收站" : "对话已归档";color:Ink.dim;vertical-alignment:center;font-size:14px;}
+        Tool {label:"恢复对话";icon:@image-url("icons/archive.svg");enabled:root.idle;
+            go=>{root.bucket=0;root.history-tools=false;root.manage("move",root.active,"inbox");}}
+    }
+    Rectangle {
+     visible:root.has-editor;
+     height:self.visible ? composer.preferred-height : 0px;
+     composer:=HorizontalLayout {
+     spacing:6px;
+     x:root.dock-edge - root.edge - root.left-reserve;
+     width:max(0px,parent.width + root.left-reserve + root.right-reserve + 2*root.edge - 2*root.dock-edge);
+     Rectangle {
+      border-radius:root.dock-radius;background:Ink.night ? #25272a : #fff;
+      drop-shadow-blur:12px;drop-shadow-offset-y:2px;drop-shadow-color:Ink.night ? #0002 : #1724350d;
+      border-width:1px;border-color:editor.typing ? (Ink.night ? #629b8b : #aebcb9) : Ink.rule;
+      animate border-color {duration:Ink.speed;}
+      height:root.short-input ? max(Ink.target,editor.height) : 8px + max(editor.height,Ink.target) + (root.touch-mode ? 0px : Ink.target + 2px);
+      if root.supports-files && root.touch-mode && !root.busy:Tool {x:4px;y:parent.height - Ink.target - (root.short-input ? 0px : 4px);width:Ink.target;compact:true;icon:@image-url("icons/clip.svg");label:"本次对话附件";enabled:root.idle && root.writable;go=>{root.file("pick",0);}}
+      editor:=Compose {
+        embedded:true;x:root.supports-files && root.touch-mode && !root.busy ? Ink.target + 4px : 4px;y:root.short-input ? (parent.height - self.height)/2 : 4px;
+       width:parent.width - self.x - 4px - (root.touch-mode ? actions.width : 0px);
+        touch:root.touch-mode;
+        horizontal-stretch:1;
+        draft<=>root.draft;
+        writable:root.writable && (root.ready || !root.connected);
+        limit:root.dock-limit;
+        night:Ink.night; ink:Ink.text; dim:Ink.dim; rule:Ink.rule; accent:Ink.accent; paper:Ink.paper;
+        focused=>{Pick.clear-range();}
+        size:Reading.size;
+        hint:root.inline-status?root.status:root.touch-mode && !root.connected?"等待连接":!root.connected?"继续写草稿":root.busy ? (root.touch-mode ? "补充要求" : "补充要求，或回车排队") : root.on-project ? "在项目中发起对话" : root.project>0 ? "在项目中提问" : "输入消息";
+        edited(value)=>{root.save-draft(value);}
+        submit-on-enter:!root.touch-mode;
+        submit=>{if root.connected && !root.waiting {root.bottom();root.send(root.busy?"queue":"send");}}
+      }
+      if !root.touch-mode:HorizontalLayout {
+       x:10px;y:parent.height - Ink.target - 4px;height:Ink.target;
+       width:parent.width - actions.width - 16px;spacing:6px;
+        if root.supports-files:Tool {icon:@image-url("icons/clip.svg");compact:true;label:"附件";enabled:root.idle && root.writable;go=>{root.file("pick",0);}}
+        Text {text:"GPT-6.3 Astra · 轻量";color:Ink.dim;font-size:12px;horizontal-stretch:1;overflow:elide;vertical-alignment:center;}
+      }
+      actions:=HorizontalLayout {
+       width:self.preferred-width;height:Ink.target;spacing:4px;
+       x:parent.width - self.width - 4px;y:parent.height - self.height - (root.short-input ? 0px : 4px);
+        if root.busy && root.draft!="":Tool {label:"引导";enabled:root.connected && root.ready && root.stoppable;go=>{root.send("steer");}}
+        Tool {
+         property<bool> stopping:root.busy && root.draft=="";
+         label:self.stopping?"停止":root.busy?"排队":"发送";
+         icon:self.stopping ? @image-url("icons/stop.svg") : @image-url("icons/up.svg");
+         compact:!root.busy || self.stopping;filled:true;disc-inset:root.short-input ? 4px : 0px;
+         enabled:root.connected && (self.stopping ? root.stoppable : root.ready && root.writable && !root.waiting && root.draft!="");
+         go=>{if self.stopping {root.stop();}else{root.bottom();root.send(root.busy?"queue":"send");editor.focus();}}
+        }
+      }
+     }
+    }
+    }
+    if root.fresh && !root.touch-mode && root.height>490px:Rectangle {height:root.height*0.36;}
+   }
+   if root.hover-file && root.on-project && !root.show-assistant:Rectangle {
+    background:Ink.wash;border-radius:14px;border-width:2px;border-color:Ink.accent;
+    Text {text:"松开以添加到「"+root.projects[root.project]+"」";color:Ink.accent;font-size:18px;wrap:word-wrap;horizontal-alignment:center;}
+   }
+   Rectangle {
+    visible:root.show-assistant;assistant-focus:=FocusScope {}
+    assistant:=AssistantFeed {
+        visible:root.show-assistant;
+        entries:root.inbox;scopes:root.scopes;configured:root.configured;subscribed:root.subscribed;
+        available:root.connected && root.ready;sidebar:root.sidebar;
+        inset-left:root.pinned ? root.edge : max(root.edge,root.safe-left*1px);
+        inset-right:root.pinned ? root.edge : max(root.edge,root.safe-right*1px);
+        navigate=>{if root.split {root.collapsed=false;}else{root.drawer=true;}}
+        close=>{root.show-assistant=false;}
+        read(id)=>{root.open-chat(id);}
+        choose(id,enabled)=>{root.manage("follow",id,enabled?"allow":"deny");}
+    }
+   }
+  }
+ }
+ if root.moving!=0:Rectangle {
+    x:tree.absolute-position.x + 8px;width:tree.width - 16px;height:Ink.target;
+    y:clamp(root.pointer-y - self.height/2,root.under-top,root.under-top + root.pane-height - self.height);
+    background:Ink.paper;border-radius:9px;drop-shadow-color:#0003;drop-shadow-blur:12px;drop-shadow-offset-y:3px;
+    Text {x:12px;width:parent.width - 24px;color:Ink.text;text:root.ghost;font-size:14px;overflow:elide;}
+ }
+ if root.options && root.sidebar:Rectangle {
+  TouchArea {clicked=>{root.options=false;}}
+  Rectangle {
+   width:min(176px,parent.width - 24px);height:(root.writable ? 4 : 2)*Ink.target + 12px;
+   x:navigation.absolute-position.x + navigation.width - self.width - 12px;
+   y:clamp(root.menu-y + Ink.target + self.height<root.under-top + root.pane-height ? root.menu-y + Ink.target : root.menu-y - self.height,root.under-top + 4px,root.under-top + root.pane-height - self.height - 4px);
+   border-radius:12px;background:Ink.paper;border-width:1px;border-color:Ink.rule;drop-shadow-blur:18px;drop-shadow-color:#0002;drop-shadow-offset-y:4px;
+   VerticalLayout {
+    padding:6px;
+    if root.writable:Tool {wide:true;icon:@image-url("icons/write.svg");label:"重命名";enabled:root.idle;go=>{root.edit-nav(3);}}
+    if root.writable:Tool {wide:true;icon:@image-url("icons/folder.svg");label:"移动到…";enabled:root.idle;
+      go=>{root.options=false;target-dialog.edit(root.active,root.project,root.title-text,-2,"",false);}}
+    Tool {wide:true;icon:@image-url("icons/archive.svg");label:root.writable?"归档":"恢复";enabled:root.idle;go=>{if !root.writable{root.bucket=0;}root.options=false;root.manage("move",root.active,root.writable?"archive":"inbox");}}
+    Tool {wide:true;danger:true;icon:@image-url("icons/trash.svg");label:root.current-folder=="trash"?"彻底删除…":"移到回收站";enabled:root.idle;
+      go=>{root.options=false;if root.current-folder=="trash" {target-dialog.erase(root.active,root.title-text,root.version);}else{root.manage("move",root.active,"trash");}}}
+   }
+  }
+ }
+ if root.floating:Rectangle {
+   x:0px;y:root.upper;width:root.width;height:view.height;clip:true;
+   for start in [true,false]: Rectangle {
+     x:clamp((start ? Pick.ax : Pick.bx) - 1px,1px,root.width - 3px);
+     y:(start ? Pick.top-y : Pick.bottom-y) - root.upper - 11px;
+     width:2px;height:22px;background:Ink.accent;
+     Rectangle {width:15px;height:15px;border-radius:8px;x:start ? -12px : -1px;y:start ? -13px : 20px;background:Ink.accent;}
+   }
+   if !Pick.dragging:Rectangle {
+     x:root.bubble-x;y:root.bubble-y - root.upper;width:136px;height:46px;
+     background:Ink.paper;border-color:Ink.rule;border-width:1px;border-radius:12px;
+     drop-shadow-blur:10px;drop-shadow-offset-y:2px;drop-shadow-color:#0002;
+     HorizontalLayout {padding:2px;
+       Action {label:"复制";go=>{Pick.copy-range();Pick.clear-range();}}
+       Rectangle {width:1px;background:Ink.rule;}
+       Action {label:"取消";go=>{Pick.clear-range();}}
+     }
+   }
+ }
+ prefs:=Preferences {
+    supports-files:root.supports-files;supports-alerts:root.supports-alerts;
+    alerts-enabled:root.alerts-enabled;toggle-alerts=>{root.toggle-alerts();}
+    width:root.width;height:root.height;cap:root.under-top;foot:root.under-bottom;left:root.safe-left*1px;right:root.safe-right*1px;
+    qr:root.pairing-image;digits:root.pairing-code;devices:root.peers;endpoint:root.endpoint;online:root.connected;feedback<=>root.peer-feedback;
+    action(op,peer,value)=>{root.device-action(op,peer,value);}
+    theme(mode)=>{Ink.mode=mode;root.theme(mode);}
+ }
+ target-dialog:=Destination {
+    width:root.width;height:root.height;cap:root.under-top;foot:root.under-bottom;safe-left:root.safe-left*1px;safe-right:root.safe-right*1px;
+    allowed:root.ready && root.connected;scopes:root.scopes;
+    act(op,id,arg)=>{root.manage(op,id,arg);}
+    closed=>{root.options=false;}
+ }
+ if root.opening-reply && !root.pairing && !root.disabled-device:Rectangle {
+    background:Ink.paper;
+    TouchArea {}
+    VerticalLayout {
+       alignment:center;spacing:8px;
+       Rectangle {height:34px; Image {width:30px;height:30px;source:@image-url("icons/logo.svg");colorize:Ink.accent;}}
+       Text {text:"正在打开回复…";color:Ink.dim;font-size:14px;horizontal-alignment:center;}
+    }
+ }
+ locked:=FocusScope {visible:root.disabled-device || root.storage-error!="";enabled:self.visible;}
+ if root.storage-error!="":Rectangle {
+   background:Ink.paper;
+   VerticalLayout {
+    width:min(364px,max(0px,root.usable - 38px)); x:root.safe-left*1px + (root.usable - self.width)/2;
+    y:root.under-top + max(4px,(root.pane-height - self.height)*0.45);height:self.preferred-height;spacing:12px;
+    Text {text:"无法打开本机数据";color:Ink.text;font-size:20px;font-weight:600;wrap:word-wrap;}
+    Text {text:root.storage-error;color:Ink.dim;font-size:14px;wrap:word-wrap;}
+    Tool {wide:true;primary:true;label:"重试";go=>{root.retry-storage();}}
+   }
+ }
+ Rectangle {
+   visible:root.pairing || root.disabled-device;background:Ink.paper;
+   property<bool> short:root.pane-height<296px;
+   VerticalLayout {
+    width:min(root.flat-pair ? 548px : 364px,root.usable - 38px); x:root.safe-left*1px + (root.usable - self.width)/2;
+    y:root.under-top + max(4px,(root.pane-height - self.height)*0.45);height:self.preferred-height;spacing:parent.short?4px:14px;
+    if !parent.short && root.pane-height>338px && !root.manual-pair:HorizontalLayout {
+      height:34px;spacing:9px;
+      Rectangle {width:34px;height:34px;border-radius:10px;background:Ink.wash;
+        Image {source:@image-url("icons/logo.svg");width:24px;height:24px;colorize:Ink.accent;}}
+      Text {text:"Personal Agent";color:Ink.accent;font-size:16px;font-weight:600;horizontal-stretch:1;vertical-alignment:center;}
+    }
+    if root.pane-height>210px || root.disabled-device:Text {
+        text:root.disabled-device ? "这台设备已停用" : root.invited-host!="" ? "确认连接" : root.manual-pair ? "输入连接码" : "连接到服务端";color:Ink.text;font-size:21px;font-weight:600;
+    }
+    if root.disabled-device:Text {
+        text:"请在其他设备的设置中恢复这台设备。恢复后会自动重连。";
+        font-size:14px;color:Ink.dim;wrap:word-wrap;
+    }
+    if !root.disabled-device && root.invited-host=="":Text {
+        visible:root.pane-height>336px;height:self.visible?self.preferred-height:0px;
+        text:root.manual-pair ? "输入另一台设备上显示的地址和连接码。" : "在另一台设备的设置里选择「连接新设备」。";
+        wrap:word-wrap;color:Ink.dim;font-size:14px;
+    }
+    if root.invited-host!="" && !root.disabled-device:HorizontalLayout {
+      height:Ink.target;spacing:8px;
+      Text {text:root.invited-host;color:Ink.text;font-size:15px;vertical-alignment:center;overflow:elide;horizontal-stretch:1;}
+      if !root.connecting:Tool {label:"更换";muted:true;go=>{root.invitation="";root.invited-host="";root.pair-error="";}}
+    }
+    if root.methods:Tool {
+        wide:true;primary:true;label:"扫描二维码";go=>{root.scan-invite();}
+    }
+    if root.methods:HorizontalLayout {
+        alignment:center;spacing:8px;
+        Tool {label:"输入连接码";go=>{root.manual-pair=true;root.pair-error="";address-field.focus();}}
+        Tool {label:"打开邀请文件";muted:true;go=>{root.import-invite();}}
+    }
+    fields:=Rectangle {
+        visible:!root.methods && root.invited-host=="" && !root.disabled-device;
+        property<length> field-height:root.touch-mode ? 48px : 40px;
+        property<length> gap:10px;
+        height:!self.visible ? 0px : root.flat-pair ? field-height : 2*field-height + gap;
+        address-box:=Rectangle {
+            x:0px;y:0px;
+            width:root.flat-pair ? (parent.width - fields.gap)*0.54 : parent.width;height:fields.field-height;
+            border-width:1px;border-color:address-field.has-focus ? Ink.accent : Ink.rule;border-radius:10px;
+            if root.pairing-address=="":Text {x:12px;text:"服务端地址和端口";font-size:14px;color:Ink.dim;}
+            address-field:=TextInput {
+                x:12px;width:parent.width - 24px;height:parent.height;vertical-alignment:center;color:Ink.text;font-size:14px;
+                accessible-label:"服务端地址和端口";single-line:true;text<=>root.pairing-address;enabled:!root.connecting;
+                edited=>{root.pair-error="";}accepted=>{invite.focus();}
+            }
+        }
+        code-box:=Rectangle {
+            x:root.flat-pair ? address-box.width + fields.gap : 0px;
+            y:root.flat-pair ? 0px : fields.field-height + fields.gap;
+            width:parent.width - self.x;height:fields.field-height;
+            border-width:1px;border-color:invite.has-focus ? Ink.accent : Ink.rule;border-radius:10px;
+            if root.invitation=="":Text {x:12px;text:root.touch-mode ? "11 位连接码" : "11 位连接码或完整邀请";font-size:14px;color:Ink.dim;}
+            invite:=TextInput {
+                x:12px;width:parent.width - 24px;height:parent.height;vertical-alignment:center;color:Ink.text;font-size:14px;
+                accessible-label:"11 位连接码";single-line:true;text<=>root.invitation;input-type:password;enabled:!root.connecting;
+                edited=>{root.pair-error="";}accepted=>{root.submit-invite();}
+            }
+        }
+    }
+    if !root.disabled-device && (root.pair-error!="" || (fields.visible && (root.pane-height>200px || root.pair-help!=""))):Text {
+        text:root.pair-error!="" ? root.pair-error : root.pair-help;
+        min-height:18px;color:root.pair-error!="" ? Ink.warning : Ink.dim;wrap:word-wrap;font-size:13px;
+    }
+    if !root.disabled-device && !root.methods:HorizontalLayout {
+       spacing:8px;
+       if root.supports-scan && root.touch-mode && root.invited-host=="" && !root.connecting:Tool {label:"返回";go=>{root.manual-pair=false;root.pair-error="";}}
+       if root.supports-files && !root.touch-mode && root.invited-host=="" && !root.connecting:Tool {wide:true;icon:@image-url("icons/document.svg");label:"打开邀请文件";go=>{root.import-invite();}}
+       Tool {wide:true;primary:true;enabled:root.pair-problem=="" && !root.connecting;label:root.connecting?"连接中…":"连接";go=>{root.submit-invite();}}
+    }
+   }
+ }
+}

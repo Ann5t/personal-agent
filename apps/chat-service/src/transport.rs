@@ -1,0 +1,233 @@
+//! The stdio process is disposable. Only the owner opens the store and the model.
+use super::*;
+use std::{
+    fs,
+    net::{Shutdown, TcpListener, TcpStream},
+    path::PathBuf,
+};
+use uuid::Uuid;
+
+pub(super) fn dial(dir: &Path) -> Result<TcpStream> {
+    let value = fs::read_to_string(dir.join("owner.addr"))?;
+    let (port, secret) = value.split_once(' ').context("endpoint")?;
+    let mut stream = TcpStream::connect(("127.0.0.1", port.parse::<u16>()?))?;
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    stream.write_all(secret.as_bytes())?;
+    let mut ack = [0];
+    stream.read_exact(&mut ack)?;
+    ensure!(ack == [1], "connection refused");
+    stream.set_read_timeout(None)?;
+    Ok(stream)
+}
+pub fn main() -> Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    let mode = args.next().context("--stdio or --serve")?;
+    let dir = match args.next() {
+        Some(d) => PathBuf::from(d),
+        None => PathBuf::from(std::env::var_os("HOME").context("HOME")?)
+            .join(".local/share/personal-agent/chat"),
+    };
+    if mode == "--memory-read" {
+        let project = args
+            .next()
+            .context("project id")?
+            .to_string_lossy()
+            .parse()?;
+        return crate::memory::serve(&dir, project);
+    }
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(&dir)?;
+    let dir = dir.canonicalize()?;
+    if mode == "--check-store" {
+        let store = Store::open(&dir)?;
+        let status: String = store.db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        ensure!(status == "ok", "integrity check failed");
+        println!("store ok");
+        return Ok(());
+    }
+    if mode == "--serve" {
+        return serve(&dir, None);
+    }
+    if mode == "--listen" || mode == "--invite" {
+        let address = args
+            .next()
+            .context("expected host:port")?
+            .to_string_lossy()
+            .to_string();
+        if mode == "--invite" {
+            return crate::direct::invite(&dir, &address);
+        }
+        return serve(&dir, Some(&address));
+    }
+    // Owner-directory commands stay local. Authenticated app controls use a separate, scoped operation.
+    if mode == "--devices" || mode == "--revoke" || mode == "--restore-device" {
+        let id = args.next().unwrap_or_default();
+        let mut stream = dial(&dir)?;
+        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+        writeln!(
+            stream,
+            "{}",
+            json!({"op":mode.to_string_lossy(),"device":id.to_string_lossy()})
+        )?;
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line)?;
+        let reply: Value = serde_json::from_str(&line)?;
+        ensure!(reply["event"] == "devices", "management failed");
+        println!("{}", serde_json::to_string_pretty(&reply["items"])?);
+        return Ok(());
+    }
+    ensure!(mode == "--stdio", "need --stdio");
+    let mut stream = match dial(&dir) {
+        Ok(s) => s,
+        Err(_) => {
+            let mut cmd = Command::new(std::env::current_exe()?);
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                cmd.process_group(0);
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x08000200);
+            }
+            let mut owner = cmd
+                .arg("--serve")
+                .arg(&dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?;
+            let start = Instant::now();
+            loop {
+                thread::sleep(Duration::from_millis(80));
+                if let Ok(s) = dial(&dir) {
+                    break s;
+                }
+                if start.elapsed() > Duration::from_secs(10) {
+                    bail!("service unavailable: {:?}", owner.try_wait()?)
+                }
+            }
+        }
+    };
+    let mut outgoing = stream.try_clone()?;
+    thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin().lock(), &mut outgoing);
+        let _ = outgoing.shutdown(Shutdown::Write);
+    });
+    let mut buf = BufReader::new(&mut stream);
+    let mut line = Vec::new();
+    let mut stdout = io::stdout().lock();
+    while buf.read_until(b'\n', &mut line)? > 0 {
+        stdout.write_all(&line)?;
+        stdout.flush()?;
+        line.clear();
+    }
+    Ok(())
+}
+fn serve(dir: &Path, address: Option<&str>) -> Result<()> {
+    let db = Store::open(dir)?;
+    crate::diagnostics::init(dir);
+    let work = tempfile::tempdir_in(dir)?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let secret = Uuid::new_v4().simple().to_string();
+    let mut addr = tempfile::NamedTempFile::new_in(dir)?;
+    write!(addr, "{} {}", listener.local_addr()?.port(), secret)?;
+    addr.persist(dir.join("owner.addr"))?;
+    let (tx, rx) = mpsc::sync_channel(128);
+    let incoming = tx.clone();
+    thread::spawn(move || {
+        for (i, s) in listener.incoming().flatten().enumerate() {
+            let tx = incoming.clone();
+            let key = secret.clone();
+            thread::spawn(move || {
+                let _ = peer(s, i + 1, &key, tx);
+            });
+        }
+    });
+    if let Some(addr) = address {
+        crate::direct::start(dir, addr)?;
+    }
+    let model = Command::new("codex")
+        .args(["app-server", "--stdio"])
+        .current_dir(work.path())
+        .env_remove("MINERU_TOKEN")
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("CODEX_API_KEY")
+        .env_remove("CODEX_ACCESS_TOKEN")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let mut child = model.ok();
+    let mut session = Session::new(db, rx);
+    if address.is_some() {
+        match crate::push::Channel::start(dir,&session.db.db) {
+            Ok(channel) => session.push = channel,
+            Err(_) => crate::diagnostics::record("push_config_unavailable",None,None,None,None),
+        }
+    }
+    if let Some(c) = child.as_mut() {
+        session.model = Box::new(c.stdin.take().context("model stdin")?);
+        let input = c.stdout.take().context("model stdout")?;
+        thread::spawn(move || pump(input, tx, Event::Model, Event::ModelClosed));
+        session.online = session.login().is_ok();
+    }
+    crate::diagnostics::record(
+        if session.online {
+            "model_ready"
+        } else {
+            "model_offline"
+        },
+        None,
+        None,
+        None,
+        None,
+    );
+    let result = session.serve(work.path());
+    drop(session);
+    if let Some(mut c) = child {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    result
+}
+fn peer(mut socket: TcpStream, id: usize, key: &str, tx: SyncSender<Event>) -> Result<()> {
+    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut token = [0; 32];
+    socket.read_exact(&mut token)?;
+    ensure!(token == key.as_bytes(), "local connection");
+    socket.set_read_timeout(None)?;
+    socket.set_nodelay(true)?;
+    socket.write_all(&[1])?;
+    let mut out = socket.try_clone()?;
+    out.set_write_timeout(Some(Duration::from_secs(10)))?;
+    let (writer, rx) = mpsc::sync_channel::<String>(256);
+    tx.send(Event::Join(id, writer))?;
+    thread::spawn(move || {
+        for line in rx {
+            if writeln!(out, "{line}").is_err() {
+                break;
+            }
+        }
+        let _ = out.shutdown(Shutdown::Both);
+    });
+    pump(socket, tx, |v| Event::Ui(id, v), Event::Leave(id));
+    Ok(())
+}
+fn pump(reader: impl Read, tx: SyncSender<Event>, wrap: impl Fn(Value) -> Event, closed: Event) {
+    for line in BufReader::new(reader).lines().map_while(Result::ok) {
+        let Ok(v) = serde_json::from_str(&line) else {
+            break;
+        };
+        if tx.send(wrap(v)).is_err() {
+            return;
+        }
+    }
+    let _ = tx.send(closed);
+}

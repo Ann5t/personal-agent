@@ -1,0 +1,84 @@
+import json
+import sqlite3
+import unittest
+
+from project_review import decide, extract_facts, project_review
+
+
+class ProjectReviewTests(unittest.TestCase):
+    def test_withdrawn_entries_keep_original_reference_numbers(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE projects(id,name);
+            CREATE TABLE assets(id,name,project,room);
+            CREATE TABLE source_tasks(asset,notes,state);
+            INSERT INTO projects VALUES(1,'观测');
+            INSERT INTO assets VALUES(1,'新安排',1,NULL),(2,'通知',1,NULL),(3,'旧安排',1,NULL);
+        """)
+        for asset, entries in [
+            (2, [{}, {"text": "东门"}, {}, {"attention": True, "text": "八点", "replaces": ["3:1"]}]),
+            (3, [{}, {"attention": True, "text": "七点"}]),
+        ]:
+            db.execute("INSERT INTO source_tasks VALUES(?,?,'done')", (asset, json.dumps(entries)))
+
+        def ask(_, data):
+            if "history" not in data:
+                return [{"line": 1, "quote": "九点", "text": "九点"}]
+            self.assertEqual(set(data["history"]), {"doc:2:1"})
+            self.assertEqual(data["prior"], {"2:3": "八点"})
+            return [{"source": "1:0", "text": "改到九点", "related": ["doc:2:1"],
+                     "replaces": ["2:0", "2:3"]}]
+
+        notes = project_review(db, 1, 1, "改到九点", ask, lambda *_: [])
+        self.assertEqual(notes[0]["replaces"], ["2:3"])
+        self.assertEqual(notes[0]["related"], ["doc:2:1"])
+
+    def test_quotes_and_tail(self):
+        def ask(_, batch):
+            return [{"line": k, "text": "new", "quote": "change"} for k in batch]
+        rows = extract_facts("a" * 25000 + "\nchange\nother", ask)
+        self.assertEqual([r["line"] for r in rows], [2])
+
+    def test_bad_links_never_retire_unrelated_notes(self):
+        result = decide(3, [{"quote": "new", "line": 7}], {}, {"1:0": "old"},
+                        lambda *_: [{"source": "3:1", "text": "unknown"},
+                                    {"source": "3:0", "text": "bad", "related": ["ghost"]},
+                                    {"source": "3:0", "text": "new", "replaces": ["1:0", "ghost"]}])
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["replaces"], ["1:0"])
+        self.assertEqual(result[0]["line"], 7)
+
+    def test_only_shared_sources_and_completed_user_messages(self):
+        db = sqlite3.connect(":memory:")
+        db.executescript("""
+            CREATE TABLE projects(id,name);
+            CREATE TABLE rooms(id,project,folder);
+            CREATE TABLE turns(seq,room,prompt,state);
+            CREATE TABLE assets(id,name,project,room);
+            CREATE TABLE source_tasks(asset,notes,state);
+            INSERT INTO projects VALUES(1,'scope');
+            INSERT INTO rooms VALUES(1,1,'inbox'),(2,2,'inbox'),(3,1,'trash');
+            INSERT INTO turns VALUES(1,1,'goal','complete'),(2,2,'private','complete'),
+                (3,3,'private','complete'),(4,1,'private','running');
+            INSERT INTO assets VALUES(1,'new',1,NULL),(2,'doc',1,NULL),
+                (3,'private',1,1),(4,'private',2,NULL);
+        """)
+        for i in (2,3,4):
+            db.execute("INSERT INTO source_tasks VALUES(?,?,'done')",
+                       (i, json.dumps([{"text": "source"}])))
+
+        def reader(ids, query):
+            return [{"id":1, "text":"goal"}] if ids else [{"id":1, "preview":"go"}]
+
+        def ask(_, data):
+            if "catalog" in data:
+                return {"evidence":[{"id":1,"quote":"goal"}]} if "result" in data else {"ids":[1]}
+            if "history" in data:
+                self.assertEqual(set(data["history"]), {"chat:1", "doc:2:0"})
+                self.assertNotIn("private", json.dumps(data))
+                return []
+            return [{"line": 1, "quote": "abc", "text": "abc"}]
+
+        self.assertEqual(len(project_review(db, 1, 1, "abc", ask, reader)), 1)
+        db.close()

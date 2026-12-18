@@ -1,0 +1,395 @@
+//! One scheduler per server. Read grants belong to the user, not to a particular client.
+pub mod notes;
+use crate::*;
+use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn schema(db: &Connection) -> Result<()> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS discoveries(
+        room INTEGER PRIMARY KEY, project INTEGER NOT NULL, fingerprint TEXT UNIQUE, initial INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS exploration(project INTEGER PRIMARY KEY, due INTEGER, stamp TEXT, usage TEXT);
+        CREATE TABLE IF NOT EXISTS follows(project INTEGER PRIMARY KEY,allowed INTEGER NOT NULL,revision INTEGER NOT NULL DEFAULT 1);
+        CREATE TABLE IF NOT EXISTS discovery_failures(project INTEGER PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS source_news(room INTEGER PRIMARY KEY, asset INTEGER NOT NULL, idx INTEGER NOT NULL, line INTEGER NOT NULL,
+           retired INTEGER NOT NULL DEFAULT 0, UNIQUE(asset,idx));
+        CREATE TRIGGER IF NOT EXISTS retire_source AFTER DELETE ON assets BEGIN
+          UPDATE source_news SET retired=1 WHERE asset=old.id;
+          UPDATE news_state SET opened=coalesce(opened,unixepoch()) WHERE room IN (SELECT room FROM source_news WHERE asset=old.id);
+        END;
+        CREATE TRIGGER IF NOT EXISTS forget_source_news AFTER DELETE ON rooms BEGIN
+          DELETE FROM source_news WHERE room=old.id;
+        END;
+        CREATE TABLE IF NOT EXISTS news_state(room INTEGER PRIMARY KEY,opened INTEGER,created INTEGER NOT NULL DEFAULT (unixepoch()));
+        INSERT OR IGNORE INTO news_state(room,opened,created)
+        SELECT d.room,CASE WHEN EXISTS(SELECT 1 FROM seen s WHERE s.room=d.room AND s.seq>=d.initial) THEN 1 ELSE NULL END,0 FROM discoveries d;
+        CREATE TRIGGER IF NOT EXISTS forget_news AFTER DELETE ON rooms BEGIN
+          DELETE FROM discoveries WHERE room=old.id;
+          DELETE FROM news_state WHERE room=old.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS changed_history AFTER UPDATE OF state ON turns
+        WHEN new.state='complete' AND new.prompt!='' BEGIN
+          UPDATE follows SET revision=revision+1 WHERE project=(SELECT project FROM rooms WHERE id=new.room);
+        END;
+        CREATE TRIGGER IF NOT EXISTS changed_scope AFTER UPDATE OF folder,project ON rooms
+        WHEN old.project!=new.project OR (old.folder='trash')!=(new.folder='trash') BEGIN
+          UPDATE follows SET revision=revision+1 WHERE project IN(old.project,new.project);
+        END;
+        CREATE TRIGGER IF NOT EXISTS deleted_history AFTER DELETE ON rooms BEGIN
+          UPDATE follows SET revision=revision+1 WHERE project=old.project;
+        END;")?;
+    // Honor explicit operator grants on first use. An in-app withdrawal wins
+    // over a pre-existing environment variable on subsequent restarts.
+    for name in ["PA_DISCOVERY_PROJECT", "PA_DISCOVERY_PROJECTS"] {
+        for s in std::env::var(name).unwrap_or_default().split(',') {
+            if let Ok(p) = s.trim().parse::<i64>()
+                && p > 0
+            {
+                db.execute("INSERT OR IGNORE INTO follows(project,allowed) SELECT id,1 FROM projects WHERE id=?",[p])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn allowed(db: &Connection, project: i64) -> bool {
+    db.query_row(
+        "SELECT allowed FROM follows WHERE project=?",
+        [project],
+        |r| r.get(0),
+    )
+    .unwrap_or(false)
+}
+pub fn authorize(db: &Connection, project: i64, value: bool) -> Result<()> {
+    let tx = db.unchecked_transaction()?;
+    ensure!(
+        project == 0
+            || tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?)",
+                [project],
+                |r| r.get::<_, bool>(0)
+            )?,
+        "unknown scope"
+    );
+    if allowed(&tx, project) != value {
+        tx.execute(
+            "INSERT INTO follows(project,allowed) VALUES(?,?) ON CONFLICT(project)
+            DO UPDATE SET allowed=excluded.allowed,revision=revision+1",
+            params![project, value],
+        )?;
+        tx.execute("DELETE FROM exploration WHERE project=?", [project])?;
+        tx.execute("DELETE FROM discovery_failures WHERE project=?", [project])?;
+        if value && project > 0 {
+            tx.execute("INSERT OR IGNORE INTO source_tasks(asset,source,state)
+                SELECT id,'document','review' FROM assets WHERE project=? AND kind='text' AND room IS NULL
+                AND id NOT IN (SELECT asset FROM repeated_material)",[project])?;
+            tx.execute(
+                "UPDATE source_tasks SET state='review' WHERE state='indexed'
+                AND asset IN (SELECT id FROM assets WHERE project=? AND room IS NULL)",
+                [project],
+            )?;
+        } else if !value {
+            tx.execute(
+                "UPDATE source_tasks SET state='indexed' WHERE state='review'
+                AND asset IN (SELECT id FROM assets WHERE project=? AND room IS NULL)",
+                [project],
+            )?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn stamp(db: &Connection, project: i64) -> Result<String> {
+    Ok(db
+        .query_row(
+            "SELECT CAST(revision AS TEXT) FROM follows WHERE project=? AND allowed=1",
+            [project],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or_default())
+}
+
+fn deliver(
+    tx: &Connection,
+    project: i64,
+    key: &str,
+    title: &str,
+    body: &str,
+) -> Result<Option<i64>> {
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM discoveries WHERE fingerprint=?1) OR EXISTS(SELECT 1 FROM forgotten_discoveries WHERE fingerprint=?1)",
+        [&key],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Ok(None);
+    }
+    let room: i64 = tx.query_row(
+        "INSERT INTO rooms(id,remote,title,project,reader) VALUES((SELECT high+1 FROM chat_ids WHERE kind='room'),?,?,0,1) RETURNING id",
+        params![
+            format!("discovery:{}", uuid::Uuid::new_v4()),
+            format!("助手 · {title}")
+        ],
+        |r| r.get(0),
+    )?;
+    let seq: i64 = tx.query_row(
+        "INSERT INTO turns(seq,room,prompt,reply,state) VALUES((SELECT high+1 FROM chat_ids WHERE kind='turn'),?,'',?,'complete') RETURNING seq",
+        params![room, body],
+        |r| r.get(0),
+    )?;
+    tx.execute("UPDATE rooms SET last_seq=? WHERE id=?", params![seq, room])?;
+    tx.execute(
+        "INSERT INTO discoveries VALUES(?,?,?,?)",
+        params![room, project, key, seq],
+    )?;
+    tx.execute("INSERT INTO news_state(room) VALUES(?)", [room])?;
+    Ok(Some(room))
+}
+
+fn publish(db: &mut Connection, project: i64, expected: &str, out: &Value) -> Result<bool> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if expected.is_empty() || stamp(&tx, project)? != expected {
+        return Ok(false);
+    }
+    let mut changed = false;
+    for item in out["items"].as_array().context("items")? {
+        let title = item["title"].as_str().context("title")?;
+        let text = item["text"].as_str().context("text")?;
+        let mut body = text.to_owned();
+        for url in item["urls"].as_array().context("sources")? {
+            body.push_str("\n\n");
+            body.push_str(url.as_str().context("source")?);
+        }
+        let key = format!("{project}:{:?}", Sha256::digest(text.trim().as_bytes()));
+        changed |= deliver(&tx, project, &key, title, &body)?.is_some();
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO exploration VALUES(?,?,?,?)",
+        params![
+            project,
+            out["next"].as_i64(),
+            expected,
+            out["usage"].to_string()
+        ],
+    )?;
+    changed |= tx.execute("DELETE FROM discovery_failures WHERE project=?", [project])? > 0;
+    tx.commit()?;
+    Ok(changed)
+}
+
+fn pass(db: &mut Connection, project: i64, worker: &str) -> Result<bool> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
+    let state = db
+        .query_row(
+            "SELECT due,stamp FROM exploration WHERE project=?",
+            [project],
+            |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?;
+    let before = stamp(db, project)?;
+    if before.is_empty()
+        || state
+            .as_ref()
+            .is_some_and(|(due, old)| old == &before && due.is_none_or(|at| at > now))
+    {
+        return Ok(false);
+    }
+    let history=db.prepare("SELECT t.reply FROM discoveries d JOIN turns t ON d.initial=t.seq JOIN rooms r ON d.room=r.id WHERE d.project=? AND r.folder!='trash'
+        AND NOT EXISTS(SELECT 1 FROM source_news s WHERE s.room=d.room AND s.retired=1)")?
+        .query_map([project],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut child =
+        Command::new(std::env::var_os("PA_DISCOVERY_PYTHON").unwrap_or_else(|| "python".into()))
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("CODEX_API_KEY")
+            .env_remove("CODEX_ACCESS_TOKEN")
+            .env_remove("MINERU_TOKEN")
+            .env("PA_CHECK_SCOPE", "1")
+            .env("PA_SCOPE_REVISION", &before)
+            .arg("-B")
+            .arg(worker)
+            .arg(std::env::current_exe()?)
+            .arg(db.path().context("path")?)
+            .arg(project.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+    serde_json::to_writer(child.stdin.take().context("input")?, &history)?;
+    let output = child.wait_with_output()?;
+    ensure!(output.status.success(), "discovery failed");
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    record_usage("discovery_usage", &report["usage"]);
+    publish(db, project, &before, &report)
+}
+
+pub fn record_usage(event: &'static str, usage: &Value) {
+    for call in usage.as_array().into_iter().flatten() {
+        // Cached inputs and hidden reasoning are already part of the totals.
+        let total = call["input_tokens"]
+            .as_u64()
+            .zip(call["output_tokens"].as_u64())
+            .and_then(|(input, output)| input.checked_add(output));
+        diagnostics::record(event, None, None, None, total);
+    }
+}
+
+fn pending(db: &Connection) -> Result<Vec<i64>> {
+    let mut q=db.prepare("SELECT f.project FROM follows f LEFT JOIN exploration e ON e.project=f.project
+        WHERE f.allowed=1 AND (e.project IS NULL OR e.stamp!=CAST(f.revision AS TEXT) OR e.due<=unixepoch())
+          AND NOT EXISTS(SELECT 1 FROM turns WHERE state='running')
+        ORDER BY coalesce(e.due,0),f.project")?;
+    Ok(q.query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn start(path: std::path::PathBuf) -> Receiver<()> {
+    let (tx, rx) = mpsc::channel();
+    if let Ok(worker) = std::env::var("PA_DISCOVERY_WORKER") {
+        thread::spawn(move || {
+            let Ok(mut db) = Connection::open(path) else {
+                return;
+            };
+            let _ = db.busy_timeout(Duration::from_secs(5));
+            let mut retries = HashMap::<i64, Instant>::new();
+            loop {
+                for project in pending(&db).unwrap_or_default() {
+                    if retries
+                        .get(&project)
+                        .is_some_and(|after| *after > Instant::now())
+                    {
+                        continue;
+                    }
+                    if !pending(&db).unwrap_or_default().contains(&project) {
+                        continue;
+                    }
+                    let start = Instant::now();
+                    match pass(&mut db, project, &worker) {
+                        Ok(changed) => {
+                            retries.remove(&project);
+                            diagnostics::record(
+                                if changed {
+                                    "discovery_published"
+                                } else {
+                                    "discovery_quiet"
+                                },
+                                None,
+                                None,
+                                Some(start.elapsed().as_millis() as u64),
+                                None,
+                            );
+                            if changed && tx.send(()).is_err() {
+                                return;
+                            }
+                        }
+                        Err(_) => {
+                            retries.insert(project, Instant::now() + Duration::from_secs(60));
+                            if db.execute("INSERT OR IGNORE INTO discovery_failures SELECT project FROM follows WHERE allowed=1 AND project=?", [project]).is_ok_and(|n|n>0) && tx.send(()).is_err(){return;}
+                            diagnostics::record(
+                                "discovery_failed",
+                                None,
+                                None,
+                                Some(start.elapsed().as_millis() as u64),
+                                None,
+                            );
+                        }
+                    }
+                }
+                // Only polls the local queue. The model selects its next research time.
+                thread::sleep(Duration::from_secs(2));
+            }
+        });
+    }
+    rx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn scope_revocation_and_foreground_work_take_precedence() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut s = Store::open(tmp.path())?;
+        authorize(&s.db, 0, true)?;
+        s.project_select(-1, "研究")?;
+        let project = s.project;
+        authorize(&s.db, project, true)?;
+        assert_eq!(pending(&s.db)?, vec![0, project]);
+        let key = stamp(&s.db, project)?;
+        let seq = s.begin("w", "待核对")?;
+        assert!(pending(&s.db)?.is_empty());
+        s.finish(seq, "确认", "complete")?;
+        let report = json!({"items":[],"next":4102444800_i64});
+        publish(&mut s.db, project, &key, &report)?;
+        assert!(pending(&s.db)?.contains(&project));
+        let key = stamp(&s.db, project)?;
+        publish(&mut s.db, project, &key, &report)?;
+        assert_eq!(pending(&s.db)?, vec![0]);
+        let seq = s.begin("w", "有变化")?;
+        s.finish(seq, "好", "complete")?;
+        assert!(pending(&s.db)?.contains(&project));
+        let old = stamp(&s.db, project)?;
+        authorize(&s.db, project, false)?;
+        authorize(&s.db, project, true)?;
+        assert_ne!(stamp(&s.db, project)?, old);
+        let stale =
+            json!({"items":[{"title":"已撤销","text":"旧建议","urls":["https://example.org"]}]});
+        assert!(!publish(&mut s.db, project, &old, &stale)?);
+        assert_eq!(
+            s.db.query_row("SELECT COUNT(*) FROM discoveries", [], |r| r
+                .get::<_, i64>(0))?,
+            0
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn atomic_recovery_and_scope() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut s = Store::open(tmp.path())?;
+        s.project_select(-1, "demo")?;
+        let p = s.project;
+        let seq = s.begin("remote", "original")?;
+        s.finish(seq, "ok", "complete")?;
+        assert!(pending(&s.db)?.is_empty());
+        authorize(&s.db, p, true)?;
+        assert_eq!(pending(&s.db)?, vec![p]);
+        let key = stamp(&s.db, p)?;
+        let report = json!({"next":4102444800_i64,"items":[{"title":"note","text":"message","urls":["https://example.org"]}]});
+        assert!(publish(&mut s.db, p, &key, &report)?);
+        assert!(pending(&s.db)?.is_empty());
+        drop(s);
+        let mut s = Store::open(tmp.path())?;
+        assert!(!publish(&mut s.db, p, &key, &report)?);
+        s.db.execute("UPDATE rooms SET folder='trash' WHERE project=?", [p])?;
+        let more =
+            json!({"items":[{"title":"more","text":"other","urls":["https://example.org"]}]});
+        assert!(!publish(&mut s.db, p, &key, &more)?);
+        s.project_select(0, "")?;
+        let entries = s
+            .index()?
+            .into_iter()
+            .filter(|row| row["assistant"] == true && row["folder"] == "inbox")
+            .collect::<Vec<_>>();
+        assert_eq!(entries.len(), 1);
+        s.manage("open", entries[0]["id"].as_i64().unwrap(), "")?;
+        let item = s.recent(1)?;
+        assert_eq!(entries[0]["excerpt"], item[0]["reply"]);
+        assert_eq!(entries[0]["continued"], false);
+        let remote: String =
+            s.db.query_row("SELECT remote FROM rooms WHERE id=?", [s.active], |row| {
+                row.get(0)
+            })?;
+        s.begin(&remote, "请核对一下时间")?;
+        let updated = s
+            .index()?
+            .into_iter()
+            .find(|r| r["id"] == entries[0]["id"])
+            .unwrap();
+        assert_eq!(updated["continued"], true);
+        assert_eq!(updated["excerpt"], entries[0]["excerpt"]);
+        assert_eq!(item[0]["prompt"], "");
+        assert_eq!(item[0]["reply"], "message\n\nhttps://example.org");
+        Ok(())
+    }
+}

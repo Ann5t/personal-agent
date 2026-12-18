@@ -1,0 +1,275 @@
+import {Palette} from "std-widgets.slint";
+import {Reading} from "reading.slint";
+
+export global Ink {
+    in-out property <string> face:"Microsoft YaHei UI";
+    in-out property <int> mode: 0;
+    changed mode => {Palette.color-scheme = mode == 0 ? ColorScheme.unknown : mode == 2 ? ColorScheme.dark : ColorScheme.light;}
+    in-out property <bool> touch;
+    out property <length> target:touch ? 44px : 36px;
+    in-out property <int> size: Reading.size;
+    in-out property <int> gap: 16;
+    in-out property <bool> calm;
+    property <color> system-bg: Palette.background;
+    out property <bool> night: mode == 0 ? system-bg.red < 128 : mode == 2;
+    out property <color> paper: night ? #171b1d : Reading.paper;
+    out property <color> sidebar: night ? #1f2526 : #edf1ee;
+    out property <color> active-row: night ? #23483f : #d3e4db;
+    out property <color> link: night ? #a0ccff : #245a91;
+    out property <color> link-paper: night ? #1d3144 : #f0f6fb;
+    out property <color> warning: night ? #efc38c : #87572b;
+    out property <color> soft: night ? #242a2b : Reading.code;
+    out property <color> text: night ? #edf1ed : Reading.text;
+    out property <color> dim: night ? #abb6b5 : #5c6869;
+    out property <color> rule: night ? #394244 : #dee4df;
+    out property <color> accent: night ? #83d9be : #086956;
+    out property <color> wash: night ? #193e37 : #ddf2eb;
+    out property <duration> speed: calm ? 0ms : 135ms;
+}
+
+export component Action inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in property <bool> solid;
+    callback go();
+    height: Ink.target; horizontal-stretch:0;
+    in property <image> math;
+    min-width: math.width>0 ? 76px : txt.preferred-width + 20px;
+    if math.width>0:Image {width:55px;height:15px;source:root.math;image-fit:contain;colorize:Ink.text;}
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => {root.go();}
+    border-radius: 8px;
+    border-width: focus.has-focus ? 1px : 0px;
+    border-color: Ink.accent;
+    background: hit.pressed ? Ink.rule : solid ? Ink.accent : active ? Ink.wash : hit.has-hover ? Ink.rule : transparent;
+    animate background {duration: hit.pressed ? 0ms : Ink.speed;}
+    txt := Text {
+        y: hit.pressed ? 1px : 0px; height: parent.height;
+        text: root.math.width>0 ? "" : root.label; font-size: 14px; horizontal-alignment: center; vertical-alignment: center;
+        color: root.solid && !hit.pressed ? Ink.paper : root.active ? Ink.accent : Ink.text;
+    }
+    focus := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { root.go(); return accept; }
+            return reject;
+        }
+    }
+    hit := TouchArea {mouse-cursor: pointer; clicked => {if !Ink.touch {focus.focus();}root.go();}}
+}
+
+export struct Equation {src:string, pic:image}
+export struct Run {offset:float,top:float,span:float,tall:float,rich:styled-text,pic:image}
+export struct CodeBand {left:float,top:float,span:float,height:float}
+export struct LayoutResult {bands:[CodeBand],used:float,foldable:bool,runs:[Run], extent:float}
+export struct Message {quote:bool,marked:string,equations:[Equation],bullet:bool,rich:styled-text, level:int, anchor:string, asset:int,location:string, mine:bool,body:string,kind:string,label:string,picture:image,cells:[string],weights:[float],table-em:float,column-names:[string],heading-em:float,soft-heads:[string] }
+
+export struct Turn {first:Message, rest:[Message],preview:Message,force:bool}
+export global Pick {
+    pure callback plain-block(string,bool)->Message;
+    pure callback scale-picture(image,float,float)->image;
+    pure callback layout-text(Message,float,float,float,float,bool)->LayoutResult;
+    in-out property <bool> dragging;
+    in-out property <length> px;
+    in-out property <length> py;
+    callback mark(float,float,bool);
+    callback copy-range();
+    callback copy-code(string);
+    callback clear-range();
+    in-out property <bool> selected;
+    in-out property <bool> adjust-start;
+    in-out property <length> ax;
+    in-out property <length> ay;
+    in-out property <length> bx;
+    in-out property <length> by;
+    in-out property <length> scroll;
+    in-out property <length> origin-scroll;
+    out property <length> top-y: ay + scroll - origin-scroll;
+    out property <length> bottom-y: by + scroll - origin-scroll;
+    in-out property <float> slide-x;
+    in-out property <length> slide-y;
+}
+// For multi-line labels outside the conversation, share the reader's glyph
+// measurements, paragraph rhythm, and short final line handling.
+export component FlowText inherits Rectangle {
+    in property<string> value;
+    in property<bool> strong;
+    in property<int> size:Ink.size;
+    in property<color> ink:Ink.text;
+    private property<LayoutResult> layout:Pick.layout-text(Pick.plain-block(root.value,root.strong),max(1px,self.width)/1px,root.size,Ink.gap,1px/1phx,true);
+    height:layout.extent*1px;
+    accessible-role:text;
+    accessible-label:root.value;
+    for run in root.layout.runs:StyledText {
+        x:run.offset*1px;y:run.top*1px;
+        width:max(run.span*1px,self.preferred-width);height:run.tall*1px;
+        default-font-family:Ink.face;default-font-size:root.size*1px;
+        text:run.rich;default-color:root.ink;vertical-alignment:center;
+        max-lines:1;
+    }
+}
+
+export component Piece inherits Rectangle {
+    in property <Message> block;
+    property <bool> prose: !heading && !speaker && !formula && !code && !table;
+    property <bool> heading: block.kind=="heading";
+    // One block owns each transition. Keep headings closer to the text they introduce.
+    in property <bool> follows-heading;
+    property <length> before: speaker ? 19px : heading ? (block.level <= 2 ? 14px : 9px) : table || block.bullet || code || formula ? 0px : 3px;
+    property <bool> code: block.kind=="code";
+    property <bool> speaker: block.kind=="role";
+    property <bool> formula: block.kind=="math";
+    property <bool> table: block.cells.length>0;
+    property <length> pad: code ? 8px : block.quote ? 12px : formula ? 4px : table ? 6px : 0px;
+    property <length> indent: block.bullet ? 10px : block.quote ? 7px : 0px;
+    if block.quote:Rectangle {y:root.lead;height:parent.height - self.y;background:Ink.soft;Rectangle {x:0px;width:3px;background:Ink.accent;}}
+    property<bool> grid:Reading.tabular(self.width,block.cells.length,block.table-em,Ink.size);
+    background: block.kind=="thead" ? Ink.soft : transparent;
+    if table && block.kind!="thead":Rectangle {y:parent.height - 1phx;height:1phx;background:Ink.rule;}
+    if code:Rectangle {y:root.lead;height:parent.height - self.y;background:Ink.soft;border-radius:10px;}
+    border-radius: code || formula ? 10px : 0px;
+    in property <bool> skip;
+    property <length> lead:skip || table ? 0px : follows-heading ? 3px : formula ? 4px : Ink.gap * 0.52px;
+    in property <bool> preview;
+    in property <length> wrap-measure: self.width;
+    property <LayoutResult> shaped:prose ? Pick.layout-text(root.block,max(1px,wrap-measure - 2*pad - indent)/1px,Ink.size,Ink.gap,1px/1phx,!preview) : {bands:[],used:0,runs:[],extent:0,foldable:false};
+    property <length> natural:root.block.picture.width*(Ink.size + 3)/40*1px;
+    property <length> fw:natural*0.86 <= available ? min(natural,available) : natural;
+    property <length> fh:root.block.picture.height*fw/max(1,root.block.picture.width);
+    property <length> available:self.width - 2*pad - indent;
+    property <bool> overflow:formula && fw > available;
+    property <float> pan:0;
+    property <float> movement:Pick.slide-x;
+    changed movement => {
+        if overflow && Pick.slide-y >= self.absolute-position.y && Pick.slide-y < self.absolute-position.y + self.height {
+            pan=clamp(pan - (self.movement - prev)*1px/max(1px,fw - available),0,1);
+        }
+        prev=self.movement;
+    }
+    property <float> prev:0;
+    height: content.preferred-height + 2*pad + before + lead + (overflow ? 19px : 0px);
+    if overflow:TouchArea {
+        z:5;height:20px; y:parent.height - 20px;x:root.indent + root.pad;width:root.available;
+        property <length> thumb:max(28px,self.width*self.width/max(1px,root.fw));
+        property <length> delta;
+        Rectangle {y:9px;height:2px;background:Ink.rule;}
+        Rectangle {x:root.pan*(parent.width - self.width);width:parent.thumb;height:5px;y:7px;border-radius:3px;background:Ink.dim;opacity:parent.has-hover ? 0.8 : 0.48;}
+        pointer-event(e)=>{if e.kind==PointerEventKind.down {
+            let rel=self.mouse-x - root.pan*(self.width - self.thumb);
+            self.delta=rel>=0px && rel<=self.thumb ? rel : self.thumb/2;
+            root.pan=clamp((self.mouse-x - self.delta)/max(1px,self.width - self.thumb),0,1);
+        }}
+        moved=>{if self.pressed{root.pan=clamp((self.mouse-x - self.delta)/max(1px,self.width - self.thumb),0,1);}}
+    }
+    content := VerticalLayout {
+        x:root.pad + root.indent; y:root.pad + root.before + root.lead; width:parent.width - 2*root.pad - root.indent; spacing:4px;
+        if root.code && root.block.label!="":HorizontalLayout {
+            Text {text:root.block.label;vertical-alignment:center;color:Ink.dim;font-size:13px;horizontal-stretch:1;overflow:elide;}
+            Action {label:root.block.label=="运行输出"?"复制输出":"复制代码";go=>{Pick.copy-code(root.block.body);}}
+        }
+        if root.formula:Rectangle {
+            height:root.fh;clip:true;
+            Image {width:root.fw;x:root.overflow ? (parent.width - self.width)*root.pan : (parent.width - self.width)/2; height:parent.height;source:Pick.scale-picture(root.block.picture,root.fw/1phx,root.fh/1phx);image-fit:contain;colorize:Ink.text;}
+            latex:=StyledText {width:parent.width;height:parent.height;text:root.block.rich; default-color:transparent;selection-background-color:transparent;selection-foreground-color:transparent;}
+            if latex.has-selection:Rectangle {background:#128f7344;}
+        }
+        if root.formula && root.block.label!="":Text {
+            text:root.block.label;font-family:Ink.face;font-size:Ink.size*1px;color:Ink.text;
+            horizontal-alignment:center;wrap:word-wrap;
+        }
+        if root.table && root.grid:HorizontalLayout {
+            spacing:8px;
+            for cell[i] in root.block.cells:StyledText {
+                property<bool> narrow:root.block.kind=="thead" && !Reading.tabular(root.width,root.block.cells.length,root.block.heading-em,Ink.size);
+                text:root.block.kind=="thead" ? self.narrow ? @markdown("**\{root.block.soft-heads[i]}**") : @markdown("**\{cell}**") : @markdown("\{cell}");
+                default-color:Ink.text;vertical-alignment:top;
+                width:max(1px,root.available - (root.block.cells.length - 1)*8px)*root.block.weights[i];
+                default-font-size:Reading.cell-font(Ink.size);
+            }
+        }
+        if root.table && !root.grid && root.block.kind!="thead":VerticalLayout {
+            spacing:5px;
+            for value[i] in root.block.cells:HorizontalLayout {
+                spacing:10px;
+                StyledText {text:@markdown("\{root.block.column-names[i]}");default-color:Ink.dim;default-font-size:Reading.cell-font(Ink.size);width:root.available * 0.36;vertical-alignment:top;}
+                StyledText {text:@markdown("\{value}");default-color:Ink.text;default-font-size:Reading.cell-font(Ink.size);width:root.available * 0.64 - 10px;vertical-alignment:top;}
+            }
+        }
+        if root.prose:Rectangle {
+            property <LayoutResult> lines:root.shaped;
+            height:lines.extent*1px;
+            for band in lines.bands:Rectangle {
+                x:band.left*1px; y:band.top*1px;
+                width:band.span*1px; height:band.height*1px;
+                border-radius:4px; border-width:1phx;
+                background:Ink.night ? #ffffff18 : #17232b0e;
+                border-color:Ink.night ? #ffffff28 : #17232b21;
+            }
+            for r in lines.runs:Rectangle {
+                x:r.offset*1px; y:r.top*1px;width:min(r.span*1px,max(1px,root.wrap-measure > root.width ? root.width - self.x + 1px : r.span*1px));height:r.tall*1px;
+                if r.pic.width>0:Image {width:parent.width;height:self.width*r.pic.height/max(1,r.pic.width);y:(parent.height - self.height)/2;source:r.pic;colorize:Ink.text;image-fit:contain;}
+                label:=StyledText {width:r.pic.width>0 ? parent.width : max(parent.width,self.preferred-width);height:parent.height;vertical-alignment:center;
+                    default-font-family:Ink.face;default-font-size:Ink.size*1px;
+                    text:r.rich;default-color:r.pic.width>0 ? transparent : Ink.text;
+                    selection-background-color:r.pic.width>0 ? transparent : Ink.accent;
+                    selection-foreground-color:r.pic.width>0 ? transparent : Ink.paper;
+                    // Parley already broke this run. A second wrap can hide its last glyph.
+                    max-lines:1;
+                }
+                if label.has-selection && r.pic.width>0:Rectangle {background:#128f7344;}
+            }
+        }
+        if !root.prose && !root.formula && !root.table:StyledText {
+            text:root.block.rich;
+            default-font-family:root.code && !Ink.touch ? "Consolas" : Ink.face;
+            default-font-size:root.code ? Reading.mono(Ink.size) : root.speaker ? 14px : root.heading ? Reading.heading(Ink.size,root.block.level) : Ink.size*1px;
+            default-color:root.speaker ? Ink.accent : Ink.text;
+            selection-background-color:Ink.accent;selection-foreground-color:Ink.paper;
+        }
+    }
+    keys:=FocusScope {
+        key-pressed(e)=>{if e.modifiers.control && (e.text=="c" || e.text=="C"){Pick.copy-range();return accept;}return reject;}
+    }
+    TouchArea {
+        y:root.code && root.block.label!="" ? root.pad + root.before + root.lead + Ink.target : 0px;
+        height:max(0px,parent.height - self.y);
+        mouse-cursor:text;
+        function point(begin:bool){Pick.px=self.absolute-position.x + self.mouse-x;Pick.py=self.absolute-position.y + self.mouse-y;Pick.dragging=true;Pick.mark(Pick.px/1px,Pick.py/1px,begin);}
+        pointer-event(e)=>{if e.button==PointerEventButton.left && e.kind==PointerEventKind.down {keys.focus();self.point(true);}else if e.kind==PointerEventKind.up || e.kind==PointerEventKind.cancel {Pick.dragging=false;}}
+        moved=>{if self.pressed {self.point(false);}}
+    }
+}
+
+export component ChatTurn inherits Rectangle {
+    in property <Turn> turn;
+    callback will-toggle(bool);
+    in property <bool> skip;
+    in property <bool> follows-heading;
+    property <bool> mine:turn.first.mine;
+    property <length> minimum:mine ? min(152px,self.width * (self.width < 460px ? 0.12 : 0.19)) : 0px;
+    property <length> pad:mine ? 12px : 0px;
+    property <length> inner:max(1px,self.width - minimum - 2*pad);
+    property <bool> fit: mine && turn.rest.length == 0 && !turn.force && !turn.first.quote && !turn.first.bullet && turn.first.cells.length == 0 && turn.first.equations.length == 0 && turn.first.kind != "math" && turn.first.kind != "code" && turn.first.kind != "heading";
+    // Preserve line breaks and selection coordinates, only trim unused trailing space.
+    property <length> trim:fit && !longer ? max(0px,inner - ceil(Pick.layout-text(turn.first,inner/1px,Ink.size,Ink.gap,1px/1phx,true).used)*1px) : 0px;
+    property <length> inset:minimum + trim;
+    property <string> identity:turn.first.anchor;
+    in property<bool> reveal;
+    changed identity=>{expanded=root.reveal;}
+    changed reveal=>{if root.reveal {expanded=true;}}
+    property <bool> expanded:reveal;
+    property <bool> longer:mine && (turn.force || Pick.layout-text(turn.preview,inner/1px,Ink.size,Ink.gap,1px/1phx,false).foldable);
+    property <bool> folded:longer && !expanded;
+    height:list.preferred-height + (mine ? 30px : 0px) + (longer ? Ink.target : 0px);
+    if mine:Rectangle {x:root.inset;y:10px;width:parent.width - self.x;height:parent.height - self.y;background:Ink.night ? #203631 : Reading.prompt;border-radius:Reading.radius;}
+    list:=VerticalLayout {
+        x:root.inset + root.pad;y:root.mine ? 20px : 0px;width:root.inner - root.trim;spacing:0px;
+        if root.folded:Piece {block:root.turn.preview;preview:true;skip:true;}
+        if !root.folded:Piece {block:root.turn.first;wrap-measure:root.inner;follows-heading:root.follows-heading;skip:root.skip || root.mine;}
+        if !root.folded && root.turn.rest.length>0:VerticalLayout {
+            spacing:0px;
+            for m in root.turn.rest:Piece {block:m;skip:m.bullet;}
+        }
+    }
+    if longer:Action {x:parent.width - self.width - 4px;y:parent.height - Ink.target - 5px;width:94px;label:root.expanded ? "收起  −" : "展开全文  ﹀";go=>{Pick.clear-range();root.will-toggle(!root.expanded);root.expanded=!root.expanded;}}
+}

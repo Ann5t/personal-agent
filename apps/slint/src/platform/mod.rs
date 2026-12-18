@@ -1,0 +1,68 @@
+//! The OS owns the window and device services. Chat creation, selection,
+//! layout and state belong to the client regardless of the window host.
+use crate::Chat;
+#[cfg(target_os = "android")]
+pub mod android;
+#[cfg(not(pa_mobile))]
+pub mod desktop;
+pub mod fonts;
+#[cfg(any(pa_mobile, test))]
+mod notifications;
+#[cfg(any(pa_mobile, test))]
+pub mod geometry;
+#[cfg(target_env = "ohos")]
+pub mod harmony;
+#[cfg(pa_mobile)]
+pub mod surface;
+#[cfg(pa_mobile)]
+pub mod touch;
+pub mod viewport;
+
+mod services;
+#[cfg(target_os = "android")]
+pub use android::Native;
+#[cfg(not(pa_mobile))]
+pub use desktop::Native;
+#[cfg(target_env = "ohos")]
+pub use harmony::Native;
+#[cfg(not(target_env = "ohos"))]
+use services::Target;
+pub use services::{Delivery, Services};
+#[cfg(windows)]
+mod windows;
+#[cfg(target_os = "android")]
+pub use android::audio;
+#[cfg(windows)]
+pub use windows::audio;
+#[cfg(not(any(target_os = "android", windows)))]
+pub mod audio {
+    pub fn stop() {}
+    pub fn play(_: Vec<u8>, _: u64) -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "audio",
+        ))
+    }
+}
+#[cfg(not(any(windows, pa_mobile)))]
+mod linux;
+#[cfg(target_env = "ohos")]
+pub const OS: &str = "harmonyos";
+#[cfg(not(target_env = "ohos"))]
+pub const OS: &str = std::env::consts::OS;
+
+pub const DEVICE: &str = if cfg!(pa_mobile) { OS } else { "desktop" };
+pub const AUDIO: bool = cfg!(any(windows, target_os = "android"));
+
+pub fn open() -> Result<Chat, slint::PlatformError> {
+    let ui = Chat::new()?;
+    ui.on_check_pair(|input| crate::pairing::problem(input.as_str()).into());
+    ui.on_clearance(viewport::clearance);
+    ui.on_rounded_clearance(viewport::rounded_clearance);
+    ui.set_touch_mode(cfg!(pa_mobile));
+    ui.set_supports_scan(Native::SCAN);
+    ui.set_supports_files(Native::FILES);
+    ui.set_supports_alerts(Native::DELIVERY != Delivery::Unavailable);
+    ui.set_face(fonts::family().into());
+    Ok(ui)
+}
