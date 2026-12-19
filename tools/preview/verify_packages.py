@@ -17,6 +17,7 @@ from check import PACKAGE, FONT_HASH, local_server
 from package import SERVICE
 
 LEGAL = ("LICENSE", "COPYING", "THIRD-PARTY.txt")
+ANDROID_CERT_SHA256 = "14bb66e256103da24ef45329e6502acfa2cabf3857b031703ec8eba2cbe3bacf"
 
 
 def require(condition, message):
@@ -50,6 +51,19 @@ def check_sources(path, version):
         require(hashlib.sha256(src.read("NotoSansSC.ttf")).hexdigest() == FONT_HASH, "Incorrect font")
 
 
+def check_android_signer(output):
+    # Build Tools 37 labels the signer by scheme instead of ordinal.
+    # Count every certificate line before accepting a known label.
+    lines = [line.strip() for line in output.splitlines()]
+    counts = [line for line in lines if line.startswith("Number of signers:")]
+    certs = [line for line in lines if "certificate SHA-256 digest:" in line]
+    require(counts == ["Number of signers: 1"], "Expected exactly one Android signer")
+    require(len(certs) == 1, "Expected exactly one Android signing certificate")
+    label, _, digest = certs[0].partition(" certificate SHA-256 digest: ")
+    require(label in ("Signer #1", "V3.0 Signer:"), "Unrecognized apksigner certificate format")
+    require(digest == ANDROID_CERT_SHA256, "Unexpected Android signer")
+
+
 def android(path, version):
     sdk = Path(os.environ["ANDROID_HOME"]) / "build-tools"
     builds = [p for p in sdk.iterdir() if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", p.name)]
@@ -57,9 +71,7 @@ def android(path, version):
     exe = ".exe" if os.name == "nt" else ""
     signer = tools / ("apksigner.bat" if os.name == "nt" else "apksigner")
     output = run(signer, "verify", "--verbose", "--print-certs", path.name, cwd=path.parent)
-    require(re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-f]+)", output) == [
-        "14bb66e256103da24ef45329e6502acfa2cabf3857b031703ec8eba2cbe3bacf"
-    ], "Unexpected Android signer")
+    check_android_signer(output)
     info = run(tools / ("aapt" + exe), "dump", "badging", path.name, cwd=path.parent)
     match = re.search(r"^package: name='([^']+)' versionCode='([0-9]+)' versionName='([^']+)'", info, re.M)
     require(match and match[1] == PACKAGE and match[3] == version and int(match[2]) > 42, "Wrong Android package")
