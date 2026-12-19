@@ -54,7 +54,27 @@ pub const OS: &str = std::env::consts::OS;
 pub const DEVICE: &str = if cfg!(pa_mobile) { OS } else { "desktop" };
 pub const AUDIO: bool = cfg!(any(windows, target_os = "android"));
 
+// Embedded hosts can report an initial theme before the Slint platform exists.
+// Reapply it on creation without changing the user's saved appearance choice.
+#[cfg(any(pa_mobile, test))]
+thread_local! {
+    static HOST_DARK: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(any(pa_mobile, test))]
+pub fn system_theme(dark: bool) {
+    use i_slint_core::items::ColorScheme;
+    HOST_DARK.set(Some(dark));
+    let _ = i_slint_core::with_existing_context(|ctx| {
+        ctx.set_color_scheme(if dark { ColorScheme::Dark } else { ColorScheme::Light });
+    });
+}
+
 pub fn open() -> Result<Chat, slint::PlatformError> {
+    #[cfg(any(pa_mobile, test))]
+    if let Some(dark) = HOST_DARK.get() {
+        system_theme(dark);
+    }
     let ui = Chat::new()?;
     ui.on_check_pair(|input| crate::pairing::problem(input.as_str()).into());
     ui.on_clearance(viewport::clearance);

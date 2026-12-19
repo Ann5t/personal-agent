@@ -1,6 +1,7 @@
 //! One scheduler per server. Read grants belong to the user, not to a particular client.
 pub mod feedback;
 pub mod notes;
+pub mod retry;
 use crate::*;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -40,6 +41,7 @@ pub fn schema(db: &Connection) -> Result<()> {
           UPDATE follows SET revision=revision+1 WHERE project=old.project;
         END;")?;
     feedback::schema(db)?;
+    retry::schema(db)?;
     // Honor explicit operator grants on first use. An in-app withdrawal wins
     // over a pre-existing environment variable on subsequent restarts.
     for name in ["PA_DISCOVERY_PROJECT", "PA_DISCOVERY_PROJECTS"] {
@@ -187,7 +189,7 @@ fn publish(db: &mut Connection, project: i64, expected: &str, out: &Value) -> Re
     Ok(changed)
 }
 
-fn pass(db: &mut Connection, project: i64, worker: &str) -> Result<bool> {
+fn pass(db: &mut Connection, project: i64, worker: &str, before: &str) -> Result<bool> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
     let state = db
         .query_row(
@@ -196,11 +198,10 @@ fn pass(db: &mut Connection, project: i64, worker: &str) -> Result<bool> {
             |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, String>(1)?)),
         )
         .optional()?;
-    let before = stamp(db, project)?;
     if before.is_empty()
         || state
             .as_ref()
-            .is_some_and(|(due, old)| old == &before && due.is_none_or(|at| at > now))
+            .is_some_and(|(due, old)| old == before && due.is_none_or(|at| at > now))
     {
         return Ok(false);
     }
@@ -212,7 +213,7 @@ fn pass(db: &mut Connection, project: i64, worker: &str) -> Result<bool> {
             .env_remove("CODEX_ACCESS_TOKEN")
             .env_remove("MINERU_TOKEN")
             .env("PA_CHECK_SCOPE", "1")
-            .env("PA_SCOPE_REVISION", &before)
+            .env("PA_SCOPE_REVISION", before)
             .arg("-B")
             .arg(worker)
             .arg(std::env::current_exe()?)
@@ -230,7 +231,7 @@ fn pass(db: &mut Connection, project: i64, worker: &str) -> Result<bool> {
     ensure!(output.status.success(), "discovery failed");
     let report: Value = serde_json::from_slice(&output.stdout)?;
     record_usage("discovery_usage", &report["usage"]);
-    publish(db, project, &before, &report)
+    publish(db, project, before, &report)
 }
 
 pub fn record_usage(event: &'static str, usage: &Value) {
@@ -248,6 +249,7 @@ fn pending(db: &Connection) -> Result<Vec<i64>> {
     let mut q=db.prepare("SELECT f.project FROM follows f LEFT JOIN exploration e ON e.project=f.project
         WHERE f.allowed=1 AND (e.project IS NULL OR e.stamp!=CAST(f.revision AS TEXT) OR e.due<=unixepoch())
           AND NOT EXISTS(SELECT 1 FROM turns WHERE state='running')
+          AND NOT EXISTS(SELECT 1 FROM discovery_failures d WHERE d.project=f.project AND d.retry_at>unixepoch())
         ORDER BY coalesce(e.due,0),f.project")?;
     Ok(q.query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?)
@@ -261,22 +263,17 @@ pub fn start(path: std::path::PathBuf) -> Receiver<()> {
                 return;
             };
             let _ = db.busy_timeout(Duration::from_secs(5));
-            let mut retries = HashMap::<i64, Instant>::new();
             loop {
                 for project in pending(&db).unwrap_or_default() {
-                    if retries
-                        .get(&project)
-                        .is_some_and(|after| *after > Instant::now())
-                    {
-                        continue;
-                    }
                     if !pending(&db).unwrap_or_default().contains(&project) {
                         continue;
                     }
                     let start = Instant::now();
-                    match pass(&mut db, project, &worker) {
+                    let Ok(before) = stamp(&db, project) else {
+                        continue;
+                    };
+                    match pass(&mut db, project, &worker, &before) {
                         Ok(changed) => {
-                            retries.remove(&project);
                             diagnostics::record(
                                 if changed {
                                     "discovery_published"
@@ -293,8 +290,17 @@ pub fn start(path: std::path::PathBuf) -> Receiver<()> {
                             }
                         }
                         Err(_) => {
-                            retries.insert(project, Instant::now() + Duration::from_secs(60));
-                            if db.execute("INSERT OR IGNORE INTO discovery_failures SELECT project FROM follows WHERE allowed=1 AND project=?", [project]).is_ok_and(|n|n>0) && tx.send(()).is_err(){return;}
+                            let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+                                continue;
+                            };
+                            if !retry::failed(&db, project, &before, now.as_secs() as i64)
+                                .unwrap_or(false)
+                            {
+                                continue;
+                            }
+                            if tx.send(()).is_err() {
+                                return;
+                            }
                             diagnostics::record(
                                 "discovery_failed",
                                 None,

@@ -107,7 +107,7 @@ public final class Alerts extends JobService {
                 .putExtra("notice",nonce);
             PendingIntent start=PendingIntent.getActivity(c,CARD,intent,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
             Notification notice=new Notification.Builder(c,CHANNEL)
-                .setSmallIcon(android.R.drawable.sym_action_chat).setContentTitle(label)
+                .setSmallIcon(R.drawable.pa_mark).setContentTitle(label)
                 .setContentText("点按返回对话").setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setContentIntent(start).setAutoCancel(true).setOnlyAlertOnce(true).build();
             notices(c).notify(CARD,notice);

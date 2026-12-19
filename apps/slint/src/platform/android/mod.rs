@@ -28,6 +28,11 @@ fn present(w: u32, h: u32, scale: f32, left: f32, right: f32, fresh: bool, out: 
     .present(out)
 }
 #[unsafe(no_mangle)]
+extern "system" fn Java_lab_pa_ChatActivity_systemTheme(_: *mut JNIEnv, _: jobject, dark: u8) {
+    super::system_theme(dark != 0);
+}
+
+#[unsafe(no_mangle)]
 extern "system" fn Java_lab_pa_Reader_onFocusPoint(
     _: *mut JNIEnv,
     _: jobject,

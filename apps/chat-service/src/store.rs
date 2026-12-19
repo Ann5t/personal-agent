@@ -93,6 +93,7 @@ impl Store {
         CREATE INDEX IF NOT EXISTS seen_by_room ON seen(room,seq);")?;
         crate::discovery::schema(&db)?;
         crate::recall::schema(&db)?;
+        crate::progress::schema(&db)?;
         crate::personal::schema(&db)?;
         crate::versions::schema(&db)?;
         crate::lifecycle::schema(&db)?;
@@ -354,14 +355,23 @@ impl Store {
             "SELECT prompt,CASE WHEN seq=(SELECT d.initial FROM discoveries d JOIN source_news n
                   ON d.room=n.room WHERE d.room=?1 AND n.retired=1)
                   THEN '这条提醒已更新或来源已移除。请到助手查看最新消息。' ELSE reply END,
-             state,seq,EXISTS(SELECT 1 FROM prior_reads WHERE turn=turns.seq)
+             state,seq,EXISTS(SELECT 1 FROM prior_reads p WHERE p.turn=turns.seq
+                 AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=p.source)),
+             (SELECT tag FROM turn_trace WHERE turn=turns.seq)
              FROM turns WHERE room=?1 AND seq<=?3 ORDER BY seq DESC LIMIT ?2",
         )?;
-        let mut out=s.query_map([self.active,limit,if through>0{through}else{i64::MAX}],|r|Ok(json!({"prompt":r.get::<_,String>(0)?,"reply":r.get::<_,String>(1)?,"state":r.get::<_,String>(2)?,"seq":r.get::<_,i64>(3)?,"recalled":r.get::<_,bool>(4)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut out=s.query_map([self.active,limit,if through>0{through}else{i64::MAX}],|r|Ok(json!({"prompt":r.get::<_,String>(0)?,"reply":r.get::<_,String>(1)?,"state":r.get::<_,String>(2)?,"seq":r.get::<_,i64>(3)?,"recalled":r.get::<_,bool>(4)?,"trace":r.get::<_,Option<String>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
         for row in &mut out {
             if let Some(seq) = row["seq"].as_i64() {
                 crate::execution::summary(&self.db, seq, row)?;
                 crate::personal::summary(&self.db, seq, row)?;
+                if let Some(last) = crate::progress::summary(
+                    &self.db,
+                    seq,
+                    row["state"].as_str().unwrap_or_default(),
+                )? {
+                    row["progress"] = last;
+                }
             }
         }
         out.reverse();

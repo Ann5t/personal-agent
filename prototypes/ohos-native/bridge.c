@@ -63,7 +63,7 @@ static napi_value bind_app(napi_env env,napi_callback_info info){return string_a
 static napi_value text(napi_env env,napi_callback_info info){return string_arg(env,info,pa_text);}
 static napi_value input(napi_env env,napi_callback_info info){
     double v[3];
-    if(!args(env,info,v,3) || v[0]<-1 || v[0]>8) return invalid(env);
+    if(!args(env,info,v,3) || v[0]<-1 || v[0]>9) return invalid(env);
     // The compositor can drop its last texture while the app is suspended.
     // Re-submit our retained frame even if Slint reports no dirty pixels.
     if (v[0]==8 && v[1]!=0 && host.window && host.pixels) host.fresh=1;

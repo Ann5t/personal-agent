@@ -27,6 +27,163 @@ fn save(s: &mut Store, remote: &str) -> Result<(i64, i64)> {
 }
 
 #[test]
+fn revoking_a_source_invalidates_resumed_and_rebuilt_context() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    let (room, source) = save(&mut s, "seed")?;
+    s.manage("open", 0, "")?;
+    let consumer = s.begin("consumer", "按我习惯回答")?;
+    let target = s.active;
+    Episode::default().call(&s.db, target, consumer, &query(""))?;
+    s.finish(consumer, "先原理", "complete")?;
+    let mut parent = consumer;
+    for step in 0..3 {
+        let next = s.begin("consumer", "接着说")?;
+        s.db.execute("INSERT INTO context_links VALUES(?,?)", [next, parent])?;
+        s.finish(next, &format!("继续{step}"), "complete")?;
+        parent = next;
+    }
+    recall::bind(&s.db, target, "consumer")?;
+    assert_eq!(recall::bridge(&s.db, target)?.unwrap().0, parent);
+    assert_eq!(s.recent(1)?[0]["recalled"], false);
+    s.manage("move", room, "archive")?;
+    assert!(recall::valid(&s.db, target, "consumer")?);
+    s.manage("move", room, "trash")?;
+    assert!(!recall::valid(&s.db, target, "consumer")?);
+    assert!(recall::bridge(&s.db, target)?.is_none());
+    s.manage("open", room, "")?;
+    s.purge(room, source)?;
+    s.manage("open", target, "")?;
+    let clean = s.begin("consumer", "一个新问题")?;
+    s.finish(clean, "新的回答", "complete")?;
+    assert_eq!(recall::bridge(&s.db, target)?.unwrap().0, clean);
+    Ok(())
+}
+
+#[test]
+fn upgrade_rechecks_previously_recorded_history_edges() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    let original = s.begin("old", "原话")?;
+    s.finish(original, "说明", "complete")?;
+    s.manage("open", 0, "")?;
+    let downstream = s.begin("other", "读原话")?;
+    let room = s.active;
+    recall::bind(&s.db, room, "other")?;
+    recall::read(
+        &s.db,
+        room,
+        downstream,
+        &json!({"query":"","cursor":0,"room_only":false,"turn":original}),
+    )?;
+    s.finish(downstream, "过时的转述", "complete")?;
+    s.db.execute_batch("DROP TRIGGER invalidate_context; DROP TABLE context_links;")?;
+    s.db.execute("INSERT INTO stale_personal VALUES(?)", [original])?;
+    assert!(recall::valid(&s.db, room, "other")?);
+    drop(s);
+    let s = Store::open(tmp.path())?;
+    assert!(!recall::valid(&s.db, room, "other")?);
+    assert!(recall::bridge(&s.db, room)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn correction_reaches_indirect_replies_without_rewriting_history() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    save(&mut s, "original")?;
+    s.project_select(-1, "跨项目")?;
+    let project = s.project;
+    let first = s.begin("consumer", "我喜欢什么顺序？")?;
+    let hit = Episode::default().call(&s.db, s.active, first, &query(""))?;
+    let entry = hit["items"][0]["id"].as_i64().unwrap();
+    s.finish(first, "先讲原理", "complete")?;
+    let mut previous = first;
+    let mut rooms = vec![];
+    for remote in ["second", "third"] {
+        s.manage("open", 0, "")?;
+        let turn = s.begin(remote, "请复述一遍")?;
+        recall::bind(&s.db, s.active, remote)?;
+        recall::read(
+            &s.db,
+            s.active,
+            turn,
+            &json!({"query":"","cursor":0,"room_only":false,"turn":previous}),
+        )?;
+        s.finish(turn, "先讲原理 https://example.org/", "complete")?;
+        assert!(recall::evidence(&s.db, s.active, turn, 1).is_ok());
+        rooms.push((s.active, turn, remote));
+        previous = turn;
+    }
+    s.manage("open", 0, "")?;
+    let unrelated = s.begin("other", "与偏好无关")?;
+    s.finish(unrelated, "无关", "complete")?;
+    let keep = s.active;
+    recall::bind(&s.db, keep, "other")?;
+    crate::discovery::authorize(&s.db, project, true)?;
+    let revision = || -> Result<i64> {
+        Ok(s.db.query_row(
+            "SELECT revision FROM follows WHERE project=?",
+            [project],
+            |r| r.get(0),
+        )?)
+    };
+    let before = revision()?;
+    s.project_select(0, "")?;
+    let current = s.begin("correction", UPDATE)?;
+    let mut ep = Episode::new(UPDATE);
+    ep.call(&s.db, s.active, current, &query(""))?;
+    ep.call(&s.db, s.active, current, &help(UPDATE, entry))?;
+    complete(&s, current, &ep)?;
+    let affected = dependents(&s.db, s.active, current)?;
+    s.project_select(project, "")?;
+    for &(room, turn, remote) in &rooms {
+        assert!(!recall::valid(&s.db, room, remote)?);
+        assert!(recall::bridge(&s.db, room)?.is_none());
+        assert!(recall::evidence(&s.db, room, turn, 1).is_err());
+        assert!(affected.contains(&room));
+        s.manage("open", room, "")?;
+        let row = &s.recent(1)?[0];
+        assert_eq!(row["recalled"], false);
+        assert!(row["reply"].as_str().unwrap().contains("先讲原理"));
+    }
+    let after: i64 = s.db.query_row(
+        "SELECT revision FROM follows WHERE project=?",
+        [project],
+        |r| r.get(0),
+    )?;
+    assert!(after > before);
+    let old = crate::memory::query(&s.db, project, &json!({"ids":[previous],"query":""}))?;
+    assert_eq!(old, json!([]));
+    let hosts = crate::memory::query(&s.db, project, &json!({"public_hosts":["example.org"]}))?;
+    assert_eq!(hosts, json!([]));
+    crate::discovery::authorize(&s.db, 0, true)?;
+    let visible = crate::memory::query(&s.db, 0, &json!({"ids":[],"query":""}))?;
+    assert_eq!(visible.as_array().unwrap().len(), 1);
+    assert_eq!(visible[0]["preview"], UPDATE);
+    assert!(recall::valid(&s.db, keep, "other")?);
+    drop(s);
+    let mut s = Store::open(tmp.path())?;
+    s.project_select(project, "")?;
+    s.manage("open", keep, "")?;
+    let probe = s.begin("other", "核对历史")?;
+    assert!(
+        recall::read(
+            &s.db,
+            keep,
+            probe,
+            &json!({"query":"","cursor":0,"room_only":false,"turn":previous})
+        )
+        .is_err()
+    );
+    assert_eq!(
+        Episode::default().call(&s.db, keep, probe, &query(""))?["items"][0]["statement"],
+        UPDATE
+    );
+    Ok(())
+}
+
+#[test]
 fn cross_project_only_statement_with_original_and_rebuild_after_correction() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let mut s = Store::open(temp.path())?;

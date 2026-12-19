@@ -1,4 +1,5 @@
 //! Search is a local explicit action. A hit points to a turn, not just to a room.
+mod similar;
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
@@ -50,6 +51,7 @@ fn page(
     phrase: &str,
     trash: bool,
     before: i64,
+    related: bool,
     obsolete: impl Fn() -> bool,
 ) -> Result<Value> {
     let terms = phrase
@@ -57,6 +59,7 @@ fn page(
         .map(str::to_lowercase)
         .collect::<Vec<_>>();
     ensure!(!terms.is_empty() && before >= 0, "invalid query");
+    let fuzzy = similar::Query::new(&terms);
     let mut stmt=db.prepare("SELECT t.seq,r.id,r.title,r.project,r.folder,coalesce(p.name,''),t.prompt,t.reply,
             t.seq=r.last_seq, d.initial FROM turns t JOIN rooms r ON t.room=r.id
             LEFT JOIN projects p ON p.id=r.project LEFT JOIN discoveries d ON d.room=r.id
@@ -69,16 +72,36 @@ fn page(
     while let Some(row) = rows.next()? {
         ensure!(!obsolete(), "replaced search");
         let title: String = row.get(2)?;
-        let Some((kind, preview)) = excerpt(row.get_ref(6)?.as_str()?, &terms)
-            .map(|s| (1, s))
-            .or_else(|| excerpt(row.get_ref(7).ok()?.as_str().ok()?, &terms).map(|s| (2, s)))
-            .or_else(|| {
-                row.get::<_, bool>(8)
-                    .ok()?
-                    .then(|| excerpt(&title, &terms))?
-                    .map(|_| (0, String::new()))
+        let fields = [
+            (1, row.get_ref(6)?.as_str()?),
+            (2, row.get_ref(7)?.as_str()?),
+            (
+                0,
+                if row.get::<_, bool>(8)? {
+                    title.as_str()
+                } else {
+                    ""
+                },
+            ),
+        ];
+        let exact = fields.iter().find_map(|(kind, body)| {
+            excerpt(body, &terms).map(|preview| (*kind, preview, String::new()))
+        });
+        let hit = if related {
+            // Additional results come after all literal pages. A turn that
+            // already matched on either side must not appear twice.
+            if exact.is_some() {
+                continue;
+            }
+            fields.iter().find_map(|(kind, body)| {
+                let anchor = fuzzy.as_ref()?.anchor(body)?;
+                let preview = excerpt(body, std::slice::from_ref(&anchor))?;
+                Some((*kind, preview, anchor))
             })
-        else {
+        } else {
+            exact
+        };
+        let Some((kind, preview, anchor)) = hit else {
             continue;
         };
         if out.len() == PAGE {
@@ -106,9 +129,9 @@ fn page(
             origin.push_str(" · 回收站");
         }
         out.push(json!({"seq":row.get::<_,i64>(0)?,"id":row.get::<_,i64>(1)?,"title":title,"origin":origin,
-             "project":row.get::<_,i64>(3)?,"folder":folder,"kind":kind,"preview":preview}));
+             "project":row.get::<_,i64>(3)?,"folder":folder,"kind":kind,"preview":if kind==0 {""} else {&preview},"anchor":anchor}));
     }
-    Ok(json!({"items":out,"next":next}))
+    Ok(json!({"items":out,"next":next,"canBroaden":!related && next==0 && fuzzy.is_some()}))
 }
 
 #[derive(Default)]
@@ -124,6 +147,7 @@ impl Search {
         phrase: String,
         trash: bool,
         before: i64,
+        related: bool,
     ) {
         self.cancel();
         if phrase.trim().is_empty() {
@@ -135,11 +159,12 @@ impl Search {
             let stale = || latest.load(Ordering::Relaxed) != serial;
             let result = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .map_err(anyhow::Error::from)
-                .and_then(|db| page(&db, &phrase, trash, before, stale));
+                .and_then(|db| page(&db, &phrase, trash, before, related, stale));
             if !stale() {
                 let mut answer = result.unwrap_or_else(|_| json!({"failed":true}));
                 answer["event"] = "matches".into();
                 answer["text"] = phrase.into();
+                answer["related"] = related.into();
                 answer["before"] = before.into();
                 answer["trash"] = trash.into();
                 let _ = tx.send(answer.to_string());
@@ -157,6 +182,58 @@ impl Drop for Search {
 mod tests {
     use super::*;
     use crate::store::Store;
+    #[test]
+    fn related_pages_do_not_repeat_or_expand_the_scope() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut s = Store::open(tmp.path())?;
+        let query = "上次说的蓝桥几点集合？";
+        let first = s.begin("chat", "活动")?;
+        s.finish(
+            first,
+            &format!("{}集合地点在蓝桥南口。", "旧".repeat(3200)),
+            "complete",
+        )?;
+        for _ in 0..PAGE {
+            let seq = s.begin("chat", "集合，蓝桥北口")?;
+            s.finish(seq, "周六上午", "complete")?;
+        }
+        let exact = s.begin("chat", "蓝桥集合")?;
+        s.finish(exact, query, "complete")?;
+        let split = s.begin("chat", "蓝桥")?;
+        s.finish(split, "集合", "complete")?;
+        let read = |cursor, related| page(&s.db, query, false, cursor, related, || false);
+        let matches = read(0, false)?;
+        assert_eq!(matches["items"].as_array().unwrap().len(), 1);
+        assert_eq!(matches["items"][0]["seq"], exact);
+        assert_eq!(matches["canBroaden"], true);
+        let a = read(0, true)?;
+        let hits = a["items"].as_array().unwrap();
+        assert_eq!(hits.len(), PAGE);
+        assert!(
+            hits.iter()
+                .all(|h| h["kind"] == 1 && h["seq"].as_i64().unwrap() < exact)
+        );
+        let b = read(a["next"].as_i64().unwrap(), true)?;
+        let oldest = &b["items"][0];
+        assert_eq!(oldest["seq"], first);
+        assert_eq!(oldest["kind"], 2);
+        assert_eq!(oldest["anchor"], "蓝桥");
+        assert!(oldest["preview"].as_str().unwrap().contains("蓝桥南口"));
+        assert_eq!(b["next"], 0);
+        assert_eq!(b["canBroaden"], false);
+        let room = s.active;
+        s.manage("move", room, "trash")?;
+        assert_eq!(
+            page(&s.db, query, false, 0, true, || false)?["items"],
+            json!([])
+        );
+        assert_eq!(
+            page(&s.db, query, true, 0, true, || false)?["items"][0]["id"],
+            room
+        );
+        assert!(page(&s.db, query, true, 0, true, || true).is_err());
+        Ok(())
+    }
     #[test]
     fn titles_and_ordinary_hashes() {
         assert_eq!(
@@ -187,7 +264,7 @@ mod tests {
         let mut cursor = 0;
         let mut found = vec![];
         loop {
-            let results = page(&s.db, "候鸟 山顶", false, cursor, || false)?;
+            let results = page(&s.db, "候鸟 山顶", false, cursor, false, || false)?;
             for row in results["items"].as_array().unwrap() {
                 assert!(
                     row["preview"].as_str().unwrap().contains("候鸟") && row["folder"] == "archive"
@@ -214,12 +291,15 @@ mod tests {
         assert_eq!(found.len(), 61);
         assert_eq!(found.last(), Some(&first));
         s.manage("move", active, "trash")?;
-        assert_eq!(page(&s.db, "山顶", false, 0, || false)?["items"], json!([]));
         assert_eq!(
-            page(&s.db, "山顶", true, 0, || false)?["items"][0]["id"],
+            page(&s.db, "山顶", false, 0, false, || false)?["items"],
+            json!([])
+        );
+        assert_eq!(
+            page(&s.db, "山顶", true, 0, false, || false)?["items"][0]["id"],
             active
         );
-        assert!(page(&s.db, "山顶", true, 0, || true).is_err());
+        assert!(page(&s.db, "山顶", true, 0, false, || true).is_err());
         Ok(())
     }
 }

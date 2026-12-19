@@ -95,6 +95,7 @@ impl Target {
 
 struct Delivery {
     id: i64,
+    turn: i64,
     code: String,
     inputs: Vec<i64>,
     copies: tempfile::TempDir,
@@ -138,6 +139,7 @@ impl Seat {
             .send
             .try_send(Delivery {
                 id: job.id,
+                turn: job.turn,
                 code: job.code.clone(),
                 inputs: job.inputs.clone(),
                 copies,
@@ -346,7 +348,8 @@ async fn dispatch(
     };
     ensure!(authorized()?, "inactive");
     let nonce = uuid::Uuid::new_v4().simple().to_string();
-    send(s, json!({"event":"offer","nonce":nonce})).await?;
+    let tag = crate::progress::trace(db, job.turn);
+    send(s, json!({"event":"offer","nonce":nonce,"trace":tag})).await?;
     ensure!(read(s).await?["accepted"] == nonce, "wrong acceptance");
     send_blob(s, job.code.as_bytes(), job.code.len() as u64).await?;
     for asset in &job.inputs {
@@ -363,6 +366,7 @@ async fn dispatch(
         JOIN devices d ON t.device=d.id WHERE c.id=? AND c.state='running' AND d.revoked=0 AND t.device=?",
         params![job.id,id])?==1,"no longer authorized");
     send(s, json!({"run":nonce})).await?;
+    crate::diagnostics::tagged("dispatched", tag.as_deref(), Some(job.turn), None, None);
     loop {
         let state = read(s).await?;
         ensure!(state["nonce"] == nonce, "wrong receipt");

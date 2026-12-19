@@ -56,8 +56,19 @@ public final class ChatActivity extends Reader {
             if(old.equals(network)){network=null;routeChanged();}
         }
     };
+    private native void systemTheme(boolean dark);
+    private void applyTheme(android.content.res.Configuration config){
+        int mode=config.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        if(mode!=android.content.res.Configuration.UI_MODE_NIGHT_UNDEFINED)
+            systemTheme(mode==android.content.res.Configuration.UI_MODE_NIGHT_YES);
+    }
+    @Override public void onConfigurationChanged(android.content.res.Configuration config){
+        super.onConfigurationChanged(config);
+        applyTheme(config);
+    }
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
+        applyTheme(getResources().getConfiguration());
         Alerts.route(this,getIntent());
         getWindow().getDecorView().setOnDragListener(this::projectDrag);
         bind(new java.io.File(getFilesDir(),"direct").getAbsolutePath());

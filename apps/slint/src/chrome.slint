@@ -16,6 +16,8 @@ export component Tool inherits Rectangle {
     in property<bool> enabled:true;
     in property<bool> wide;
     in property<bool> wrap-label;
+    in property<bool> forward;
+    out property<length> caption-width:caption.preferred-width;
     in property<bool> muted;
     out property<bool> hot:hit.has-hover || focus.has-focus;
     callback go();
@@ -24,7 +26,7 @@ export component Tool inherits Rectangle {
     accessible-enabled:enabled;
     accessible-action-default=>{if enabled {go();}}
     height:root.wrap-label ? max(Ink.target,caption.preferred-height + 16px) : Ink.target;
-    min-width:wide ? 0px : compact ? Ink.target : caption.preferred-width + (icon.width>0 ? 42px : (primary ? 30px : 18px));
+    min-width:wide ? 0px : compact ? Ink.target : caption.preferred-width + (icon.width>0 ? 42px : (primary ? 30px : forward ? 36px : 18px));
     horizontal-stretch:wide ? 1 : 0;
     border-radius:filled ? self.height/2 : 8px;
     background:primary ? (hit.pressed ? button-color.darker(0.2) : hit.has-hover ? button-color.brighter(0.1) : button-color) : filled ? transparent : hit.pressed ? Ink.active-row : selected && !quiet ? Ink.wash : hit.has-hover && enabled ? Ink.rule : transparent;
@@ -45,10 +47,14 @@ export component Tool inherits Rectangle {
     Image {source:root.icon;width:root.glyph;height:root.glyph;y:(parent.height - self.height)/2;x:root.compact ? (parent.width - self.width)/2 : 9px;colorize:root.tone;}
     caption:=Text {
         visible:!root.compact;
-        x:root.icon.width>0 ? 36px : 9px;width:max(0px,parent.width - self.x - 6px);
+        x:root.icon.width>0 ? 36px : 9px;width:max(0px,parent.width - self.x - (root.forward ? 24px : 6px));
         text:root.compact ? "" : root.label;overflow:elide;
         wrap:root.wrap-label ? word-wrap : no-wrap;
         horizontal-alignment:root.primary && root.icon.width==0 ? center : left;color:root.tone;font-size:root.section ? 13px : 14px;font-weight:root.section || root.selected || root.primary ? 600 : 400;
+    }
+    if root.forward:Image {
+        source:@image-url("icons/right.svg");colorize:root.tone;
+        x:min(caption.x + root.caption-width + 5px,parent.width - 18px);y:(parent.height - self.height)/2;width:13px;height:13px;
     }
     focus:=FocusScope {
         enabled:root.enabled;

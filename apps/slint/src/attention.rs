@@ -19,7 +19,9 @@ pub(crate) fn tap(room: i64, seq: i64) {
 
 #[cfg(any(target_env = "ohos", test))]
 pub(crate) fn push_tapped(ticket: &str) -> bool {
-    if ticket.len()!=32 || !ticket.bytes().all(|c|c.is_ascii_hexdigit()) {return false}
+    if ticket.len() != 32 || !ticket.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return false;
+    }
     *OPEN.lock().unwrap() = Some(json!({"ticket":ticket}));
     true
 }
@@ -90,6 +92,7 @@ pub fn install(ui: &Chat) {
 pub struct Inbox {
     // A tail may have been loaded to cache while the user was on another page.
     tail: Option<(i32, i64)>,
+    tail_tag: Option<String>,
     visible_since: Option<Instant>,
     sent: Option<Instant>,
     offered: Option<(i32, i64)>,
@@ -116,6 +119,12 @@ impl Inbox {
         }
         self.visible_since = None;
         self.sent = None;
+        self.tail_tag = v["turns"]
+            .as_array()
+            .and_then(|t| t.last())
+            .and_then(|last| last["trace"].as_str())
+            .filter(|tag| crate::diagnostics::valid_tag(tag))
+            .map(str::to_string);
         self.tail = if v["newer"] == true || v["generation"].is_number() || v["folder"] != "inbox" {
             None
         } else {
@@ -244,7 +253,13 @@ impl Inbox {
             {
                 // Sending on a socket doesn't mean the server committed the
                 // receipt. The next authoritative index retires our retry.
-                crate::diagnostics::record("result_visible", None, Some(seq), None, None);
+                crate::diagnostics::tagged(
+                    "result_visible",
+                    self.tail_tag.as_deref(),
+                    Some(seq),
+                    None,
+                    None,
+                );
                 self.sent = Some(Instant::now());
             }
         } else {
@@ -277,10 +292,10 @@ mod route_tests {
         inbox.disconnected();
         assert!(pending().is_none());
         assert!(!push_tapped("1/88"));
-        let ticket="7".repeat(32);
+        let ticket = "7".repeat(32);
         assert!(push_tapped(&ticket));
         inbox.loaded(&json!({"activation":{"ticket":"8".repeat(32)}}));
-        assert_eq!(pending(),Some(json!({"ticket":ticket})));
+        assert_eq!(pending(), Some(json!({"ticket":ticket})));
         inbox.loaded(&json!({"activation":{"ticket":ticket}}));
         assert!(pending().is_none());
     }

@@ -195,6 +195,79 @@ mod layout_tests {
         }
     }
     #[test]
+    fn embedded_theme_follows_host_without_replacing_manual_choice() {
+        use slint::platform::update_timers_and_animations;
+        crate::platform::system_theme(true);
+        let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(win))).unwrap();
+        let ui = crate::platform::open().unwrap();
+        ui.show().unwrap();
+        let ink = ui.global::<crate::Ink>();
+        let check = |mode, dark| {
+            update_timers_and_animations();
+            assert_eq!(ink.get_mode(), mode);
+            assert_eq!(ink.get_night(), dark);
+        };
+        check(0, true);
+        crate::platform::system_theme(false);
+        check(0, false);
+        ink.set_mode(2);
+        check(2, true);
+        crate::platform::system_theme(true);
+        ink.set_mode(1);
+        check(1, false);
+        crate::platform::system_theme(false);
+        crate::platform::system_theme(true);
+        check(1, false);
+        ink.set_mode(0);
+        check(0, true);
+        crate::platform::system_theme(false);
+        check(0, false);
+    }
+
+    #[test]
+    fn search_accepts_the_first_keystroke_after_the_keyboard_shrinks_a_split_view() {
+        use slint::platform::{PointerEventButton, WindowEvent, update_timers_and_animations};
+        let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(win.clone()))).unwrap();
+        let ui = crate::platform::open().unwrap();
+        ui.set_touch_mode(true);
+        ui.set_pairing(false);
+        ui.set_connected(true);
+        ui.set_ready(true);
+        ui.show().unwrap();
+        let resize = |w, h| {
+            win.set_size(slint::PhysicalSize::new(w, h));
+            let mut buf =
+                vec![slint::platform::software_renderer::Rgb565Pixel::default(); (w * h) as usize];
+            for _ in 0..2 {
+                update_timers_and_animations();
+                win.draw_if_needed(|renderer| {
+                    renderer.render(&mut buf, w as usize);
+                });
+            }
+        };
+        resize(990, 645);
+        let position = slint::LogicalPosition::new(60., 26.);
+        let button = PointerEventButton::Left;
+        win.dispatch_event(WindowEvent::PointerMoved { position });
+        win.dispatch_event(WindowEvent::PointerPressed { position, button });
+        win.dispatch_event(WindowEvent::PointerReleased { position, button });
+        assert_eq!(ui.invoke_keyboard_at(60., 26.), 1);
+        for (w, h, part, expected) in [
+            (990, 324, "蓝", "蓝"),
+            (375, 660, "桥", "蓝桥"),
+            (990, 645, "南口", "蓝桥南口"),
+        ] {
+            resize(w, h);
+            win.dispatch_event(WindowEvent::KeyPressed { text: part.into() });
+            win.dispatch_event(WindowEvent::KeyReleased { text: part.into() });
+            assert_eq!(ui.get_looking_for().as_str(), expected);
+            assert!(ui.get_draft().is_empty());
+        }
+    }
+
+    #[test]
     fn both_pair_fields_are_reachable_and_separated_with_or_without_the_keyboard() {
         let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Headless(win.clone()))).unwrap();

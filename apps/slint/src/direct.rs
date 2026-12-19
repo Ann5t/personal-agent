@@ -101,6 +101,7 @@ fn reconcile_local(root:&std::path::Path, old:&Value, new:&Value) {
             None=>{
                 let _=std::fs::remove_file(&file);
                 let _=std::fs::remove_file(file.with_extension("tmp"));
+                receipts::clear(root, &json!({"room":room}));
                 for (name,field) in [("pending","room"),("position","id"),("recent","active")] {
                     let path=root.join(name);
                     if let Ok(b)=std::fs::read(&path) && let Ok(v)=serde_json::from_slice::<Value>(&b)
@@ -393,14 +394,26 @@ async fn exchange(
     // Focus may have changed during the TLS connection.
     tx.send(json!({"op":"presence","foreground":attention::front(),"background":attention::enabled()}))?;
     let mut initial = true;
+    let mut dispatch:Option<(String,std::time::Instant)>=None;
     let mut last = tokio::time::Instant::now();
     let mut check = tokio::time::interval(Duration::from_secs(5));
     loop {
         tokio::select! {
             // The retry loop owns a separate receiver, so this event also skips its wait.
             _=wake.changed()=>break,
-            _=check.tick()=>ensure!(last.elapsed()<paused_view::LINK_TIMEOUT,"offline"),
+            _=check.tick()=>{
+                ensure!(last.elapsed()<paused_view::LINK_TIMEOUT,"offline");
+                // A one-way outage may still deliver pings. Reattach with the
+                // original key after one full check interval, never replay it.
+                if dispatch.as_ref().is_some_and(|(_,start)| start.elapsed() >= check.period()) {
+                    break;
+                }
+            }
             Some(v)=rx.recv()=>{
+                if let Some(key)=v["key"].as_str() && matches!(v["op"].as_str(),Some("send"|"queue"|"steer")){
+                    dispatch=Some((key.to_owned(),std::time::Instant::now()));
+                    diagnostics::record("submit",Some(key),None,None,None);
+                }
                 if v["op"] == "presence" && v["foreground"] == true {
                     view.flush(events)?;
                 }
@@ -429,27 +442,41 @@ async fn exchange(
                         events.send(v)?;
                         return Ok(true)
                     }
-                    Some("notice") if v["rejected"].is_string()=>{
-                        // An explicit rejection applies to just this submit,
-                        // never to the unsent text or a later pending action.
-                        let _guard=LINK.lock().unwrap();
-                        if cached("pending").is_some_and(|p|p["key"]==v["rejected"]) {
-                            let _=std::fs::remove_file(snapshot("pending"));
+                    Some("notice")=>{
+                        if dispatch.as_ref().is_some_and(|(key,_)|
+                            v["request"]==key.as_str() || v["rejected"]==key.as_str()) {
+                            dispatch=None;
+                        }
+                        if v["rejected"].is_string() {
+                            diagnostics::record("rejected",v["rejected"].as_str(),None,None,None);
+                            // An explicit rejection applies to just this submit,
+                            // never to the unsent text or a later pending action.
+                            let _guard=LINK.lock().unwrap();
+                            if cached("pending").is_some_and(|p|p["key"]==v["rejected"]) {
+                                let _=std::fs::remove_file(snapshot("pending"));
+                            }
                         }
                     }
                     Some("accepted")=>{
                         let _guard=LINK.lock().unwrap();
-                        diagnostics::record("accepted",v["key"].as_str(),None,None,None);
+                        let ms=dispatch.take_if(|(key,_)|v["key"]==key.as_str())
+                            .map(|(_,start)|start.elapsed().as_millis() as u64);
+                        diagnostics::record("accepted",v["key"].as_str(),None,ms,None);
                         if let Some(p)=cached("pending") && p["key"]==v["key"]{
                             if let Some(pos) = READER.lock().unwrap().accepted(&p["room"]) {
                                 store_snapshot("position", pos);
                             }
+                            receipts::clear(&profiles::home(), &p);
                             v["submitted"]=p;
                             let _=std::fs::remove_file(snapshot("pending"));
                         }else{v["preserve"]=json!(true)}
                     }
                     Some("history")=>{
                         v["reattach"]=json!(initial);
+                        if initial && let Some(seq)=v["generation"].as_i64()
+                            && let Some(row)=v["turns"].as_array().and_then(|t|t.last()).filter(|last|last["seq"]==seq) {
+                            diagnostics::tagged("attached_running",row["trace"].as_str(),Some(seq),None,None);
+                        }
                         {
                             let mut reader = READER.lock().unwrap();
                             ensure!(!reader.changed_during_attach(&resume, &v), "reading position changed during attach");
@@ -480,7 +507,15 @@ async fn exchange(
                         diagnostics::record(if v["ok"]==true {"push_synced"} else {"push_registration_failed"}, None,None,None,None);
                         continue;
                     }
-                    Some("ready")=>{v["initial"]=json!(initial);initial=false;v["uncertain"]=json!(cached("pending").is_some());}
+                    Some("ready")=>{
+                        // The first snapshot follows any matching acceptance.
+                        if initial && pending["key"].is_string() &&
+                            cached("pending").is_some_and(|p| p["key"]==pending["key"]) {
+                            receipts::mark_unconfirmed(&profiles::home(), &pending);
+                        }
+                        v["initial"]=json!(initial);
+                        initial=false;
+                    }
                     _=>{}
                 }
                 view.deliver(events, cfg!(pa_mobile) && !attention::front(), v)?;

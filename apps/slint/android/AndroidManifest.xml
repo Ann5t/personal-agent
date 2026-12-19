@@ -6,9 +6,9 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-    <application android:label="Personal Agent" android:allowBackup="false" android:extractNativeLibs="true" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+    <application android:label="Personal Agent" android:icon="@mipmap/pa_launcher" android:allowBackup="false" android:extractNativeLibs="true" android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <service android:name="lab.pa.Alerts" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE"/>
-        <activity android:name="lab.pa.ChatActivity" android:launchMode="singleTop" android:windowSoftInputMode="stateAlwaysHidden|adjustResize" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden|screenLayout">
+        <activity android:name="lab.pa.ChatActivity" android:launchMode="singleTop" android:windowSoftInputMode="stateAlwaysHidden|adjustResize" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>

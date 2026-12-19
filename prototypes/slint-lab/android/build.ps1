@@ -47,15 +47,26 @@ try {
         (Get-Content $manifest -Raw).Replace('package="lab.pa.chat"','package="lab.pa.surface"').Replace('android:label="Personal Agent"','android:label="PA 排版对照"')|Set-Content $manifest
     }
     $sources=@('Reader.java')
-    if($Chat){Copy-Item android/ChatActivity.java,android/Alerts.java $work; $sources+=@('ChatActivity.java','Alerts.java')}
+    if($Chat){
+        Copy-Item android/ChatActivity.java,android/Alerts.java $work
+        Copy-Item -LiteralPath android/res -Destination $work.FullName -Recurse
+        $sources+=@('ChatActivity.java','Alerts.java')
+    }
     Set-Location $work
     New-Item -ItemType Directory -Path classes,lib/$Abi|Out-Null
     Copy-Item "$env:CARGO_TARGET_DIR/$arch-linux-android/release/libreading.so" lib/$Abi/
     llvm-strip.exe --strip-unneeded lib/$Abi/libreading.so
+    if($Chat){
+        # Keep the Java package stable for the chat and layout test manifests.
+        aapt2.exe compile --dir res -o compiled.zip
+        aapt2.exe link -I $sdk -o unsigned.apk --manifest AndroidManifest.xml --custom-package lab.pa --java generated compiled.zip
+        $sources+='generated/lab/pa/R.java'
+    }else{
+        aapt2.exe link -I $sdk -o unsigned.apk --manifest AndroidManifest.xml
+    }
     javac -encoding UTF-8 --release 11 -classpath $sdk -d classes @sources
     jar cf classes.jar -C classes .
     d8.bat --release --lib $sdk --min-api 26 --output . classes.jar
-    aapt2.exe link -I $sdk -o unsigned.apk --manifest AndroidManifest.xml
     New-Item -ItemType Directory -Force assets | Out-Null
     Copy-Item "$PSScriptRoot/OFL.txt" assets/OFL.txt
     jar uf unsigned.apk classes.dex lib/$Abi/libreading.so assets/OFL.txt

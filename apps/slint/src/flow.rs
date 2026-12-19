@@ -540,7 +540,13 @@ mod tests {
     }
     #[test]
     fn avoid_short_tail() {
-        let src = "光".repeat(22);
+        // Force a two-character final line before balancing, including on
+        // minimal Linux hosts where the fallback glyph is narrower than 1 em.
+        let advance = lines("光光光光", 480.).used / 4.;
+        assert!(advance > 0. && advance.is_finite());
+        let capacity = ((166. - 14. * 0.9) / advance).floor() as usize;
+        assert!((1..=64).contains(&capacity));
+        let src = "光".repeat(capacity * 2 + 2);
         let layout = lines(&src, 166.);
         let last = layout.runs.iter().last().unwrap();
         assert!(

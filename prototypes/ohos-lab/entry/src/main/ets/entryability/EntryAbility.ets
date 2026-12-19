@@ -1,11 +1,20 @@
-import { UIAbility, Want } from '@kit.AbilityKit';
+import { Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { Alerts } from './Alerts';
 
 export default class EntryAbility extends UIAbility {
   private alerts?: Alerts;
 
+  onConfigurationUpdate(config: Configuration): void {
+    const mode = config.colorMode;
+    if (mode === ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT ||
+      mode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK) {
+      AppStorage.setOrCreate('hostDark', mode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
+    }
+  }
+
   onCreate(want: Want): void {
+    this.onConfigurationUpdate(this.context.config);
     try {
       this.alerts = new Alerts(this.context, this);
       this.alerts.open(want);

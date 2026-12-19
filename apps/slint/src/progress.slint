@@ -1,0 +1,96 @@
+import {ScrollView} from "std-widgets.slint";
+import {Ink} from "transcript.slint";
+import {Tool} from "chrome.slint";
+import {ReadingTrack} from "compose.slint";
+
+export struct Step { caption:string, time:string, warning:bool }
+
+export component TaskHistory inherits Rectangle {
+    in property<[Step]> steps;
+    in property<string> status;
+    in property<string> tag;
+    private property<bool> details;
+    in property<string> duration;
+    in property<bool> online;
+    in property<bool> latest;
+    in property<bool> more;
+    in property<bool> live;
+    in property<length> cap;
+    in property<length> foot;
+    in property<length> left;
+    in property<length> right;
+    callback dismiss();
+    callback page(bool);
+    public function reset(){root.details=false;list.content-y=0px;keys.focus();}
+    background:Ink.night ? #0007 : #18243136;
+    TouchArea {clicked=>{root.dismiss();}}
+    keys:=FocusScope {
+        enabled:root.visible;
+        key-pressed(e)=>{if e.text==Key.Escape {root.dismiss();return accept;}return reject;}
+    }
+    Rectangle {
+        private property<length> space:max(0px,root.height - root.cap - root.foot - 16px);
+        width:min(404px,max(0px,root.width - root.left - root.right - 24px));
+        height:min(self.space,416px,106px + (root.tag!="" ? Ink.target : 0px) + max(2,root.steps.length)*38px + (!root.latest || root.more ? Ink.target : 0px));
+        x:root.left+(root.width - root.left - root.right - self.width)/2;
+        // Keep the close control still while new steps arrive.
+        y:root.cap+(root.height - root.cap - root.foot - min(416px,self.space))/2;
+        border-radius:18px;background:Ink.paper;clip:true;
+        TouchArea {}
+        VerticalLayout {
+            padding-left:16px;padding-right:12px;padding-top:8px;padding-bottom:12px;spacing:5px;
+            HorizontalLayout {
+                height:Ink.target;padding-left:4px;
+                Text {text:"任务经过";font-size:17px;font-weight:600;color:Ink.text;vertical-alignment:center;horizontal-stretch:1;}
+                Tool {label:"关闭";compact:true;muted:true;icon:@image-url("icons/close.svg");go=>{root.dismiss();}}
+            }
+            HorizontalLayout {
+                padding-left:4px;padding-right:8px;padding-bottom:6px;spacing:4px;
+                Text {text:root.online ? root.status : "连接已断开";font-size:14px;color:root.online ? Ink.text : Ink.warning;horizontal-stretch:1;overflow:elide;}
+                if root.online && root.duration!="":Text {text:(root.live?"已用 ":"用时 ")+root.duration;color:Ink.dim;font-size:13px;}
+            }
+            Rectangle {height:1px;background:Ink.rule;}
+            Rectangle {
+                vertical-stretch:1;min-height:0px;clip:true;
+                list:=ScrollView {
+                    vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;content-width:self.visible-width;
+                    VerticalLayout {
+                        alignment:start;spacing:0px;padding-top:4px;padding-right:8px;
+                        for row[i] in root.steps:HorizontalLayout {
+                            spacing:9px;height:max(38px,caption.preferred-height + 12px);
+                            Rectangle {
+                                width:14px;
+                                if i!=0 || !root.latest:Rectangle {width:1px;x:6px;height:parent.height/2;background:Ink.rule;}
+                                if i!=root.steps.length - 1 || root.more:Rectangle {width:1px;x:6px;y:parent.height/2;height:parent.height/2;background:Ink.rule;}
+                                Rectangle {
+                                    x:3px;y:parent.height/2 - 3px;width:7px;height:7px;border-radius:4px;
+                                    background:row.warning ? Ink.warning : i==0 && root.latest ? Ink.accent : Ink.dim;
+                                }
+                            }
+                            caption:=Text {text:row.caption;wrap:word-wrap;vertical-alignment:center;horizontal-stretch:1;font-size:14px;color:row.warning?Ink.warning:Ink.text;}
+                            Text {text:row.time;vertical-alignment:center;font-size:13px;color:Ink.dim;}
+                        }
+                    }
+                }
+                ReadingTrack {
+                    transient:Ink.touch;dim:Ink.dim;viewport:list.visible-height;extent:list.content-height;
+                    offset:list.content-y;x:parent.width - self.width + 4px;
+                    scroll-to(y)=>{list.content-y=clamp(y,min(0px,list.visible-height - list.content-height),0px);}
+                }
+            }
+            if root.tag!="":HorizontalLayout {
+                height:Ink.target;spacing:8px;
+                Tool {label:root.details ? "收起" : "诊断编号";muted:true;go=>{root.details=!root.details;}}
+                if root.details:TextInput {
+                    read-only:true;single-line:true;text:root.tag;accessible-label:"诊断编号 "+root.tag;
+                    color:Ink.dim;font-size:14px;horizontal-stretch:1;vertical-alignment:center;
+                }
+            }
+            if !root.latest || root.more:HorizontalLayout {
+                if !root.latest:Tool {label:"回到最新";enabled:root.online;go=>{root.page(true);}}
+                Rectangle {horizontal-stretch:1;}
+                if root.more:Tool {label:"更早的步骤";enabled:root.online;go=>{root.page(false);}}
+            }
+        }
+    }
+}

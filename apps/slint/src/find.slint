@@ -13,6 +13,9 @@ export component Matches inherits Rectangle {
     in property <bool> trash;
     in property <bool> available;
     in property <bool> more;
+    in property <bool> can-broaden;
+    in property <bool> related;
+    callback broaden();
     callback open(Room);
     callback next();
     callback retry();
@@ -28,7 +31,7 @@ export component Matches inherits Rectangle {
                 Text {
                     text:root.query=="" ? (root.trash ? "只查回收站" : "可用空格组合多个关键词") :
                         !root.available ? "重新连接后可搜索" : root.failed ? "暂时无法搜索" :
-                        root.loading ? "正在查找…" : "没有找到相关对话";
+                        root.loading ? "正在查找…" : "没找到，试试更短的关键词";
                     wrap:word-wrap;color:Ink.dim;font-size:14px;
                 }
                 if root.failed:Tool {label:"重试";go=>{root.retry();}}
@@ -39,7 +42,10 @@ export component Matches inherits Rectangle {
                 animate background {duration:Ink.speed;}
                 label:=VerticalLayout {
                     width:parent.width;padding:9px;spacing:5px;
-                    if i==0 || root.entries[i - 1].id!=entry.id:VerticalLayout {
+                    if entry.needle!="" && (i==0 || root.entries[i - 1].needle==""):Text {
+                        text:"相近结果";color:Ink.accent;font-size:13px;font-weight:600;
+                    }
+                    if i==0 || root.entries[i - 1].id!=entry.id || (entry.needle!="" && root.entries[i - 1].needle==""):VerticalLayout {
                         spacing:3px;
                         Text {text:entry.origin;overflow:elide;color:Ink.dim;font-size:12px;}
                         Text {text:entry.title;overflow:elide;color:Ink.text;font-weight:600;font-size:14px;}
@@ -53,10 +59,16 @@ export component Matches inherits Rectangle {
                 tap:=TouchArea {
                     enabled:root.available;mouse-cursor:pointer;
                     accessible-role:button;
-                    accessible-label:entry.origin+" "+entry.title+" "+entry.excerpt;
+                    accessible-label:(entry.needle!="" ? "相近结果 " : "")+entry.origin+" "+entry.title+" "+entry.excerpt;
                     accessible-action-default=>{if self.enabled {root.open(entry);}}
                     clicked=>{root.open(entry);}
                 }
+            }
+            if root.can-broaden && !root.loading && !root.failed:Tool {
+                label:"再找相近说法";enabled:root.available;go=>{root.broaden();}
+            }
+            if root.related && root.entries.length>0 && !root.more && !root.failed && root.entries[root.entries.length - 1].needle=="":Text {
+                text:root.loading ? "正在查找…" : "没有更多相近结果";color:Ink.dim;font-size:13px;horizontal-alignment:center;
             }
             if root.more && !root.failed:Tool {
                 label:root.loading ? "正在查找…" : "更早的结果";

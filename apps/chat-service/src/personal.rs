@@ -70,8 +70,10 @@ pub fn schema(db: &Connection) -> Result<()> {
       CREATE TRIGGER IF NOT EXISTS remove_personal AFTER DELETE ON personal BEGIN
         DELETE FROM personal_reads WHERE entry=OLD.id;
       END;")?;
-    Ok(())
+    context::schema(db)
 }
+
+mod context;
 
 #[derive(Default)]
 pub struct Episode {
@@ -363,15 +365,17 @@ fn search(db: &Connection, turn: i64, args: &Value) -> Result<Value> {
 // current page, selection and draft untouched.
 pub fn dependents(db: &Connection, room: i64, turn: i64) -> Result<Vec<i64>> {
     let mut stmt = db.prepare(
-        "WITH changed(entry) AS (
+        "WITH RECURSIVE changed(entry) AS (
           SELECT s.entry FROM personal_sources s JOIN turns t ON t.seq=s.source
             WHERE t.room=?1 AND (?2=0 OR t.seq=?2)
           UNION SELECT u.entry FROM personal_reads u JOIN personal p ON p.id=u.entry
-            WHERE u.turn=?2 AND p.retired=1)
-        SELECT t.room FROM changed c JOIN personal_reads u ON u.entry=c.entry
-          JOIN turns t ON t.seq=u.turn
-        UNION SELECT t.room FROM changed c JOIN personal_sources s ON s.entry=c.entry
-          JOIN turns t ON t.seq=s.source",
+            WHERE u.turn=?2 AND p.retired=1),
+        affected(id) AS (
+          SELECT u.turn FROM changed c JOIN personal_reads u ON u.entry=c.entry
+          UNION SELECT s.source FROM changed c JOIN personal_sources s ON s.entry=c.entry
+          UNION SELECT p.turn FROM affected a JOIN prior_reads p ON p.source=a.id
+          UNION SELECT p.turn FROM affected a JOIN context_links p ON p.source=a.id)
+        SELECT DISTINCT t.room FROM affected a JOIN turns t ON t.seq=a.id",
     )?;
     Ok(stmt
         .query_map([room, turn], |r| r.get(0))?

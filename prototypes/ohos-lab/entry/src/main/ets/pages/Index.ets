@@ -28,6 +28,7 @@ struct Index {
   @State private failure: string = '';
   @State private pad: number[] = [0, 0, 0, 0];
   @State private paper: string = '#FCFCFA';
+  @StorageProp('hostDark') @Watch('updateTheme') private hostDark: boolean = false;
   private lastPaper: number = -1;
   private controller: ChatSurface = new ChatSurface();
   private edges: Edges = new Edges();
@@ -114,11 +115,17 @@ struct Index {
   }
   private avoid: () => void = () => { this.relayout(); };
 
+  private updateTheme(): void {
+    nativeChat.input(9, this.hostDark ? 1 : 0, 0);
+    this.redraw();
+  }
+
   aboutToAppear(): void {
     const ui = this.getUIContext();
     ui.setKeyboardAvoidMode(Avoid.RESIZE);
     const ctx = ui.getHostContext();
     if (!ctx || nativeChat.bindApp(ctx.filesDir) < 0) { this.failure = '无法打开应用目录'; return; }
+    this.updateTheme();
     if (!this.collect) {
       for (const ext of ['.json', '.rgba']) {
         const old = ctx.cacheDir + '/pa-geometry' + ext;

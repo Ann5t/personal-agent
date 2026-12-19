@@ -62,6 +62,7 @@ export component Compose inherits Rectangle {
     callback submit();
     callback focused();
     forward-focus:input;
+    public function move-end(bytes:int){input.set-selection-offsets(bytes,bytes);}
     horizontal-stretch:1;
     min-width:0px;
     in-out property <string> draft;

@@ -17,9 +17,14 @@ export component AssistantFeed inherits Rectangle {
     callback close();
     callback read(int);
     callback choose(int,bool);
+    callback retry(int,string);
+    in property<bool> retry-needed;
     callback react(int,int,string);
     in-out property<string> notice;
     private property<int> rating;
+    // A fast retry may finish and remove its button before the second tap.
+    // Never let that tap act on the subscription underneath.
+    retry-guard:=Timer {running:false;interval:550ms;triggered=>{self.stop();}}
     background:Ink.paper;
     private property<bool> editing;
     private property<length> side:max(8px,(self.width - root.inset-left - root.inset-right - 680px)/2);
@@ -51,7 +56,12 @@ export component AssistantFeed inherits Rectangle {
                 VerticalLayout {
                     alignment:start;padding-left:root.side;padding-right:root.side;padding-bottom:20px;
                     if root.notice!="":Text {text:root.notice;wrap:word-wrap;color:Ink.warning;font-size:14px;}
-                    if !root.editing && root.entries.length==0:VerticalLayout {
+                    if root.retry-needed && !root.editing:Tool {
+                        label:"部分检查未完成，查看跟进范围";selected:true;icon:@image-url("icons/right.svg");
+                        wide:true;wrap-label:true;
+                        go=>{root.editing=true;root.rating=0;root.notice="";feed.content-y=0px;}
+                    }
+                    if !root.editing && root.entries.length==0 && !root.retry-needed:VerticalLayout {
                         padding-top:30px;spacing:10px;
                         Text {text:"还没有新发现";font-size:16px;font-weight:600;color:Ink.text;}
                         if !root.subscribed || !root.configured:Text {text:root.configured?"在「跟进范围」里选择想让助手留意的项目。":"当前服务端未启用后台探索。";font-size:14px;color:Ink.dim;wrap:word-wrap;}
@@ -111,6 +121,10 @@ export component AssistantFeed inherits Rectangle {
                         padding-top:14px;alignment:start;
                         Text {text:root.configured ? "所选对话和资料会交给当前模型。助手按需使用公开关键词联网，发现值得留意的事才会提醒你。" : "当前服务端没有安装后台探索组件。";
                             wrap:word-wrap;color:Ink.dim;font-size:14px;}
+                        if root.retry-needed:Text {
+                            text:"检查失败后，助手会在空闲时自动重试。";
+                            color:Ink.warning;wrap:word-wrap;font-size:14px;
+                        }
                         Rectangle {height:14px;}
                         for s[i] in root.scopes:Rectangle {
                             height:Ink.target + (s.excerpt!="" ? 26px : 12px);
@@ -125,6 +139,7 @@ export component AssistantFeed inherits Rectangle {
                                     Text {text:s.title;color:Ink.text;font-size:15px;overflow:elide;}
                                     if s.excerpt!="":Text {text:s.excerpt;color:Ink.warning;font-size:12px;overflow:elide;}
                                 }
+                                if s.retry-ticket!="":Rectangle {width:78px;}
                                 Rectangle {width:20px;
                                     Rectangle {width:19px;height:19px;border-radius:6px;
                                         background:s.followed ? Ink.accent : transparent;border-color:s.followed? Ink.accent:Ink.dim;border-width:1px;
@@ -135,9 +150,20 @@ export component AssistantFeed inherits Rectangle {
                             }
                             press:=TouchArea {
                                 enabled:root.available && root.configured;mouse-cursor:pointer;
-                                accessible-role:checkbox;accessible-label:s.title;accessible-checked:s.followed;
+                                accessible-role:checkbox;accessible-label:s.title+(s.excerpt!="" ? "，"+s.excerpt : "");accessible-checked:s.followed;
                                 accessible-action-default=>{if self.enabled {root.choose(s.id,!s.followed);}}
-                                clicked=>{root.choose(s.id,!s.followed);}
+                                clicked=>{
+                                    let gap=self.width - self.mouse-x;
+                                    if gap<44px || gap>122px || (s.excerpt=="" && !retry-guard.running) {
+                                        root.choose(s.id,!s.followed);
+                                    }
+                                }
+                            }
+                            if s.retry-ticket!="":Tool {
+                                width:78px;x:parent.width - self.width - 44px;y:(parent.height - self.height)/2;
+                                label:"立即重试";enabled:root.available && root.configured;
+                                selected:true;
+                                go=>{if !retry-guard.running {retry-guard.start();root.retry(s.id,s.retry-ticket);}}
                             }
                         }
                     }

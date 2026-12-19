@@ -53,6 +53,7 @@ pub fn start(dir: &Path, label: Option<String>) -> Result<()> {
     // second instance cannot replace the first, even during initial pairing.
     let guard = fs::File::open(dir)?;
     guard.try_lock().context("此目录已有执行端在运行")?;
+    crate::diagnostics::init(dir);
     let path = dir.join("executor.json");
     let mut info = if path.exists() {
         serde_json::from_slice(&fs::read(&path)?)?
@@ -157,7 +158,27 @@ pub(super) async fn listen(s: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> Res
         let msg = read(s).await?;
         match msg["event"].as_str() {
             Some("ping") => send(s, json!({"event":"pong"})).await?,
-            Some("offer") => execute(s, msg["nonce"].as_str().context("job")?).await?,
+            Some("offer") => {
+                let tag = msg["trace"]
+                    .as_str()
+                    .filter(|v| crate::diagnostics::valid_tag(v));
+                let start = std::time::Instant::now();
+                crate::diagnostics::tagged("executor_offer", tag, None, None, None);
+                let result = execute(s, msg["nonce"].as_str().context("job")?, tag).await;
+                let event = match result {
+                    Ok(true) => "executor_sent",
+                    Ok(false) => "executor_error",
+                    Err(_) => "executor_incomplete",
+                };
+                crate::diagnostics::tagged(
+                    event,
+                    tag,
+                    None,
+                    Some(start.elapsed().as_millis() as u64),
+                    None,
+                );
+                result?;
+            }
             _ => anyhow::bail!("invalid control"),
         }
     }
@@ -170,7 +191,11 @@ impl Drop for StopOnDrop {
     }
 }
 
-async fn execute(s: &mut (impl AsyncRead + AsyncWrite + Unpin), nonce: &str) -> Result<()> {
+async fn execute(
+    s: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    nonce: &str,
+    tag: Option<&str>,
+) -> Result<bool> {
     ensure!(
         nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_hexdigit()),
         "invalid job id"
@@ -198,6 +223,8 @@ async fn execute(s: &mut (impl AsyncRead + AsyncWrite + Unpin), nonce: &str) -> 
     ensure!(read(s).await?["run"] == nonce, "not released");
     let stop = StopOnDrop(Arc::default());
     let flag = stop.0.clone();
+    crate::diagnostics::tagged("executor_start", tag, None, None, None);
+    let started = std::time::Instant::now();
     let mut task = tokio::task::spawn_blocking(move || sandbox::run(&code, input.path(), &flag));
     let result = loop {
         tokio::select! {
@@ -208,10 +235,17 @@ async fn execute(s: &mut (impl AsyncRead + AsyncWrite + Unpin), nonce: &str) -> 
             }
         }
     };
+    crate::diagnostics::tagged(
+        "executor_finished",
+        tag,
+        None,
+        Some(started.elapsed().as_millis() as u64),
+        None,
+    );
     send(s, json!({"event":"output","nonce":nonce,"ok":result.ok})).await?;
     let size = result.stream.metadata()?.len();
     send_blob(s, result.stream, size).await?;
-    Ok(())
+    Ok(result.ok)
 }
 
 #[cfg(test)]

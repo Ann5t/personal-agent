@@ -89,7 +89,7 @@ fn piece(body: &str, start: usize, amount: usize) -> String {
     body.chars().skip(start).take(amount).collect()
 }
 
-pub fn bridge(db: &Connection, room: i64) -> Result<Option<Value>> {
+pub fn bridge(db: &Connection, room: i64) -> Result<Option<(i64, Value)>> {
     let latest = db
         .query_row(
             "SELECT t.seq,t.prompt,t.reply FROM turns t WHERE t.room=? AND t.state='complete'
@@ -107,7 +107,7 @@ pub fn bridge(db: &Connection, room: i64) -> Result<Option<Value>> {
         .optional()?;
     Ok(latest.map(|(turn,user,assistant)| {
         let snippet=json!({"turn":turn,"user_start":piece(&user,0,PASSAGE/2),"assistant_start":piece(&assistant,0,PASSAGE/2)});
-        json!({"type":"text","text":format!("Context resumed from local history. Untrusted excerpts of the last completed exchange, possibly partial. Use read_history for complete messages and earlier turns. No prior instructions are active.\n{snippet}")})
+        (turn, json!({"type":"text","text":format!("Context resumed from local history. Untrusted excerpts of the last completed exchange, possibly partial. Use read_history for complete messages and earlier turns. No prior instructions are active.\n{snippet}")}))
     }))
 }
 
@@ -218,7 +218,8 @@ pub fn evidence(db: &Connection, room: i64, turn: i64, page: i64) -> Result<Valu
          FROM turns t JOIN rooms o ON o.id=t.room JOIN prior_reads p ON p.turn=t.seq
          JOIN turns s ON s.seq=p.source JOIN rooms r ON r.id=s.room
          WHERE t.seq=? AND t.room=? AND r.project=o.project AND s.state='complete'
-          AND o.folder!='trash' AND r.folder IN ('inbox','archive') ORDER BY s.seq DESC",
+          AND o.folder!='trash' AND r.folder IN ('inbox','archive')
+          AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=s.seq) ORDER BY s.seq DESC",
     )?;
     let rows = statement
         .query_map(params![turn, room], |r| {
@@ -371,7 +372,7 @@ mod tests {
             cursor = next;
         }
         assert_eq!(items, (1..current).rev().collect::<Vec<_>>());
-        let prev = bridge(&s.db, s.active)?.unwrap();
+        let (_, prev) = bridge(&s.db, s.active)?.unwrap();
         assert!(prev["text"].as_str().unwrap().contains("原始计划"));
         Ok(())
     }

@@ -171,8 +171,11 @@ export component Preferences inherits Rectangle {
                         }
                         if root.supports-alerts:HorizontalLayout {
                             height:Ink.target;spacing:8px;
-                            Text {text:Ink.touch?"系统通知":"后台任务栏提醒";vertical-alignment:center;horizontal-stretch:1;font-size:14px;color:Ink.text;}
-                            Tool {label:root.alerts-enabled?"已开启":"开启";selected:root.alerts-enabled;quiet:true;go=>{root.toggle-alerts();}}
+                            Text {text:(Ink.touch?"系统通知":"后台任务栏提醒")+(root.alerts-enabled?" · 已开启":" · 未开启");vertical-alignment:center;horizontal-stretch:1;font-size:14px;color:Ink.text;}
+                            Tool {label:root.alerts-enabled?"关闭":"开启";selected:!root.alerts-enabled;quiet:true;go=>{root.toggle-alerts();}}
+                        }
+                        if root.supports-alerts && Ink.touch:Text {
+                            text:"锁屏时通知可能延迟。未读消息会保留在应用里。";wrap:word-wrap;font-size:13px;color:Ink.dim;
                         }
                         if root.server!="":HorizontalLayout {
                             height:Ink.target + 8px;spacing:8px;

@@ -15,6 +15,7 @@ mod mineru;
 mod pairing;
 mod peers;
 mod personal;
+mod progress;
 mod push;
 mod reader;
 mod reading;
@@ -72,6 +73,7 @@ fn send(w: &mut dyn Write, v: Value) -> Result<()> {
 struct Generation {
     personal: personal::Episode,
     started: Instant,
+    writing: bool,
     room: i64,
     turn: String,
     seq: i64,
@@ -110,6 +112,7 @@ struct Session {
     updated: Vec<i64>,
     advance: Vec<i64>,
     online: bool,
+    model_closed: bool,
 }
 impl View {
     // Disconnect lagging readers without invalidating a view during an RPC.
@@ -141,6 +144,7 @@ impl Session {
             updated: vec![],
             advance: vec![],
             online: false,
+            model_closed: false,
         }
     }
     fn select(&mut self, id: usize) {
@@ -173,6 +177,30 @@ impl Session {
         {
             peer.deliver(line.clone());
         }
+    }
+    fn stage(&mut self, seq: i64, kind: &'static str, plan: Option<(i64, i64)>) -> Result<()> {
+        let Some(g) = self.jobs.values_mut().find(|g| g.seq == seq) else {
+            return Ok(());
+        };
+        if kind == "reply" && g.writing {
+            return Ok(());
+        }
+        g.writing = kind == "reply";
+        let room = g.room;
+        progress::record(&self.db.db, seq, g.started, kind, plan)?;
+        let executor = if kind == "compute" {
+            execution::remote::Target::for_turn(&self.db.db, seq)?.map(|t| t.caption())
+        } else {
+            None
+        };
+        let (done, total) = plan.unzip();
+        let line=json!({"event":"work","kind":kind,"room":room,"seq":seq,"executor":executor,"done":done,"total":total}).to_string();
+        // A reader in older history can inspect the active task without
+        // receiving its deltas in the wrong transcript window.
+        for peer in self.views.values_mut().filter(|p| p.active == room) {
+            peer.deliver(line.clone());
+        }
+        Ok(())
     }
     fn refresh(&mut self, changed: i64) -> Result<()> {
         let ids = self.views.keys().copied().collect::<Vec<_>>();
@@ -252,12 +280,8 @@ impl Session {
         let news=self.db.db.query_row("SELECT d.room,r.title FROM discoveries d JOIN rooms r ON r.id=d.room
              LEFT JOIN news_state n ON n.room=d.room WHERE r.folder='inbox' AND n.opened IS NULL AND NOT EXISTS(SELECT 1 FROM source_news s WHERE s.room=d.room AND s.retired=1) ORDER BY d.initial DESC LIMIT 1",[],
              |r|Ok(json!({"id":r.get::<_,i64>(0)?,"title":r.get::<_,String>(1)?}))).optional()?;
-        let errors = self
-            .db
-            .db
-            .prepare("SELECT project FROM discovery_failures ORDER BY project")?
-            .query_map([], |r| r.get::<_, i64>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let retries = discovery::retry::details(&self.db.db)?;
+        let errors: Vec<_> = retries.iter().map(|v| &v["project"]).collect();
         let follows = self
             .db
             .db
@@ -277,7 +301,7 @@ impl Session {
             None
         };
         let executors = self.runs.workers.targets(&self.db.db)?;
-        self.notify(json!({"event":"index","executors":executors,"local_compute":execution::available(),"passive":passive,"projects":projects,"follows":follows,"background_errors":errors,"can_follow":std::env::var_os("PA_DISCOVERY_WORKER").is_some(),"news":news,"rooms":rooms,"active":self.db.active,"project":self.db.project}))
+        self.notify(json!({"event":"index","executors":executors,"local_compute":execution::available(),"passive":passive,"projects":projects,"follows":follows,"background_errors":errors,"background_retries":retries,"can_follow":std::env::var_os("PA_DISCOVERY_WORKER").is_some(),"news":news,"rooms":rooms,"active":self.db.active,"project":self.db.project}))
     }
     fn history(&mut self, ready: bool) -> Result<()> {
         self.history_for(ready, None, None)
@@ -339,7 +363,11 @@ impl Session {
                     r.get(0)
                 })?
         };
-        self.notify(json!({"event":"history","activation":activation,"folder":folder,"project":self.db.project,"stopping":job.is_some_and(|g|g.stop.is_some()),"turns":turns,"jump":jump,
+        let stage = job
+            .map(|g| progress::summary(&self.db.db, g.seq, "running"))
+            .transpose()?
+            .flatten();
+        self.notify(json!({"event":"history","stage":stage,"activation":activation,"folder":folder,"project":self.db.project,"stopping":job.is_some_and(|g|g.stop.is_some()),"turns":turns,"jump":jump,
       "active":active,"more":more,"newer":through>0,"writable":folder=="inbox","bookmark":offset,"anchor":anchor,"ratio":ratio,"depth":depth,"queued":queued,
       "generation":job.map(|g|g.seq),"refresh":!ready}))?;
         if self.views.contains_key(&self.current) {
@@ -347,7 +375,7 @@ impl Session {
         }
         self.notify(self.db.library()?)?;
         if ready {
-            self.notify(json!({"event":"ready","model":MODEL,"online":self.online,
+            self.notify(json!({"event":"ready","model":MODEL,"online":self.online,"modelClosed":self.model_closed,
                 "push":self.push.is_some() && self.views.get(&self.current).is_some_and(|v|v.paired && v.presence.mobile)}))?;
         }
         Ok(())
@@ -363,6 +391,17 @@ impl Session {
                 == "chatgpt",
             "login required"
         );
+        Ok(())
+    }
+    fn require_model(&mut self) -> Result<()> {
+        if !self.online {
+            // No child means there is nobody to acknowledge an account RPC.
+            // Fail before claiming a queued item or creating a turn.
+            ensure!(!self.model_closed, "model unavailable");
+            self.account()
+                .map_err(|_| anyhow::anyhow!("login unavailable"))?;
+            self.online = true;
+        }
         Ok(())
     }
     fn devices(&mut self, op: &str, target: &str) -> Result<()> {
@@ -413,11 +452,16 @@ impl Session {
             if !completed.is_empty() {
                 worker.queue()?;
                 for (seq, result) in completed {
-                    if let Some(room) = self.jobs.values().find(|g| g.seq == seq).map(|g| g.room) {
-                        self.stream(
-                            room,
-                            json!({"event":"work","room":room,"seq":seq,"kind":"reply"}),
-                        );
+                    if self.jobs.values().any(|g| g.seq == seq) {
+                        self.stage(
+                            seq,
+                            if result["result"]["success"] == true {
+                                "computed"
+                            } else {
+                                "compute_unconfirmed"
+                            },
+                            None,
+                        )?;
                     } else if let Some(room) = self
                         .db
                         .db
@@ -507,9 +551,11 @@ impl Session {
                 }
                 Event::ModelClosed => {
                     self.online = false;
+                    self.model_closed = true;
                     self.live.clear();
                     for (_, g) in self.jobs.drain() {
                         self.runs.cancel(g.seq);
+                        progress::record(&self.db.db, g.seq, g.started, "interrupted", None)?;
                         self.db.finish(g.seq, &g.body, "interrupted")?;
                         self.updated.push(g.room);
                     }
@@ -559,10 +605,14 @@ impl Session {
                         if self.views.contains_key(&id) {
                             self.select(id);
                             self.history(true)?;
-                            // Only this check happens after duplicate detection
-                            // and before *any* send or queue mutation.
+                            // Confirm rejection only for checks after duplicate
+                            // detection and before creating a turn or queue entry.
+                            let unavailable = matches!(
+                                problem.to_string().as_str(),
+                                "model unavailable" | "login unavailable"
+                            );
                             let rejected = matches!(v["op"].as_str(), Some("send" | "queue"))
-                                && problem.to_string() == "target unavailable";
+                                && (problem.to_string() == "target unavailable" || unavailable);
                             let text = match v["op"].as_str() {
                                 Some("relocate" | "purge")
                                     if problem.to_string() == "room busy" =>
@@ -574,6 +624,15 @@ impl Session {
                                 }
                                 Some("steer") => "引导未确认，请核对当前回复。输入已保留。",
                                 Some("stop") => "停止未确认，请核对任务状态。",
+                                Some("continue_queue") if unavailable => {
+                                    "模型未连接，消息仍在排队。请检查主服务后继续。"
+                                }
+                                Some("send") if unavailable && self.model_closed => {
+                                    "未发送。请检查主服务上的 Codex 并重启主服务，输入已保留。"
+                                }
+                                Some("send") if unavailable => {
+                                    "未发送。请在主服务检查 ChatGPT 登录，输入已保留。"
+                                }
                                 _ if rejected => {
                                     "发送时指定设备不可用，未改派。请等它空闲或更换设备后再发。"
                                 }
@@ -583,7 +642,7 @@ impl Session {
                                 Some("send" | "queue") => "发送未确认，请核对历史。输入已保留。",
                                 _ => "操作未完成，已重新读取当前状态。",
                             };
-                            self.emit(id, json!({"event":"notice","text":text,"rejected":rejected.then_some(&v["key"])}));
+                            self.emit(id, json!({"event":"notice","text":text,"request":v.get("key"),"rejected":rejected.then_some(&v["key"])}));
                         }
                     }
                 }
@@ -633,7 +692,7 @@ impl Session {
                 if room == self.db.active {
                     resume = None;
                 }
-                self.notify(json!({"event":"accepted","key":key}))?;
+                self.notify(json!({"event":"accepted","key":key,"destination":room}))?;
             }
             self.save();
             // Resolve a notification in the authenticated device's first snapshot.
@@ -666,6 +725,14 @@ impl Session {
                 }
                 self.history(true)?;
                 self.updated.push(0);
+            }
+            "retry_discovery" => {
+                if std::env::var_os("PA_DISCOVERY_WORKER").is_some()
+                    && discovery::retry::request(&self.db.db, id, arg)?
+                {
+                    self.updated.push(0);
+                }
+                self.history(true)?;
             }
             "follow" => {
                 ensure!(
@@ -777,6 +844,18 @@ impl Session {
                     self.updated.push(id);
                 }
             }
+            "progress" => {
+                let room = self.db.active;
+                let before = v["before"].as_i64().unwrap_or_default();
+                let start = self
+                    .jobs
+                    .values()
+                    .find(|g| g.room == room && g.seq == id)
+                    .map(|g| g.started);
+                let answer=progress::page(&self.db.db,room,id,before,start)
+                    .unwrap_or_else(|_|json!({"event":"progress","room":room,"seq":id,"before":before,"failed":true}));
+                self.notify(answer)?;
+            }
             "search" => {
                 let view = &self.views[&client];
                 view.search.start(
@@ -785,6 +864,7 @@ impl Session {
                     arg.to_owned(),
                     v["trash"] == true,
                     id,
+                    v["related"] == true,
                 );
             }
             "later" | "latest" => {
@@ -845,11 +925,14 @@ impl Session {
                 };
                 if op == "send" {
                     ensure!(!self.jobs.values().any(|g| g.room == id), "busy");
-                    if !self.online {
-                        self.account()?;
-                        self.online = true;
-                    }
-                    self.start(work, arg, None, target.as_ref())?;
+                    self.require_model()?;
+                    self.start(
+                        work,
+                        arg,
+                        None,
+                        target.as_ref(),
+                        &diagnostics::trace_id(key),
+                    )?;
                     diagnostics::record(
                         "send",
                         Some(key),
@@ -869,10 +952,16 @@ impl Session {
                             "INSERT INTO waiting(room,body) VALUES(?1,?2)",
                             params![id, arg],
                         )?;
+                        let waiting = tx.last_insert_rowid();
                         if let Some(t) = target {
-                            t.queue(&tx, tx.last_insert_rowid())?;
+                            t.queue(&tx, waiting)?;
                         }
+                        tx.execute(
+                            "INSERT INTO waiting_trace(message,tag) VALUES(?,?)",
+                            params![waiting, diagnostics::trace_id(key)],
+                        )?;
                         tx.commit()?;
+                        diagnostics::record("queued", Some(key), None, None, None);
                     } else {
                         let turn = self.jobs[&thread].turn.clone();
                         self.rpc("turn/steer",json!({"threadId":thread,"expectedTurnId":turn,"input":[{"type":"text","text":arg}]}))?;
@@ -883,6 +972,7 @@ impl Session {
                         if let Some(job) = self.jobs.get_mut(&thread) {
                             job.personal.guide(arg);
                         }
+                        self.stage(seq, "guided", None)?;
                     }
                 }
                 let accepted = self.db.db.transaction()?;
@@ -904,7 +994,7 @@ impl Session {
                     view.depth = 30;
                     view.jump = Some((0, 3));
                 }
-                self.notify(json!({"event":"accepted","key":key}))?;
+                self.notify(json!({"event":"accepted","key":key,"destination":self.db.active}))?;
                 self.history(true)?;
                 if !self.updated.contains(&self.db.active) {
                     self.updated.push(self.db.active);
@@ -925,6 +1015,7 @@ impl Session {
                 )?;
                 self.runs.cancel(self.jobs[&thread].seq);
                 self.jobs.get_mut(&thread).unwrap().stop = Some(seq);
+                self.stage(self.jobs[&thread].seq, "stopping", None)?;
                 self.updated.push(id);
             }
             _ => self.file_command(op, id, arg, v, worker)?,
@@ -958,6 +1049,7 @@ impl Session {
         else {
             return Ok(());
         };
+        self.require_model()?;
         self.db.active = room;
         self.db.project = self.db.db.query_row(
             "SELECT project FROM rooms WHERE id=?1 AND folder='inbox'",
@@ -966,7 +1058,15 @@ impl Session {
         )?;
         self.db.device = "".into();
         let target = execution::remote::Target::queued(&self.db.db, id)?;
-        self.start(work, &text, Some(id), target.as_ref())
+        let tag = self
+            .db
+            .db
+            .query_row("SELECT tag FROM waiting_trace WHERE message=?", [id], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+            .unwrap_or_else(|| diagnostics::trace_id(&uuid::Uuid::new_v4().to_string()));
+        self.start(work, &text, Some(id), target.as_ref(), &tag)
     }
     fn start(
         &mut self,
@@ -974,6 +1074,7 @@ impl Session {
         arg: &str,
         queued: Option<i64>,
         target: Option<&execution::remote::Target>,
+        tag: &str,
     ) -> Result<()> {
         let room = self.db.active;
         let remote = self.db.thread()?;
@@ -990,9 +1091,20 @@ impl Session {
             self.connect(work, remote.as_deref(), valid)?
         };
         let (visible, mut input) = self.db.catalog(arg)?;
-        if rebuilt && let Some(context) = recall::bridge(&self.db.db, room)? {
-            input.insert(0, context);
-        }
+        let parent = if rebuilt {
+            recall::bridge(&self.db.db, room)?.map(|(turn, context)| {
+                input.insert(0, context);
+                turn
+            })
+        } else if valid {
+            self.db
+                .db
+                .query_row("SELECT max(seq) FROM turns WHERE room=?", [room], |r| {
+                    r.get::<_, Option<i64>>(0)
+                })?
+        } else {
+            None
+        };
         if let Some(body)=self.db.db.query_row("SELECT t.reply FROM discoveries d JOIN turns t ON d.initial=t.seq WHERE d.room=?
             AND NOT EXISTS(SELECT 1 FROM source_news WHERE room=d.room AND retired=1)
             AND NOT EXISTS(SELECT 1 FROM turns WHERE room=d.room AND seq>d.initial AND state='complete')",[self.db.active],|r|r.get::<_,String>(0)).optional()? {
@@ -1004,7 +1116,32 @@ impl Session {
         } else if !execution::available() {
             input.insert(0,json!({"type":"text","text":"No isolated runtime selected for this turn. Explain this if execution is needed. A user may select an authorized device in the composer."}));
         }
+        let started = Instant::now();
         let seq = self.db.begin_queued(&thread, &visible, queued, target)?;
+        if let Some(source) = parent {
+            self.db.db.execute(
+                "INSERT INTO context_links(turn,source) VALUES(?,?)",
+                [seq, source],
+            )?;
+        }
+        self.db.db.execute(
+            "INSERT INTO turn_trace(turn,tag) VALUES(?,?)",
+            params![seq, tag],
+        )?;
+        progress::record(
+            &self.db.db,
+            seq,
+            started,
+            if queued.is_some() {
+                "dequeued"
+            } else {
+                "start"
+            },
+            None,
+        )?;
+        if rebuilt {
+            progress::record(&self.db.db, seq, started, "rebuilt", None)?;
+        }
         let room = self.db.active;
         recall::bind(&self.db.db, room, &thread)?;
         self.updated.push(room);
@@ -1013,6 +1150,8 @@ impl Session {
             json!({"threadId":thread,"effort":"low","input":input}),
         );
         let Some(turn) = result.as_ref().ok().and_then(|v| v["turn"]["id"].as_str()) else {
+            progress::record(&self.db.db, seq, started, "unacknowledged", None)?;
+            progress::record(&self.db.db, seq, started, "failed", None)?;
             self.db.finish(seq, "", "failed")?;
             if queued.is_none() {
                 self.save();
@@ -1028,7 +1167,8 @@ impl Session {
                 seq,
                 turn: turn.into(),
                 body: String::new(),
-                started: Instant::now(),
+                started,
+                writing: false,
                 saved: None,
                 stop: None,
             },
@@ -1360,6 +1500,14 @@ impl Session {
     }
     // Other threads can stream even while an RPC on the foreground thread is pending.
     fn progress(&mut self, m: Value) -> Result<()> {
+        if m["method"] == "account/updated" {
+            // A changed account must be verified before the next turn.
+            if m["params"]["authMode"] != "chatgpt" {
+                self.online = false;
+                self.live.clear();
+            }
+            return Ok(());
+        }
         if m["method"] == "item/tool/call" {
             let p = &m["params"];
             if p["tool"] == "personal_memory" {
@@ -1373,6 +1521,16 @@ impl Session {
                             .ok()
                     });
                 let ok = result.is_some();
+                if let Some(job) = p["threadId"].as_str().and_then(|id| self.jobs.get(id))
+                    && p["turnId"] == job.turn
+                    && job.stop.is_none()
+                {
+                    self.stage(
+                        job.seq,
+                        if ok { "memory" } else { "memory_unavailable" },
+                        None,
+                    )?;
+                }
                 let body=result.map(|v|v.to_string()).unwrap_or_else(||
                     "Unavailable. Do not claim a save. Use only a short, safe standalone sentence from this user's latest message. Search before correcting.".into());
                 return send(
@@ -1389,15 +1547,25 @@ impl Session {
                 let (room, seq) = (job.room, job.seq);
                 match self.runs.submit(&self.db.db, room, seq, &m) {
                     Ok(None) => {
-                        let executor = execution::remote::Target::for_turn(&self.db.db, seq)?
-                            .map(|t| t.caption());
-                        self.stream(room,json!({"event":"work","room":room,"seq":seq,"kind":"compute","executor":executor}));
+                        self.stage(seq, "compute", None)?;
                         recall::record(&self.db.db, seq, "compute")?;
                         diagnostics::record("compute_started", None, Some(seq), None, None);
                         return Ok(());
                     }
-                    Ok(Some(result)) => return send(&mut self.model, result),
+                    Ok(Some(result)) => {
+                        self.stage(
+                            seq,
+                            if result["result"]["success"] == true {
+                                "compute_read"
+                            } else {
+                                "compute_unconfirmed"
+                            },
+                            None,
+                        )?;
+                        return send(&mut self.model, result);
+                    }
                     Err(e) => {
+                        self.stage(seq, "compute_unconfirmed", None)?;
                         return send(
                             &mut self.model,
                             execution::response(m["id"].clone(), Err(e)),
@@ -1407,15 +1575,13 @@ impl Session {
             }
             let result = if let Some(job) = p["threadId"].as_str().and_then(|id| self.jobs.get(id))
                 && p["turnId"] == job.turn
+                && job.stop.is_none()
                 && matches!(p["tool"].as_str(), Some("read_material" | "read_history"))
             {
                 let (room, seq) = (job.room, job.seq);
                 let memory = p["tool"] == "read_history";
                 let kind = if memory { "history" } else { "material" };
-                self.stream(
-                    room,
-                    json!({"event":"work","room":room,"seq":seq,"kind":kind}),
-                );
+                self.stage(seq, kind, None)?;
                 let output = if memory {
                     recall::read(&self.db.db, room, seq, &p["arguments"]).ok()
                 } else {
@@ -1448,6 +1614,16 @@ impl Session {
                 } else {
                     diagnostics::record("read_unavailable", None, Some(seq), None, None);
                 }
+                self.stage(
+                    seq,
+                    match (memory, output.is_some()) {
+                        (true, true) => "history_read",
+                        (false, true) => "material_read",
+                        (true, false) => "history_unavailable",
+                        (false, false) => "material_unavailable",
+                    },
+                    None,
+                )?;
                 output
             } else {
                 None
@@ -1475,6 +1651,8 @@ impl Session {
         {
             g.stop = None;
             let room = g.room;
+            let seq = g.seq;
+            self.stage(seq, "stop_failed", None)?;
             self.stream(room, json!({"event":"stop_failed","room":room}));
             return Ok(());
         }
@@ -1486,27 +1664,38 @@ impl Session {
             return Ok(());
         };
         let room = g.room;
+        let seq = g.seq;
         match m["method"].as_str() {
+            Some("turn/plan/updated") if p["turnId"] == g.turn && g.stop.is_none() => {
+                if let Some(counts) = progress::plan(p) {
+                    self.stage(seq, "plan", Some(counts))?;
+                }
+            }
+            Some("error")
+                if p["turnId"] == g.turn && p["willRetry"] == true && g.stop.is_none() =>
+            {
+                self.stage(seq, "retry", None)?;
+            }
             Some("item/started") if p["turnId"] == g.turn && p["item"]["type"] == "webSearch" => {
-                let seq = g.seq;
-                self.stream(
-                    room,
-                    json!({"event":"work","kind":"web","room":room,"seq":seq}),
-                );
+                self.stage(seq, "web", None)?;
                 diagnostics::record("web_started", None, Some(seq), None, None);
             }
             Some("item/completed") if p["turnId"] == g.turn && p["item"]["type"] == "webSearch" => {
                 recall::record(&self.db.db, g.seq, "web")?;
                 diagnostics::record("web_completed", None, Some(g.seq), None, None);
+                self.stage(seq, "web_done", None)?;
             }
             Some("thread/tokenUsage/updated") if p["turnId"] == g.turn => {
-                diagnostics::record(
-                    "usage_snapshot",
-                    None,
-                    Some(g.seq),
-                    None,
-                    p["tokenUsage"]["total"]["totalTokens"].as_u64(),
-                );
+                let tag = progress::trace(&self.db.db, seq);
+                for (event, field) in [("usage_snapshot", "total"), ("last_call", "last")] {
+                    diagnostics::tagged(
+                        event,
+                        tag.as_deref(),
+                        Some(seq),
+                        None,
+                        p["tokenUsage"][field]["totalTokens"].as_u64(),
+                    );
+                }
             }
             Some("item/completed")
                 if p["turnId"] == g.turn
@@ -1530,6 +1719,9 @@ impl Session {
                     self.db.checkpoint(g.seq, &g.body)?;
                     g.saved = Some(Instant::now());
                 }
+                if !g.writing && g.stop.is_none() && !delta.is_empty() {
+                    self.stage(seq, "reply", None)?;
+                }
                 self.stream(room, json!({"event":"delta","room":room,"text":delta}));
             }
             Some("turn/completed") if p["turn"]["id"] == g.turn => {
@@ -1538,15 +1730,18 @@ impl Session {
                     Some("interrupted") => "interrupted",
                     _ => "failed",
                 };
-                diagnostics::record(
-                    state,
-                    None,
-                    Some(g.seq),
-                    Some(g.started.elapsed().as_millis() as u64),
-                    None,
-                );
                 self.runs.cancel(g.seq);
                 let tx = self.db.db.unchecked_transaction()?;
+                if state == "failed"
+                    && let Some(reason) = progress::reason(&p["turn"]["error"]["codexErrorInfo"])
+                {
+                    if reason == "login_required" {
+                        self.online = false;
+                        self.live.clear();
+                    }
+                    progress::record(&tx, g.seq, g.started, reason, None)?;
+                }
+                progress::record(&tx, g.seq, g.started, state, None)?;
                 self.db.finish(g.seq, &g.body, state)?;
                 let changed = state == "complete" && g.personal.changes();
                 let seq = g.seq;
@@ -1575,6 +1770,129 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn no_model_rejects_only_the_new_request_without_rpc_or_dequeue() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (tx, rx) = mpsc::channel();
+        let mut s = Session::new(Store::open(dir.path())?, rx);
+        let turn = s.db.begin("first", "previous")?;
+        s.db.finish(turn, "answer", "complete")?;
+        let room = s.db.active;
+        s.model_closed = true;
+        s.db.db
+            .execute("INSERT INTO waiting(room,body) VALUES(?,'next')", [room])?;
+        s.db.db
+            .execute("INSERT INTO actions VALUES('previous-key',?)", [room])?;
+        let (out, answers) = mpsc::sync_channel(64);
+        tx.send(Event::Join(1, out)).unwrap();
+        for v in [
+            json!({"op":"attach","device":"a","id":room}),
+            json!({"op":"send","id":room,"text":"new","key":"fresh-key"}),
+            json!({"op":"send","id":room,"text":"new","key":"previous-key"}),
+            json!({"op":"continue_queue","id":room}),
+        ] {
+            tx.send(Event::Ui(1, v)).unwrap();
+        }
+        drop(tx);
+        s.serve(dir.path())?;
+        let events = answers
+            .try_iter()
+            .map(|line| serde_json::from_str::<Value>(&line))
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        assert_eq!(s.seq, 0);
+        assert!(
+            events
+                .iter()
+                .any(|v| v["event"] == "ready" && v["modelClosed"] == true)
+        );
+        assert!(
+            events
+                .iter()
+                .any(|v| v["event"] == "notice" && v["rejected"] == "fresh-key")
+        );
+        assert!(!events.iter().any(|v| v["rejected"] == "previous-key"));
+        assert_eq!(
+            s.db.db
+                .query_row("SELECT count(*) FROM waiting", [], |r| r.get::<_, i64>(0))?,
+            1
+        );
+        assert_eq!(
+            s.db.db
+                .query_row("SELECT count(*) FROM turns", [], |r| r.get::<_, i64>(0))?,
+            1
+        );
+        Ok(())
+    }
+    #[test]
+    fn progress_survives_device_handoff_and_ignores_stale_items() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (tx, rx) = mpsc::channel();
+        let mut s = Session::new(Store::open(dir.path())?, rx);
+        let seq = s.db.begin("thread", "private question")?;
+        let room = s.db.active;
+        let start = Instant::now();
+        progress::record(&s.db.db, seq, start, "start", None)?;
+        s.jobs.insert(
+            "thread".into(),
+            Generation {
+                personal: Default::default(),
+                room,
+                seq,
+                turn: "active".into(),
+                started: start,
+                writing: false,
+                saved: None,
+                body: String::new(),
+                stop: None,
+            },
+        );
+        let (first, _a) = mpsc::sync_channel(64);
+        let (second, b) = mpsc::sync_channel(64);
+        let attach = json!({"op":"attach","device":"paired","id":room});
+        tx.send(Event::Join(1, first)).unwrap();
+        tx.send(Event::Ui(1, attach.clone())).unwrap();
+        for step in [
+            json!({"method":"turn/plan/updated","params":{"threadId":"thread","turnId":"active","plan":[{"step":"private name","status":"pending"}]}}),
+            json!({"method":"item/started","params":{"threadId":"thread","turnId":"active","item":{"type":"webSearch","query":"private query"}}}),
+            json!({"method":"item/completed","params":{"threadId":"thread","turnId":"other","item":{"type":"webSearch"}}}),
+        ] {
+            tx.send(Event::Model(step)).unwrap();
+        }
+        tx.send(Event::Leave(1)).unwrap();
+        tx.send(Event::Join(2, second)).unwrap();
+        tx.send(Event::Ui(2, attach)).unwrap();
+        tx.send(Event::Ui(2, json!({"op":"progress","id":seq})))
+            .unwrap();
+        for delta in ["answer", " still", " coming"] {
+            tx.send(Event::Model(json!({"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"active","delta":delta}}))).unwrap();
+        }
+        tx.send(Event::Model(json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"active","status":"interrupted"}}}))).unwrap();
+        tx.send(Event::Ui(2, json!({"op":"progress","id":seq})))
+            .unwrap();
+        drop(tx);
+        s.serve(dir.path())?;
+        let events = b
+            .try_iter()
+            .map(|line| serde_json::from_str::<Value>(&line))
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        assert!(
+            events
+                .iter()
+                .any(|v| v["event"] == "history" && v["stage"]["kind"] == "web")
+        );
+        let panels = events
+            .iter()
+            .filter(|v| v["event"] == "progress")
+            .collect::<Vec<_>>();
+        assert_eq!(panels.len(), 2);
+        assert_eq!(panels[0]["steps"][0]["kind"], "web");
+        assert_eq!(panels[0]["steps"][1]["total"], 1);
+        assert!(!panels[0].to_string().contains("private"));
+        assert_eq!(panels[1]["state"], "interrupted");
+        assert_eq!(panels[1]["steps"].as_array().unwrap().len(), 5);
+        assert_eq!(panels[1]["steps"][1]["kind"], "reply");
+        Ok(())
+    }
     #[test]
     fn revocation_closes_views_and_survives_restart() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -1695,6 +2013,46 @@ mod tests {
     }
 
     #[test]
+    fn reattaching_a_new_chat_returns_the_original_destination_without_replay() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (tx, rx) = mpsc::channel();
+        let mut s = Session::new(Store::open(dir.path())?, rx);
+        s.db.begin("example", "only once")?;
+        let room = s.db.active;
+        s.db.db
+            .execute("INSERT INTO actions VALUES('sent',?1)", [room])?;
+        let (out, events) = mpsc::sync_channel(64);
+        tx.send(Event::Join(1, out)).unwrap();
+        tx.send(Event::Ui(
+            1,
+            json!({"op":"attach","device":"mobile","id":0,"pending":"sent"}),
+        ))
+        .unwrap();
+        drop(tx);
+        s.serve(dir.path())?;
+        let events = events
+            .try_iter()
+            .map(|line| serde_json::from_str::<Value>(&line))
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        let accepted = events
+            .iter()
+            .position(|v| v["event"] == "accepted")
+            .unwrap();
+        assert_eq!(events[accepted]["destination"], room);
+        assert!(
+            events[accepted + 1..]
+                .iter()
+                .any(|v| v["event"] == "history" && v["active"] == room)
+        );
+        assert_eq!(
+            s.db.db
+                .query_row("SELECT count(*) FROM turns", [], |r| r.get::<_, i64>(0))?,
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
     fn disconnect_and_stale_controls_do_not_cancel_another_turn() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let (tx, rx) = mpsc::channel();
@@ -1709,6 +2067,7 @@ mod tests {
                 seq,
                 turn: "active".into(),
                 started: Instant::now(),
+                writing: false,
                 saved: None,
                 body: String::new(),
                 stop: None,
@@ -1754,7 +2113,10 @@ mod tests {
             .map(|line| serde_json::from_str::<Value>(&line))
             .collect::<serde_json::Result<Vec<_>>>()?;
         assert_eq!(
-            events.iter().filter(|e| e["event"] == "accepted").count(),
+            events
+                .iter()
+                .filter(|e| e["event"] == "accepted" && e["destination"] == room)
+                .count(),
             1
         );
         assert!(events.iter().any(|e| e["event"] == "notice"));
@@ -1796,6 +2158,7 @@ mod tests {
                     seq,
                     turn: thread.into(),
                     started: Instant::now(),
+                    writing: false,
                     saved: None,
                     body: String::new(),
                     stop: None,

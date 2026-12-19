@@ -11,6 +11,8 @@ use std::{
 mod diagnostics;
 mod files;
 mod compute;
+mod progress;
+mod receipts;
 mod settings;
 mod attention;
 mod paused_view;
@@ -65,7 +67,7 @@ fn hit_anchor(turns:&[Turn],seq:i64,kind:i64,phrase:&str)->Option<(slint::Shared
     let mut most=0;
     for item in turns.iter().filter(|item|item.first.anchor.starts_with(&prefix)){
         let msg=&item.first;
-        if matches!(msg.kind.as_str(),"trace"|"calculation"|"export") || kind==2 && msg.mine || kind==1 && !msg.mine {continue;}
+        if matches!(msg.kind.as_str(),"trace"|"calculation"|"export"|"progress") || kind==2 && msg.mine || kind==1 && !msg.mine {continue;}
         let text=std::iter::once(msg.body.to_string()).chain(item.rest.iter().map(|r|r.body.to_string()))
             .collect::<Vec<_>>().join("\n").to_lowercase();
         let positions=phrase.split_whitespace().filter_map(|term|text.find(&term.to_lowercase())).collect::<Vec<_>>();
@@ -199,7 +201,13 @@ fn install_chat(ui: &Chat) -> slint::Timer {
         }
         if op=="search" || op=="locate" {
             request["trash"]=json!(ui.get_search_trash());
-            if op=="locate" { *needle.borrow_mut()=ui.get_looking_for().to_string(); }
+            if op=="search" {request["related"]=json!(ui.get_related());}
+            if op=="locate" {
+                let seq=text.split_once(':').and_then(|(n,_)|n.parse::<i32>().ok());
+                *needle.borrow_mut()=ui.get_matches().iter()
+                    .find(|hit|hit.id==id && Some(hit.rank)==seq && !hit.needle.is_empty())
+                    .map_or_else(||ui.get_looking_for().to_string(),|hit|hit.needle.to_string());
+            }
         }
         if op == "source_link" {
             let url=text.trim();
@@ -212,7 +220,10 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     });
     let weak = ui.as_weak();
     compute::install(ui);
+    progress::install(ui);
+    receipts::install(ui);
     let draft_ui = ui.as_weak();
+    ui.on_byte_count(|text|text.len() as i32);
     ui.on_save_draft(move |text| {
         if direct_mode()
             && let Some(ui) = draft_ui.upgrade()
@@ -246,7 +257,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
             failed(&ui,"连接已断开");return;
         }
         ui.set_ready(false);
-        ui.set_status("正在发送…".into());
+        ui.set_status("正在等待送达确认…".into());
     });
     let weak = ui.as_weak();
     ui.on_stop(move || {
@@ -296,6 +307,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     let mut last_draw = std::time::Instant::now();
     let mut error = false;
     let mut initial = true;
+    let mut first_receipt = None;
     let mut restore: Option<(f32, f32)> = None;
     let mut hits=Vec::<Room>::new();
     let mut seek: Option<(slint::SharedString, f32)> = None;
@@ -345,7 +357,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_playing(v["text"].as_str().unwrap_or_default().into())
                     }
                     Some("feedback_changed") => ui.set_feedback_notice("反馈或跟进范围已变化。请核对后再选。".into()),
-                    Some("personal_changed") if v["room"]==ui.get_active() && ui.get_previewing() && ui.get_personal_evidence() => {
+                    Some("personal_changed") if v["room"]==ui.get_active() && ui.get_previewing() && ui.get_evidence() => {
                         ui.invoke_close_reference();
                         ui.set_exchange(Default::default());
                         ui.set_preview_text("".into());
@@ -410,6 +422,9 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     Some("attention")=>inbox.offer(&ui,&v),
                     Some("revoked" | "client_profile_changed") => {
                         let changed = event == Some("client_profile_changed");
+                        first_receipt = None;
+                        ui.set_unconfirmed(false);
+                        ui.set_receipt_note("".into());
                         ui.set_reconnecting(false);
                         ui.set_draft_unsaved(false);
                         inbox.clear(&ui);
@@ -480,6 +495,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_more(false);
                         ui.set_newer(false);
                         ui.set_configured(false);
+                        ui.set_retry_needed(false);
+                        ui.set_unread_elsewhere(false);
                         ui.set_subscribed(false);
                         ui.set_long_answer(false);
                         ui.set_calculation(false);
@@ -538,12 +555,17 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         }
                     }
                     Some("notice") => {
+                        if direct_mode() { receipts::refresh(&ui); }
                         drops.clear();
                         sending.borrow_mut().take();
                         ui.set_status(text.into());
                         ui.set_ready(true);
                     }
                     Some("accepted") if v["preserve"] != true => {
+                        if direct_mode() {
+                            first_receipt = receipts::new_destination(&v);
+                            receipts::refresh(&ui);
+                        }
                         if direct_mode() && !acknowledge_draft(
                             &profiles::home(), &v["submitted"], ui.get_project(), ui.get_active(),
                             ui.get_draft().as_str(),ui.get_compute_target().as_str(),
@@ -588,7 +610,9 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     Some("matches")=>{
                         if ui.get_looking_for()!=text || ui.get_search_trash()!=(v["trash"]==true){continue;}
                         let before=v["before"].as_i64().unwrap_or_default();
-                        if before==0 {hits.clear();}else if before!=ui.get_find_next() as i64 {continue;}
+                        let related=v["related"]==true;
+                        if ui.get_related()!=related {continue;}
+                        if before==0 && !related {hits.clear();}else if before!=ui.get_find_next() as i64 {continue;}
                         for row in v["items"].as_array().into_iter().flatten(){
                             hits.push(Room{
                                 id:row["id"].as_i64().unwrap_or_default() as i32,
@@ -599,18 +623,25 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                                 origin:row["origin"].as_str().unwrap_or_default().into(),
                                 folder:row["folder"].as_str().unwrap_or_default().into(),
                                 excerpt:row["preview"].as_str().unwrap_or_default().into(),
+                                needle:row["anchor"].as_str().unwrap_or_default().into(),
                                 ..Default::default()
                             });
                         }
                         ui.set_matches(Rc::new(VecModel::from(hits.clone())).into());
                         ui.set_finding(false);
                         ui.set_search_failed(v["failed"]==true);
-                        ui.set_find_next(v["next"].as_i64().unwrap_or_default() as i32);
+                        ui.set_find_next(if v["failed"]==true {before as i32}else{v["next"].as_i64().unwrap_or_default() as i32});
+                        ui.set_can_broaden(v["canBroaden"]==true);
+                        if hits.is_empty() && ui.get_can_broaden() {ui.invoke_broaden();}
                     }
+                    Some("progress")=>progress::receive(&ui,&v),
                     Some("executors")=>compute::refresh(&ui,&v),
                     Some("index") => {
                         compute::refresh(&ui,&v);
                         inbox.index(&ui,&v);
+                        ui.set_unread_elsewhere(v["rooms"].as_array().is_some_and(|rows|rows.iter().any(|r|
+                            r["id"]!=v["active"] && r["new"]==true && r["folder"]=="inbox" && r["running"]!=true
+                        )));
                         ui.set_news_id(v["news"]["id"].as_i64().unwrap_or_default() as i32);
                         ui.set_news_title(v["news"]["title"].as_str().unwrap_or_default().into());
                         let active = v["active"].as_i64().unwrap_or_default() as i32;
@@ -619,11 +650,25 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         let mut assistant = Vec::new();
                         ui.set_configured(v["can_follow"]==true);
                         ui.set_subscribed(v["follows"].as_array().is_some_and(|items|!items.is_empty()));
-                        let scope = |id:i32,title:&str| Room {
-                            id, title:title.into(),
-                            followed:v["follows"].as_array().is_some_and(|items|items.iter().any(|x|x==id)),
-                            excerpt:if v["background_errors"].as_array().is_some_and(|items|items.iter().any(|x|x==id)){"后台检查失败，将自动重试"}else{""}.into(),
-                            ..Default::default()
+                        let scope = |id:i32,title:&str| {
+                            let mut row=Room {
+                                id, title:title.into(),
+                                followed:v["follows"].as_array().is_some_and(|items|items.iter().any(|x|x==id)),
+                                ..Default::default()
+                            };
+                            if row.followed && v["can_follow"]==true {
+                                if let Some(delay)=v["background_retries"].as_array().and_then(|items|items.iter().find(|x|x["project"]==id)){
+                                    row.retry_ticket=delay["ticket"].as_str().unwrap_or_default().into();
+                                    row.excerpt=if row.retry_ticket.is_empty() {
+                                        "已安排重试".into()
+                                    } else {
+                                        format!("检查失败 {} 次",delay["attempts"].as_u64().unwrap_or(1)).into()
+                                    };
+                                }else if v["background_errors"].as_array().is_some_and(|items|items.iter().any(|x|x==id)){
+                                    row.excerpt="检查失败，将自动重试".into();
+                                }
+                            }
+                            row
                         };
                         let mut scopes=vec![scope(0,"独立对话")];
                         let mut rooms = Vec::new();
@@ -631,6 +676,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                             let room = Room {
                                 project: r["project"].as_i64().or(v["project"].as_i64()).unwrap_or_default() as i32,
                                 continued: r["continued"] == true,
+                                needle:Default::default(),
+                                retry_ticket:Default::default(),
                                 rank: r["initial"].as_i64().unwrap_or_default() as i32,
                                 followed:r["discovery_project"].is_i64() && v["follows"].as_array()
                                     .is_some_and(|items|items.contains(&r["discovery_project"])),
@@ -704,6 +751,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                             });
                             rooms.extend(children);
                         }
+                        ui.set_retry_needed(scopes.iter().any(|s|!s.excerpt.is_empty()));
                         ui.set_scopes(Rc::new(VecModel::from(scopes)).into());
                         rooms.push(Room { kind: 4, ..Default::default() });
                         rooms.extend(groups.remove(&0).unwrap_or_default());
@@ -723,7 +771,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     Some("history") => {
                         active_status=v["turns"].as_array().and_then(|rows|rows.last())
                             .filter(|r|r["computing"]==true && r["seq"]==v["generation"])
-                            .map(compute::progress).unwrap_or_else(||"正在回复…".into());
+                            .map(compute::progress).unwrap_or_else(||if v["stage"].is_object(){progress::status(&v["stage"])}else{"正在回复…".into()});
+                        ui.set_has_progress(v["stage"].is_object());
                         inbox.loaded(&v);
                         if v["activation"].is_object() && v["jump"][1]==3 {
                             playback::stop(&ui);
@@ -737,22 +786,29 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         let y = restore.map_or_else(|| ui.invoke_reading(), |p| p.0);
                         let switched = current != destination;
                         let entering = switched || initial;
+                        if entering {
+                            ui.set_receipt_note("".into());
+                            ui.set_unconfirmed(false);
+                        }
+                        let continuing = receipts::continue_editing(&ui, first_receipt.take(), &v);
                         initial = false;
                         ui.set_active(active);
                         ui.set_project(v["project"].as_i64().unwrap_or_default() as i32);
                         // A second snapshot of the same page must not reset the
                         // editor, its selection, or an edit which failed to persist.
-                        if entering || (!direct_mode() && v["reattach"] == true) {
+                        if !continuing && (entering || (!direct_mode() && v["reattach"] == true)) {
                             ui.set_draft_unsaved(false);
                             let local = direct_mode().then(|| read_draft(&offline_file(&ui)).ok()).flatten();
                             ui.set_compute_target(local.as_ref().map_or("", |(_,id)|id.as_str()).into());
                             compute::describe(&ui);
                             ui.set_draft(local.as_ref().map(|(text,_)|text.as_str()).or_else(|| v["draft"].as_str()).unwrap_or_default().into());
+                            if !ui.get_draft().is_empty(){ui.invoke_draft_end();}
                         }
                         ui.set_queued(v["queued"].as_i64().unwrap_or_default() as i32);
                         ui.set_generation(v["generation"].as_i64().unwrap_or_default() as i32);
                         let folder=v["folder"].as_str().unwrap_or(if v["writable"]==true {"inbox"} else {"archive"});
                         ui.invoke_display_folder(folder.into(),entering || v["reattach"]==true);
+                        if switched || folder=="trash" {ui.set_viewing_task(0);} else {progress::refresh(&ui);}
                         ui.set_writable(v["writable"] == true);
                         ui.set_more(v["more"] == true);
                         ui.set_newer(v["newer"]==true);
@@ -782,12 +838,22 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                                 dirty = true;
                                 continue;
                             }
-                            if row["state"] != "complete" {
+                            if row["state"] != "complete" && (folder=="trash" || !row["progress"].is_object()) {
                                 body.push_str(if row["state"] == "interrupted" {
                                     "（已中断）"
                                 } else {
                                     "（未完成）"
                                 })
+                            }
+                            if folder!="trash" && row["progress"].is_object() {
+                                let mut activity=message(false,&progress::record(&row["progress"]));
+                                activity.kind="progress".into();
+                                activity.asset=seq as i32;
+                                if let Some(prompt)=progress::editable(row) {
+                                    activity.location=prompt.into();
+                                }
+                                activity.anchor=format!("{seq}/progress").into();
+                                history.push(response(activity));
                             }
                             if row["memory_conflict"]==true {
                                 history.push(response(message(false,"这条记忆刚刚有变动，未覆盖。请确认后重新告诉我。")));
@@ -879,18 +945,22 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_pair_issue(false);
                         ui.set_disabled_device(false);
                         ui.set_reconnecting(false);
-                        ui.set_connected(true);
+                        if !ui.get_connected() {
+                            ui.set_connected(true);
+                            progress::refresh(&ui);
+                        }
                         ui.set_ready(true);
+                        if direct_mode() { receipts::refresh(&ui); }
                         if direct_mode() && v["initial"] == true && !cfg!(feature = "surface-lab") {
                             Native::connected(v["push"] == true);
                         }
                         ui.set_status(
-                            if v["uncertain"] == true {
-                                "上次发送未确认，重发前请先核对对话。"
-                            } else if std::mem::take(&mut upload_interrupted) {
+                            if std::mem::take(&mut upload_interrupted) {
                                 "上传连接中断。若资料未出现，请在原位置重选同一文件续传。"
+                            } else if v["modelClosed"]==true {
+                                "请检查主服务上的 Codex 并重启主服务。仍可查看历史。"
                             } else if v["online"] == false {
-                                "模型未连接，可查看历史。"
+                                "请在主服务检查 ChatGPT 登录。仍可查看历史。"
                             } else if ui.get_busy() {
                                 active_status.as_str()
                             } else {
@@ -909,13 +979,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         dirty = true;
                     }
                     Some("work") if ui.get_busy() && v["room"]==ui.get_active() && v["seq"]==ui.get_generation() && ui.get_stoppable() =>{
-                        active_status=match v["kind"].as_str(){
-                            Some("web")=>"正在核实公开来源…".into(),
-                            Some("material")=>"正在阅读资料…".into(),
-                            Some("history")=>"正在回看之前的对话…".into(),
-                            Some("compute")=>compute::progress(&v),
-                            _=>"正在回复…".into(),
-                        };
+                        active_status=progress::status(&v);
+                        if ui.get_viewing_task()==ui.get_generation() && ui.get_task_cursor()==0 {progress::refresh(&ui);}
                         ui.set_status(active_status.as_str().into());
                     }
                     Some("delta") => {

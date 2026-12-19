@@ -183,6 +183,7 @@ fn serve(dir: &Path, address: Option<&str>) -> Result<()> {
         .stderr(Stdio::null())
         .spawn();
     let mut child = model.ok();
+    session.model_closed = child.is_none();
     if address.is_some() {
         match crate::push::Channel::start(dir, &session.db.db) {
             Ok(channel) => session.push = channel,

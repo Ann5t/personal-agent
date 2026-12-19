@@ -7,7 +7,17 @@ use std::{
     path::Path,
 };
 
-fn query(db: &Connection, project: i64, req: &Value) -> Result<Value> {
+// Standalone imports contain only user messages. A live server also knows
+// which past answers have been superseded or lost access to their sources.
+fn has_context(db: &Connection) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='stale_personal')",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+pub(crate) fn query(db: &Connection, project: i64, req: &Value) -> Result<Value> {
     ensure!(
         project > 0 || (project == 0 && crate::discovery::allowed(db, 0)),
         "explicit scope required"
@@ -22,15 +32,26 @@ fn query(db: &Connection, project: i64, req: &Value) -> Result<Value> {
     );
     let needle = req["query"].as_str().context("query")?.to_lowercase();
     let read = !ids.is_empty();
-    let mut q = db.prepare(
-        "SELECT t.seq,t.room,t.prompt FROM turns t JOIN rooms r ON r.id=t.room
+    // A correction can itself have read the obsolete preference. In that
+    // case expose only the owner's still-current verbatim statements.
+    let prompt = if has_context(db)? {
+        "CASE WHEN EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)
+              THEN (SELECT group_concat(quote,char(10)) FROM available_statements WHERE source=t.seq)
+              ELSE t.prompt END"
+    } else {
+        "t.prompt"
+    };
+    let mut q = db.prepare(&format!(
+        "SELECT t.seq,t.room,{prompt} FROM turns t JOIN rooms r ON r.id=t.room
         WHERE r.project=?1 AND r.folder IN ('inbox','archive') AND t.state='complete'
-        AND t.prompt<>'' AND (?2 OR t.seq IN (SELECT value FROM json_each(?3))) ORDER BY t.seq",
-    )?;
+        AND t.prompt<>'' AND (?2 OR t.seq IN (SELECT value FROM json_each(?3))) ORDER BY t.seq"
+    ))?;
     let mut rows = q.query(params![project, !read, serde_json::to_string(ids)?])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
-        let body: String = row.get(2)?;
+        let Some(body) = row.get::<_, Option<String>>(2)? else {
+            continue;
+        };
         let start = if read || needle.is_empty() {
             0
         } else {
@@ -69,11 +90,16 @@ fn previous_sources(db: &Connection, project: i64, hosts: &Value) -> Result<Valu
         allowed.insert(host);
     }
     let mut result = Vec::new();
-    let mut q = db.prepare(
+    let current = if has_context(db)? {
+        "AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)"
+    } else {
+        ""
+    };
+    let mut q = db.prepare(&format!(
         "SELECT t.reply FROM turns t JOIN rooms r ON r.id=t.room
          WHERE r.project=?1 AND r.folder IN ('inbox','archive') AND t.state='complete'
-         AND instr(t.reply,'https://')>0 ORDER BY t.seq DESC",
-    )?;
+         {current} AND instr(t.reply,'https://')>0 ORDER BY t.seq DESC"
+    ))?;
     let mut rows = q.query([project])?;
     while !allowed.is_empty() {
         let Some(row) = rows.next()? else { break };

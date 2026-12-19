@@ -12,6 +12,9 @@ service="$HOME/.config/systemd/user/$unit.service"
 case "${1:-}" in
  upgrade)
     exec python3 -B "$(dirname "$0")/pa_maintenance.py" upgrade "$base" "$(dirname "$0")" ;;
+ trace)
+    shift
+    exec python3 -B "$base/bin/task_trace.py" "$base" "$@" ;;
  backup|verify|restore|doctor|rollback)
     mode=$1
     shift
@@ -21,7 +24,7 @@ case "${1:-}" in
     mkdir -p "$base/bin" "$db"
     install -m 700 "${2:-$(dirname "$0")/agent-chat-service}" "$base/bin/service.new"
     mv -f "$base/bin/service.new" "$app"
-    for helper in pa_maintenance.py media_job.py project_review.py memory_discovery.py discovery_job.py notification_review.py history_terms.py explore.py; do
+    for helper in pa_maintenance.py task_trace.py media_job.py project_review.py memory_discovery.py discovery_job.py notification_review.py history_terms.py explore.py; do
         if [ -f "$(dirname "$0")/$helper" ]; then
             install -m 600 "$(dirname "$0")/$helper" "$base/bin/$helper.new"
             mv -f "$base/bin/$helper.new" "$base/bin/$helper"
@@ -99,5 +102,5 @@ EOF
  invite) exec "$app" --invite "$db" "${2:-$addr}" ;;
  devices) exec "$app" --devices "$db" ;;
  revoke|restore-device) exec "$app" "--$1" "$db" "${2:?device id required}" ;;
- *) echo "pa install [binary] | upgrade | rollback TAG | backup DIR | verify DIR | restore DIR NEW_HOME | doctor | login | start | enable | disable | status | invite [host:port] | invite-file [host:port] | executor [name] | invite-executor [host:port] | devices | revoke ID | restore-device ID" ;;
+ *) echo "pa install [binary] | upgrade | rollback TAG | backup DIR | verify DIR | restore DIR NEW_HOME | doctor | trace [ID [LOG ...]] | login | start | enable | disable | status | invite [host:port] | invite-file [host:port] | executor [name] | invite-executor [host:port] | devices | revoke ID | restore-device ID" ;;
 esac

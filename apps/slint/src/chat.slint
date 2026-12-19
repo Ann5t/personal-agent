@@ -4,6 +4,8 @@ import {Preferences,Peer,ServerChoice} from "settings.slint";
 export {Peer}
 import {DeviceChooser,Executor} from "compute.slint";
 export {Executor}
+import {TaskHistory, Step} from "progress.slint";
+export {Step}
 import {Destination} from "relocate.slint";
 import {Matches} from "find.slint";
 import {AssistantFeed} from "assistant.slint";
@@ -18,6 +20,30 @@ export struct Cue {seconds:int,label:string,body:string}
 export {Note, Asset, Room}
 export component Chat inherits Window {
  in property<[Peer]> peers;
+ in property<bool> has-progress;
+ in-out property<int> viewing-task;
+ in-out property<int> task-cursor;
+ in-out property<int> task-next;
+ in-out property<[Step]> task-steps;
+ in property<bool> task-running;
+ in-out property<int> task-seconds:-1;
+ in-out property<string> task-state;
+ in-out property<string> task-tag;
+ pure callback task-time(int)->string;
+ callback request-steps(int,int);
+ function view-steps(id:int,cursor:int){
+    if id<=0 || !root.connected {return;}
+    if root.viewing-task!=id {
+        root.task-steps=[];root.task-tag="";root.task-state="正在读取…";root.task-next=0;root.task-seconds=-1;
+    }
+    root.viewing-task=id;root.task-cursor=cursor;
+    root.request-steps(id,cursor);activity.reset();
+ }
+ Timer {
+    interval:1s;
+    running:root.viewing-task>0 && root.task-running && root.connected && root.task-seconds>=0;
+    triggered=>{root.task-seconds+=1;}
+ }
  in property<[Executor]> executors;
  in property<bool> local-compute;
  in property<string> compute-target;
@@ -36,14 +62,14 @@ export component Chat inherits Window {
  in property<string> alert-seq;
  in property<string> alert-label;
  public pure function tail-visible()->bool {
-    return !root.disabled-device && !root.pairing && !root.show-assistant && !root.library && !root.previewing
+    return root.viewing-task==0 && !root.disabled-device && !root.pairing && !root.show-assistant && !root.library && !root.previewing
       && !computers.opened && !prefs.opened && !root.options && (!root.sidebar || root.split) && !target-dialog.opened
       && !root.newer && !root.busy && root.writable && root.mode==0 && !root.reflow && view.visible-height>10px
       && view.content-height + view.content-y<=view.visible-height + 5px;
  }
  private property<bool> alert-ready:root.alert-room>0 && root.can-alert();
  public pure function can-alert()->bool {
-    return !root.disabled-device && !root.pairing && !computers.opened && !prefs.opened && !target-dialog.opened && !root.options
+    return root.viewing-task==0 && !root.disabled-device && !root.pairing && !computers.opened && !prefs.opened && !target-dialog.opened && !root.options
       && !Pick.selected && root.mode==0 && !root.editing-project && root.moving==0
       && (root.sidebar || (!root.short-input && !root.previewing && !root.show-assistant));
  }
@@ -52,7 +78,7 @@ export component Chat inherits Window {
     root.manage("activate",room,seq);
  }
  public function show-alert-page(){
-    root.alert-room=0;root.clear-settings();target-dialog.cancel();root.clear-nav();
+    root.viewing-task=0;root.alert-room=0;root.clear-settings();target-dialog.cancel();root.clear-nav();
     root.show-assistant=false;root.overview=false;root.drawer=false;root.library=false;root.previewing=false;
     root.bucket=0;Pick.clear-range();
  }
@@ -125,6 +151,15 @@ export component Chat inherits Window {
  }
  public function keyboard-at(x:float,y:float)->int {
     if root.blocked || root.storage-error!="" {return 0;}
+    // A tap can replace the button with an editor at a different position.
+    // Ask for the newly focused field once, then use ordinary hit testing.
+    if root.request-input {
+        root.request-input=false;
+        if root.pairing && root.manual-pair && address-field.has-focus {return 3;}
+        if root.sidebar && root.mode!=0 && (query.has-focus || new-name.has-focus) {return 1;}
+        if root.editing-project && rename-box.has-focus {return 1;}
+        if root.has-editor && editor.typing {return 1;}
+    }
     if root.pairing {return root.pair-field(x,y);}
     return root.hits-editor(x,y) ? 1 : 0;
  }
@@ -145,6 +180,7 @@ export component Chat inherits Window {
     return !root.disabled-device && !computers.opened && !prefs.opened && !target-dialog.opened && !root.show-assistant && !root.pairing && (!root.sidebar || root.split) && !root.library && !root.previewing && x*1px>=view.absolute-position.x && x*1px<=view.absolute-position.x+view.width && y*1px>=view.absolute-position.y && y*1px<view.absolute-position.y+view.height;
  }
  title:"Personal Agent · 聊天";
+ icon:@image-url("icons/app.svg");
  preferred-width:960px; preferred-height:680px; min-width:340px; min-height:140px;
  background:Ink.paper;
  in property <[Turn]> messages;
@@ -168,6 +204,7 @@ export component Chat inherits Window {
  changed library=>{if !root.library {root.overview=false;root.reviewing=false;root.notes-id=-1;root.duplicate="";}}
  in property <string> news-title;
  in property <int> news-id;
+ in property<bool> unread-elsewhere;
  private property <int> notes-id:-1;
  changed project=>{root.duplicate="";if root.project>0 {root.expand(root.project,false);root.hide-projects=false;}root.notes-id=-1;}
  private property <bool> citing:false;
@@ -213,6 +250,9 @@ export component Chat inherits Window {
  in-out property<string> file-notice;
  in-out property<string> duplicate;
  in property <string> status:"正在连接…";
+ in property <bool> unconfirmed;
+ in-out property <string> receipt-note;
+ callback confirm-review();
  in property <bool> ready;
  in property <bool> writable;
  in property <bool> more;
@@ -222,12 +262,22 @@ export component Chat inherits Window {
  private property <bool> split: root.usable >= 740px && root.pane-height>=490px;
  private property <bool> drawer;
  private property <bool> collapsed;
- private property <bool> sidebar: !root.disabled-device && (split ? !collapsed : drawer);
+ // Keep the focused text field visible until the drawer catches up with
+ // a resize. Hiding the field for even one frame drops keyboard focus.
+ private property <bool> sidebar: !root.disabled-device && (root.mode!=0 || (split ? !collapsed : drawer));
  private property<bool> pinned:root.sidebar && root.split;
  private property<length> rail-width:260px;
  private property<length> drawer-width:min(root.width - root.safe-right*1px,root.safe-left*1px + min(340px,max(252px,root.usable - Ink.target)));
  private property<length> main-width:root.pinned ? root.usable - root.rail-width : root.width - root.left-reserve - root.right-reserve;
- changed split => {root.drawer=false;}
+ changed split => {
+    // Resizing or showing the keyboard must not hide the active editor.
+    if root.split {
+        if root.drawer {root.collapsed=false;}
+        root.drawer=false;
+    } else {
+        root.drawer=!root.collapsed && (root.mode!=0 || root.options);
+    }
+ }
  in-out property <bool> follow:true;
  public function reading() -> float { return root.follow ? -1 : -view.content-y / 1px; }
  public function content-size() -> float { return view.content-height / 1px; }
@@ -253,6 +303,8 @@ export component Chat inherits Window {
  in property<bool> newer;
  in-out property<bool> finding;
  in-out property<bool> search-failed;
+ in-out property<bool> related;
+ in-out property<bool> can-broaden;
  in-out property<int> find-next;
  in-out property<[Room]> matches;
  out property<bool> search-trash:root.bucket==2;
@@ -264,12 +316,16 @@ export component Chat inherits Window {
  Timer {interval:2300ms;running:root.highlight!="";triggered=>{root.highlight="";}}
  changed looking-for=>{
    root.matches=[];root.find-next=0;root.search-failed=false;root.finding=root.looking-for!="";
-   if root.looking-for=="" {root.requested="";}
+   root.related=false;root.can-broaden=false;root.requested="";
  }
- changed connected=>{if !root.connected {root.requested="";root.matches=[];root.find-next=0;}}
+ changed connected=>{if !root.connected {root.requested="";root.matches=[];root.find-next=0;root.related=false;root.can-broaden=false;}}
  Timer {
    running:root.ready && root.connected && root.looking-for!="" && root.looking-for!=root.requested;
    interval:240ms;triggered=>{root.find(0);}
+ }
+ public function broaden(){
+    if !root.can-broaden || !root.ready || !root.connected {return;}
+    root.related=true;root.can-broaden=false;root.find(0);
  }
  function find(before:int){
     if root.connected && root.ready && root.looking-for!="" {
@@ -281,6 +337,7 @@ export component Chat inherits Window {
  in property<[Room]> inbox;
  in property<[Room]> scopes;
  in property<bool> configured;
+ in property<bool> retry-needed;
  in property<bool> subscribed;
  in-out property<string> feedback-notice;
  private property<bool> show-assistant;
@@ -364,6 +421,7 @@ export component Chat inherits Window {
  }
  private property<bool> fresh:root.active==0 && root.messages.length==0 && !root.library && !root.busy && root.pending=="" && root.connected;
  public function back()->bool {
+    if root.viewing-task>0 {root.viewing-task=0;return true;}
     if computers.opened {computers.opened=false;return true;}
     if prefs.opened {prefs.back();return true;}
     if target-dialog.opened {target-dialog.cancel();return true;}
@@ -391,13 +449,13 @@ export component Chat inherits Window {
     root.mode=0;root.options=false;query.text="";new-name.text="";
  }
  function edit-nav(kind:int){
-    root.clear-nav();root.mode=kind;
+    root.clear-nav();root.mode=kind;root.request-input=root.touch-mode;
     if kind==3 {query.text=root.title-text;}
     if kind==2 {root.hide-projects=false;tree.content-y=0px;new-name.focus();}else{query.focus();}
  }
  function apply-nav(){
     if !root.connected || !root.ready {return;}
-    if root.mode==1 {root.find(0);return;}
+    if root.mode==1 {root.related=false;root.can-broaden=false;root.find(0);return;}
     if root.mode==2 {query.text=new-name.text;}
     if query.text!="" {
         if root.mode==2 {root.hide-projects=false;root.bucket=0;root.drawer=false;root.overview=true;root.show-assistant=false;root.library=true;root.previewing=false;root.manage("project",-1,query.text);}
@@ -412,6 +470,8 @@ export component Chat inherits Window {
  in property <int> queued;
  in property <int> generation;
  callback save-draft(string);
+ pure callback byte-count(string)->int;
+ public function draft-end(){editor.move-end(root.byte-count(root.draft));}
  callback remember(int,float,string,float);
  private property <int> scan;
  private property <string> read-anchor;
@@ -459,7 +519,7 @@ export component Chat inherits Window {
  }
  in property<bool> disabled-device;
  changed disabled-device=>{
-    if root.disabled-device {root.changed-scope();root.show-assistant=false;root.drawer=false;root.clear-settings();root.clear-nav();locked.focus();}
+    if root.disabled-device {root.viewing-task=0;root.changed-scope();root.show-assistant=false;root.drawer=false;root.clear-settings();root.clear-nav();locked.focus();}
  }
  in-out property<bool> pairing;
  in property<string> current-server;
@@ -482,6 +542,7 @@ export component Chat inherits Window {
     root.clear-form();root.switching=false;root.choosing-server=false;root.pairing=false;
  }
  public function reset-server-view(){
+    root.viewing-task=0;
     root.changed-scope();root.clear-nav();root.show-assistant=false;root.editing-project=false;
     root.drawer=false;root.bucket=0;root.history-tools=false;tree.content-y=0px;
     root.read-anchor="";root.seek="";root.tracking=false;root.reflow=false;root.focus-after-open=false;
@@ -504,6 +565,7 @@ export component Chat inherits Window {
  in property<string> pairing-code;
  in-out property<string> pairing-address;
  private property<bool> manual-pair;
+ private property<bool> request-input;
  private property<bool> methods:root.supports-scan && root.touch-mode && !root.manual-pair && root.invited-host=="" && !root.blocked;
  pure callback check-pair(string)->string;
  private property<bool> flat-pair:root.usable>=478px && root.pane-height<270px;
@@ -548,7 +610,7 @@ export component Chat inherits Window {
       padding-left:9px;
       Rectangle {
        horizontal-stretch:1;clip:true;
-       if query.text=="":Text {text:root.mode==1 ? (root.search-trash?"在回收站中查找":"搜索标题或正文") : root.mode==2 ? "项目名称" : "对话名称";color:Ink.dim;font-size:14px;}
+       if query.text=="":Text {x:0px;width:parent.width;overflow:elide;text:root.mode==1 ? (root.search-trash?"在回收站中查找":"搜索标题或正文") : root.mode==2 ? "项目名称" : "对话名称";color:Ink.dim;font-size:14px;}
        query:=TextInput {
         single-line:true;color:Ink.text;font-size:14px;vertical-alignment:center;
         accepted=>{root.apply-nav();}
@@ -562,7 +624,8 @@ export component Chat inherits Window {
     if root.mode==1:Matches {
      entries:root.matches;loading:root.finding;failed:root.search-failed;query:root.looking-for;
      available:root.connected && root.ready;more:root.find-next>0;trash:root.search-trash;
-     retry=>{root.find(0);}next=>{root.find(root.find-next);}
+     can-broaden:root.can-broaden;related:root.related;
+     retry=>{root.find(root.find-next);}next=>{root.find(root.find-next);}broaden=>{root.broaden();}
      open(row)=>{
        root.show-assistant=false;root.overview=false;root.previewing=false;root.library=false;
        root.bucket=row.folder=="trash" ? 2 : row.folder=="archive" ? 1 : 0;
@@ -728,7 +791,16 @@ export component Chat inherits Window {
      x:root.title-left - root.edge - root.left-reserve + self.inset;y:0px;
      width:parent.width + root.left-reserve + root.right-reserve + 2*root.edge - root.title-left - root.title-right - self.inset;
      spacing:4px;
-     if !root.sidebar:Tool {label:"对话与项目";selected:root.news-id>0;icon:@image-url("icons/panel.svg");compact:true;go=>{if root.split {root.collapsed=false;}else{root.drawer=true;}}}
+     if !root.sidebar:Tool {
+        property<bool> unread:root.news-id>0 || root.unread-elsewhere;
+        label:self.unread?"对话与项目，有未读消息":"对话与项目";
+        icon:@image-url("icons/panel.svg");compact:true;
+        if self.unread:Rectangle {
+           x:parent.width/2 + 5px;y:parent.height/2 - 12px;
+           width:10px;height:10px;border-radius:5px;background:Ink.accent;border-width:1.5px;border-color:Ink.paper;
+        }
+        go=>{if root.split {root.collapsed=false;}else{root.drawer=true;}}
+     }
      if root.project>0 && root.projects[root.project]!="" && root.main-width>590px && !root.fresh && !root.library:Text {text:root.projects[root.project]+"  /  ";max-width:root.main-width*0.26;horizontal-stretch:0;overflow:elide;font-size:14px;color:Ink.dim;vertical-alignment:center;}
      Rectangle {
       visible:root.on-project;horizontal-stretch:root.on-project ? 1 : 0;max-width:root.on-project ? root.main-width : 0px;height:Ink.target;
@@ -744,7 +816,7 @@ export component Chat inherits Window {
        }
        Tool {compact:true;muted:true;label:root.editing-project?"保存":"重命名项目";icon:root.editing-project ? @image-url("icons/tick.svg") : @image-url("icons/write.svg");
         go=>{if root.editing-project {if rename-box.text!="" {root.manage("rename_project",root.project,rename-box.text);}root.editing-project=false;}
-        else{root.editing-project=true;rename-box.text=root.projects[root.project];rename-box.focus();}}}
+        else{root.editing-project=true;rename-box.text=root.projects[root.project];root.request-input=root.touch-mode;rename-box.focus();}}}
       }
      }
      if !root.on-project:Text {text:root.library && root.project>0 ? root.projects[root.project] : root.fresh && root.pane-height>410px && root.draft=="" ? "" : root.project>0 && root.main-width<=590px && root.active==0 ? root.projects[root.project] : root.title-text;overflow:elide;horizontal-alignment:left;vertical-alignment:center;font-size:15px;font-weight:600;color:Ink.text;horizontal-stretch:1;}
@@ -945,8 +1017,25 @@ export component Chat inherits Window {
             visit:=TouchArea {mouse-cursor:pointer;accessible-role:button;accessible-label:"在浏览器打开 "+entry.first.label+" "+entry.first.body;
               clicked=>{root.website(entry.first.location);}}
           }
+          if entry.first.kind=="progress":HorizontalLayout {
+              x:0px;width:root.space;alignment:start;spacing:4px;
+              Tool {
+                  muted:true;label:entry.first.body;forward:true;enabled:root.ready && root.connected;
+                  go=>{root.view-steps(entry.first.asset,0);}
+              }
+              if entry.first.location!="" && root.writable && root.draft=="" && root.pending=="" && root.compute-target=="" && !root.busy:Tool {
+                  label:"编辑原问题";enabled:root.ready && root.connected;
+                  go=>{
+                    if root.idle && root.draft=="" && root.compute-target=="" && root.pending=="" {
+                        root.draft=entry.first.location;
+                        root.save-draft(root.draft);root.request-input=root.touch-mode;editor.focus();root.draft-end();
+                    }
+                  }
+              }
+          }
           if entry.first.kind=="trace" || entry.first.kind=="calculation":Tool {
-              x:0px;height:max(Ink.target,34px);muted:true;label:entry.first.body+"  ›";enabled:root.ready && root.connected;
+              x:0px;width:min(root.space,self.caption-width + 40px);wide:true;forward:true;
+              height:max(Ink.target,34px);muted:true;label:entry.first.body;enabled:root.ready && root.connected;
               go=>{
                 root.before-reference=view.content-height+view.content-y<=view.visible-height+2px ? -1 : -view.content-y/1px;
                 root.follow=root.before-reference<0;root.citing=true;root.library=true;
@@ -970,7 +1059,7 @@ export component Chat inherits Window {
                  enabled:root.ready && !root.busy && root.connected;go=>{root.file("download",entry.first.asset);}}
              }
           }
-          if entry.first.asset>0 && entry.first.kind!="trace" && entry.first.kind!="calculation" && entry.first.kind!="export":Rectangle {
+          if entry.first.asset>0 && entry.first.kind!="progress" && entry.first.kind!="trace" && entry.first.kind!="calculation" && entry.first.kind!="export":Rectangle {
             x:2px;width:min(root.space, citation-label.preferred-width + 110px);height:30px;
             background:link.has-hover ? Ink.rule : Ink.link-paper;
             border-color:Ink.rule;border-width:1px;border-radius:6px;
@@ -1032,7 +1121,16 @@ export component Chat inherits Window {
       Text {text:"排队中 · "+root.queued; color:Ink.dim;}
       if !root.busy:Button {text:"继续队列"; enabled:root.idle;clicked=>{root.manage("continue_queue",root.active,"");}}
     }
-    if root.draft-unsaved || (root.status!="" && !root.inline-status && !root.can-guide):VerticalLayout {
+    if root.connected && root.ready && (root.unconfirmed || root.receipt-note!=""):HorizontalLayout {
+      padding-left:max(0px,root.dock-edge - root.edge - root.left-reserve);
+      padding-right:max(0px,root.dock-edge - root.edge - root.right-reserve);
+      spacing:6px;
+      Text {text:root.unconfirmed ? "上次发送未确认，重发前请核对对话。" : root.receipt-note;
+        color:Ink.warning;font-size:13px;wrap:word-wrap;vertical-alignment:center;horizontal-stretch:1;}
+      if root.unconfirmed:Tool {label:"已核对";muted:true;go=>{root.confirm-review();}}
+      if !root.unconfirmed:Tool {label:"关闭提示";icon:@image-url("icons/close.svg");compact:true;go=>{root.receipt-note="";}}
+    }
+    if root.draft-unsaved || (root.status!="" && !root.inline-status && (!root.can-guide || (root.has-progress && !root.short-input))):VerticalLayout {
       padding-left:max(0px,root.dock-edge - root.edge - root.left-reserve);
       padding-right:max(0px,root.dock-edge - root.edge - root.right-reserve);
       padding-top:root.short-input ? 3px : 0px;
@@ -1043,7 +1141,12 @@ export component Chat inherits Window {
         Text {text:root.status;vertical-alignment:center;wrap:word-wrap;font-size:13px;color:Ink.warning;horizontal-stretch:1;}
         Tool {label:"核对连接";selected:true;go=>{root.begin-switch();}}
       }
-      if (!root.pair-issue || root.connected || root.draft-unsaved) && root.status!="" && !root.inline-status && !root.can-guide:Text {
+      if root.connected && root.busy && root.has-progress:HorizontalLayout {
+        spacing:4px;
+        Text {text:root.status;vertical-alignment:center;horizontal-stretch:1;overflow:elide;color:Ink.dim;font-size:13px;}
+        Tool {label:"查看进度";muted:true;enabled:root.ready;go=>{root.view-steps(root.generation,0);}}
+      }
+      if !(root.connected && root.busy && root.has-progress) && (!root.pair-issue || root.connected || root.draft-unsaved) && root.status!="" && !root.inline-status && !root.can-guide:Text {
         text:root.reconnecting && root.opening-reply ? (root.draft=="" ? "重连后将打开通知中的回复" : "重连后打开通知中的回复，草稿不会自动发送")
           : root.reconnecting && root.writable && root.draft!="" ? "重连中，草稿不会自动发送" : root.status;
         color:root.connected && root.busy ? Ink.dim : Ink.warning;wrap:word-wrap;
@@ -1089,9 +1192,14 @@ export component Chat inherits Window {
        x:10px;y:parent.height - Ink.target - 4px;height:Ink.target;
        width:parent.width - actions.width - 16px;spacing:6px;
         if root.supports-files:Tool {icon:@image-url("icons/clip.svg");compact:true;label:"附件";enabled:root.idle && root.writable;go=>{root.file("pick",0);}}
-        Text {text:"GPT-6.3 Astra · 轻量";color:Ink.dim;font-size:12px;horizontal-stretch:1;overflow:elide;vertical-alignment:center;}
+        if self.width>=320px || root.compute-target=="":Text {
+          text:parent.width<214px?"GPT-6.3 Astra":"GPT-6.3 Astra · 轻量";color:Ink.dim;font-size:12px;
+          horizontal-stretch:1;overflow:elide;vertical-alignment:center;
+        }
         if root.can-choose:Tool {icon:@image-url("icons/computer.svg");label:root.compute-label;
-          wide:true;width:min(245px,parent.width*0.56);selected:root.compute-target!="";muted:!self.selected;
+          compact:parent.width<320px && root.compute-target=="";
+          wide:!self.compact;width:self.compact?Ink.target:parent.width<320px?max(0px,parent.width - 42px):min(245px,parent.width*0.50);
+          selected:root.compute-target!="";muted:!self.selected;
           enabled:root.ready || !root.connected;go=>{computers.show();}}
       }
       actions:=HorizontalLayout {
@@ -1124,6 +1232,8 @@ export component Chat inherits Window {
     assistant:=AssistantFeed {
         visible:root.show-assistant;
         entries:root.inbox;scopes:root.scopes;configured:root.configured;subscribed:root.subscribed;
+        retry-needed:root.retry-needed;
+        retry(id,ticket)=>{root.manage("retry_discovery",id,ticket);}
         notice <=> root.feedback-notice;
         react(id,revision,value)=>{root.feedback-notice="";root.manage("feedback",id,revision+":"+value);}
         available:root.connected && root.ready;sidebar:root.sidebar;
@@ -1179,6 +1289,14 @@ export component Chat inherits Window {
        Action {label:"取消";go=>{Pick.clear-range();}}
      }
    }
+ }
+ activity:=TaskHistory {
+    visible:root.viewing-task>0;
+    width:root.width;height:root.height;cap:root.under-top;foot:root.under-bottom;left:root.safe-left*1px;right:root.safe-right*1px;
+    steps:root.task-steps;status:root.task-state;tag:root.task-tag;duration:root.task-time(root.task-seconds);
+    latest:root.task-cursor==0;more:root.task-next>0;live:root.task-running;online:root.connected;
+    dismiss=>{root.viewing-task=0;}
+    page(latest)=>{root.view-steps(root.viewing-task,latest ? 0 : root.task-next);}
  }
  computers:=DeviceChooser {
     width:root.width;height:root.height;cap:root.under-top;foot:root.under-bottom;left:root.safe-left*1px;right:root.safe-right*1px;
@@ -1251,7 +1369,8 @@ export component Chat inherits Window {
     if root.blocked && root.current-server!="":Tool {label:"更换服务端";wide:true;go=>{root.begin-switch();}}
     if !root.blocked && root.invited-host=="":Text {
         visible:root.pane-height>336px;height:self.visible?self.preferred-height:0px;
-        text:root.manual-pair ? "输入另一台设备上显示的地址和连接码。" : root.touch-mode ? "在已连接设备的设置里选择「连接聊天设备」。" : "打开服务端生成的邀请文件，或输入地址和连接码。";
+        text:root.manual-pair || !root.supports-files ? "在已连接设备的「设置 → 连接聊天设备」中查看地址和连接码。"
+          : "首台设备请打开服务端生成的邀请文件。已有设备连接时，在那台设备的「设置」里选「连接聊天设备」。";
         wrap:word-wrap;color:Ink.dim;font-size:14px;
     }
     if root.invited-host!="" && !root.blocked:HorizontalLayout {
@@ -1264,7 +1383,7 @@ export component Chat inherits Window {
     }
     if root.methods:HorizontalLayout {
         alignment:center;spacing:8px;
-        Tool {label:"输入连接码";go=>{root.manual-pair=true;root.pair-error="";address-field.focus();}}
+        Tool {label:"输入连接码";go=>{root.manual-pair=true;root.pair-error="";root.request-input=true;address-field.focus();}}
         Tool {label:"打开邀请文件";muted:true;go=>{root.import-invite();}}
     }
     fields:=Rectangle {
