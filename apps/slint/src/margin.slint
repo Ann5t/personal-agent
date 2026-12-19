@@ -1,0 +1,282 @@
+import {ScrollView} from "std-widgets.slint";
+import {Ink, Pick} from "transcript.slint";
+import {Tool} from "chrome.slint";
+import {Compose} from "compose.slint";
+
+export struct MarginCard {id:int,anchor:string,document:bool,label:string,count:int,busy:bool}
+export struct Reply {id:int,question:string,answer:string,state:string,range:string,can-apply:bool,status:string}
+export struct Change {old:string,new-text:string}
+export global Notebook {
+    in-out property<int> tab:-1; // closed, list, discussion, document, history
+    out property<bool> opened:tab>=0;
+    in-out property<[MarginCard]> cards;
+    in-out property<[Reply]> posts;
+    in-out property<int> current;
+    in-out property<string> anchor;
+    in-out property<string> quote;
+    in-out property<string> question;
+    in-out property<string> body;
+    in-out property<string> saved;
+    out property<bool> dirty:body!=saved;
+    in-out property<int> base;
+    in-out property<int> revision;
+    in-out property<int> shown;
+    in-out property<string> old-body;
+    in-out property<string> author;
+    in-out property<Change> difference;
+    in-out property<string> notice;
+    in-out property<string> ticket;
+    in-out property<bool> conflict;
+    in-out property<bool> failed-save;
+    in-out property<bool> busy;
+    in-out property<int> running;
+    in-out property<int> next;
+    in-out property<int> before;
+    in-out property<int> from;
+    in-out property<int> to;
+    in-out property<string> selected;
+    in-out property<bool> confirm-delete;
+    in-out property<bool> confirm-reload;
+    in-out property<bool> expand-quote;
+    out property<bool> waiting:ticket!="";
+    callback action(string,int);
+    callback choose(int,int);
+    callback edited();
+    pure callback at([MarginCard],string)->int;
+    pure callback label([MarginCard],int)->string;
+    public function close() {
+        tab=-1;confirm-delete=false;confirm-reload=false;
+    }
+    public function collection() {
+        action("list",0);
+    }
+    public function go-back(){
+        if confirm-delete || confirm-reload {confirm-delete=false;confirm-reload=false;}
+        else if tab==3 {tab=2;}
+        else if tab==1 && base>0 {tab=2;}
+        else {close();}
+    }
+}
+
+component CopyText inherits Text {
+    in property<bool> muted;
+    color:muted ? Ink.dim : Ink.text;font-size:muted ? 13px : Ink.size*1px;
+    wrap:word-wrap;vertical-alignment:top;min-width:0px;
+}
+component Source inherits Rectangle {
+    in property<string> content;
+    in property<bool> tinted;
+    background:tinted ? Ink.wash : Ink.soft;border-radius:9px;
+    height:label.preferred-height + 20px;
+    label:=CopyText {width:parent.width - 24px;x:12px;y:10px;text:root.content;}
+}
+
+export component MarginPanel inherits Rectangle {
+    in property<bool> writeable;
+    in property<bool> connected;
+    in property<bool> can-export;
+    in property<length> safe-left;
+    in property<length> safe-right;
+    property<bool> small:self.height<330px;
+    property<bool> narrow:self.width - safe-left - safe-right<380px;
+    property<bool> online:connected && !Notebook.waiting;
+    property<bool> editable:online && writeable && !Notebook.conflict;
+    property<bool> discussing:Notebook.tab==1;
+    property<bool> editing:Notebook.tab==2;
+    property<bool> versions:Notebook.tab==3;
+    property<bool> collection:Notebook.tab==0;
+    property<bool> rewrite:Notebook.selected!="" || (Notebook.base>0 && Notebook.body=="");
+    property<bool> prompt:discussing && writeable && !Notebook.busy;
+    public function document-at(x:float,y:float)->bool {
+        return root.editing && root.input-at(x,y);
+    }
+    public function input-at(x:float,y:float)->bool {
+        if Notebook.confirm-delete || Notebook.confirm-reload {return false;}
+        return (root.prompt && x*1px>=ask.absolute-position.x && x*1px<ask.absolute-position.x+ask.width
+            && y*1px>=ask.absolute-position.y && y*1px<ask.absolute-position.y+ask.height) ||
+           (root.editing && x*1px>=draft.absolute-position.x && x*1px<draft.absolute-position.x+draft.width
+            && y*1px>=draft.absolute-position.y && y*1px<draft.absolute-position.y+draft.height);
+    }
+    function send-question(){
+        if root.editable && !Notebook.dirty && !Notebook.busy && Notebook.question!="" {
+            Notebook.action(root.rewrite ? "rewrite" : "ask",0);
+        }
+    }
+    function ask-about(start:int,end:int) {
+        Notebook.choose(start,end);
+    }
+    background:Ink.paper;clip:true;
+    Rectangle {x:0px;width:1px;background:Ink.rule;}
+    TouchArea {clicked=>{}} // block presses from reaching the chat underneath
+    VerticalLayout {
+        padding-left:root.safe-left + (root.narrow ? 10px : 16px);
+        padding-right:root.safe-right + (root.narrow ? 10px : 16px);
+        padding-top:root.small ? 0px : 6px;padding-bottom:root.small ? 2px : 10px;
+        spacing:root.small ? 2px : 7px;
+        HorizontalLayout {
+            spacing:2px;
+            if !root.collection:Tool {compact:true;icon:@image-url("icons/back.svg");label:(root.discussing && Notebook.base>0) || root.versions ? "返回文档" : "全部旁问和文档";
+                go=>{if root.versions || (root.discussing && Notebook.base>0){Notebook.tab=2;}else{Notebook.collection();}}}
+            Text {
+                text:root.collection ? "旁问和文档" : root.versions ? "版本 "+Notebook.shown : root.editing ? (Notebook.dirty ? "文档 · 未保存" : "文档 · v"+Notebook.base)
+                    : Notebook.base==0 ? "旁问" : root.rewrite ? "改写建议" : "讨论文档";
+                vertical-alignment:center;font-weight:600;color:Ink.text;font-size:16px;overflow:elide;horizontal-stretch:1;
+            }
+            if root.collection && root.writeable:Tool {label:"新建文档";icon:@image-url("icons/plus.svg");enabled:root.online;
+                go=>{Notebook.action("blank",0);}}
+            if root.editing:Tool {label:"版本";icon:@image-url("icons/history.svg");enabled:root.online && !Notebook.dirty;
+                go=>{Notebook.action("version",Notebook.revision);}}
+            if !root.collection && !root.versions && root.writeable && !root.small:Tool {compact:true;muted:true;icon:@image-url("icons/trash.svg");label:"删除";
+                enabled:root.online && !Notebook.busy && !Notebook.dirty && !Notebook.conflict;go=>{Notebook.confirm-delete=true;}}
+            Tool {compact:true;label:"收起";icon:@image-url("icons/close.svg");go=>{Notebook.close();}}
+        }
+        Rectangle {height:1px;background:Ink.rule;}
+        if !root.connected || Notebook.notice!="" || Notebook.failed-save || Notebook.conflict:HorizontalLayout {
+            Text {text:Notebook.failed-save ? "本机未存下草稿，关闭前请先复制。" : !root.connected ? "连接中断，输入不会自动发送" : Notebook.conflict ? "已有新版，本机修改未覆盖" : Notebook.notice;
+              color:Notebook.conflict || Notebook.failed-save ? Ink.warning : Ink.dim;font-size:13px;wrap:word-wrap;vertical-alignment:center;horizontal-stretch:1;}
+            if Notebook.conflict:Tool {label:"载入新版";enabled:root.online;go=>{Notebook.confirm-reload=true;}}
+        }
+        if root.collection:ScrollView {
+            min-height:0px;vertical-stretch:1;horizontal-scrollbar-policy:always-off;content-width:self.visible-width;
+            VerticalLayout {
+                alignment:start;width:parent.content-width;padding-top:12px;spacing:6px;
+                if Notebook.cards.length==0:CopyText {text:Ink.touch ? "长按回答中的文字，选「旁问」单独追问，或选「写文档」接着改。收起后可在这里找回。" : "拖选回答中的文字，选「旁问」单独追问，或选「写文档」接着改。收起后可在这里找回。";muted:true;}
+                for card in Notebook.cards:Rectangle {
+                    height:Ink.target + 32px;border-radius:10px;background:row.has-hover ? Ink.wash : Ink.soft;
+                    VerticalLayout {
+                        padding:10px;spacing:2px;
+                        Text {text:card.label;overflow:elide;color:Ink.text;font-size:15px;vertical-alignment:center;}
+                        Text {text:(card.document ? "文档" : "旁问") + (card.busy ? " · 正在回复…" : card.count>0 ? " · "+card.count+" 条讨论" : "");font-size:13px;color:card.busy ? Ink.accent : Ink.dim;vertical-alignment:center;}
+                    }
+                    row:=TouchArea {enabled:root.online;mouse-cursor:pointer;clicked=>{Notebook.action("open",card.id);}}
+                    accessible-role:button;accessible-label:card.label;accessible-action-default=>{Notebook.action("open",card.id);}
+                }
+            }
+        }
+        if root.versions:HorizontalLayout {
+            Tool {label:"上一版";enabled:root.online && Notebook.shown>1;go=>{Notebook.action("version",Notebook.shown - 1);}}
+            Text {text:Notebook.author;overflow:elide;horizontal-alignment:center;horizontal-stretch:1;vertical-alignment:center;color:Ink.dim;font-size:13px;}
+            Tool {label:"下一版";enabled:root.online && Notebook.shown<Notebook.revision;go=>{Notebook.action("version",Notebook.shown+1);}}
+        }
+        if root.versions:ScrollView {
+            min-height:0px;vertical-stretch:1;horizontal-scrollbar-policy:always-off;content-width:self.visible-width;
+            VerticalLayout {
+                width:parent.content-width;spacing:8px;alignment:start;
+                if Notebook.shown>1 && Notebook.difference.old!="":CopyText {muted:true;text:"改动前";}
+                if Notebook.shown>1 && Notebook.difference.old!="":Source {content:Notebook.difference.old;}
+                if Notebook.shown>1 && Notebook.difference.new-text!="":CopyText {muted:true;text:"改动后";}
+                if Notebook.shown>1 && Notebook.difference.new-text!="":Source {content:Notebook.difference.new-text;tinted:true;}
+                CopyText {muted:true;text:"此版全文";}
+                CopyText {text:Notebook.old-body=="" ? "（空白文档）" : Notebook.old-body;}
+            }
+        }
+        if root.versions:HorizontalLayout {
+            Tool {label:"复制";enabled:Notebook.old-body!="";go=>{Pick.copy-code(Notebook.old-body);Notebook.notice="已复制";}}
+            Rectangle {horizontal-stretch:1;}
+            if Notebook.shown<Notebook.revision && root.writeable:Tool {label:"恢复为新版本";primary:true;enabled:root.editable;go=>{Notebook.action("restore",Notebook.shown);}}
+            if Notebook.shown==Notebook.revision:Tool {label:"返回文档";go=>{Notebook.tab=2;}}
+        }
+        if root.discussing && !root.small && ((Notebook.quote!="" && Notebook.base==0) || (root.rewrite && Notebook.selected!="")):Rectangle {
+            height:quote-label.preferred-height + 18px;background:Ink.soft;border-radius:9px;
+            Rectangle {x:0px;width:3px;background:Ink.accent;border-radius:2px;}
+            quote-label:=Text {
+                x:12px;y:9px;width:parent.width - 24px;wrap:word-wrap;max-lines:Notebook.expand-quote ? 6 : 2;
+                overflow:elide;font-size:14px;color:Ink.dim;
+                text:Notebook.base==0 ? Notebook.quote : "将改写 · "+Notebook.selected;
+            }
+            TouchArea {clicked=>{Notebook.expand-quote=!Notebook.expand-quote;}}
+        }
+        if root.discussing:ScrollView {
+            min-height:0px;vertical-stretch:1;horizontal-scrollbar-policy:always-off;content-width:self.visible-width;
+            changed content-height=>{if Notebook.before==0 {self.content-y=min(0px,self.visible-height - self.content-height);}}
+            VerticalLayout {
+                width:parent.content-width;spacing:9px;alignment:start;padding-top:6px;
+                if Notebook.posts.length==0:CopyText {muted:true;text:Notebook.base==0 ? "只在这里讨论选文，不带入主对话。" : root.rewrite ? "说明希望怎样写。看过建议后再决定是否采用。" : "这里只讨论，文档内容保持不变。";}
+                if Notebook.next>0:Tool {label:"更早的讨论";enabled:root.online;go=>{Notebook.action("page",Notebook.next);}}
+                for post in Notebook.posts:VerticalLayout {
+                    spacing:7px;
+                    Source {content:post.question;}
+                    if post.range!="":CopyText {text:post.range;muted:true;}
+                    if post.status!="" && post.can-apply:CopyText {text:post.status;muted:true;}
+                    if post.answer!="" && post.can-apply:Source {content:post.answer;tinted:true;}
+                    if post.answer!="" && !post.can-apply:CopyText {text:post.answer;}
+                    if post.status!="" && !post.can-apply:CopyText {text:post.status;muted:true;}
+                    HorizontalLayout {
+                        if post.answer!="":Tool {label:"复制";muted:true;go=>{Pick.copy-code(post.answer);Notebook.notice="已复制";}}
+                        if post.state=="failed" || post.state=="interrupted":Tool {label:"填回问题";enabled:Notebook.question=="";go=>{Notebook.question=post.question;Notebook.edited();}}
+                        Rectangle {horizontal-stretch:1;}
+                        if post.can-apply && root.writeable:Tool {label:"采用这处改写";primary:true;enabled:root.editable && !Notebook.dirty;
+                            go=>{Notebook.action("adopt",post.id);}}
+                    }
+                }
+                if Notebook.before>0:Tool {label:"最新讨论";enabled:root.online;go=>{Notebook.action("page",0);}}
+            }
+        }
+        if root.discussing && Notebook.busy:Tool {label:"停止回复";enabled:root.online && Notebook.running>0;go=>{Notebook.action("stop",Notebook.running);}}
+        ask-row:=HorizontalLayout {
+            visible:root.prompt;height:root.prompt ? ask.height : 0px;spacing:6px;
+            ask:=Compose {
+                ink:Ink.text;dim:Ink.dim;rule:Ink.rule;paper:Ink.paper;night:Ink.night;touch:Ink.touch;accent:Ink.accent;size:Ink.size;limit:max(40px,root.height*0.26);
+                draft<=>Notebook.question;hint:root.rewrite ? "希望怎么改？" : "接着问…";writable:root.prompt && !Notebook.waiting;submit-on-enter:!Ink.touch;
+                edited(s)=>{Notebook.edited();} submit=>{root.send-question();}
+            }
+            Tool {label:"发送";primary:true;enabled:root.editable && !Notebook.dirty && Notebook.question!="";go=>{root.send-question();}}
+        }
+        draft:=ScrollView {
+            visible:root.editing;max-height:root.editing ? 10000px : 0px;vertical-stretch:root.editing ? 1 : 0;min-height:0px;
+            horizontal-scrollbar-policy:always-off;content-width:self.visible-width;
+            content-height:max(self.visible-height,writing.preferred-height + 18px);
+            writing:=TextInput {
+                x:4px;y:6px;width:max(1px,draft.visible-width - 8px);height:max(1px,draft.content-height - 12px);
+                text<=>Notebook.body;wrap:word-wrap;single-line:false;line-height-factor:1.24;page-height:draft.visible-height;
+                enabled:root.editing;read-only:!root.writeable || Notebook.waiting;
+                color:Ink.text;font-size:Ink.size*1px;selection-background-color:Ink.accent;selection-foreground-color:Ink.paper;
+                accessible-label:"文档正文";
+                edited=>{Notebook.edited();}
+                key-pressed(e)=>{
+                    if e.modifiers.control && (e.text=="s" || e.text=="S") {
+                        if root.editable && Notebook.dirty {Notebook.action("save",0);} return accept;
+                    }
+                    if e.text==Key.Escape {Notebook.go-back();return accept;}
+                    return reject;
+                }
+                cursor-position-changed(pos)=>{
+                    let h=Ink.size*1.8px;
+                    if pos.y+draft.content-y<0px {draft.content-y=-pos.y;}
+                    else if pos.y+draft.content-y+h>draft.visible-height {draft.content-y=min(0px,draft.visible-height - pos.y - h);}
+                }
+            }
+            if Notebook.body=="":Text {x:5px;y:7px;width:max(0px,draft.visible-width - 8px);text:"从这里开始写，或让助手起草…";wrap:word-wrap;color:Ink.dim;font-size:Ink.size*1px;}
+        }
+        if root.editing:HorizontalLayout {
+            spacing:2px;
+            Tool {label:"复制全文";compact:root.narrow;icon:@image-url("icons/copy.svg");enabled:Notebook.body!="";go=>{Pick.copy-code(Notebook.body);Notebook.notice="已复制";}}
+            if root.can-export:Tool {label:"导出 Markdown";compact:true;icon:@image-url("icons/download.svg");enabled:Notebook.body!="";go=>{Notebook.action("export",0);}}
+            Rectangle {horizontal-stretch:1;}
+            if !Notebook.dirty && Notebook.body!="":Tool {label:"讨论";enabled:root.online;go=>{root.ask-about(-1,-1);}}
+            if !Notebook.dirty && root.writeable:Tool {
+                label:Notebook.body=="" ? "请助手起草" : writing.anchor-position-byte-offset!=writing.cursor-position-byte-offset ? "改选文" : "改本段";
+                primary:true;enabled:root.editable && !Notebook.busy;
+                go=>{root.ask-about(writing.anchor-position-byte-offset,writing.cursor-position-byte-offset);}
+            }
+            if Notebook.dirty:Tool {label:"撤销修改";enabled:!Notebook.waiting;go=>{Notebook.confirm-reload=true;}}
+            if Notebook.dirty:Tool {label:"保存新版";primary:true;enabled:root.editable;go=>{Notebook.action("save",0);}}
+        }
+    }
+    if Notebook.confirm-delete || Notebook.confirm-reload:Rectangle {
+        background:#09191655;TouchArea {clicked=>{Notebook.go-back();}}
+        Rectangle {
+            width:min(340px,parent.width - 22px);height:min(parent.height,144px);border-radius:16px;background:Ink.paper;
+            VerticalLayout {
+                padding:14px;spacing:6px;
+                CopyText {text:Notebook.confirm-delete ? "删除这里的全部讨论和版本？主对话会保留。此操作无法撤销。" : "放弃本机未保存的修改，重新载入服务端版本？";}
+                HorizontalLayout {
+                    Tool {label:"取消";go=>{Notebook.go-back();}}
+                    Rectangle {horizontal-stretch:1;}
+                    Tool {label:Notebook.confirm-delete ? "删除" : "放弃修改";danger:true;enabled:root.online;
+                       go=>{Notebook.action(Notebook.confirm-delete ? "delete" : "reload",0);Notebook.confirm-delete=false;Notebook.confirm-reload=false;}}
+                }
+            }
+        }
+    }
+}

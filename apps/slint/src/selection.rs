@@ -155,9 +155,6 @@ struct Selection {
     focus: Option<(usize, usize)>,
 }
 impl Selection {
-    fn update(&mut self, win: &slint::Window, x: f32, y: f32, begin: bool) {
-        self.change(win, x, y, begin, false, false);
-    }
     fn change(
         &mut self,
         win: &slint::Window,
@@ -258,13 +255,15 @@ impl Selection {
             self.focus = Some(end);
         }
         let (first, last) = (fixed.min(end), fixed.max(end));
-        if touch {
+        {
             let (Some(a), Some(b)) = (blocks.get(first.0), blocks.get(last.0)) else {
                 return;
             };
             self.edges = Some((edge(a, first.1, win, false), edge(b, last.1, win, true)));
-            self.anchor = Some(first);
-            self.focus = Some(last);
+            if touch {
+                self.anchor = Some(first);
+                self.focus = Some(last);
+            }
         }
         self.copied.clear();
         let mut prev = None;
@@ -307,22 +306,22 @@ pub fn install(ui: &ReaderWindow) {
         if let Some(ui) = weak.upgrade() {
             let pick = ui.global::<Pick>();
             if begin {
+                pick.set_source("".into());
+                pick.set_py(y);
+                pick.set_probe(pick.get_probe().wrapping_add(1));
                 pick.set_adjust_start(false);
             }
             let mut sel = s.borrow_mut();
-            if ui.get_touch_mode() {
-                sel.change(ui.window(), x, y, begin, pick.get_adjust_start(), true);
-                if let Some((a, b)) = sel.edges {
-                    pick.set_ax(a.x);
-                    pick.set_ay(a.y);
-                    pick.set_bx(b.x);
-                    pick.set_by(b.y);
-                    pick.set_origin_scroll(pick.get_scroll());
-                }
-                pick.set_selected(!sel.copied.is_empty());
-            } else {
-                sel.update(ui.window(), x, y, begin);
+            sel.change(ui.window(), x, y, begin, pick.get_adjust_start(), ui.get_touch_mode());
+            if let Some((a, b)) = sel.edges {
+                pick.set_ax(a.x);
+                pick.set_ay(a.y);
+                pick.set_bx(b.x);
+                pick.set_by(b.y);
+                pick.set_origin_scroll(pick.get_scroll());
             }
+            pick.set_snippet(sel.copied.as_str().into());
+            pick.set_selected(!sel.copied.is_empty());
         }
     });
     let weak = ui.as_weak();
@@ -331,6 +330,8 @@ pub fn install(ui: &ReaderWindow) {
         if let Some(ui) = weak.upgrade() {
             let pick = ui.global::<Pick>();
             pick.set_selected(false);
+            pick.set_source("".into());
+            pick.set_snippet("".into());
             pick.set_dragging(false);
             pick.set_adjust_start(false);
             *s.borrow_mut() = Selection::default();

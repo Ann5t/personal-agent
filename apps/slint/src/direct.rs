@@ -101,6 +101,7 @@ fn reconcile_local(root:&std::path::Path, old:&Value, new:&Value) {
             None=>{
                 let _=std::fs::remove_file(&file);
                 let _=std::fs::remove_file(file.with_extension("tmp"));
+                margin::purge(root,room);
                 receipts::clear(root, &json!({"room":room}));
                 for (name,field) in [("pending","room"),("position","id"),("recent","active")] {
                     let path=root.join(name);

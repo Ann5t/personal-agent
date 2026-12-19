@@ -8,6 +8,7 @@ mod execution;
 mod find;
 mod ingest;
 mod lifecycle;
+mod margin;
 mod materials;
 mod media;
 mod memory;
@@ -89,6 +90,7 @@ struct Session {
     listener: Option<std::net::SocketAddr>,
     push: Option<push::Channel>,
     runs: execution::Pool,
+    margins: margin::Jobs,
     conversion: Option<mpsc::Sender<()>>,
     jobs: HashMap<String, Generation>,
     rx: Receiver<Event>,
@@ -126,6 +128,7 @@ impl Session {
             listener: None,
             push: None,
             runs: execution::Pool::default(),
+            margins: margin::Jobs::default(),
             db,
             conversion: None,
             rx,
@@ -362,7 +365,7 @@ impl Session {
             .map(|g| progress::summary(&self.db.db, g.seq, "running"))
             .transpose()?
             .flatten();
-        self.notify(json!({"event":"history","stage":stage,"activation":activation,"folder":folder,"project":self.db.project,"stopping":job.is_some_and(|g|g.stop.is_some()),"turns":turns,"jump":jump,
+        self.notify(json!({"event":"history","margins":margin::list(&self.db.db,active)?,"stage":stage,"activation":activation,"folder":folder,"project":self.db.project,"stopping":job.is_some_and(|g|g.stop.is_some()),"turns":turns,"jump":jump,
       "active":active,"more":more,"newer":through>0,"writable":folder=="inbox","bookmark":offset,"anchor":anchor,"ratio":ratio,"depth":depth,"queued":queued,"queue_stamp":queue::stamp(&self.db.db,active)?,"queue_paused":queued>0 && job.is_none_or(|g|!self.chain.contains(&g.seq)),
       "generation":job.map(|g|g.seq),"refresh":!ready}))?;
         if self.views.contains_key(&self.current) {
@@ -421,6 +424,7 @@ impl Session {
         let mut next_alert = Instant::now();
         loop {
             self.expire(false)?;
+            self.expire_margins(false)?;
             if self.runs.workers.dirty() {
                 self.refresh_peers()?;
                 // A heartbeat or a busy indicator does not change reading
@@ -540,6 +544,7 @@ impl Session {
                     self.chain.clear();
                     self.advance.clear();
                     self.expire(true)?;
+                    self.expire_margins(true)?;
                     self.live.clear();
                     for (_, g) in self.jobs.drain() {
                         self.runs.cancel(g.seq);
@@ -743,6 +748,7 @@ impl Session {
             }
         }
         match op {
+            "margin" => self.margin(v, work)?,
             "presence" => self.views.get_mut(&client).unwrap().presence.update(v),
             "observed" => self.observed(id, v["sequence"].as_i64().unwrap_or_default())?,
             "received" => self.delivery_ack(&self.db.device, id)?,

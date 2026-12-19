@@ -11,6 +11,7 @@ use std::{
 mod diagnostics;
 mod files;
 mod compute;
+mod margin;
 mod progress;
 mod receipts;
 mod settings;
@@ -59,7 +60,7 @@ fn user_turn(text: &str, anchor: slint::SharedString) -> Turn {
     first.mine = true;
     transcript::turn(first, parts.collect())
 }
-slint::slint! { #[edition = "1.19"] import {Chat, ScreenEdge, Peer, Message, Room, Asset, Note, Cue, Turn, Equation, Run, CodeBand, LayoutResult, Pick, Ink} from "src/chat.slint"; export {Chat,ScreenEdge,Peer,Message,Room,Asset,Note,Cue,Turn,Equation,Run,CodeBand, LayoutResult,Pick,Ink} }
+slint::slint! { #[edition = "1.19"] import {Chat, ScreenEdge, Peer, Message, Room, Asset, Note, Cue, Turn, Equation, Run, CodeBand, LayoutResult, Pick, Ink, Notebook, MarginCard, Reply, Change} from "src/chat.slint"; export {Chat,ScreenEdge,Peer,Message,Room,Asset,Note,Cue,Turn,Equation,Run,CodeBand, LayoutResult,Pick,Ink, Notebook, MarginCard, Reply, Change} }
 include!("direct.rs");
 fn hit_anchor(turns:&[Turn],seq:i64,kind:i64,phrase:&str)->Option<(slint::SharedString,f32)> {
     let prefix=format!("{seq}/");
@@ -128,6 +129,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     });
     ui.set_audio_player(!direct_mode() || platform::AUDIO);
     selection::install(ui);
+    let margin_mode=margin::install(ui);
     ui.global::<Pick>().on_plain_block(|text,strong| {
         let plain=text.replace(&rich::TOKENS[..], "");
         let mut row=message(false,&plain);
@@ -365,6 +367,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     preview=None;
                 }
                 match event {
+                    Some("margin")=>margin::receive(&ui,&v,&margin_mode.borrow()),
+                    Some("margins")=>margin::update(&ui,&v["items"],v["changed"].as_i64().unwrap_or_default() as i32),
                     Some("peers"|"peer_error"|"ticket")=>settings::receive(&ui,&v),
                     Some("paired") => {
                         settings::load(&ui);
@@ -479,6 +483,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     Some("library") => files::library(&ui, &v),
                     Some("attention")=>inbox.offer(&ui,&v),
                     Some("revoked" | "client_profile_changed") => {
+                        margin::reset(&ui);
                         let changed = event == Some("client_profile_changed");
                         first_receipt = None;
                         ui.set_unconfirmed(false);
@@ -594,6 +599,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         );
                     }
                     Some("offline") => {
+                        margin::offline(&ui);
                         ui.set_connected(false);
                         ui.set_ready(true);
                         ui.set_stoppable(false);
@@ -855,6 +861,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                             ui.set_receipt_note("".into());
                             ui.set_unconfirmed(false);
                         }
+                        if entering {margin::reset(&ui);}
                         let continuing = receipts::continue_editing(&ui, first_receipt.take(), &v);
                         initial = false;
                         ui.set_active(active);
@@ -877,6 +884,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.invoke_display_folder(folder.into(),entering || v["reattach"]==true);
                         if switched || folder=="trash" {ui.set_viewing_task(0);} else {progress::refresh(&ui);}
                         ui.set_writable(v["writable"] == true);
+                        margin::update(&ui,&v["margins"],0);
                         ui.set_more(v["more"] == true);
                         ui.set_newer(v["newer"]==true);
                         ui.set_busy(false);
@@ -1019,6 +1027,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         if !ui.get_connected() {
                             ui.set_connected(true);
                             progress::refresh(&ui);
+                            let n=ui.global::<Notebook>();
+                            if n.get_tab()>0 && !n.get_waiting() {n.invoke_action("refresh".into(),0);}
                         }
                         ui.set_ready(true);
                         if direct_mode() { receipts::refresh(&ui); }

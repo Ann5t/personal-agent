@@ -396,6 +396,9 @@ impl Session {
     }
 
     pub(super) fn acknowledge(&mut self, work: &Path, m: Value) -> Result<()> {
+        if self.margin_model(work, &m)? {
+            return Ok(());
+        }
         if m.get("method").is_none()
             && let Some(id) = m["id"].as_u64()
             && let Some(mut p) = self.pending.remove(&id)
