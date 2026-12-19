@@ -39,6 +39,26 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y bubblewrap fonts-noto-cjk libfontconfig1 libxkbcommon-x11-0 libglib2.0-bin desktop-file-utils
+      - name: Check isolated workers as the runner user
+        if: runner.os == 'Linux'
+        run: |
+          probe() {
+            /usr/bin/bwrap --unshare-all --unshare-user --unshare-net --unshare-pid \
+              --disable-userns --assert-userns-disabled --die-with-parent \
+              --uid 65534 --gid 65534 --cap-drop ALL --clearenv \
+              --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+              -- /usr/bin/true
+          }
+          # Noble ships the confined bwrap user-namespace profile as an extra.
+          # Load only the distribution profile, only on this disposable runner.
+          if ! probe; then
+            test "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1
+            sudo apt-get install -y apparmor-profiles
+            profile=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+            if [ ! -f "$profile" ]; then profile=/etc/apparmor.d/bwrap-userns-restrict; fi
+            sudo apparmor_parser -r "$profile"
+            probe
+          fi
       - name: Check version, service, native rendering and one-use pairing
         run: python -B tools/preview/check.py
       - name: Test service tools, maintenance and desktop installation
