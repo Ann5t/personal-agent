@@ -55,6 +55,10 @@ test('普通提问只见回答。需要核对才找来源，需要处理才找�
   await expect(page.locator('main .assistant .markup')).toContainText('七点')
   const draft = '那要不要带书？'
   await field(page).fill(draft)
+  // Text can arrive while the progress button is still mounted. Measure the completed reply.
+  await expect(button(page, '回答选项')).toBeVisible()
+  await expect(button(page, '当前进度')).toHaveCount(0)
+  await expect(field(page)).toHaveValue(draft)
   await noClipping(page)
   await touchSize(page.locator('main .topbar'))
   await touchSize(page.locator('main .composer-actions'))
