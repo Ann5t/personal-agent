@@ -13,7 +13,7 @@ from check import ROOT, CLIENT, VERSION, check_versions
 
 TOOLS = ROOT / "tools"
 SERVICE = (
-    "pa-server.sh", "pa_maintenance.py", "task_trace.py", "media_job.py", "project_review.py",
+    "pa-server.sh", "pa_maintenance.py", "assistant_archive.py", "task_trace.py", "media_job.py", "project_review.py",
     "memory_discovery.py", "discovery_job.py", "notification_review.py", "history_terms.py",
     "explore.py", "mineru_job.py", "mineru_archive.py", "requirements-mineru.txt", "requirements-media.txt",
 )

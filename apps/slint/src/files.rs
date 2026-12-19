@@ -41,6 +41,22 @@ impl Preview {
 }
 
 pub(crate) fn begin(ui: &Chat, sending: &Upload, file: std::fs::File, name: String, shared: bool) {
+    let archive = ui.global::<crate::ArchiveDesk>();
+    let package=name.to_ascii_lowercase().ends_with(".pah");
+    if archive.get_opened() {
+        if !package {
+            archive.set_notice("请选择工具生成的 .pah 迁入包，其他文件未上传。".into());
+            return
+        }
+        if file.metadata().map_or(true, |m|m.len()==0 || m.len()>2*1024*1024*1024){
+            archive.set_notice("文件为空、无法读取或超过 2 GiB。请在电脑上检查。".into());
+            return
+        }
+        archive.set_transfer("正在检查文件…".into());
+    }else if package{
+        ui.set_file_notice("请在侧栏「旧助手」中迁入此文件。".into());
+        return
+    }
     let (room, project) = (ui.get_active(), ui.get_project());
     ui.set_ready(false);
     ui.set_status("正在保存原件…".into());
@@ -86,7 +102,11 @@ fn upload(
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
     if !write(
-        json!({"op":"upload","text":name,"id":room,"project":project,"shared":shared,"sha256":digest}),
+        if name.to_ascii_lowercase().ends_with(".pah") {
+            json!({"op":"archive_begin","sha256":digest})
+        } else {
+            json!({"op":"upload","text":name,"id":room,"project":project,"shared":shared,"sha256":digest})
+        },
     ) {
         return Ok(());
     }
@@ -143,6 +163,13 @@ pub fn install(ui: &Chat, sending: Upload) -> Rc<RefCell<Option<Download>>> {
         if matches!(op.as_str(),"pick"|"share"){
             Native::pick(&ui,&sending,op=="share");
             return;
+        }
+        if op=="archive_save" {
+            let a=ui.global::<crate::ArchiveDesk>();
+            if !a.get_opened() || a.get_current()!=id || a.get_filename().is_empty(){return}
+            let Some((path,file))=Native::destination(&ui,a.get_filename().as_str()) else{return};
+            *dest.borrow_mut()=Some(Download{target:path,file,remaining:a.get_filesize().parse().unwrap_or(u64::MAX)});
+            a.set_transfer("正在取回原件…".into());
         }
         if op == "download" {
             use slint::Model;

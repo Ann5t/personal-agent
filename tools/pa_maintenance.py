@@ -101,6 +101,13 @@ def prepare_copy(db, *, restored=False):
             if "uploads" in tables:
                 # Keep digests for duplicate detection, not device identities.
                 db.execute("update uploads set device=''")
+        if "old_packs" in tables:
+            # Only owner-confirmed history belongs in a portable backup.
+            db.execute("delete from old_data where pack in (select id from old_packs where phase!='ready')")
+            db.execute("delete from old_parts")
+            db.execute("delete from old_packs where phase!='ready'")
+            db.execute("delete from old_bytes where not exists(select 1 from old_data where digest=old_bytes.digest)")
+            db.execute("update old_packs set device='backup-' || id")
         for table in ("push_dispatch", "drafts_owner", "enrolled", "executors", "devices", "seen"):
             if table in tables:
                 db.execute(f"delete from {table}")

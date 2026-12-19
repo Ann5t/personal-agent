@@ -1,5 +1,6 @@
 //! Local mode inherits model pipes. SSH mode inherits client pipes.
 mod admission;
+mod archive;
 mod attention;
 #[path = "../../diagnostics.rs"]
 mod diagnostics;
@@ -91,6 +92,8 @@ struct Session {
     push: Option<push::Channel>,
     runs: execution::Pool,
     margins: margin::Jobs,
+    archive_job: Option<archive::Job>,
+    archive_readers: HashMap<usize, archive::Reader>,
     conversion: Option<mpsc::Sender<()>>,
     jobs: HashMap<String, Generation>,
     rx: Receiver<Event>,
@@ -129,6 +132,8 @@ impl Session {
             push: None,
             runs: execution::Pool::default(),
             margins: margin::Jobs::default(),
+            archive_job: None,
+            archive_readers: HashMap::new(),
             db,
             conversion: None,
             rx,
@@ -425,6 +430,7 @@ impl Session {
         loop {
             self.expire(false)?;
             self.expire_margins(false)?;
+            self.archive_poll()?;
             if self.runs.workers.dirty() {
                 self.refresh_peers()?;
                 // A heartbeat or a busy indicator does not change reading
@@ -502,11 +508,16 @@ impl Session {
             let event = if let Some(e) = self.deferred.pop_front() {
                 e
             } else {
-                match self.rx.recv_timeout(if self.runs.busy() {
-                    Duration::from_millis(60)
-                } else {
-                    Duration::from_secs(1)
-                }) {
+                match self.rx.recv_timeout(
+                    if self.runs.busy()
+                        || !self.archive_readers.is_empty()
+                        || self.archive_job.is_some()
+                    {
+                        Duration::from_millis(60)
+                    } else {
+                        Duration::from_secs(1)
+                    },
+                ) {
                     Ok(e) => e,
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(_) => return Ok(()),
@@ -748,6 +759,7 @@ impl Session {
             }
         }
         match op {
+            "archive" => self.archive_command(v, worker)?,
             "margin" => self.margin(v, work)?,
             "presence" => self.views.get_mut(&client).unwrap().presence.update(v),
             "observed" => self.observed(id, v["sequence"].as_i64().unwrap_or_default())?,
@@ -1242,7 +1254,25 @@ impl Session {
                 self.conversion.as_ref().context("no worker")?.send(())?;
                 self.notify(self.db.library()?)?;
             }
+            "archive_begin" => {
+                ensure!(self.views[&client].upload.is_none(), "transfer");
+                let digest = v["sha256"].as_str().context("digest")?;
+                let (file, offset) = archive::resume(&self.db.db, &self.db.device, digest)?;
+                ensure!(
+                    !self
+                        .views
+                        .values()
+                        .any(|p| p.upload.is_some_and(|(f, _)| f == file)),
+                    "busy"
+                );
+                if offset < 0 {
+                    return self.archive_upload(file, 0);
+                }
+                self.views.get_mut(&client).unwrap().upload = Some((file, offset));
+                self.notify(json!({"event":"upload_offset","offset":offset}))?;
+            }
             "upload" => {
+                ensure!(!arg.to_ascii_lowercase().ends_with(".pah"), "use history");
                 ensure!(
                     self.views[&client].upload.is_none()
                         && id == self.db.active
@@ -1269,7 +1299,11 @@ impl Session {
                     .checked_add(i64::try_from(bytes.len())?)
                     .context("position")?;
                 ensure!(next == id && next > offset, "wrong upload position");
-                self.db.append(file, &bytes)?;
+                if file < 0 {
+                    archive::append(&self.db.db, file, next, &bytes)?;
+                } else {
+                    self.db.append(file, &bytes)?;
+                }
                 *slot = Some((file, next));
                 self.notify(json!({"event":"upload_offset","offset":next}))?;
             }
@@ -1278,6 +1312,14 @@ impl Session {
                     self.db
                         .remove_material(id, v["copies"].as_i64().unwrap_or(1))?;
                 } else if let Some((file, _)) = self.views.get_mut(&client).unwrap().upload.take() {
+                    if file < 0 {
+                        if op == "commit" {
+                            return self.archive_upload(file, id);
+                        }
+                        archive::discard(&self.db.db, &self.db.device, -file)?;
+                        self.notify(json!({"event":"upload_failed"}))?;
+                        return self.notify(json!({"event":"transferred"}));
+                    }
                     if op == "commit"
                         && let Ok(existing) = self.db.finish_upload(file, id)
                     {
@@ -1338,6 +1380,17 @@ impl Session {
                     let _ =
                         out.send(json!({"event":"clip","request":token,"data":data}).to_string());
                 });
+            }
+            "archive_save" => {
+                archive::download(
+                    &self.db.db,
+                    id,
+                    self.views[&client]
+                        .out
+                        .as_ref()
+                        .context("client disconnected")?
+                        .clone(),
+                )?;
             }
             "download" => {
                 let ui = self.views[&client]

@@ -8,6 +8,7 @@ export struct Peer { code:string, name:string, online:bool, local:bool, platform
 // On a phone settings temporarily take the reading surface. On a large
 // screen the same content stays near the center while the conversation waits.
 export component Preferences inherits Rectangle {
+    callback updates();
     in property<string> client-version;
     in property<string> server-version;
     in property<length> cap;
@@ -224,6 +225,7 @@ export component Preferences inherits Rectangle {
                             text:"客户端 "+root.client-version+(root.online ? "\n服务端 "+(root.server-version!="" ? root.server-version : "版本未知") : "");
                             color:Ink.dim;wrap:word-wrap;font-size:13px;
                         }
+                        Tool {wide:true;selected:true;label:"在 GitHub 查看版本和下载";icon:@image-url("icons/link.svg");go=>{root.updates();}}
                     }
                 }
                 ReadingTrack {transient:Ink.touch;dim:Ink.dim;viewport:body.visible-height;extent:body.content-height;offset:body.content-y;x:parent.width - self.width + 5px;

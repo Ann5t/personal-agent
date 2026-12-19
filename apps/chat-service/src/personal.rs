@@ -294,6 +294,17 @@ impl Episode {
     }
 }
 
+// A manual confirmation uses the same scope and sensitivity checks as a live turn.
+pub(super) fn adopt(db: &Connection, turn: i64, text: &str, topic: &str) -> Result<()> {
+    let mut e = Episode::new(text);
+    let answer = e.stage(
+        db,
+        turn,
+        &json!({"topic":topic,"quote":text,"kind":"preference","replaces":0}),
+    )?;
+    ensure!(answer["staged"] == true, "memory");
+    e.commit(db, turn)
+}
 fn insert(db: &Connection, topic: &str, note: &Statement) -> Result<i64> {
     db.execute(
         "INSERT INTO personal(topic,kind,quote) VALUES(?,?,?)",

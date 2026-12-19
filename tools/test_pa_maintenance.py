@@ -116,6 +116,30 @@ class Recovery(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM push_dispatch").fetchone(), (0,))
             self.assertEqual(db.execute("SELECT seq FROM attention").fetchone(), (17,))
 
+    def test_backup_keeps_confirmed_history_without_uploads_or_device_ids(self):
+        with contextlib.closing(sqlite3.connect(self.base / "data" / pa.DB)) as db:
+            db.executescript("""
+                CREATE TABLE old_packs(id,device,phase);
+                CREATE TABLE old_parts(pack,data);
+                CREATE TABLE old_bytes(digest,data);
+                CREATE TABLE old_data(pack,digest,body);
+                INSERT INTO old_packs VALUES(1,'private-old-a','ready'),(2,'private-old-b','review'),
+                (3,'private-old-c','read'),(4,'private-old-d','parts');
+                INSERT INTO old_parts VALUES(3,'private-old-content'),(4,'private-old-parts');
+                INSERT INTO old_bytes VALUES('a','keep bytes'),('b','private-old-bytes');
+                INSERT INTO old_data VALUES(1,'a','approved'),(2,'b','private-old-preview'),
+                (3,'a','private-old-also');
+            """)
+        self.backup()
+        pa.restore(self.snap, self.target)
+        for db_path in (self.snap / pa.DB, self.target / "data" / pa.DB):
+            self.assertNotIn(b"private-old", db_path.read_bytes())
+            with pa.database(db_path, True) as db:
+                self.assertEqual(db.execute("select body from old_data").fetchall(), [("approved",)])
+                self.assertEqual(db.execute("select data from old_bytes").fetchall(), [("keep bytes",)])
+        with pa.database(self.base / "data" / pa.DB) as db:
+            self.assertEqual(db.execute("select count(*) from old_packs").fetchone(), (4,))
+
     def test_drafts_and_incomplete_uploads_never_leave_the_source(self):
         with contextlib.closing(sqlite3.connect(self.base / "data" / pa.DB)) as db:
             db.executescript("""

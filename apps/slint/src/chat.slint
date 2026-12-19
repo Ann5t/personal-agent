@@ -1,3 +1,5 @@
+import {ArchiveDesk, ArchiveRow, ArchivePanel} from "archive.slint";
+export {ArchiveDesk, ArchiveRow}
 import {MarginPanel, Notebook, MarginCard, Reply, Change} from "margin.slint";
 export {Notebook, MarginCard, Reply, Change}
 import {ScreenEdge} from "regions.slint";
@@ -67,14 +69,14 @@ export component Chat inherits Window {
  in property<string> alert-seq;
  in property<string> alert-label;
  public pure function tail-visible()->bool {
-    return !Notebook.opened && root.viewing-task==0 && !root.disabled-device && !root.pairing && !root.show-assistant && !root.library && !root.previewing
+    return !ArchiveDesk.opened && !Notebook.opened && root.viewing-task==0 && !root.disabled-device && !root.pairing && !root.show-assistant && !root.library && !root.previewing
       && !computers.opened && !prefs.opened && !root.options && (!root.sidebar || root.split) && !target-dialog.opened
       && !root.newer && !root.busy && root.writable && root.mode==0 && !root.reflow && view.visible-height>10px
       && view.content-height + view.content-y<=view.visible-height + 5px;
  }
  private property<bool> alert-ready:root.alert-room>0 && root.can-alert();
  public pure function can-alert()->bool {
-    return !Notebook.opened && root.viewing-task==0 && !root.disabled-device && !root.pairing && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && !root.options
+    return !ArchiveDesk.opened && !Notebook.opened && root.viewing-task==0 && !root.disabled-device && !root.pairing && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && !root.options
       && !Pick.selected && root.mode==0 && !root.editing-project && root.moving==0
       && (root.sidebar || (!root.short-input && !root.previewing && !root.show-assistant));
  }
@@ -142,7 +144,7 @@ export component Chat inherits Window {
  private property<length> bubble-width:root.can-annotate ? min(268px,root.main-width - 16px) : 136px;
  private property<length> bubble-x: clamp((Pick.ax + Pick.bx)/2 - root.bubble-width/2,main.absolute-position.x + root.left-reserve + 8px,root.width - root.safe-right*1px - root.bubble-width - 8px);
  private property<length> bubble-y:clamp(Pick.top-y>=root.upper + 94px ? Pick.top-y - 90px : Pick.bottom-y + 44px,root.upper + 3px,root.lower - 49px);
- private property<bool> floating:!Notebook.opened && !root.show-assistant && Pick.selected && !root.library && !root.previewing && (!root.sidebar || root.split);
+ private property<bool> floating:!ArchiveDesk.opened && !Notebook.opened && !root.show-assistant && Pick.selected && !root.library && !root.previewing && (!root.sidebar || root.split);
  public function in-tools(x:float,y:float)->bool {
     return root.floating && x*1px>=bubble-x && x*1px<=bubble-x + root.bubble-width && y*1px>=bubble-y && y*1px<=bubble-y + 46px;
  }
@@ -158,6 +160,7 @@ export component Chat inherits Window {
  }
  public function keyboard-at(x:float,y:float)->int {
     if root.blocked || project-dialog.opened || root.storage-error!="" {return 0;}
+    if ArchiveDesk.opened {return archive-pane.input-at(x,y) ? 1 : 0;}
     if Notebook.opened {return margins.input-at(x,y) ? 1 : 0;}
     // A tap can replace the button with an editor at a different position.
     // Ask for the newly focused field once, then use ordinary hit testing.
@@ -176,6 +179,7 @@ export component Chat inherits Window {
  }
  function hits-editor(x:float,y:float)->bool {
     if root.blocked || project-dialog.opened || root.storage-error!="" {return false;}
+    if ArchiveDesk.opened {return archive-pane.input-at(x,y);}
     if Notebook.opened {return margins.input-at(x,y);}
     if computers.opened {return false;}
     if prefs.opened {return prefs.input-at(y);}
@@ -190,7 +194,7 @@ export component Chat inherits Window {
     return (!root.sidebar || root.split) && x*1px>=editor.absolute-position.x && x*1px<editor.absolute-position.x+editor.width && y*1px>=editor.absolute-position.y && y*1px<editor.absolute-position.y+editor.height;
  }
  public function in-chat(x:float,y:float)->bool {
-    return !Notebook.opened && !root.disabled-device && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && !root.show-assistant && !root.pairing && (!root.sidebar || root.split) && !root.library && !root.previewing && x*1px>=view.absolute-position.x && x*1px<=view.absolute-position.x+view.width && y*1px>=view.absolute-position.y && y*1px<view.absolute-position.y+view.height;
+    return !ArchiveDesk.opened && !Notebook.opened && !root.disabled-device && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && !root.show-assistant && !root.pairing && (!root.sidebar || root.split) && !root.library && !root.previewing && x*1px>=view.absolute-position.x && x*1px<=view.absolute-position.x+view.width && y*1px>=view.absolute-position.y && y*1px<view.absolute-position.y+view.height;
  }
  title:"Personal Agent · 聊天";
  icon:@image-url("icons/app.svg");
@@ -418,7 +422,7 @@ export component Chat inherits Window {
  private property<bool> history-tools;
  public function drag-handle(x:float,y:float)->bool {
     if Notebook.opened {return margins.document-at(x,y);}
-    return !Notebook.opened && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && root.sidebar && root.can-sort && x*1px>=tree.absolute-position.x && x*1px<tree.absolute-position.x+tree.width && y*1px>=tree.absolute-position.y && y*1px<tree.absolute-position.y+tree.height;
+    return !ArchiveDesk.opened && !Notebook.opened && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && root.sidebar && root.can-sort && x*1px>=tree.absolute-position.x && x*1px<tree.absolute-position.x+tree.width && y*1px>=tree.absolute-position.y && y*1px<tree.absolute-position.y+tree.height;
  }
  in property<int> revision;
  callback expand(int,bool);
@@ -454,6 +458,7 @@ export component Chat inherits Window {
  }
  private property<bool> fresh:root.active==0 && root.messages.length==0 && !root.library && !root.busy && root.pending=="" && root.connected;
  public function back()->bool {
+    if ArchiveDesk.opened {archive-pane.back();return true;}
     if Notebook.opened {Notebook.go-back();return true;}
     if Pick.selected {Pick.clear-range();return true;}
     if root.viewing-task>0 {root.viewing-task=0;return true;}
@@ -827,6 +832,8 @@ export component Chat inherits Window {
     }
     if !root.history-tools && root.mode!=1:HorizontalLayout {
      Tool {wide:true;muted:true;label:"历史记录";icon:@image-url("icons/history.svg");go=>{root.history-tools=!root.history-tools;}}
+     Tool {muted:true;label:"旧助手";enabled:root.ready && root.connected;
+        go=>{root.clear-nav();root.options=false;Pick.clear-range();archive-pane.open();}}
      Tool {compact:true;muted:true;label:"设置";icon:@image-url("icons/controls.svg");
         go=>{root.options=false;Pick.clear-range();prefs.show();}}
 
@@ -1418,6 +1425,21 @@ export component Chat inherits Window {
     safe-left:root.notebook-width>0px ? 0px : root.safe-left*1px;safe-right:root.safe-right*1px;
     connected:root.connected;writeable:root.writable;can-export:root.supports-files;
  }
+ public function archive-navigate(){root.show-alert-page();root.editing-project=false;}
+ if ArchiveDesk.opened && !root.disabled-device && !root.pairing:Rectangle {
+    background:root.width>850px ? #00000055 : Ink.paper;
+    TouchArea {clicked=>{ArchiveDesk.action("close",0);}}
+ }
+ archive-pane:=ArchivePanel {
+    visible:ArchiveDesk.opened && !root.disabled-device && !root.pairing;
+    width:root.width>850px ? 784px : root.width;
+    height:max(0px,root.pane-height - root.bottom-gap - root.top-gap);
+    x:(parent.width - self.width)/2;y:root.under-top + root.top-gap;
+    safe-left:root.safe-left*1px;safe-right:root.safe-right*1px;
+    connected:root.connected;ready:root.ready;files:root.supports-files && !root.busy;
+    download(id)=>{root.file("archive_save",id);}
+    guide=>{root.website("https://github.com/Ann5t/personal-agent/blob/main/docs/import.md");}
+ }
  activity:=TaskHistory {
     visible:root.viewing-task>0;
     width:root.width;height:root.height;cap:root.under-top;foot:root.under-bottom;left:root.safe-left*1px;right:root.safe-right*1px;
@@ -1434,6 +1456,7 @@ export component Chat inherits Window {
  in property<string> client-version;
  in property<string> server-version;
  prefs:=Preferences {
+    updates=>{root.website("https://github.com/Ann5t/personal-agent");}
     client-version:root.client-version;server-version:root.server-version;
     supports-files:root.supports-files;supports-alerts:root.supports-alerts;
     alerts-enabled:root.alerts-enabled;toggle-alerts=>{root.toggle-alerts();}

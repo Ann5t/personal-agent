@@ -169,6 +169,13 @@ def server(path, work, version, env):
         actual = base / "bin" / ("pa" if name == "pa-server.sh" else name)
         require(actual.read_bytes() == (package / name).read_bytes(), "Missing or stale helper " + name)
 
+    sample = work / "example.json"
+    sample.write_text('[{"id":"a","messages":[{"role":"user","content":"sample"}]}]', encoding="utf8")
+    bundle = work / "records.pah"
+    call(pa, "history", "pack", "--provider", "Test", "--account", "one", "--out", bundle, sample)
+    call(pa, "history", "check", bundle, "--review", work / "review.txt")
+    require("sample" in (work / "review.txt").read_text("utf8"), "Cannot review a generated history package")
+
     def cycle():
         rows = call("sh", "pa-server.sh", "upgrade")
         tag = re.search(r"previous version tag: ([0-9]+)", rows)[1]

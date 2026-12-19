@@ -1,0 +1,280 @@
+import {ScrollView} from "std-widgets.slint";
+import {Ink} from "transcript.slint";
+import {Tool} from "chrome.slint";
+
+export struct ArchiveRow {at:int,title:string,sub:string,snippet:string,content:string,human:bool}
+export global ArchiveDesk {
+    in-out property<int> tab:-1;
+    out property<bool> opened:tab>=0;
+    in-out property<string> ticket;
+    out property<bool> waiting:ticket!="";
+    in-out property<int> revision;
+    in-out property<int> pending;
+    in-out property<int> offset;
+    in-out property<int> current;
+    in-out property<bool> back;
+    in-out property<bool> more;
+    in-out property<bool> extra;
+    in-out property<string> confirm;
+    in-out property<string> notice;
+    in-out property<string> transfer;
+    in-out property<string> phase;
+    in-out property<string> keyword;
+    in-out property<string> topic;
+    in-out property<string> heading;
+    in-out property<string> filter;
+    in-out property<string> source-label;
+    in-out property<[ArchiveRow]> rows;
+    in-out property<string> title;
+    in-out property<string> meta;
+    in-out property<string> body;
+    in-out property<string> details;
+    in-out property<string> proof;
+    in-out property<string> kind;
+    in-out property<int> messages;
+    in-out property<int> selected;
+    in-out property<int> chat;
+    in-out property<int> project;
+    in-out property<int> available;
+    in-out property<int> versions;
+    in-out property<bool> latest;
+    in-out property<bool> can-adopt;
+    in-out property<string> filename;
+    in-out property<string> filesize;
+    callback action(string,int);
+}
+
+component Body inherits Text {
+    in property<bool> muted;
+    color:muted ? Ink.dim : Ink.text;font-size:muted ? 13px : Ink.size*1px;
+    wrap:word-wrap;min-width:0px;vertical-alignment:top;
+}
+
+component Field inherits Rectangle {
+    in-out property<string> value;
+    in property<string> hint;
+    callback submit();
+    border-radius:10px;background:Ink.soft;
+    border-width:input.has-focus ? 1px : 0px;border-color:Ink.accent;
+    Text {x:12px;width:parent.width - 24px;text:input.text=="" ? root.hint : "";
+        color:Ink.dim;overflow:elide;vertical-alignment:center;font-size:14px;}
+    input:=TextInput {
+        x:12px;width:parent.width - 24px;height:parent.height;
+        color:Ink.text;font-size:15px;vertical-alignment:center;single-line:true;
+        text<=>root.value;accessible-label:root.hint;accepted=>{root.submit();}
+    }
+}
+
+component Entry inherits Rectangle {
+    in property<ArchiveRow> item;
+    height:item.snippet=="" ? 75px : 96px;
+    border-radius:7px;background:hit.has-hover ? Ink.soft : transparent;
+    accessible-role:button;accessible-label:item.title+" "+item.sub;
+    accessible-action-default=>{if !ArchiveDesk.waiting {ArchiveDesk.action("pick",root.item.at);}}
+    VerticalLayout {
+        alignment:center;spacing:4px;padding-left:8px;padding-right:31px;
+        Text {text:root.item.title;color:Ink.text;font-weight:600;font-size:15px;overflow:elide;min-width:0px;}
+        if root.item.snippet!="":Text {text:root.item.snippet;color:Ink.text;font-size:14px;overflow:elide;min-width:0px;}
+        Text {text:root.item.sub;color:Ink.dim;font-size:12px;overflow:elide;min-width:0px;}
+    }
+    Image {source:@image-url("icons/right.svg");width:15px;height:15px;x:parent.width - 22px;colorize:Ink.dim;}
+    Rectangle {x:8px;y:parent.height - 1px;width:parent.width - 16px;height:1px;background:Ink.rule;}
+    hit:=TouchArea {enabled:!ArchiveDesk.waiting;clicked=>{ArchiveDesk.action("pick",root.item.at);}}
+}
+
+component Passage inherits Rectangle {
+    in property<ArchiveRow> item;
+    height:author.preferred-height + passage.preferred-height + 32px;
+    background:hit.has-hover ? Ink.soft : root.item.human ? Ink.wash : Ink.paper;
+    border-radius:9px;
+    accessible-role:button;accessible-label:item.sub+" "+item.content;
+    accessible-action-default=>{if !ArchiveDesk.waiting {ArchiveDesk.action("pick",root.item.at);}}
+    author:=Text {x:12px;y:10px;width:parent.width - 40px;color:root.item.human ? Ink.accent : Ink.dim;
+        text:root.item.sub;font-size:13px;overflow:elide;}
+    passage:=Body {width:parent.width - 24px;x:12px;y:author.y + author.preferred-height + 8px;text:root.item.content;}
+    Image {source:@image-url("icons/right.svg");width:15px;height:15px;x:parent.width - 22px;y:11px;colorize:Ink.dim;}
+    hit:=TouchArea {enabled:!ArchiveDesk.waiting;clicked=>{ArchiveDesk.action("pick",root.item.at);}}
+}
+
+export component ArchivePanel inherits Rectangle {
+    in property<bool> connected;
+    in property<bool> ready;
+    in property<bool> files;
+    in property<length> safe-left;
+    in property<length> safe-right;
+    callback download(int);
+    callback guide();
+    property<bool> active:connected && ready && !ArchiveDesk.waiting;
+    property<bool> list:ArchiveDesk.tab==0;
+    property<bool> reading:ArchiveDesk.tab==1;
+    property<bool> reviewing:ArchiveDesk.tab==2;
+    property<bool> special:ArchiveDesk.filter=="versions" || ArchiveDesk.filter=="group" || ArchiveDesk.filter=="thread" || ArchiveDesk.filter=="pending" || ArchiveDesk.filter=="sources";
+    property<bool> standard:list && !special;
+    property<bool> short:self.height<350px;
+    property<bool> narrow:self.width<460px;
+    property<bool> confirming:ArchiveDesk.confirm!="";
+    property<bool> adopting:ArchiveDesk.confirm=="adopt";
+    property<bool> deleting:ArchiveDesk.confirm=="forget" || ArchiveDesk.confirm=="forget_source" || ArchiveDesk.confirm=="discard";
+    property<bool> filtered:ArchiveDesk.filter=="file" || ArchiveDesk.filter=="task" || ArchiveDesk.filter=="setting" || ArchiveDesk.filter=="plugin";
+    property<bool> show-search:root.standard && !root.confirming;
+    property<int> edition:ArchiveDesk.revision;
+    property<bool> expanded;
+    changed edition=>{body.content-y=0px;root.expanded=false;}
+    changed confirming=>{body.content-y=0px;}
+    property<int> page:ArchiveDesk.tab;
+    changed page=>{body.content-y=0px;}
+    public function input-at(x:float,y:float)->bool {
+        return (root.show-search && x*1px>=search.absolute-position.x && x*1px<search.absolute-position.x + search.width && y*1px>=search.absolute-position.y && y*1px<search.absolute-position.y + search.height)
+         || (root.adopting && x*1px>=topic.absolute-position.x && x*1px<topic.absolute-position.x + topic.width && y*1px>=topic.absolute-position.y && y*1px<topic.absolute-position.y + topic.height);
+    }
+    public function back(){ArchiveDesk.action("back",0);}
+    public function open(){ArchiveDesk.action("start",0);keys.focus();}
+    function search-now(){if root.active {ArchiveDesk.action("find",0);keys.focus();}}
+    background:Ink.paper;clip:true;
+    TouchArea {clicked=>{}}
+    keys:=FocusScope {key-pressed(ev)=>{if ev.text==Key.Escape {root.back();return accept;}return reject;}}
+    VerticalLayout {
+        padding-left:root.safe-left + (root.narrow ? 10px : 22px);
+        padding-right:root.safe-right + (root.narrow ? 10px : 22px);
+        padding-top:root.short ? 0px : 6px;padding-bottom:root.short ? 0px : 6px;spacing:root.short ? 2px : 6px;
+        HorizontalLayout {
+            height:Ink.target;spacing:2px;
+            if ArchiveDesk.back || root.confirming || ArchiveDesk.tab==3:Tool {compact:true;label:"返回";icon:@image-url("icons/back.svg");go=>{root.back();}}
+            Text {text:root.confirming ? (root.adopting ? "确认个人偏好" : root.deleting ? "确认清除" : "确认接续") :
+                    ArchiveDesk.tab==3 ? "从旧助手迁入" : root.reviewing ? "迁入包" : root.reading ? "查看原记录" :
+                    root.special ? ArchiveDesk.heading : "旧助手历史";
+                font-size:17px;font-weight:600;color:Ink.text;horizontal-stretch:1;min-width:0px;overflow:elide;vertical-alignment:center;}
+            if root.list && !root.confirming && !root.short:Tool {compact:true;muted:true;label:"刷新";icon:@image-url("icons/history.svg");enabled:root.active;go=>{ArchiveDesk.action("refresh",0);}}
+            if root.standard && root.files && !root.confirming:Tool {label:"迁入";selected:true;enabled:root.active;go=>{ArchiveDesk.tab=3;ArchiveDesk.notice="";keys.focus();}}
+            Tool {compact:true;muted:true;icon:@image-url("icons/close.svg");label:"关闭旧助手历史";go=>{ArchiveDesk.action("close",0);}}
+        }
+        row:=HorizontalLayout {
+            visible:root.show-search;height:root.show-search ? Ink.target : 0px;spacing:6px;
+            search:=Field {hint:"搜索原话、标题或来源";horizontal-stretch:1;value<=>ArchiveDesk.keyword;submit=>{root.search-now();}}
+            Tool {label:"搜索";enabled:root.active;go=>{root.search-now();}}
+        }
+        topic:=Field {visible:root.adopting;height:root.adopting ? Ink.target : 0px;
+            value<=>ArchiveDesk.topic;hint:"写一个主题，例如「回复语言」";}
+        if root.standard && !root.confirming && !root.short:HorizontalLayout {
+            spacing:1px;height:Ink.target;
+            for name[i] in ["全部","对话","项目","记忆"]:Tool {wide:true;centered:true;label:name;selected:name==ArchiveDesk.heading;enabled:root.active;
+                go=>{ArchiveDesk.action("type",i);keys.focus();}}
+            Tool {wide:true;centered:true;label:root.filtered ? ArchiveDesk.heading : "更多";selected:ArchiveDesk.extra || root.filtered;go=>{ArchiveDesk.extra=!ArchiveDesk.extra;}}
+        }
+        if ArchiveDesk.extra && root.standard && !root.confirming && !root.short:HorizontalLayout {
+            height:Ink.target;spacing:1px;
+            for name[i] in ["附件","任务","设置","插件"]:Tool {wide:true;centered:true;label:name;selected:name==ArchiveDesk.heading;enabled:root.active;go=>{ArchiveDesk.action("type",4+i);}}
+            Tool {wide:true;centered:true;label:"来源";enabled:root.active;go=>{ArchiveDesk.action("sources",0);}}
+        }
+        if !root.connected || ArchiveDesk.notice!="" || ArchiveDesk.transfer!="":Body {
+            text:!root.connected ? "连接已断开，重连后请刷新。" : ArchiveDesk.transfer!="" ? ArchiveDesk.transfer : ArchiveDesk.notice;
+            color:ArchiveDesk.transfer!="" || ArchiveDesk.notice=="已保存为个人偏好，依据保存在归档对话中。" ? Ink.accent : Ink.warning;font-size:13px;
+        }
+        Rectangle {height:1px;background:Ink.rule;}
+        body:=ScrollView {
+            vertical-stretch:1;min-height:0px;horizontal-scrollbar-policy:always-off;content-width:self.visible-width;
+            VerticalLayout {
+                width:parent.content-width;alignment:start;spacing:6px;padding:4px;
+                if root.reviewing && ArchiveDesk.phase=="failed" && !root.confirming:Tool {label:"查看打包指南";wide:true;selected:true;go=>{root.guide();}}
+                if root.confirming:VerticalLayout {
+                    spacing:12px;padding-top:8px;
+                    Body {text:root.adopting ? ArchiveDesk.body : (ArchiveDesk.confirm=="forget_source" ? ArchiveDesk.source-label : ArchiveDesk.title);font-weight:600;}
+                    Body {text:root.adopting ? "这句话会作为你的个人偏好，供其他项目的模型参考。依据保存在归档对话里。同主题已有记忆时不会覆盖。只确认现在仍适用的本人原话。" :
+                        root.deleting ? (ArchiveDesk.confirm=="discard" ? "移除这份未迁入的包和已传内容？原文件不受影响。" : "从所有设备的旧助手历史清除这项及相关旧记录？此操作无法撤销，同一来源的旧包也不能恢复。已接续的对话、资料和已采用的偏好需分别处理。") :
+                        ArchiveDesk.confirm=="chat" ? "只把当前分支的文字带到独立对话。发送新问题后，模型可参考这段历史。不会带入附件或运行旧任务。" :
+                        ArchiveDesk.confirm=="project" ? "带回这个项目和项目内共享的原件。对话仍在旧历史里，需要时再接续。工作区内的助手可以读取带回的资料。" :
+                        "带回当前分支、这条对话的附件和所属项目的共享原件。其他对话的私有附件不会加入。模型可参考你带回的内容。";}
+                    if !root.deleting && !root.adopting:Body {muted:true;text:ArchiveDesk.details;}
+                }
+                if !root.confirming && root.list:VerticalLayout {
+                    spacing:2px;
+                    if root.standard && ArchiveDesk.source-label!="":HorizontalLayout {
+                        Tool {wide:true;label:ArchiveDesk.source-label;selected:true;go=>{ArchiveDesk.action("sources",0);}}
+                        Tool {label:"清除来源";danger:true;go=>{ArchiveDesk.confirm="forget_source";}}
+                        Tool {compact:true;icon:@image-url("icons/close.svg");label:"全部来源";go=>{ArchiveDesk.action("main",0);}}
+                    }
+                    if ArchiveDesk.pending>0 && ArchiveDesk.filter!="pending":Tool {wide:true;selected:true;label:"待处理 · "+ArchiveDesk.pending+" 份迁入包";enabled:root.active;go=>{ArchiveDesk.action("pending",0);}}
+                    if ArchiveDesk.filter=="clue":Body {muted:true;text:"旧记忆与可能有关的原话。尚未采用的内容仅供查阅。";}
+                    if ArchiveDesk.rows.length==0 && !ArchiveDesk.waiting:VerticalLayout {
+                        padding-top:root.short ? 4px : 22px;spacing:10px;
+                        Body {text:ArchiveDesk.keyword!="" || ArchiveDesk.filter!="" || ArchiveDesk.source-label!="" ? "没有符合条件的记录" : "把过去的对话带过来";font-weight:600;font-size:18px;}
+                        Body {muted:true;text:ArchiveDesk.keyword!="" || ArchiveDesk.filter!="" || ArchiveDesk.source-label!="" ?
+                            "可以换个关键词，或返回全部记录。" : "从旧助手打一个迁入包。历史、旧记忆和项目资料先放在这里，选好再接着做。";}
+                        if ArchiveDesk.keyword!="" || ArchiveDesk.filter!="" || ArchiveDesk.source-label!="":Tool {label:"全部记录";wide:true;selected:true;go=>{ArchiveDesk.action("main",0);}}
+                    }
+                    if ArchiveDesk.filter=="thread":VerticalLayout {
+                        spacing:6px;
+                        for item in ArchiveDesk.rows:Passage {item:item;}
+                    }
+                    if ArchiveDesk.filter!="thread":VerticalLayout {
+                        spacing:2px;
+                        for item in ArchiveDesk.rows:Entry {item:item;}
+                    }
+                }
+                if (root.reading || root.reviewing) && !root.confirming:VerticalLayout {
+                    padding-top:8px;spacing:12px;
+                    Body {text:ArchiveDesk.title;font-size:18px;font-weight:600;}
+                    if ArchiveDesk.meta!="":Body {text:ArchiveDesk.meta;muted:true;}
+                    if ArchiveDesk.body!="":Body {text:ArchiveDesk.body;}
+                    if ArchiveDesk.details!="":Body {text:ArchiveDesk.details;muted:true;}
+                    if root.reading:VerticalLayout {
+                        spacing:4px;
+                        if ArchiveDesk.kind=="chat" && ArchiveDesk.messages>0:Tool {label:"按顺序读原对话";wide:true;selected:true;enabled:root.active;go=>{ArchiveDesk.action("thread",0);}}
+                        if ArchiveDesk.kind=="project":Tool {label:"对话和项目资料";wide:true;selected:true;enabled:root.active;go=>{ArchiveDesk.action("group",0);}}
+                        if ArchiveDesk.chat>0 && ArchiveDesk.kind!="chat":Tool {label:"回到原对话";wide:true;selected:true;enabled:root.active;go=>{ArchiveDesk.action("view",ArchiveDesk.chat);}}
+                        if ArchiveDesk.project>0 && ArchiveDesk.kind!="project":Tool {label:"查看所属项目";wide:true;enabled:root.active;go=>{ArchiveDesk.action("view",ArchiveDesk.project);}}
+                        if ArchiveDesk.versions>1:Tool {label:"对照 "+ArchiveDesk.versions+" 个版本";wide:true;enabled:root.active;go=>{ArchiveDesk.action("versions",0);}}
+                        if !ArchiveDesk.latest:Body {text:"这是较早迁入的版本，仅供查阅。";muted:true;}
+                        if ArchiveDesk.latest && ArchiveDesk.kind=="chat" && ArchiveDesk.selected==0:Body {text:"这份记录没有明确的当前分支。可查阅原文，暂不能直接接续。";muted:true;}
+                        if ArchiveDesk.latest && ArchiveDesk.kind=="chat" && ArchiveDesk.selected>0 && (ArchiveDesk.available>0 || ArchiveDesk.project>0):Tool {wide:true;label:"带项目和资料接续";enabled:root.active;go=>{ArchiveDesk.confirm="with";}}
+                        if ArchiveDesk.latest && ArchiveDesk.filename!="" && root.files:Tool {wide:true;label:"保存原件";enabled:root.active;go=>{root.download(ArchiveDesk.current);}}
+                        if ArchiveDesk.latest && ArchiveDesk.can-adopt:Tool {wide:true;label:"核对并采用为个人偏好";selected:true;enabled:root.active;go=>{ArchiveDesk.confirm="adopt";}}
+                        if ArchiveDesk.proof!="":Tool {label:root.expanded ? "收起来源编号" : "查看来源编号";wide:true;muted:true;go=>{root.expanded=!root.expanded;}}
+                        if root.expanded:Body {muted:true;text:ArchiveDesk.proof;}
+                        if ArchiveDesk.latest:Tool {label:"清除这项旧记录";wide:true;danger:true;enabled:root.active;go=>{ArchiveDesk.confirm="forget";}}
+                    }
+                    if root.reviewing && ArchiveDesk.phase!="ready" && ArchiveDesk.phase!="read":Tool {label:"移除这份包";wide:true;danger:true;enabled:root.active;go=>{ArchiveDesk.confirm="discard";}}
+                }
+                if ArchiveDesk.tab==3:VerticalLayout {
+                    padding-top:8px;spacing:14px;
+                    Body {text:"1　让旧助手准备历史";font-weight:600;}
+                    Body {text:"在电脑上打包你选中的记录和文件。支持 ChatGPT、DeepSeek 的导出，也支持 Codex 和 DeepSeek Harness 会话。";}
+                    Tool {wide:true;selected:true;label:"在 GitHub 查看打包指南";icon:@image-url("icons/link.svg");go=>{root.guide();}}
+                    Body {text:"2　选择 .pah 文件";font-weight:600;}
+                    Body {text:"包未加密，可能含敏感信息。请先在本机检查。选定后会传给当前主服务，断开后可重选同一文件续传。";}
+                    Body {text:"3　核对后再迁入";font-weight:600;}
+                    Body {text:"先查看来源、记录数量和缺失的附件。确认后，同一主服务的设备都能查阅。旧任务不会自动执行。";}
+                }
+                if (root.list || root.reading) && !root.confirming && (ArchiveDesk.more || ArchiveDesk.offset>0):HorizontalLayout {
+                    if ArchiveDesk.offset>0:Tool {label:"上一页";wide:true;go=>{ArchiveDesk.action("prev",0);}}
+                    if ArchiveDesk.more:Tool {label:"下一页";wide:true;selected:true;go=>{ArchiveDesk.action("next",0);}}
+                }
+                if ArchiveDesk.waiting:Body {text:"正在读取…";muted:true;}
+            }
+        }
+        if root.confirming:HorizontalLayout {
+            spacing:6px;
+            Tool {label:"取消";wide:true;centered:true;go=>{root.back();}}
+            Tool {wide:true;danger:root.deleting;primary:!root.deleting;label:root.deleting ? "确认清除" : root.adopting ? "确认采用" : ArchiveDesk.confirm=="project" ? "带回项目" : "接续对话";
+                enabled:root.active && (!root.adopting || ArchiveDesk.topic!="");go=>{ArchiveDesk.action("confirm",0);}}
+        }
+        if !root.confirming && root.reading && ArchiveDesk.latest && ArchiveDesk.kind=="chat" && ArchiveDesk.selected>0:Tool {
+            label:"只接续对话";wide:true;primary:true;enabled:root.active;go=>{ArchiveDesk.confirm="chat";}
+        }
+        if !root.confirming && root.reading && ArchiveDesk.latest && ArchiveDesk.kind=="project":Tool {
+            label:"带回项目和共享资料";wide:true;primary:true;enabled:root.active;go=>{ArchiveDesk.confirm="project";}
+        }
+        if !root.confirming && root.reviewing && ArchiveDesk.phase=="review":Tool {
+            label:"确认迁入";wide:true;primary:true;enabled:root.active;go=>{ArchiveDesk.action("approve",0);}
+        }
+        if !root.confirming && root.reviewing && ArchiveDesk.phase=="ready":Tool {
+            label:"查看历史";wide:true;primary:true;enabled:root.active;go=>{ArchiveDesk.action("main",0);}
+        }
+        if !root.confirming && root.reviewing && ArchiveDesk.phase=="read":Tool {
+            label:"刷新进度";wide:true;enabled:root.active;go=>{ArchiveDesk.action("refresh",0);}
+        }
+        if !root.confirming && root.files && (ArchiveDesk.tab==3 || (root.reviewing && (ArchiveDesk.phase=="failed" || ArchiveDesk.phase=="parts"))):Tool {
+            label:"选择迁入包";wide:true;primary:true;enabled:root.active;go=>{ArchiveDesk.action("select",0);}
+        }
+    }
+}

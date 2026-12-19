@@ -12,6 +12,7 @@ mod diagnostics;
 mod files;
 mod compute;
 mod margin;
+mod archive;
 mod progress;
 mod receipts;
 mod settings;
@@ -60,7 +61,7 @@ fn user_turn(text: &str, anchor: slint::SharedString) -> Turn {
     first.mine = true;
     transcript::turn(first, parts.collect())
 }
-slint::slint! { #[edition = "1.19"] import {Chat, ScreenEdge, Peer, Message, Room, Asset, Note, Cue, Turn, Equation, Run, CodeBand, LayoutResult, Pick, Ink, Notebook, MarginCard, Reply, Change} from "src/chat.slint"; export {Chat,ScreenEdge,Peer,Message,Room,Asset,Note,Cue,Turn,Equation,Run,CodeBand, LayoutResult,Pick,Ink, Notebook, MarginCard, Reply, Change} }
+slint::slint! { #[edition = "1.19"] import {Chat, ScreenEdge, Peer, Message, Room, Asset, Note, Cue, Turn, Equation, Run, CodeBand, LayoutResult, Pick, Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow} from "src/chat.slint"; export {Chat,ScreenEdge,Peer,Message,Room,Asset,Note,Cue,Turn,Equation,Run,CodeBand, LayoutResult,Pick,Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow} }
 include!("direct.rs");
 fn hit_anchor(turns:&[Turn],seq:i64,kind:i64,phrase:&str)->Option<(slint::SharedString,f32)> {
     let prefix=format!("{seq}/");
@@ -145,6 +146,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     let sending = files::Upload::default();
     let drops = files::Drops::install(ui, sending.clone());
     let transfer = files::install(ui, sending.clone());
+    let archive_state=archive::install(ui, sending.clone());
     let mut transfer_failed = false;
     let mut upload_interrupted = false;
     let rows = Rc::new(VecModel::default());
@@ -367,6 +369,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     preview=None;
                 }
                 match event {
+                    Some("archive"|"archive_done"|"archive_removed")=>archive::receive(&ui,&v,&archive_state),
                     Some("margin")=>margin::receive(&ui,&v,&margin_mode.borrow()),
                     Some("margins")=>margin::update(&ui,&v["items"],v["changed"].as_i64().unwrap_or_default() as i32),
                     Some("peers"|"peer_error"|"ticket")=>settings::receive(&ui,&v),
@@ -484,6 +487,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     Some("attention")=>inbox.offer(&ui,&v),
                     Some("revoked" | "client_profile_changed") => {
                         margin::reset(&ui);
+                        archive::close(&ui,&archive_state);
                         let changed = event == Some("client_profile_changed");
                         first_receipt = None;
                         ui.set_unconfirmed(false);
@@ -600,6 +604,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     }
                     Some("offline") => {
                         margin::offline(&ui);
+                        archive::offline(&ui);
                         ui.set_connected(false);
                         ui.set_ready(true);
                         ui.set_stoppable(false);
@@ -615,10 +620,17 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         if let Some(tx) = sending.borrow().as_ref()
                             && let Some(offset) = v["offset"].as_u64()
                         {
+                            let a=ui.global::<ArchiveDesk>();
+                            if !a.get_transfer().is_empty() {a.set_transfer(format!("已上传 {:.1} MiB · 关闭后可在待处理里查看",offset as f64/1048576.).into());}
                             let _ = tx.send(offset);
                         }
                     }
                     Some("notice") => {
+                        let a=ui.global::<ArchiveDesk>();
+                        if a.get_opened() && (a.get_waiting() || !a.get_transfer().is_empty()){
+                            a.set_transfer("".into());a.set_ticket("".into());
+                            a.set_notice("未完成。请检查所选文件和连接，核对主服务与客户端版本。".into());
+                        }
                         if direct_mode() { receipts::refresh(&ui); }
                         drops.clear();
                         sending.borrow_mut().take();
@@ -655,6 +667,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     Some("duplicate") => ui.set_duplicate(format!("已存在 · {}",v["text"].as_str().unwrap_or_default()).into()),
                     Some("version_result") => ui.set_duplicate(v["text"].as_str().unwrap_or_default().into()),
                     Some("transferred") => {
+                        let a=ui.global::<ArchiveDesk>();
+                        if a.get_opened() && !a.get_transfer().is_empty(){a.set_transfer("".into());}
                         sending.borrow_mut().take();
                         if let Some(d) = transfer.borrow_mut().take() {
                             transfer_failed = transfer_failed || !d.complete();
@@ -668,6 +682,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                             .into(),
                         );
                         ui.set_ready(true);
+                        if transfer_failed && a.get_opened(){a.set_notice("文件传输未完成，请重试。".into());}
                         if transfer_failed { drops.clear(); } else { drops.next(&ui, &sending); }
                         transfer_failed = false;
                     }

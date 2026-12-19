@@ -98,6 +98,7 @@ impl Store {
         crate::personal::schema(&db)?;
         crate::versions::schema(&db)?;
         crate::margin::schema(&db)?;
+        crate::archive::schema(&db)?;
         crate::lifecycle::schema(&db)?;
         crate::projects::schema(&db)?;
         crate::peers::schema(&db)?;

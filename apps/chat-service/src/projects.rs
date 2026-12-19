@@ -46,15 +46,21 @@ fn name_key(value: &str) -> String {
 fn check_name(db: &Connection, except: i64, name: &str) -> Result<()> {
     let key = name_key(name);
     ensure!(!key.is_empty(), "empty project");
+    ensure!(available(db, except, &key)?, "duplicate project");
+    Ok(())
+}
+fn available(db: &Connection, except: i64, key: &str) -> Result<bool> {
     let mut q = db.prepare("SELECT name FROM projects WHERE id<>?")?;
     let mut rows = q.query([except])?;
     while let Some(r) = rows.next()? {
-        ensure!(
-            name_key(&r.get::<_, String>(0)?) != key,
-            "duplicate project"
-        );
+        if name_key(&r.get::<_, String>(0)?) == key {
+            return Ok(false);
+        }
     }
-    Ok(())
+    Ok(true)
+}
+pub(crate) fn name_available(db: &Connection, name: &str) -> Result<bool> {
+    available(db, 0, &name_key(name))
 }
 
 pub fn create(db: &Connection, name: &str) -> Result<i64> {

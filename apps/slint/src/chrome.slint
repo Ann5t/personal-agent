@@ -19,6 +19,7 @@ export component Tool inherits Rectangle {
     in property<bool> forward;
     out property<length> caption-width:caption.preferred-width;
     in property<bool> muted;
+    in property<bool> centered;
     out property<bool> hot:hit.has-hover || focus.has-focus;
     callback go();
     accessible-role:button;
@@ -50,7 +51,7 @@ export component Tool inherits Rectangle {
         x:root.icon.width>0 ? 36px : 9px;width:max(0px,parent.width - self.x - (root.forward ? 24px : 6px));
         text:root.compact ? "" : root.label;overflow:elide;
         wrap:root.wrap-label ? word-wrap : no-wrap;
-        horizontal-alignment:root.primary && root.icon.width==0 ? center : left;color:root.tone;font-size:root.section ? 13px : 14px;font-weight:root.section || root.selected || root.primary ? 600 : 400;
+        horizontal-alignment:(root.primary || root.centered) && root.icon.width==0 ? center : left;color:root.tone;font-size:root.section ? 13px : 14px;font-weight:root.section || root.selected || root.primary ? 600 : 400;
     }
     if root.forward:Image {
         source:@image-url("icons/right.svg");colorize:root.tone;
