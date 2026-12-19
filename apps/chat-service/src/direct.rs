@@ -34,21 +34,37 @@ fn private(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 pub fn invite(dir: &Path, address: &str) -> Result<()> {
-    println!("{}",issue(dir,address)?);
+    println!("{}", issue(dir, address)?);
     Ok(())
 }
-pub fn issue(dir:&Path,address:&str)->Result<String>{
-    ensure!(!address.chars().any(|c|c.is_whitespace() || c.is_control()) &&
-        address.rsplit_once(':').is_some_and(|(host,port)|!host.is_empty() && port.parse::<u16>().is_ok_and(|p|p>0)
-        && host.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'.'|b'-'|b'['|b']'|b':'))),"invalid host");
+pub fn issue(dir: &Path, address: &str) -> Result<String> {
+    issue_role(dir, address, false)
+}
+pub fn issue_role(dir: &Path, address: &str, executor: bool) -> Result<String> {
+    ensure!(
+        !address.chars().any(|c| c.is_whitespace() || c.is_control())
+            && address
+                .rsplit_once(':')
+                .is_some_and(|(host, port)| !host.is_empty()
+                    && port.parse::<u16>().is_ok_and(|p| p > 0)
+                    && host.bytes().all(|b| b.is_ascii_alphanumeric()
+                        || matches!(b, b'.' | b'-' | b'[' | b']' | b':'))),
+        "invalid host"
+    );
     let pin = hash(&fs::read(dir.join("server.der"))?);
     let secret = Uuid::new_v4().simple().to_string();
     let expires = now()? + 600;
+    let prefix = if executor {
+        "executor-invite"
+    } else {
+        "invite"
+    };
+    let scheme = if executor { "px1" } else { "pa1" };
     private(
-        &dir.join(format!("invite-{}", hash(secret.as_bytes()))),
+        &dir.join(format!("{prefix}-{}", hash(secret.as_bytes()))),
         expires.to_string().as_bytes(),
     )?;
-    Ok(format!("pa1 {address} {pin} {secret}"))
+    Ok(format!("{scheme} {address} {pin} {secret}"))
 }
 struct Offer {
     password: String,
@@ -56,45 +72,75 @@ struct Offer {
     expires: std::time::Instant,
     tries: u8,
 }
-static OFFERS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String,Offer>>> =
+static OFFERS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Offer>>> =
     std::sync::LazyLock::new(Default::default);
-pub fn offer(ticket:&str)->Result<String>{
+pub fn offer(ticket: &str) -> Result<String> {
     let secret = ticket.split_whitespace().nth(3).context("ticket")?;
-    let mut all=OFFERS.lock().unwrap();
-    all.retain(|_,o|o.expires>std::time::Instant::now());
-    ensure!(all.len()<1000,"pending invitations");
+    let mut all = OFFERS.lock().unwrap();
+    all.retain(|_, o| o.expires > std::time::Instant::now());
+    ensure!(all.len() < 1000, "pending invitations");
     loop {
-        let random=Uuid::new_v4();
-        let n=u64::from_le_bytes(random.as_bytes()[..8].try_into().unwrap());
-        let code=format!("{:011}",n%100_000_000_000);
-        let key=&code[..3];
-        if all.contains_key(key){continue}
-        all.insert(key.to_string(),Offer{password:code.clone(),secret:secret.to_string(),expires:std::time::Instant::now()+Duration::from_secs(600),tries:5});
-        return Ok(code)
+        let random = Uuid::new_v4();
+        let n = u64::from_le_bytes(random.as_bytes()[..8].try_into().unwrap());
+        let code = format!("{:011}", n % 100_000_000_000);
+        let key = &code[..3];
+        if all.contains_key(key) {
+            continue;
+        }
+        all.insert(
+            key.to_string(),
+            Offer {
+                password: code.clone(),
+                secret: secret.to_string(),
+                expires: std::time::Instant::now() + Duration::from_secs(600),
+                tries: 5,
+            },
+        );
+        return Ok(code);
     }
 }
-async fn redeem<T:tokio::io::AsyncRead+tokio::io::AsyncWrite+Unpin>(remote:&mut T,auth:&Value,pin:&str)->Result<Value>{
-    use spake2::{Ed25519Group,Identity,Password,Spake2};
+async fn redeem<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    remote: &mut T,
+    auth: &Value,
+    pin: &str,
+) -> Result<Value> {
     use ring::hmac;
-    let key=auth["lookup"].as_str().context("lookup")?;
-    let (code,secret)={
-        let mut all=OFFERS.lock().unwrap();
-        let entry=all.get_mut(key).context("expired")?;
-        ensure!(entry.expires>std::time::Instant::now() && entry.tries>0,"expired");
-        entry.tries-=1;
-        (entry.password.clone(),entry.secret.clone())
+    use spake2::{Ed25519Group, Identity, Password, Spake2};
+    let key = auth["lookup"].as_str().context("lookup")?;
+    let (code, secret) = {
+        let mut all = OFFERS.lock().unwrap();
+        let entry = all.get_mut(key).context("expired")?;
+        ensure!(
+            entry.expires > std::time::Instant::now() && entry.tries > 0,
+            "expired"
+        );
+        entry.tries -= 1;
+        (entry.password.clone(), entry.secret.clone())
     };
-    let (state,msg)=Spake2::<Ed25519Group>::start_b(&Password::new(code.as_bytes()),&Identity::new(b"pa-client-v1"),&Identity::new(pin.as_bytes()));
-    let mut hello=[0;33];remote.read_exact(&mut hello).await?;
-    let shared=state.finish(&hello).map_err(|_|anyhow::anyhow!("invalid handshake"))?;
-    let proof=hmac::Key::new(hmac::HMAC_SHA256,&shared);
+    let (state, msg) = Spake2::<Ed25519Group>::start_b(
+        &Password::new(code.as_bytes()),
+        &Identity::new(b"pa-client-v1"),
+        &Identity::new(pin.as_bytes()),
+    );
+    let mut hello = [0; 33];
+    remote.read_exact(&mut hello).await?;
+    let shared = state
+        .finish(&hello)
+        .map_err(|_| anyhow::anyhow!("invalid handshake"))?;
+    let proof = hmac::Key::new(hmac::HMAC_SHA256, &shared);
     remote.write_all(&msg).await?;
-    remote.write_all(hmac::sign(&proof,b"server").as_ref()).await?;
+    remote
+        .write_all(hmac::sign(&proof, b"server").as_ref())
+        .await?;
     remote.flush().await?;
-    let mut token=[0;64];let mut tag=[0;32];
-    remote.read_exact(&mut token).await?;remote.read_exact(&mut tag).await?;
-    hmac::verify(&proof,&token,&tag).map_err(|_|anyhow::anyhow!("denied"))?;
-    Ok(json!({"invite":secret,"token":std::str::from_utf8(&token)?}))
+    let mut token = [0; 64];
+    let mut tag = [0; 32];
+    remote.read_exact(&mut token).await?;
+    remote.read_exact(&mut tag).await?;
+    hmac::verify(&proof, &token, &tag).map_err(|_| anyhow::anyhow!("denied"))?;
+    Ok(
+        json!({"invite":secret,"token":std::str::from_utf8(&token)?,"executor":auth["executor"]==true}),
+    )
 }
 fn authenticate(dir: &Path, auth: &Value) -> Result<String> {
     let token = auth["token"].as_str().context("missing token")?;
@@ -103,10 +149,15 @@ fn authenticate(dir: &Path, auth: &Value) -> Result<String> {
         "invalid device"
     );
     let verifier = hash(token.as_bytes());
-    let file = dir.join(format!("trusted-{verifier}"));
+    let (trusted, invitation) = if auth["executor"] == true {
+        ("executor-trusted", "executor-invite")
+    } else {
+        ("trusted", "invite")
+    };
+    let file = dir.join(format!("{trusted}-{verifier}"));
     if !file.is_file() {
         let code = auth["invite"].as_str().context("not enrolled")?;
-        let ticket = dir.join(format!("invite-{}", hash(code.as_bytes())));
+        let ticket = dir.join(format!("{invitation}-{}", hash(code.as_bytes())));
         let until = fs::read_to_string(&ticket)?.parse::<u64>()?;
         fs::remove_file(ticket)?; // atomic consumption, even on simultaneous attempts
         ensure!(now()? < until, "expired");
@@ -114,7 +165,7 @@ fn authenticate(dir: &Path, auth: &Value) -> Result<String> {
     }
     Ok(fs::read_to_string(file)?)
 }
-pub fn start(dir: &Path, addr: &str) -> Result<()> {
+pub fn start(dir: &Path, addr: &str, workers: crate::execution::remote::Registry) -> Result<()> {
     let path = dir.join("server.der");
     let key = dir.join("server.key");
     if !path.exists() && !key.exists() {
@@ -135,7 +186,7 @@ pub fn start(dir: &Path, addr: &str) -> Result<()> {
     let tls = TlsAcceptor::from(Arc::new(cfg));
     let socket = std::net::TcpListener::bind(addr)?;
     socket.set_nonblocking(true)?;
-    super::diagnostics::record("listening",None,None,None,None);
+    super::diagnostics::record("listening", None, None, None, None);
     let dir = dir.to_owned();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -145,6 +196,7 @@ pub fn start(dir: &Path, addr: &str) -> Result<()> {
             let listener = TcpListener::from_std(socket).expect("listener");
             while let Ok((mut stream, _)) = listener.accept().await {
                 let (tls, dir, cert) = (tls.clone(), dir.clone(), cert.clone());
+                let workers = workers.clone();
                 tokio::spawn(async move {
                     let init = async {
                         stream.set_nodelay(true)?;
@@ -155,9 +207,11 @@ pub fn start(dir: &Path, addr: &str) -> Result<()> {
                         let mut bytes = vec![0; size as usize];
                         remote.read_exact(&mut bytes).await?;
                         let auth: Value = serde_json::from_slice(&bytes)?;
-                        let auth = if auth["lookup"].is_string(){
-                            redeem(&mut remote,&auth,&hash(&cert)).await?
-                        } else {auth};
+                        let auth = if auth["lookup"].is_string() {
+                            redeem(&mut remote, &auth, &hash(&cert)).await?
+                        } else {
+                            auth
+                        };
                         let Ok(device) = authenticate(&dir, &auth) else {
                             remote.write_u8(0).await?;
                             remote.flush().await?;
@@ -165,15 +219,30 @@ pub fn start(dir: &Path, addr: &str) -> Result<()> {
                         };
                         remote.write_u8(1).await?;
                         remote.flush().await?;
-                        let local =
-                            tokio::task::spawn_blocking(move || super::transport::dial(&dir))
-                                .await??;
-                        local.set_nonblocking(true)?;
-                        Ok::<_, anyhow::Error>((remote, TcpStream::from_std(local)?, device))
+                        Ok::<_, anyhow::Error>((remote, device, auth["executor"] == true))
                     };
-                    if let Ok(Ok((remote, local, device))) =
+                    if let Ok(Ok((remote, device, executor))) =
                         tokio::time::timeout(Duration::from_secs(12), init).await
                     {
+                        if executor {
+                            // A compute credential never reaches the chat control socket.
+                            let runtime = tokio::runtime::Handle::current();
+                            tokio::task::spawn_blocking(move || {
+                                let _ = runtime.block_on(workers.serve(&dir, device, remote));
+                            });
+                            return;
+                        }
+                        let Ok(Ok(local)) =
+                            tokio::task::spawn_blocking(move || super::transport::dial(&dir)).await
+                        else {
+                            return;
+                        };
+                        if local.set_nonblocking(true).is_err() {
+                            return;
+                        }
+                        let Ok(local) = TcpStream::from_std(local) else {
+                            return;
+                        };
                         let _ = forward(remote, local, device).await;
                     }
                 });
@@ -221,6 +290,37 @@ async fn forward(
             out.flush().await
         })
         .await??;
+    }
+    Ok(())
+}
+
+#[test]
+fn executor_credentials_do_not_grant_chat_access_and_vice_versa() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    for (role, prefix, token) in [
+        (true, "executor-invite", "a".repeat(64)),
+        (false, "invite", "b".repeat(64)),
+    ] {
+        let path = dir.join(format!("{prefix}-{}", hash(b"one-use")));
+        fs::write(&path, (now()? + 60).to_string())?;
+        assert!(
+            authenticate(
+                dir,
+                &json!({"invite":"one-use","executor":!role,"token":token})
+            )
+            .is_err()
+        );
+        let id = authenticate(
+            dir,
+            &json!({"invite":"one-use","executor":role,"token":token}),
+        )?;
+        assert_eq!(
+            id,
+            authenticate(dir, &json!({"executor":role,"token":token}))?
+        );
+        assert!(authenticate(dir, &json!({"executor":!role,"token":token})).is_err());
+        assert!(!path.exists());
     }
     Ok(())
 }

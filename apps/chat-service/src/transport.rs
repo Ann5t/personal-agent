@@ -24,8 +24,13 @@ pub fn main() -> Result<()> {
     let mode = args.next().context("--stdio or --serve")?;
     let dir = match args.next() {
         Some(d) => PathBuf::from(d),
-        None => PathBuf::from(std::env::var_os("HOME").context("HOME")?)
-            .join(".local/share/personal-agent/chat"),
+        None => {
+            PathBuf::from(std::env::var_os("HOME").context("HOME")?).join(if mode == "--executor" {
+                ".local/share/personal-agent/executor"
+            } else {
+                ".local/share/personal-agent/chat"
+            })
+        }
     };
     if mode == "--memory-read" {
         let project = args
@@ -43,9 +48,17 @@ pub fn main() -> Result<()> {
     }
     builder.recursive(true).create(&dir)?;
     let dir = dir.canonicalize()?;
+    if mode == "--executor" {
+        return crate::execution::remote::start(
+            &dir,
+            args.next().and_then(|s| s.into_string().ok()),
+        );
+    }
     if mode == "--check-store" {
         let store = Store::open(&dir)?;
-        let status: String = store.db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        let status: String = store
+            .db
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
         ensure!(status == "ok", "integrity check failed");
         println!("store ok");
         return Ok(());
@@ -53,7 +66,7 @@ pub fn main() -> Result<()> {
     if mode == "--serve" {
         return serve(&dir, None);
     }
-    if mode == "--listen" || mode == "--invite" {
+    if mode == "--listen" || mode == "--invite" || mode == "--invite-executor" {
         let address = args
             .next()
             .context("expected host:port")?
@@ -61,6 +74,10 @@ pub fn main() -> Result<()> {
             .to_string();
         if mode == "--invite" {
             return crate::direct::invite(&dir, &address);
+        }
+        if mode == "--invite-executor" {
+            println!("{}", crate::direct::issue_role(&dir, &address, true)?);
+            return Ok(());
         }
         return serve(&dir, Some(&address));
     }
@@ -150,8 +167,9 @@ fn serve(dir: &Path, address: Option<&str>) -> Result<()> {
             });
         }
     });
+    let mut session = Session::new(db, rx);
     if let Some(addr) = address {
-        crate::direct::start(dir, addr)?;
+        crate::direct::start(dir, addr, session.runs.workers.clone())?;
     }
     let model = Command::new("codex")
         .args(["app-server", "--stdio"])
@@ -165,11 +183,10 @@ fn serve(dir: &Path, address: Option<&str>) -> Result<()> {
         .stderr(Stdio::null())
         .spawn();
     let mut child = model.ok();
-    let mut session = Session::new(db, rx);
     if address.is_some() {
-        match crate::push::Channel::start(dir,&session.db.db) {
+        match crate::push::Channel::start(dir, &session.db.db) {
             Ok(channel) => session.push = channel,
-            Err(_) => crate::diagnostics::record("push_config_unavailable",None,None,None,None),
+            Err(_) => crate::diagnostics::record("push_config_unavailable", None, None, None, None),
         }
     }
     if let Some(c) = child.as_mut() {

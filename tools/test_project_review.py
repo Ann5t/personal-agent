@@ -6,11 +6,40 @@ from project_review import decide, extract_facts, project_review
 
 
 class ProjectReviewTests(unittest.TestCase):
+    def test_new_evidence_ids_survive_filtering_and_uncertainty_never_retires(self):
+        facts = [dict(line=2, quote="北门"), dict(line=6, quote="西门")]
+        guesses = [
+            dict(source="4:0", text="未知来源", conflicts=["doc:8:0"], replaces=["2:0"]),
+            dict(source="4:0", text="格式错", conflicts="2:0", replaces=["2:0"]),
+            dict(source="4:0", text="自己", conflicts=["4:0"]),
+            dict(source="4:0", text="地点待核", conflicts=["2:0","4:1","2:0"],
+                 replaces=["2:0"], related=["chat:7","2:0"]),
+            dict(source="4:1", text="另一个安排", related=["4:0"]),
+        ]
+        alerts = decide(4, facts, {"chat:7": ["地点"]}, {"2:0":"东门"}, lambda *_: guesses)
+        self.assertEqual(len(alerts), 2)
+        self.assertEqual(alerts[0]["replaces"], [])
+        self.assertEqual(alerts[0]["conflicts"], ["2:0","doc:4:3"])
+        self.assertEqual(alerts[0]["related"], ["chat:7","2:0","doc:4:3"])
+        self.assertEqual(alerts[1]["related"], ["doc:4:2"])
+
+    def test_unadopted_copy_cannot_retire_selected_notice(self):
+        facts = [dict(line=1, quote="改到西门")]
+        def suggestion(_, data):
+            self.assertIn("versions", data)
+            return [dict(source="4:0", text="地点变更", replaces=["2:0"])]
+        for selected in (2,4):
+            note = decide(4, facts, {}, {"2:0":"东门"}, suggestion, versions={"4":{"selected":selected}})[0]
+            self.assertEqual(note["conflicts"], ["2:0"] if selected == 2 else [])
+            self.assertEqual(note["replaces"], ["2:0"] if selected == 4 else [])
+
     def test_withdrawn_entries_keep_original_reference_numbers(self):
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
         db.executescript("""
             CREATE TABLE projects(id,name);
+            CREATE TABLE version_groups(project,name,selected);
+            CREATE TABLE version_members(asset);
             CREATE TABLE assets(id,name,project,room);
             CREATE TABLE source_tasks(asset,notes,state);
             INSERT INTO projects VALUES(1,'观测');
@@ -53,6 +82,8 @@ class ProjectReviewTests(unittest.TestCase):
         db = sqlite3.connect(":memory:")
         db.executescript("""
             CREATE TABLE projects(id,name);
+            CREATE TABLE version_groups(project,name,selected);
+            CREATE TABLE version_members(asset);
             CREATE TABLE rooms(id,project,folder);
             CREATE TABLE turns(seq,room,prompt,state);
             CREATE TABLE assets(id,name,project,room);

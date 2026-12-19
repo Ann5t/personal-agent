@@ -1,20 +1,22 @@
 # 个人助手
 
-**Slint 开发分支 · 2026 年 12 月 18 日**
+在自己的电脑或服务器上运行 AI 助手。主服务在线时，关掉电脑上的聊天窗口，仍可用手机追问、看结果。
 
-电脑发完消息就关窗，手机点通知回到同一条对话。已用独立服务端和鸿蒙真机走通，锁屏提醒仍待完善。
+[下载正式版 0.16.16](https://github.com/Ann5t/personal-agent/releases/tag/v0.16.16) · [安装与首次使用](#从哪一步开始) · [版本说明](docs/releases/0.16.16.md)
 
-[本次更新与实测](docs/releases/2026-12-18-slint-preview.md) · [试用与维护](docs/独立服务端与直连.md) · [首版进度](docs/首版盘点.md)
+> **Slint 源码预览** · 2026 年 12 月 19 日
+>
+> 可断网续写、指定计算设备，也可在恢复备份后重新配对，原草稿留在本机。锁屏提醒仍待真机验证。
+>
+> [直连与维护](docs/独立服务端与直连.md) · [更换服务端](docs/独立服务端与直连.md#更换服务端) · [实测与限制](docs/首版盘点.md)
 
-> 下方介绍的是已发布的 0.16.16。它的安装包、WebView 界面和连接流程与这个开发分支不同。
+## 正式版 0.16.16
 
 [![CI](https://github.com/Ann5t/personal-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Ann5t/personal-agent/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-**让你的手机调用自己的电脑，让 AI 在你离开后继续工作。**
+下方是 WebView 正式版。选一台电脑或服务器作为主服务，用一次性连接码接入其他设备。
 
-一个自己搭建的个人 AI 助手：选一台自己的电脑或服务器保存对话、项目和资料，手机、平板和其他电脑用一次性连接码加入。在外用手机追问、接着读、看结果；需要时把计算交给家里或办公室的指定电脑，在隔离环境里运行。**资料、依据、版本和进度留在同一份工作里，不被切成几个互不相通的工具。**
-
-[下载 0.16.16 正式版](https://github.com/Ann5t/personal-agent/releases/tag/v0.16.16) · [本版说明](docs/releases/0.16.16.md) · [从哪一步开始](#从哪一步开始) · [能做哪些事](#现在可以用到哪一步) · [许可证与安全边界](#许可证安全与参与)
+[功能与限制](#现在可以用到哪一步) · [许可证与安全边界](#许可证安全与参与)
 
 ![桌面端：项目和对话在同一处](docs/screens/current/desktop-chat.png)
 

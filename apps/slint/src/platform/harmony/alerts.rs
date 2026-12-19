@@ -24,8 +24,9 @@ pub extern "C" fn pa_watch_alerts(send: Option<Sink>) -> i32 {
     1
 }
 
-fn emit(event: Value) {
+fn emit(mut event: Value) {
     if let Some(sink) = *SINK.lock().unwrap() {
+        event["profile"] = json!(crate::profiles::current());
         let bytes = event.to_string();
         sink(bytes.as_ptr(), bytes.len());
     }
@@ -73,13 +74,15 @@ pub extern "C" fn pa_alert_state(ptr: *const u8, len: usize) -> i32 {
                 .and_then(|s| s.parse::<i64>().ok())
                 .filter(|n| *n > 0)
         };
+        let profile = v["profile"].as_str().unwrap_or_default();
         match v["event"].as_str() {
             Some("state") => {
                 attention::allow(v["enabled"] == true);
-                if let Some(seq) = number("sequence") {
+                if let Some(seq) = number("sequence") && profile == crate::profiles::current() {
                     let _ = POSTED.compare_exchange(0, seq, Ordering::AcqRel, Ordering::Relaxed);
                 }
             }
+            Some("register" | "received") if profile.is_empty() || profile != crate::profiles::current() => return -1,
             Some("register") => {
                 let enabled=v["enabled"]==true;
                 if enabled && (!attention::enabled() || v["token"].as_str().is_none_or(str::is_empty)) {
@@ -105,6 +108,10 @@ pub extern "C" fn pa_alert_state(ptr: *const u8, len: usize) -> i32 {
                 let (Some(room), Some(seq)) = (number("target"), number("sequence")) else {
                     return -1;
                 };
+                // The ability can receive a local Want before Slint starts.
+                if !crate::HOME.get().is_some_and(|home| crate::profiles::selected(home, profile)) {
+                    return -1;
+                }
                 attention::tap(room, seq);
                 let _ = POSTED.compare_exchange(seq, 0, Ordering::AcqRel, Ordering::Relaxed);
             }

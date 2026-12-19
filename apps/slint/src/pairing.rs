@@ -109,14 +109,36 @@ pub(super) fn input(raw: &str) -> anyhow::Result<Value> {
     })
 }
 
+#[cfg(any(test, not(target_env = "ohos")))]
 pub(super) fn invitation(raw: &str) -> anyhow::Result<Value> {
     anyhow::ensure!(!raw.starts_with("short:"), INVALID_INVITE);
     input(raw)
 }
 
+// Only the issuing screen accepts a compute invitation. It must never
+// produce an ordinary chat login or flow into the chat QR/file exporter.
+pub(super) fn valid_issued(raw: &str, worker: bool) -> bool {
+    if worker {
+        raw.strip_prefix("px1 ")
+            .is_some_and(|rest| parse(&format!("pa1 {rest}")).is_ok())
+    } else {
+        raw.starts_with("pa1 ") && parse(raw).is_ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_codes_never_pair_as_chat() {
+        let body = format!("localhost:3 {} {}", "1".repeat(64), "2".repeat(32));
+        let worker = format!("px1 {body}");
+        let chat = format!("pa1 {body}");
+        assert!(valid_issued(&chat, false) && valid_issued(&worker, true));
+        assert!(!valid_issued(&worker, false) && !valid_issued(&chat, true));
+        assert!(invitation(&worker).is_err());
+    }
 
     #[test]
     fn typing_checks_the_same_address_and_code_as_connect() {

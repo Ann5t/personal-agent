@@ -34,6 +34,7 @@ const kits = {
     publish: async card => { if (fail) throw Error('system unavailable'); sent.push(card); }
   } },
   'libpachat.so': { default: {
+    bindApp: dir => dir === '/app' ? 1 : -1,
     watchAlerts: cb => { listener = cb; return offline ? 0 : 1; }, stopAlerts: () => {},
     alertState: message => received.push(JSON.parse(message))
   } }
@@ -41,7 +42,7 @@ const kits = {
 const exportsForHost = {};
 const errors = [];
 new Function('require','exports','console',code)(name => kits[name],exportsForHost,{ error: s => errors.push(s) });
-const make = () => new exportsForHost.Alerts({ abilityInfo: { bundleName: 'test', name: 'main' } });
+const make = () => new exportsForHost.Alerts({ filesDir: '/app', abilityInfo: { bundleName: 'test', name: 'main' } });
 let app = make();
 async function event(event,extra = {}) {
   listener(JSON.stringify({event,...extra}));
@@ -74,7 +75,7 @@ async function run() {
   assert.equal(sent[0].notificationSlotType,2);
   assert.equal(sent[0].appMessageId,msg.messageId);
   assert.ok(!JSON.stringify(sent[0]).includes('私密内容'));
-  assert.deepEqual(received.at(-1),{ event:'received',sequence:msg.sequence });
+  assert.deepEqual(received.at(-1),{ event:'received',profile:'original',sequence:msg.sequence });
   await event('attention',msg);
   assert.equal(sent.length,1);
   app.open({parameters:{paNotice:'wrong'}});
@@ -84,7 +85,7 @@ async function run() {
   app = make();
   app.open(want);
   await app.pending;
-  assert.deepEqual(received.at(-1),{event:'open',sequence:msg.sequence,target:'2'});
+  assert.deepEqual(received.at(-1),{event:'open',profile:'original',sequence:msg.sequence,target:'2'});
   assert.deepEqual(cancelled,[301]);
   app.open(want);
   assert.equal(received.filter(x=>x.event==='open').length,1);
@@ -92,6 +93,25 @@ async function run() {
   assert.equal(sent.at(-1).notificationSlotType,3);
   await event('attention',{...msg,sequence:'12',kind:'failed'});
   assert.equal(sent.at(-1).notificationSlotType,2);
+  // The same sequence on a restored server must create its own card.
+  const staleWant = sent.at(-1).wantAgent.wants[0];
+  const restored = 'b'.repeat(32);
+  await event('connected', {profile:restored});
+  const before = sent.length;
+  await event('attention', {...msg, sequence:'12', profile:restored});
+  assert.equal(sent.length,before+1);
+  assert.deepEqual(received.at(-1),{event:'received',profile:restored,sequence:'12'});
+  await event('clear', {profile:'original'});
+  await event('attention', {...msg, profile:'original'});
+  app.open(staleWant);
+  await app.pending;
+  assert.equal(sent.length,before+1);
+  assert.equal(storage.get('profile'),restored);
+  assert.equal(received.filter(x=>x.event==='open').length,1);
+  app.open(sent.at(-1).wantAgent.wants[0]);
+  await app.pending;
+  assert.deepEqual(received.at(-1),{event:'open',profile:restored,target:'2',sequence:'12'});
+  await event('connected', {profile:'original'});
   fail = true;
   await event('attention',{...msg,sequence:'13'});
   assert.equal(errors.length,1);
@@ -151,6 +171,6 @@ async function run() {
   await event('connected');
   assert.equal(tokenCalls,2);
   assert.equal(prompt,1);
-  console.log('PASS simulated permission, denial, restart, recovery, opt-out, routing, failure and offline');
+  console.log('PASS simulated permission, denial, restart, recovery, opt-out, per-server routing, failure and offline');
 }
 run().catch(error => {console.error(error);process.exitCode=1;});

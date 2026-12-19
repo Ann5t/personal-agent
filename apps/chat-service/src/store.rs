@@ -3,10 +3,19 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::{fs::File, path::Path};
 
+struct StoreLock(File);
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        // Closing our descriptor alone may leave the lock held until a child execs.
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct Store {
     pub(crate) db: Connection,
     pub project: i64,
-    _guard: File,
+    // Fields drop in declaration order. Release exclusivity after SQLite closes.
+    _guard: StoreLock,
     pub active: i64,
     pub device: String,
 }
@@ -20,6 +29,7 @@ impl Store {
             .write(true)
             .open(dir.join("chat.lock"))?;
         guard.try_lock()?;
+        let guard = StoreLock(guard);
         let mut db = Connection::open(dir.join("chat.sqlite3"))?;
         ensure!(
             db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? <= 3,
@@ -83,6 +93,8 @@ impl Store {
         CREATE INDEX IF NOT EXISTS seen_by_room ON seen(room,seq);")?;
         crate::discovery::schema(&db)?;
         crate::recall::schema(&db)?;
+        crate::personal::schema(&db)?;
+        crate::versions::schema(&db)?;
         crate::lifecycle::schema(&db)?;
         crate::peers::schema(&db)?;
         crate::attention::schema(&db)?;
@@ -108,9 +120,15 @@ impl Store {
     }
     #[cfg(test)]
     pub fn begin(&mut self, remote: &str, prompt: &str) -> Result<i64> {
-        self.begin_queued(remote, prompt, None)
+        self.begin_queued(remote, prompt, None, None)
     }
-    pub fn begin_queued(&mut self, remote: &str, prompt: &str, queued: Option<i64>) -> Result<i64> {
+    pub fn begin_queued(
+        &mut self,
+        remote: &str,
+        prompt: &str,
+        queued: Option<i64>,
+        target: Option<&crate::execution::remote::Target>,
+    ) -> Result<i64> {
         ensure!(!prompt.trim().is_empty(), "empty message");
         let t = self.db.transaction()?;
         let room = if self.active == 0 {
@@ -135,6 +153,9 @@ impl Store {
             params![room, prompt],
         )?;
         let id = t.last_insert_rowid();
+        if let Some(target) = target {
+            target.attach(&t, id)?;
+        }
         t.execute(
             "UPDATE rooms SET last_seq=?1 WHERE id=?2",
             params![id, room],
@@ -217,30 +238,41 @@ impl Store {
     // continue to use the selected project, never this navigation index.
     pub fn index(&self) -> Result<Vec<Value>> {
         let mut stmt = self.db.prepare(
-            "SELECT id,title,folder,last_seq,project,(SELECT t.reply FROM discoveries d
-                JOIN turns t ON t.seq=d.initial WHERE d.room=rooms.id),
+            "SELECT id,CASE WHEN title LIKE '助手 · %' AND EXISTS(SELECT 1 FROM source_news
+                WHERE room=rooms.id AND retired=1) THEN '助手 · 原提醒已失效' ELSE title END,
+             folder,last_seq,project,(SELECT t.reply FROM discoveries d
+                JOIN turns t ON t.seq=d.initial WHERE d.room=rooms.id
+                  AND NOT EXISTS(SELECT 1 FROM source_news WHERE room=d.room AND retired=1)),
              EXISTS(SELECT 1 FROM discoveries d WHERE d.room=rooms.id AND rooms.last_seq>d.initial),
              EXISTS(SELECT 1 FROM news_state n WHERE n.room=rooms.id AND n.opened IS NOT NULL),
              (SELECT COALESCE(p.name,'独立对话') FROM discoveries d LEFT JOIN projects p ON p.id=d.project WHERE d.room=rooms.id),
              (SELECT strftime('%m-%d',n.created,'unixepoch','localtime') FROM news_state n WHERE n.room=rooms.id AND n.created>0),
              (SELECT d.initial FROM discoveries d WHERE d.room=rooms.id),
-             EXISTS(SELECT 1 FROM source_news n WHERE n.room=rooms.id AND n.retired=1)
+             EXISTS(SELECT 1 FROM source_news n WHERE n.room=rooms.id AND n.retired=1),
+             (SELECT d.project FROM discoveries d WHERE d.room=rooms.id),
+             (SELECT v.value FROM finding_feedback v WHERE v.room=rooms.id),
+             (SELECT v.revision FROM finding_feedback v WHERE v.room=rooms.id)
              FROM rooms
              ORDER BY (SELECT position FROM nav_order WHERE item=rooms.id),last_seq DESC,id DESC"
         )?;
         Ok(stmt.query_map([], |r| Ok(json!({
             "id":r.get::<_,i64>(0)?, "title":r.get::<_,String>(1)?,
             "folder":r.get::<_,String>(2)?, "seq":r.get::<_,i64>(3)?,
-            "project":r.get::<_,i64>(4)?, "assistant":r.get::<_,Option<String>>(5)?.is_some(), "retired":r.get::<_,bool>(11)?,
+            "project":r.get::<_,i64>(4)?, "assistant":r.get::<_,Option<i64>>(10)?.is_some(), "retired":r.get::<_,bool>(11)?,
             "excerpt":r.get::<_,Option<String>>(5)?, "continued":r.get::<_,bool>(6)?,
             "opened":r.get::<_,bool>(7)?, "origin":r.get::<_,Option<String>>(8)?,
-            "date":r.get::<_,Option<String>>(9)?, "initial":r.get::<_,Option<i64>>(10)?
+            "date":r.get::<_,Option<String>>(9)?, "initial":r.get::<_,Option<i64>>(10)?,
+            "discovery_project":r.get::<_,Option<i64>>(12)?, "feedback":r.get::<_,Option<String>>(13)?,
+            "feedback_revision":r.get::<_,Option<i64>>(14)?
         })))?.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn navigate(&mut self, id: i64) -> Result<()> {
-        let project = self.db.query_row("SELECT project FROM rooms WHERE id=?", [id], |r| r.get(0))?;
-        self.db.execute("UPDATE focus SET id=?,project=?", [id,project])?;
+        let project = self
+            .db
+            .query_row("SELECT project FROM rooms WHERE id=?", [id], |r| r.get(0))?;
+        self.db
+            .execute("UPDATE focus SET id=?,project=?", [id, project])?;
         self.project = project;
         self.active = id;
         Ok(())
@@ -257,15 +289,24 @@ impl Store {
              AND NOT EXISTS(SELECT 1 FROM discoveries WHERE room=rooms.id AND initial=rooms.last_seq)
              ORDER BY (SELECT position FROM nav_order WHERE item=rooms.id),last_seq DESC,id DESC"
         };
-        let mut keys = tx.prepare(sql)?.query_map([key], |r|r.get::<_,i64>(0))?
+        let mut keys = tx
+            .prepare(sql)?
+            .query_map([key], |r| r.get::<_, i64>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let from = keys.iter().position(|k|*k==key).ok_or_else(|| anyhow::anyhow!("unknown row"))?;
-        let to = (from as i64).saturating_add(delta).clamp(0,keys.len() as i64-1) as usize;
+        let from = keys
+            .iter()
+            .position(|k| *k == key)
+            .ok_or_else(|| anyhow::anyhow!("unknown row"))?;
+        let to = (from as i64)
+            .saturating_add(delta)
+            .clamp(0, keys.len() as i64 - 1) as usize;
         if from != to {
             keys.remove(from);
-            keys.insert(to,key);
+            keys.insert(to, key);
             let mut put = tx.prepare("INSERT OR REPLACE INTO nav_order VALUES(?,?)")?;
-            for (pos,k) in keys.iter().enumerate() { put.execute(params![k,pos as i64])?; }
+            for (pos, k) in keys.iter().enumerate() {
+                put.execute(params![k, pos as i64])?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -279,28 +320,49 @@ impl Store {
             )?)
     }
     #[cfg(test)]
-    pub fn recent(&self,limit:i64)->Result<Vec<Value>>{self.read_window(limit,0)}
+    pub fn recent(&self, limit: i64) -> Result<Vec<Value>> {
+        self.read_window(limit, 0)
+    }
 
     // End a reading window after the requested number of *turns in this room*.
     // Zero follows the tail. Never use a global sequence number as a row count.
-    pub fn window_after(&self, at:i64, count:i64)->Result<i64> {
+    pub fn window_after(&self, at: i64, count: i64) -> Result<i64> {
         use rusqlite::OptionalExtension;
-        let edge = self.db.query_row(
-            "SELECT seq FROM turns WHERE room=? AND seq>? ORDER BY seq LIMIT 1 OFFSET ?",
-            params![self.active,at,count-1], |r|r.get::<_,i64>(0)).optional()?;
-        if let Some(edge)=edge && self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM turns WHERE room=? AND seq>?)",
-            params![self.active,edge],|r|r.get::<_,bool>(0))? {Ok(edge)}else{Ok(0)}
+        let edge = self
+            .db
+            .query_row(
+                "SELECT seq FROM turns WHERE room=? AND seq>? ORDER BY seq LIMIT 1 OFFSET ?",
+                params![self.active, at, count - 1],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?;
+        if let Some(edge) = edge
+            && self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM turns WHERE room=? AND seq>?)",
+                params![self.active, edge],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            Ok(edge)
+        } else {
+            Ok(0)
+        }
     }
 
-    pub fn read_window(&self, limit: i64, through:i64) -> Result<Vec<Value>> {
+    pub fn read_window(&self, limit: i64, through: i64) -> Result<Vec<Value>> {
         let mut s = self.db.prepare(
-            "SELECT prompt,reply,state,seq,EXISTS(SELECT 1 FROM prior_reads WHERE turn=turns.seq)
+            "SELECT prompt,CASE WHEN seq=(SELECT d.initial FROM discoveries d JOIN source_news n
+                  ON d.room=n.room WHERE d.room=?1 AND n.retired=1)
+                  THEN '这条提醒已更新或来源已移除。请到助手查看最新消息。' ELSE reply END,
+             state,seq,EXISTS(SELECT 1 FROM prior_reads WHERE turn=turns.seq)
              FROM turns WHERE room=?1 AND seq<=?3 ORDER BY seq DESC LIMIT ?2",
         )?;
         let mut out=s.query_map([self.active,limit,if through>0{through}else{i64::MAX}],|r|Ok(json!({"prompt":r.get::<_,String>(0)?,"reply":r.get::<_,String>(1)?,"state":r.get::<_,String>(2)?,"seq":r.get::<_,i64>(3)?,"recalled":r.get::<_,bool>(4)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
         for row in &mut out {
-            if let Some(seq)=row["seq"].as_i64(){crate::execution::summary(&self.db,seq,row)?;}
+            if let Some(seq) = row["seq"].as_i64() {
+                crate::execution::summary(&self.db, seq, row)?;
+                crate::personal::summary(&self.db, seq, row)?;
+            }
         }
         out.reverse();
         Ok(out)
@@ -344,11 +406,11 @@ mod tests {
         assert_eq!(s.index()?[0]["project"], project);
         assert!(s.manage("open", room, "").is_err());
         let other = s.begin("other", "独立问题")?;
-        s.finish(other,"不共享","complete")?;
+        s.finish(other, "不共享", "complete")?;
         let independent = s.active;
         s.reorder(room, 1)?;
         assert!(s.reorder(9999, -1).is_err());
-        assert_eq!((s.project,s.active),(0,independent));
+        assert_eq!((s.project, s.active), (0, independent));
         s.navigate(room)?;
         assert_eq!((s.project, s.active), (project, room));
         assert!(s.navigate(-1).is_err());
@@ -365,7 +427,11 @@ mod tests {
         s.manage("open", 0, "")?;
         s.begin("b", "二")?;
         assert_eq!(s.recent(30)?.len(), 1);
-        assert!(s.index()?.iter().any(|room|room["id"]==first && room["title"]=="一"));
+        assert!(
+            s.index()?
+                .iter()
+                .any(|room| room["id"] == first && room["title"] == "一")
+        );
         s.manage("rename", first, "历史")?;
         for folder in ["archive", "trash", "inbox"] {
             s.manage("move", first, folder)?;
@@ -374,6 +440,21 @@ mod tests {
             assert_eq!(s.recent(30)?[0]["reply"], "正文");
         }
         assert_eq!(s.thread()?.as_deref(), Some("a"));
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn immediate_reopen_while_a_child_still_has_the_lock_descriptor() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        // Model the duplicate that exists between another thread's fork and exec.
+        let inherited = store._guard.0.try_clone()?;
+        assert!(Store::open(dir.path()).is_err());
+        drop(store);
+        let reopened = Store::open(dir.path())?;
+        drop(inherited);
+        assert!(Store::open(dir.path()).is_err());
+        drop(reopened);
         Ok(())
     }
     #[test]

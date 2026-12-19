@@ -1,6 +1,6 @@
 import unittest
 from unittest.mock import Mock
-from discovery_job import run
+from discovery_job import from_inbox, run
 
 NEXT = "2099-01-01T00:00:00+00:00"
 
@@ -10,6 +10,40 @@ def reader(ids, query):
 
 
 class WorkerTest(unittest.TestCase):
+    def test_feedback_changes_private_decision_and_never_goes_to_search(self):
+        inbox = [dict(text="过期演出的回放", opened=True, feedback=""),
+                 dict(text="私人的研究线索", opened=False, feedback="less"),
+                 dict(text="日程更正", opened=True, feedback="useful")]
+        item = dict(title="旧活动", text="只剩报名入口", urls=["https://example.org/past"])
+        reference = dict(id=1, quote="private feedback")
+        expected = [dict(message=1, value="less"), dict(message=2, value="useful")]
+        stages = []
+        def inspect(prompt, payload, live):
+            if live:
+                self.assertEqual(set(payload), {"public_queries", "now"})
+                self.assertNotIn("研究线索", str(payload))
+                stages.append("search")
+                return dict(items=[item], next=NEXT), [dict(type="search")], {}
+            self.assertEqual(payload["feedback"], expected)
+            self.assertIn("少推", prompt)
+            if "candidates" in payload:
+                self.assertEqual(payload["delivered"][1], inbox[1]["text"])
+                if "catalog" in payload:
+                    return dict(evidence=[]), [], {}
+                stages.append("review")
+                return dict(votes=[dict(id=0, send=False, reason="没有新增价值")]), [], {}
+            self.assertEqual(payload["known"][2], inbox[2]["text"])
+            if not stages:
+                stages.append("plan")
+                return dict(ids=[1]), [], {}
+            return dict(search=True, next=NEXT, queries=["公开展览"], evidence=[reference]), [], {}
+        self.assertEqual(from_inbox(reader, inbox, inspect)["items"], [])
+        self.assertEqual(stages, ["plan", "search", "review"])
+
+    def test_external_action_in_private_planning_aborts_the_pass(self):
+        with self.assertRaises(ValueError):
+            run(reader, [], Mock(return_value=(dict(search=False), [dict(type="search")], {})))
+
     def test_private_review_and_abstention(self):
         for send in [True, False]:
             history = ["earlier message"]

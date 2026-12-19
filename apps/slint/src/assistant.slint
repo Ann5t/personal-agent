@@ -17,11 +17,15 @@ export component AssistantFeed inherits Rectangle {
     callback close();
     callback read(int);
     callback choose(int,bool);
+    callback react(int,int,string);
+    in-out property<string> notice;
+    private property<int> rating;
     background:Ink.paper;
     private property<bool> editing;
     private property<length> side:max(8px,(self.width - root.inset-left - root.inset-right - 680px)/2);
-    changed visible=>{if !self.visible {self.editing=false;}}
+    changed visible=>{if !self.visible {self.editing=false;self.rating=0;self.notice="";}}
     public function back()->bool{
+        if root.rating!=0 {root.rating=0;return true;}
         if root.editing { root.editing=false; return true; }
         return false;
     }
@@ -37,7 +41,7 @@ export component AssistantFeed inherits Rectangle {
             if !root.sidebar:Tool {compact:true;icon:@image-url("icons/panel.svg");label:"导航";go=>{root.navigate();}}
             Text {text:root.editing ? "跟进范围" : "助手";font-size:18px;font-weight:600;color:Ink.text;vertical-alignment:center;horizontal-stretch:1;}
             Tool {label:root.editing?"完成":"跟进范围";muted:!root.editing;primary:root.editing;
-                go=>{root.editing=!root.editing;feed.content-y=0px;}}
+                go=>{root.editing=!root.editing;root.rating=0;root.notice="";feed.content-y=0px;}}
             if !root.editing:Tool {label:"返回";icon:@image-url("icons/close.svg");compact:true;muted:true;go=>{root.close();}}
         }
         Rectangle {
@@ -46,6 +50,7 @@ export component AssistantFeed inherits Rectangle {
                 vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;content-width:self.visible-width;
                 VerticalLayout {
                     alignment:start;padding-left:root.side;padding-right:root.side;padding-bottom:20px;
+                    if root.notice!="":Text {text:root.notice;wrap:word-wrap;color:Ink.warning;font-size:14px;}
                     if !root.editing && root.entries.length==0:VerticalLayout {
                         padding-top:30px;spacing:10px;
                         Text {text:"还没有新发现";font-size:16px;font-weight:600;color:Ink.text;}
@@ -68,9 +73,33 @@ export component AssistantFeed inherits Rectangle {
                                 }
                                 FlowText {value:item.title;size:Ink.size + 2;strong:true;}
                                 if item.excerpt!="":FlowText {value:item.excerpt;}
-                                Text {text:item.continued?"继续对话  ›":"回复  ›";font-size:14px;color:Ink.accent;}
+                                actions:=HorizontalLayout {
+                                    height:Ink.target;spacing:3px;
+                                    if root.rating!=item.id:Tool {
+                                        label:item.continued?"继续对话  ›":"回复  ›";quiet:true;selected:true;
+                                        enabled:root.available;go=>{root.read(item.id);}
+                                    }
+                                    Rectangle {horizontal-stretch:1;}
+                                    if root.configured && item.followed && root.rating!=item.id:Tool {
+                                        label:item.feedback=="less"?"少推这类 · 撤销":item.feedback=="useful"?"有用 · 撤销":"反馈";
+                                        muted:item.feedback=="";enabled:root.available;
+                                        go=>{if item.feedback=="" {root.rating=item.id;} else {root.react(item.id,item.feedback-revision,"");}}
+                                    }
+                                    if root.rating==item.id && item.followed:Tool {
+                                        label:"有用";enabled:root.available;
+                                        go=>{root.rating=0;root.react(item.id,item.feedback-revision,"useful");}
+                                    }
+                                    if root.rating==item.id && item.followed:Tool {
+                                        label:"少推这类";enabled:root.available;
+                                        go=>{root.rating=0;root.react(item.id,item.feedback-revision,"less");}
+                                    }
+                                    if root.rating==item.id:Tool {
+                                        icon:@image-url("icons/close.svg");compact:true;muted:true;label:"收起反馈";go=>{root.rating=0;}
+                                    }
+                                }
                             }
                             hit:=TouchArea {
+                                x:0px;y:0px;height:parent.height - 16px - actions.height;
                                 enabled:root.available;mouse-cursor:pointer;
                                 accessible-role:button;accessible-label:item.title+"，"+(item.continued?"继续对话":"回复");
                                 accessible-action-default=>{if root.available {root.read(item.id);}}

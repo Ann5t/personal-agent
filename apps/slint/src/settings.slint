@@ -3,7 +3,7 @@ import {Ink} from "transcript.slint";
 import {Tool} from "chrome.slint";
 import {ReadingTrack} from "compose.slint";
 
-export struct Peer { code:string, name:string, online:bool, local:bool, platform:string, blocked:bool, last:string }
+export struct Peer { code:string, name:string, online:bool, local:bool, platform:string, blocked:bool, last:string, executor:bool }
 
 // On a phone settings temporarily take the reading surface. On a large
 // screen the same content stays near the center while the conversation waits.
@@ -14,6 +14,9 @@ export component Preferences inherits Rectangle {
     in property<[Peer]> devices;
     in property<bool> online;
     in property<string> endpoint;
+    in property<string> server;
+    in property<bool> unsaved;
+    callback change-server();
     in property<image> qr;
     in property<string> digits;
     property<bool> issued:invite && digits!="";
@@ -30,6 +33,8 @@ export component Preferences inherits Rectangle {
     private property<int> page;
     private property<Peer> selected;
     private property<bool> invite:page==2;
+    private property<bool> worker;
+    out property<int> ticket-kind:root.invite ? (root.worker ? 2 : 1) : 0;
     private property<bool> typing:page==1 || (page==2 && !issued);
     private property<bool> compact:(root.width - root.left - root.right<530px || root.pane-height<460px) && (root.page==4 || root.pane-height<320px);
     private property<length> space:root.width - root.left - root.right;
@@ -50,10 +55,14 @@ export component Preferences inherits Rectangle {
     public function input-at(y:float)->bool {
         return root.typing && y*1px>=field.absolute-position.y && y*1px<field.absolute-position.y+field.height;
     }
+    function start-invite(execution:bool){
+        root.worker=execution;root.page=2;root.feedback="";field.text=root.endpoint;
+        if field.text=="" {field.focus();} else {root.save();}
+    }
     function save(){
         if !root.online {return;}
         if root.invite {
-            if field.text!="" {root.feedback="正在准备邀请…";root.action("invite","",field.text);}
+            if field.text!="" {root.feedback="正在准备邀请…";root.action(root.worker?"invite_executor":"invite","",field.text);}
         }else{
             root.action(root.page==1 ? "name" : root.selected.blocked ? "enable" : "disable",root.selected.code,field.text);
             root.back();
@@ -64,7 +73,7 @@ export component Preferences inherits Rectangle {
     shell:=Rectangle {
         width:root.compact?root.space:min(root.page==4 ? 490px : 406px,root.space - 28px);
         height:root.compact ? root.pane-height : min(root.pane-height - 30px,root.page==4 ?
-            min(716px,240px + Ink.target + (max(Ink.target + 16px,58px) + 6px)*root.devices.length + (root.feedback=="" ? 0px : 28px)) :
+            min(760px,240px + Ink.target + (root.server=="" ? 0px : Ink.target + 24px) + (max(Ink.target + 16px,58px) + 6px)*root.devices.length + (root.feedback=="" ? 0px : 28px)) :
             form.preferred-height);
         x:root.left + (root.width - root.left - root.right - self.width)/2;y:root.cap + (root.pane-height - self.height)/2;
         background:Ink.paper;border-radius:root.compact ? 0px : 18px;
@@ -78,12 +87,12 @@ export component Preferences inherits Rectangle {
                 height:Ink.target;spacing:5px;
                 if root.page!=4 && root.compact:Tool {label:"返回";icon:@image-url("icons/back.svg");compact:true;go=>{root.back();}}
                 Text {
-                    text:root.page==4 ? "设置" : root.invite ? "连接新设备" : root.page==1 ? "设备名称" : root.selected.blocked ? "恢复这台设备？" : "停用这台设备？";
+                    text:root.page==4 ? "设置" : root.invite ? (root.worker ? "添加计算设备" : "连接聊天设备") : root.page==1 ? "设备名称" : root.selected.blocked ? "恢复这台设备？" : "停用这台设备？";
                     font-size:18px;font-weight:600;horizontal-stretch:1;vertical-alignment:center;color:Ink.text;
                 }
                 if root.page==4:Tool {label:"关闭";icon:@image-url("icons/close.svg");compact:true;muted:true;go=>{root.close();}}
             }
-            if root.page!=4 && root.page!=1 && root.pane-height>320px:Text {
+            if root.page!=4 && root.page!=1 && (root.pane-height>320px || (root.worker && root.issued)):Text {
                 overflow:elide;text:root.issued?field.text:root.invite?"填写新设备可访问的服务端地址和端口。":root.selected.name;
                 color:Ink.dim;font-size:14px;wrap:word-wrap;
             }
@@ -97,7 +106,7 @@ export component Preferences inherits Rectangle {
                     key-pressed(e)=>{if e.text==Key.Escape {root.back();return accept;}return reject;}
                 }
             }
-            if root.issued:HorizontalLayout {
+            if root.issued && !root.worker:HorizontalLayout {
                 alignment:center;spacing:12px;
                 if root.pane-height>440px || root.space>520px:Image {
                     width:min(192px,max(96px,root.pane-height - 250px));height:self.width;
@@ -109,12 +118,16 @@ export component Preferences inherits Rectangle {
                     Text {text:root.digits;color:Ink.text;font-size:20px;font-weight:600;}
                 }
             }
-            if root.issued && (root.pane-height>440px || root.space<=520px):Text {
+            if root.issued && (root.worker || root.pane-height>440px || root.space<=520px):Text {
                 text:root.digits;color:Ink.text;font-size:22px;font-weight:600;horizontal-alignment:center;
             }
             if root.page!=4 && (root.pane-height>250px || root.page==3):Text {
-                text:root.invite ? "仅限自己的设备使用。连接后可访问聊天、资料及管理设备。邀请 10 分钟内有效，仅可用一次。" :
+                text:root.invite && root.worker ? (root.issued ?
+                    "在 Linux 电脑运行 agent-chat-service --executor，输入地址、空格和连接码。10 分钟内仅可用一次。只接收程序和所需文件。" :
+                    "只添加你信任的 Linux 电脑。它会收到计算程序和所需文件，无法浏览对话。") :
+                    root.invite ? "仅限自己的设备使用。连接后可访问聊天、资料及管理设备。邀请 10 分钟内有效，仅可用一次。" :
                     root.page==1 ? "只在 Personal Agent 中显示。" :
+                    root.selected.executor ? (root.selected.blocked ? "再次启动执行端后，这台电脑可以接收新的计算任务。" : "这台电脑将停止接收任务。正在计算的结果可能无法确认，程序不会自动重跑。") :
                     root.selected.blocked ? "原有配对将重新生效。设备上线后可再次访问你的对话和资料。" :
                     "这台设备会断开，无法再读取和发送消息。已经离线保存的内容不能远程擦除。";
                 color:Ink.text;wrap:word-wrap;font-size:14px;
@@ -122,7 +135,7 @@ export component Preferences inherits Rectangle {
             if root.issued:HorizontalLayout {
                 height:Ink.target;alignment:end;spacing:8px;
                 Tool {label:"修改地址";muted:true;go=>{root.action("discard","","");root.feedback="";field.focus();}}
-                if root.supports-files:Tool {label:"保存邀请文件";muted:true;go=>{root.action("export","","");}}
+                if root.supports-files && !root.worker:Tool {label:"保存邀请文件";muted:true;go=>{root.action("export","","");}}
                 Tool {label:"完成";primary:true;go=>{root.back();}}
             }
             if root.page!=4 && !root.issued:HorizontalLayout {
@@ -132,8 +145,8 @@ export component Preferences inherits Rectangle {
                     danger:root.page==3 && !root.selected.blocked;primary:true;
                     enabled:root.online && (!root.typing || field.text!="");go=>{root.save();}}
             }
-            if !root.online || root.feedback!="":Text {
-                text:!root.online?"正在重新连接…":root.feedback;wrap:word-wrap;color:Ink.dim;font-size:14px;
+            if root.feedback!="" && (root.online || root.server==""):Text {
+                text:root.feedback;wrap:word-wrap;color:Ink.dim;font-size:14px;
             }
             Rectangle {
                 visible:root.page==4;vertical-stretch:root.page==4?1:0;min-height:0px;preferred-height:0px;
@@ -161,12 +174,22 @@ export component Preferences inherits Rectangle {
                             Text {text:Ink.touch?"系统通知":"后台任务栏提醒";vertical-alignment:center;horizontal-stretch:1;font-size:14px;color:Ink.text;}
                             Tool {label:root.alerts-enabled?"已开启":"开启";selected:root.alerts-enabled;quiet:true;go=>{root.toggle-alerts();}}
                         }
+                        if root.server!="":HorizontalLayout {
+                            height:Ink.target + 8px;spacing:8px;
+                            VerticalLayout {
+                                alignment:center;spacing:2px;horizontal-stretch:1;min-width:0px;
+                                Text {text:root.online?"当前服务端":"服务端未连接";font-size:14px;color:Ink.text;}
+                                Text {text:root.server;font-size:12px;color:Ink.dim;overflow:elide;}
+                            }
+                            Tool {label:"更换";selected:true;quiet:true;enabled:!root.unsaved;go=>{root.close();root.change-server();}}
+                        }
+                        if root.unsaved:Text {text:"请先保存草稿，再更换服务端。";color:Ink.warning;wrap:word-wrap;font-size:13px;}
                         Rectangle {height:9px;}
                         HorizontalLayout {
                             height:Ink.target;
                             Text {text:"我的设备";font-weight:600;font-size:14px;horizontal-stretch:1;color:Ink.text;vertical-alignment:center;}
-                            Tool {label:"连接新设备";icon:@image-url("icons/plus.svg");enabled:root.online;
-                                go=>{root.page=2;root.feedback="";field.text=root.endpoint;if field.text=="" {field.focus();} else {root.save();}}}
+                            Tool {label:"连接聊天设备";enabled:root.online;go=>{root.start-invite(false);}}
+                            Tool {label:"添加计算设备";enabled:root.online;go=>{root.start-invite(true);}}
                         }
                         for peer in root.devices:VerticalLayout {
                             Rectangle {height:1px;background:Ink.rule;}
@@ -178,7 +201,7 @@ export component Preferences inherits Rectangle {
                                 VerticalLayout {
                                     horizontal-stretch:1;alignment:center;spacing:4px;
                                     Text {text:peer.name;overflow:elide;font-size:15px;color:Ink.text;}
-                                    Text {text:peer.local?"这台设备":peer.blocked?"已停用":peer.online && root.online?"在线":"上次连接  "+peer.last;overflow:elide;font-size:12px;color:peer.online && root.online?Ink.accent:Ink.dim;}
+                                    Text {text:peer.local?"这台设备": (peer.executor?"计算 · Linux · ":"") + (peer.blocked?"已停用":peer.online && root.online?"在线":"上次连接  "+peer.last);overflow:elide;font-size:12px;color:peer.online && root.online && !peer.blocked?Ink.accent:Ink.dim;}
                                 }
                                 Tool {compact:true;icon:@image-url("icons/write.svg");muted:true;label:"修改设备名";enabled:root.online;
                                     go=>{root.selected=peer;root.feedback="";root.page=1;field.text=peer.name;field.focus();field.select-all();}}
@@ -190,6 +213,46 @@ export component Preferences inherits Rectangle {
                 }
                 ReadingTrack {transient:Ink.touch;dim:Ink.dim;viewport:body.visible-height;extent:body.content-height;offset:body.content-y;x:parent.width - self.width + 5px;
                     scroll-to(y)=>{body.content-y=clamp(y,min(0px,body.visible-height - body.content-height),0px);}}
+            }
+        }
+    }
+}
+
+export component ServerChoice inherits Rectangle {
+    in property<string> current;
+    in property<[string]> saved;
+    in property<bool> working;
+    in property<string> problem;
+    callback cancel();
+    callback select(int);
+    background:Ink.paper;
+    TouchArea {}
+    VerticalLayout {
+        width:min(392px,parent.width - 32px);x:(parent.width - self.width)/2;
+        height:min(parent.height - 12px, self.preferred-height);
+        y:max(6px,(parent.height - self.height)*0.42);spacing:8px;
+        HorizontalLayout {
+            height:Ink.target;
+            Text {text:"更换服务端";color:Ink.text;font-size:20px;font-weight:600;horizontal-stretch:1;vertical-alignment:center;}
+            Tool {label:"取消";muted:true;enabled:!root.working;go=>{root.cancel();}}
+        }
+        ScrollView {
+            horizontal-scrollbar-policy:always-off;vertical-scrollbar-policy:always-off;
+            content-width:self.visible-width;min-height:0px;
+            preferred-height:body.preferred-height;
+            body:=VerticalLayout {
+                alignment:start;spacing:10px;
+                Text {text:"当前  "+root.current;color:Ink.dim;wrap:word-wrap;font-size:14px;}
+                Text {text:"恢复备份后，请用新邀请连接。原连接的草稿留在本机，不会带到新服务端。";
+                    font-size:14px;color:Ink.text;wrap:word-wrap;}
+                Tool {label:"用新邀请连接";wide:true;primary:true;enabled:!root.working;go=>{root.select(0);}}
+                if root.problem!="":Text {text:root.problem;wrap:word-wrap;color:Ink.warning;font-size:14px;}
+                if root.saved.length>0:Text {height:34px;vertical-alignment:bottom;text:"已保存的连接";color:Ink.dim;font-size:13px;font-weight:600;}
+                for server[i] in root.saved:Tool {
+                    label:server=="" ? "无法读取此连接" : server;
+                    wide:true;wrap-label:true;selected:true;enabled:!root.working && server!="";
+                    go=>{root.select(i+1);}
+                }
             }
         }
     }

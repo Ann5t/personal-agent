@@ -85,15 +85,25 @@ impl Store {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut stmt = self.db.prepare(
-            "SELECT a.id, a.name, a.kind, a.room IS NULL, a.turn IS NULL AND a.room IS NOT NULL,
+            "WITH numbered AS (
+                SELECT seq,row_number() OVER(ORDER BY seq) ordinal FROM turns
+                WHERE room=?2 AND EXISTS(SELECT 1 FROM assets WHERE room=?2 AND turn IS NOT NULL))
+             SELECT a.id, a.name, a.kind, a.room IS NULL, a.turn IS NULL AND a.room IS NOT NULL,
                     a.bytes, a.pages, coalesce(c.running,0), coalesce(c.status,''), c.html IS NOT NULL,
                     s.state, s.notes, (SELECT json_group_array(idx) FROM seen_notes WHERE asset=a.id),
                     CASE WHEN a.room IS NULL AND u.digest IS NOT NULL THEN
                       (SELECT count(*) FROM uploads u2 JOIN assets b ON b.id=u2.asset
                        WHERE u2.digest=u.digest AND b.project=a.project AND b.room IS NULL AND b.kind!='loading')
-                    ELSE 1 END, s.source
+                    ELSE 1 END, s.source,
+                    a.room IS NOT NULL AND a.turn IS NOT NULL AND u.digest IS NOT NULL AND EXISTS(
+                      SELECT 1 FROM uploads u2 JOIN assets b ON b.id=u2.asset WHERE u2.digest=u.digest
+                        AND b.project=a.project AND b.room IS NULL AND b.kind!='loading'),
+                    numbered.ordinal,
+                    (SELECT coalesce(tt.label,'主服务') FROM calculations c LEFT JOIN turn_targets tt ON tt.turn=c.turn
+                     WHERE c.turn=a.turn AND c.asset=a.id)
              FROM assets a LEFT JOIN source_tasks s ON s.asset=a.id
              LEFT JOIN conversions c ON c.pdf=a.id LEFT JOIN uploads u ON u.asset=a.id
+             LEFT JOIN numbered ON numbered.seq=a.turn AND a.room=?2
              WHERE a.project=?1 AND (a.room IS NULL OR a.room=?2)
                AND (a.turn IS NOT NULL OR NOT EXISTS(SELECT 1 FROM drafts_owner WHERE asset=a.id AND device!=?3))
                AND a.kind!='loading' AND a.id NOT IN (SELECT asset FROM repeated_material)
@@ -108,10 +118,18 @@ impl Store {
                 "converted": r.get::<_, bool>(9)?, "state": r.get::<_, Option<String>>(10)?,
                 "notes": r.get::<_, Option<String>>(11)?.and_then(|s| serde_json::from_str::<Value>(&s).ok()),
                 "seen": r.get::<_, String>(12).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()),
-                "copies": r.get::<_, i64>(13)?, "source": r.get::<_, Option<String>>(14)?
+                "copies": r.get::<_, i64>(13)?, "source": r.get::<_, Option<String>>(14)?,
+                "in_project": r.get::<_, bool>(15)?, "ordinal":r.get::<_,Option<i64>>(16)?,
+                "generated_by": r.get::<_,Option<String>>(17)?
             }))
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
         crate::media::resolve(&mut files);
+        let versions = crate::versions::catalog(&self.db, self.project)?;
+        for file in &mut files {
+            if let Some(v) = file["id"].as_i64().and_then(|id| versions.get(&id)) {
+                file["version"] = v.clone();
+            }
+        }
         Ok(json!({"event":"library","project":self.project,"projects":projects,"files":files}))
     }
     pub fn upload(&self, name: &str, shared: bool) -> Result<i64> {
@@ -191,6 +209,57 @@ impl Store {
         })?;
         Ok(data)
     }
+    fn content_digest(&self, id: i64) -> Result<String> {
+        let mut hash = Sha256::new();
+        self.chunks(id, |chunk| {
+            hash.update(chunk);
+            Ok(())
+        })?;
+        Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    }
+    // Copy only a sent attachment in this conversation, including an exported
+    // calculation. Moving the conversation later must not move the shared copy.
+    pub fn save_to_project(&self, id: i64, expected: i64) -> Result<Option<String>> {
+        ensure!(
+            expected > 0 && expected == self.project && self.active > 0,
+            "project changed"
+        );
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let (name, size, digest) = tx.query_row(
+            "SELECT a.name,a.bytes,u.digest FROM assets a JOIN rooms r ON r.id=a.room
+             JOIN turns t ON t.seq=a.turn AND t.room=r.id LEFT JOIN uploads u ON u.asset=a.id
+             WHERE a.id=? AND a.project=? AND a.room=? AND r.project=a.project AND r.folder='inbox'
+             AND a.kind IN ('text','original') AND t.state!='running'",
+            params![id, expected, self.active],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )?;
+        let digest = match digest {
+            Some(digest) => digest,
+            None => {
+                let value = self.content_digest(id)?;
+                tx.execute(
+                    "INSERT INTO uploads VALUES(?,?,?)",
+                    params![id, self.device, value],
+                )?;
+                value
+            }
+        };
+        let new = self.upload(&name, true)?;
+        tx.execute(
+            "INSERT INTO uploads VALUES(?,?,?)",
+            params![new, self.device, digest],
+        )?;
+        Self::finish_staged(tx, new, size, Some(id))
+    }
     pub fn finish_upload(&self, id: i64, expected: i64) -> Result<Option<String>> {
         let size: i64 = self.db.query_row(
             "SELECT coalesce(sum(length(data)),0) FROM parts WHERE asset=?1",
@@ -205,39 +274,49 @@ impl Store {
             })
             .optional()?
         {
-            let mut hash = Sha256::new();
-            self.chunks(id, |chunk| {
-                hash.update(chunk);
-                Ok(())
-            })?;
-            ensure!(
-                hash.finalize()
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<String>()
-                    == digest,
-                "content changed"
-            );
+            ensure!(self.content_digest(id)? == digest, "content changed");
         }
         // Serialize commits after verifying bytes, even when two devices uploaded concurrently.
-        let tx = rusqlite::Transaction::new_unchecked(&self.db, rusqlite::TransactionBehavior::Immediate)?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        Self::finish_staged(tx, id, size, None)
+    }
+    fn finish_staged(
+        tx: rusqlite::Transaction<'_>,
+        id: i64,
+        size: i64,
+        copy: Option<i64>,
+    ) -> Result<Option<String>> {
         let (name, shared): (String, bool) = tx.query_row(
             "SELECT name,room IS NULL FROM assets WHERE id=? AND kind='loading'",
             [id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        if shared && let Some(existing) = tx.query_row(
-            "SELECT a.name FROM uploads u JOIN assets a ON a.id=u.asset
+        if shared
+            && let Some(existing) = tx
+                .query_row(
+                    "SELECT a.name FROM uploads u JOIN assets a ON a.id=u.asset
              WHERE u.digest=(SELECT digest FROM uploads WHERE asset=?1)
                AND a.project=(SELECT project FROM assets WHERE id=?1)
                AND a.room IS NULL AND a.kind!='loading'
              ORDER BY (a.kind='text') DESC,a.id LIMIT 1",
-            [id], |r| r.get::<_,String>(0)
-        ).optional()? {
+                    [id],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+        {
             tx.execute("DELETE FROM parts WHERE asset=?", [id])?;
             tx.execute("DELETE FROM assets WHERE id=? AND kind='loading'", [id])?;
             tx.commit()?;
             return Ok(Some(existing));
+        }
+        if let Some(from) = copy {
+            tx.execute(
+                "INSERT INTO parts(asset,data) SELECT ?,data FROM parts WHERE asset=? ORDER BY idx",
+                [id, from],
+            )?;
         }
         let kind = if shared && crate::media::audio(&name) {
             crate::media::enqueue(&tx, id, "audio")?;
@@ -379,6 +458,9 @@ impl Store {
         Ok(found)
     }
     pub fn open_reference(&self, id: i64, loc: &str) -> Result<Value> {
+        if let Some(idx) = loc.strip_prefix("note:") {
+            return crate::discovery::notes::compare_note(&self.db, self.project, id, idx.parse()?);
+        }
         let (loc, label) = loc.split_once('|').unwrap_or((loc, ""));
         let archived = loc.starts_with("~@");
         let loc = loc.strip_prefix('~').unwrap_or(loc);
@@ -386,7 +468,9 @@ impl Store {
             return self.preview(id, loc);
         };
         let n = line.parse::<i64>()?;
-        if let Some(view)=crate::discovery::notes::evidence(&self.db,self.active,seq.parse()?,id,n)?{
+        if let Some(view) =
+            crate::discovery::notes::evidence(&self.db, self.active, seq.parse()?, id, n)?
+        {
             return Ok(view);
         }
         let mut preview = self.preview(id, line)?;
@@ -546,7 +630,9 @@ impl Store {
     // The user confirms the number of stored copies, never an unconstrained
     // digest deletion. A local draft and a transfer in progress are singletons.
     pub fn remove_material(&mut self, id: i64, expected: i64) -> Result<()> {
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let digest: Option<String> = tx.query_row(
             "SELECT CASE WHEN room IS NULL AND kind!='loading' THEN u.digest END
              FROM assets a LEFT JOIN uploads u ON u.asset=a.id
@@ -556,35 +642,55 @@ impl Store {
             params![id, self.project, self.active, self.device], |r| r.get(0)
         )?;
         let ids = if let Some(hash) = digest {
-            tx.prepare("SELECT a.id FROM assets a JOIN uploads u ON u.asset=a.id
-                        WHERE project=? AND room IS NULL AND kind!='loading' AND u.digest=?")?
-                .query_map(params![self.project, hash], |r| r.get::<_,i64>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?
+            tx.prepare(
+                "SELECT a.id FROM assets a JOIN uploads u ON u.asset=a.id
+                        WHERE project=? AND room IS NULL AND kind!='loading' AND u.digest=?",
+            )?
+            .query_map(params![self.project, hash], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
         } else {
             vec![id]
         };
-        ensure!(ids.contains(&id) && expected == ids.len() as i64, "copies changed");
+        ensure!(
+            ids.contains(&id) && expected == ids.len() as i64,
+            "copies changed"
+        );
         let mut conversions = Vec::new();
         for asset in ids {
-            if let Some(running) = tx.query_row("SELECT running FROM conversions WHERE pdf=?",
-                [asset], |r| r.get::<_,bool>(0)).optional()? {
+            if let Some(running) = tx
+                .query_row(
+                    "SELECT running FROM conversions WHERE pdf=?",
+                    [asset],
+                    |r| r.get::<_, bool>(0),
+                )
+                .optional()?
+            {
                 ensure!(!running, "conversion is running");
                 conversions.push(asset);
             }
-            crate::lifecycle::forget_material(&tx,self.project,asset)?;
-            ensure!(tx.execute("DELETE FROM assets WHERE id=? AND turn IS NULL AND kind!='indexing'", [asset])? == 1, "not removable");
+            crate::lifecycle::forget_material(&tx, self.project, asset)?;
+            ensure!(
+                tx.execute(
+                    "DELETE FROM assets WHERE id=? AND turn IS NULL AND kind!='indexing'",
+                    [asset]
+                )? == 1,
+                "not removable"
+            );
             tx.execute("DELETE FROM passages WHERE asset=?", [asset])?;
             tx.execute("DELETE FROM parts WHERE asset=?", [asset])?;
         }
         tx.commit()?;
-        if let Some(dir) = self.db.path().and_then(|p| std::path::Path::new(p).parent()) {
+        if let Some(dir) = self
+            .db
+            .path()
+            .and_then(|p| std::path::Path::new(p).parent())
+        {
             for asset in conversions {
                 let _ = std::fs::remove_dir_all(dir.join("mineru").join(asset.to_string()));
             }
         }
         Ok(())
     }
-
 }
 
 #[cfg(test)]
@@ -674,48 +780,66 @@ mod tests {
     fn duplicate_shared_bytes_survive_restart_without_crossing_scope() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut s = Store::open(dir.path())?;
-        s.project_select(-1,"春游")?;
+        s.project_select(-1, "春游")?;
         let project = s.project;
-        let upload = |s:&Store, name:&str, bytes:&[u8], shared:bool| -> Result<i64> {
-            let (id,_) = s.resume(name,shared,&Sha256::digest(bytes).iter().map(|b|format!("{b:02x}")).collect::<String>())?;
-            s.append(id,bytes)?;
+        let upload = |s: &Store, name: &str, bytes: &[u8], shared: bool| -> Result<i64> {
+            let (id, _) = s.resume(
+                name,
+                shared,
+                &Sha256::digest(bytes)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>(),
+            )?;
+            s.append(id, bytes)?;
             Ok(id)
         };
-        s.device="电脑".into();
-        let original=upload(&s,"路线.txt",b"abc",true)?;
-        s.device="手机".into();
-        let other=upload(&s,"副本.txt",b"abc",true)?;
-        assert_eq!(s.finish_upload(original,3)?,None);
+        s.device = "电脑".into();
+        let original = upload(&s, "路线.txt", b"abc", true)?;
+        s.device = "手机".into();
+        let other = upload(&s, "副本.txt", b"abc", true)?;
+        assert_eq!(s.finish_upload(original, 3)?, None);
         drop(s);
-        let mut s=Store::open(dir.path())?;
-        s.project_select(project,"")?;
-        s.device="手机".into();
-        assert_eq!(s.finish_upload(other,3)?.as_deref(),Some("路线.txt"));
-        assert_eq!(s.bytes(original)?,b"abc");
+        let mut s = Store::open(dir.path())?;
+        s.project_select(project, "")?;
+        s.device = "手机".into();
+        assert_eq!(s.finish_upload(other, 3)?.as_deref(), Some("路线.txt"));
+        assert_eq!(s.bytes(original)?, b"abc");
         assert!(s.bytes(other).is_err());
-        assert_eq!(s.library()?["files"].as_array().unwrap().len(),1);
+        assert_eq!(s.library()?["files"].as_array().unwrap().len(), 1);
         // Previously persisted duplicates remain reachable by old citations only.
-        let legacy=upload(&s,"历史副本.txt",b"abc",true)?;
-        s.db.execute("UPDATE assets SET kind='indexing',bytes=3 WHERE id=?", [legacy])?;
-        assert_eq!(s.bytes(legacy)?,b"abc");
-        assert_eq!(s.library()?["files"].as_array().unwrap().len(),1);
+        let legacy = upload(&s, "历史副本.txt", b"abc", true)?;
+        s.db.execute(
+            "UPDATE assets SET kind='indexing',bytes=3 WHERE id=?",
+            [legacy],
+        )?;
+        assert_eq!(s.bytes(legacy)?, b"abc");
+        assert_eq!(s.library()?["files"].as_array().unwrap().len(), 1);
         let input = s.catalog("测试")?.1;
         let (_, entries) = input[0]["text"].as_str().unwrap().split_once('\n').unwrap();
         let files: Vec<serde_json::Value> = serde_json::from_str(entries)?;
         assert_eq!(files.len(), 1);
         assert_eq!(files[0]["asset"], original);
-        let changed=upload(&s,"路线.txt",b"abd",true)?;
-        assert_eq!(s.finish_upload(changed,3)?,None);
-        let local=upload(&s,"路线.txt",b"abc",false)?;
-        assert_eq!(s.finish_upload(local,3)?,None);
-        s.project_select(-1,"别的项目")?;
-        let separate=upload(&s,"路线.txt",b"abc",true)?;
-        assert_eq!(s.finish_upload(separate,3)?,None);
+        let changed = upload(&s, "路线.txt", b"abd", true)?;
+        assert_eq!(s.finish_upload(changed, 3)?, None);
+        let local = upload(&s, "路线.txt", b"abc", false)?;
+        assert_eq!(s.finish_upload(local, 3)?, None);
+        s.project_select(-1, "别的项目")?;
+        let separate = upload(&s, "路线.txt", b"abc", true)?;
+        assert_eq!(s.finish_upload(separate, 3)?, None);
         assert!(s.remove_material(original, 2).is_err());
-        s.project_select(project,"")?;
-        s.db.execute("UPDATE assets SET kind='text' WHERE id IN (?,?)", params![original,legacy])?;
+        s.project_select(project, "")?;
+        s.db.execute(
+            "UPDATE assets SET kind='text' WHERE id IN (?,?)",
+            params![original, legacy],
+        )?;
         let files = s.library()?;
-        let row = files["files"].as_array().unwrap().iter().find(|f| f["id"] == original).unwrap();
+        let row = files["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == original)
+            .unwrap();
         assert_eq!(row["copies"], 2);
         assert!(s.discard(original).is_err());
         assert_eq!(s.bytes(original)?, b"abc");
@@ -724,7 +848,12 @@ mod tests {
         assert!(s.bytes(legacy).is_err());
         assert_eq!(s.bytes(local)?, b"abc");
         assert_eq!(s.bytes(changed)?, b"abd");
-        s.project_select(s.db.query_row("SELECT project FROM assets WHERE id=?", [separate], |r|r.get(0))?, "")?;
+        s.project_select(
+            s.db.query_row("SELECT project FROM assets WHERE id=?", [separate], |r| {
+                r.get(0)
+            })?,
+            "",
+        )?;
         assert_eq!(s.bytes(separate)?, b"abc");
         Ok(())
     }
@@ -784,7 +913,7 @@ mod tests {
         s.finish(second, "ok", "complete")?;
         s.project_select(-1, "乙")?;
         assert!(s.manage("open", room, "").is_err());
-        assert!(s.index()?.iter().all(|entry|entry["project"]!=s.project));
+        assert!(s.index()?.iter().all(|entry| entry["project"] != s.project));
         assert!(s.bytes(shared).is_err());
         assert!(s.discard(shared).is_err());
         assert_eq!(s.catalog("hello")?.1.len(), 1);

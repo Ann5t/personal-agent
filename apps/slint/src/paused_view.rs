@@ -43,9 +43,9 @@ impl PausedView {
                         && update["jump"].is_null() =>
                 {
                     self.pending
-                        .retain(|p| p["event"] == "index" || p["event"] == "library");
+                        .retain(|p| matches!(p["event"].as_str(), Some("index"|"library"|"executors")));
                 }
-                Some("index" | "library" | "work") => {
+                Some("index" | "library" | "work" | "executors") => {
                     self.pending.retain(|p| p["event"] != update["event"]);
                 }
                 Some("delta" | "final") => {
@@ -99,7 +99,7 @@ mod tests {
         let (ui, rx) = std::sync::mpsc::sync_channel(2049);
         let mut view = PausedView::default();
         for tick in 0..512 {
-            for name in ["history", "index", "library"] {
+            for name in ["history", "index", "library", "executors"] {
                 view.deliver(&ui, true, json!({"event":name,"refresh":true,"n":tick}))
                     .unwrap();
             }
@@ -111,12 +111,12 @@ mod tests {
         assert!(rx.try_recv().is_err());
         view.flush(&ui).unwrap();
         let items: Vec<_> = rx.try_iter().collect();
-        assert_eq!(items.len(), 4);
-        for (name, item) in ["history", "index", "library"].iter().zip(&items) {
+        assert_eq!(items.len(), 5);
+        for (name, item) in ["history", "index", "library", "executors"].iter().zip(&items) {
             assert_eq!(&item["event"], name);
             assert_eq!(item["n"], 511);
         }
-        assert_eq!(items[3]["text"], "中文".repeat(512));
+        assert_eq!(items[4]["text"], "中文".repeat(512));
     }
 
     #[test]

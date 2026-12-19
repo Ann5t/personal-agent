@@ -9,15 +9,53 @@ use std::{cell::RefCell, io::Write, rc::Rc};
 
 pub type Upload = Rc<RefCell<Option<mpsc::Sender<u64>>>>;
 
+// Track the identity, not the quoted text. A second device can replace
+// a finding or change the current version while this page stays open.
+pub enum Preview {
+    Notice(i32),
+    Note(i64,i64,usize),
+    Comparison(i64,i64,i64),
+}
+impl Preview {
+    pub fn watch(v:&Value, room:i32, project:i32)->Option<Self> {
+        let asset=v["asset"].as_i64()?;
+        if let Some(stamp)=v["version_stamp"].as_i64(){
+            return Some(Self::Comparison(project as i64,asset,stamp));
+        }
+        let idx=v["proof_index"].as_u64()? as usize;
+        Some(if v["proof_project"]==project {
+            Self::Note(project as i64,asset,idx)
+        } else {
+            Self::Notice(room)
+        })
+    }
+    pub fn obsolete(&self,v:&Value)->bool{
+        let file=|p:i64,a:i64|v["files"].as_array()?.iter().find(|f|v["project"]==p && f["id"]==a);
+        match *self {
+            Self::Notice(id)=>v["event"]=="index" && v["rooms"].as_array().is_some_and(|rows|
+                !rows.iter().any(|r|r["id"]==id && r["retired"]!=true && r["folder"]!="trash")),
+            Self::Note(p,a,idx)=>v["event"]=="library" && file(p,a).is_none_or(|f| f["notes"][idx]["attention"]!=true),
+            Self::Comparison(p,a,stamp)=>v["event"]=="library" && file(p,a).is_none_or(|f| f["version"]["stamp"]!=stamp),
+        }
+    }
+}
+
 pub(crate) fn begin(ui: &Chat, sending: &Upload, file: std::fs::File, name: String, shared: bool) {
     let (room, project) = (ui.get_active(), ui.get_project());
     ui.set_ready(false);
     ui.set_status("正在保存原件…".into());
     let (tx, rx) = mpsc::channel();
     *sending.borrow_mut() = Some(tx);
+    // Hashing can outlive a disconnect or profile change. Never resolve
+    // the current transport again once the user has chosen a file.
+    let direct = crate::direct_mode();
+    let link = crate::LINK.lock().unwrap().clone();
     std::thread::spawn(move || {
-        if upload(file, name, room, project, shared, rx).is_err() {
-            write(json!({"op":"abort"}));
+        let send = |v| if direct {
+            link.as_ref().is_some_and(|tx| tx.send(v).is_ok())
+        } else { write(v) };
+        if upload(file, name, room, project, shared, rx, &send).is_err() {
+            send(json!({"op":"abort"}));
         }
     });
 }
@@ -29,6 +67,7 @@ fn upload(
     project: i32,
     shared: bool,
     acks: mpsc::Receiver<u64>,
+    write: &impl Fn(Value) -> bool,
 ) -> std::io::Result<()> {
     use std::io::{Read, Seek, SeekFrom};
     let size = file.metadata()?.len();
@@ -127,6 +166,23 @@ pub fn install(ui: &Chat, sending: Upload) -> Rc<RefCell<Option<Download>>> {
     });
     transfer
 }
+fn attachment_source(f:&Value)->Option<String>{
+    let ordinal=f["ordinal"].as_i64()?;
+    let bytes=f["bytes"].as_u64()?;
+    let size=match bytes {
+        n if n<1024 => format!("{n} B"),
+        n if n<1024*1024 => format!("{:.1} KiB",n as f64 / 1024.),
+        n => format!("{:.1} MiB",n as f64 / 1048576.),
+    };
+    let from=f["generated_by"].as_str().map(|s|format!(" · {s}")).unwrap_or_default();
+    Some(format!("第 {ordinal} 轮 · {size}{from}"))
+}
+#[test]
+fn same_named_results_show_their_turn_size_and_origin(){
+    assert_eq!(attachment_source(&json!({"ordinal":12,"bytes":30,"generated_by":"书房"})).unwrap(),"第 12 轮 · 30 B · 书房");
+    assert_eq!(attachment_source(&json!({"ordinal":5,"bytes":1536})).unwrap(),"第 5 轮 · 1.5 KiB");
+    assert!(attachment_source(&json!({"bytes":10})).is_none());
+}
 pub fn library(ui: &Chat, v: &Value) {
     let mut spaces = vec![SharedString::from("独立对话")];
     for p in v["projects"].as_array().into_iter().flatten() {
@@ -164,18 +220,46 @@ pub fn library(ui: &Chat, v: &Value) {
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|n| {
+            .enumerate()
+            .filter_map(|(idx,n)| {
+                let conflict=n["conflicts"].as_array().is_some_and(|a| !a.is_empty());
+                let change=n["replaces"].as_array().is_some_and(|a| !a.is_empty());
+                let line=n["line"].as_i64()?;
                 Some(super::Note {
-                    line: n["line"].as_i64()? as i32,
+                    location:if conflict || change {format!("note:{idx}")} else {line.to_string()}.into(),
                     text: if n["attention"] == true {
-                        format!("待核对 · {}", n["text"].as_str()?).into()
+                        let label=if conflict {"对照冲突原文"}else if change {"查看更正"}else{"待核对"};
+                        format!("{label} · {}", n["text"].as_str()?).into()
                     } else {
                         n["text"].as_str()?.into()
                     },
                 })
             })
             .collect::<Vec<_>>();
+        let version=&f["version"];
+        let number=version["number"].as_i64().unwrap_or_default();
+        let current=number>0 && version["current"]==number;
+        let status=match f["conversion"].as_str() {
+            Some(s) if !s.is_empty() && f["converted"] != true => s.to_owned(),
+            _ if f["in_project"]==true => f["ordinal"].as_i64().map_or_else(||"项目中已有相同内容".to_owned(),|n|format!("第 {n} 轮 · 项目中已有相同内容")),
+            _ if scope.is_empty() => kind.to_owned(),
+            _ if kind.is_empty() => attachment_source(f).unwrap_or_else(||scope.to_owned()),
+            _ => format!("{scope} · {kind}"),
+        };
+        let label=if number==0 {status} else {
+            let state=if current {format!("当前版本 {}",version["version"])}
+                else if version["current"].is_null() {"同名资料".to_string()}
+                else if version["previously_used"]==true {"曾采用".to_string()}
+                else {"备选".to_string()};
+            let suffix=if status.is_empty(){String::new()}else{format!(" · {status}")};
+            format!("第 {number} 份 · {state}{suffix}")
+        };
         assets.push(Asset {
+            shareable:f["shared"]==false && f["pending"]==false && f["in_project"]!=true && matches!(f["kind"].as_str(),Some("original"|"text")),
+            edition:number as i32,
+            current,
+            previous:version["previously_used"]==true,
+            stamp:version["stamp"].as_i64().unwrap_or_default() as i32,
             source: f["source"].as_str().unwrap_or_default().into(),
             copies: f["copies"].as_i64().unwrap_or(1) as i32,
             shared: f["shared"] == true,
@@ -187,12 +271,7 @@ pub fn library(ui: &Chat, v: &Value) {
                 && f["converted"] != true
                 && name.to_ascii_lowercase().ends_with(".pdf"),
             name: name.into(),
-            label: match f["conversion"].as_str() {
-                Some(s) if !s.is_empty() && f["converted"] != true => s.into(),
-                _ if scope.is_empty() => kind.into(),
-                _ if kind.is_empty() => scope.into(),
-                _ => format!("{scope} · {kind}").into(),
-            },
+            label: label.into(),
             size: f["bytes"].to_string().into(),
             removable: f["kind"] != "indexing" && (f["pending"] == true || f["shared"] == true),
         });
@@ -279,6 +358,25 @@ pub fn preview(ui: &Chat, v: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_close_an_outdated_material_preview(){
+        let notice=json!({"asset":3,"proof_project":1,"proof_index":2});
+        let active=Preview::watch(&notice,9,0).unwrap();
+        let project=Preview::watch(&notice,0,1).unwrap();
+        let comparison=Preview::watch(&json!({"asset":3,"version_stamp":4}),0,1).unwrap();
+        let mut index=json!({"event":"index","rooms":[{"id":9,"retired":false}]});
+        let mut library=json!({"event":"library","project":1,"files":[{"id":3,"version":{"stamp":4},"notes":[{},{},{"attention":true}]}]});
+        assert!(!active.obsolete(&index));
+        assert!(!project.obsolete(&library));
+        assert!(!comparison.obsolete(&library));
+        index["rooms"][0]["retired"]=true.into();
+        library["files"][0]["notes"][2]=json!({});
+        assert!(active.obsolete(&index));
+        assert!(project.obsolete(&library));
+        assert!(!comparison.obsolete(&library));
+        library["files"][0]["version"]["stamp"]=5.into();
+        assert!(comparison.obsolete(&library));
+    }
     #[test]
     fn publish_complete_download_only() -> std::io::Result<()> {
         let dir = tempfile::tempdir()?;

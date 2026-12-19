@@ -9,5 +9,6 @@ local.properties
 *.cer
 entry/libs/
 build-profile.json5
+!entry/build-profile.json5
 *.lock.json5
 .sign/

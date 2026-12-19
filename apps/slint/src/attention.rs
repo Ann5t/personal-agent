@@ -24,6 +24,10 @@ pub(crate) fn push_tapped(ticket: &str) -> bool {
     true
 }
 
+pub fn clear_pending() {
+    *OPEN.lock().unwrap() = None;
+}
+
 pub fn pending() -> Option<Value> {
     OPEN.lock().unwrap().clone()
 }
@@ -195,7 +199,7 @@ impl Inbox {
         if ui.get_alerts_enabled() != enabled() {
             ui.set_alerts_enabled(enabled());
         }
-        if !front() || !ui.get_ready() || !ui.get_connected() {
+        if !front() || !ui.get_ready() || !ui.get_connected() || ui.get_pairing() {
             self.visible_since = None;
             return;
         }

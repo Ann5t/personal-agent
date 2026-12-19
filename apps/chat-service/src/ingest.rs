@@ -271,7 +271,7 @@ pub fn build(db: &Connection, id: i64) -> Result<()> {
             [id],
             |r| r.get::<_, i64>(0),
         )
-        && crate::discovery::allowed(&tx,project)
+        && crate::discovery::allowed(&tx, project)
     {
         tx.execute(
             "INSERT OR IGNORE INTO source_tasks(asset,source,state) VALUES(?,'document','review')",

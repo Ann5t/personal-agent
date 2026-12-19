@@ -3,12 +3,13 @@ import {Tool} from "chrome.slint";
 import {Ink} from "transcript.slint";
 import {ReadingTrack} from "compose.slint";
 
-export struct Note { line:int, text:string }
+export struct Note { location:string, text:string }
 export struct Asset {
     retry:bool,notes:[Note],id:int,name:string,label:string,size:string,
     removable:bool,pdf:bool,parsing:bool,copies:int,shared:bool,source:string,
+    edition:int,stamp:int,current:bool,previous:bool,shareable:bool,
 }
-export struct Room { continued:bool,followed:bool,origin:string,date:string,rank:int,excerpt:string,kind:int,project:int,id:int,title:string,folder:string,mark:string }
+export struct Room { continued:bool,followed:bool,origin:string,date:string,rank:int,excerpt:string,kind:int,project:int,id:int,title:string,folder:string,mark:string,feedback:string,feedback-revision:int }
 
 // A single vertical surface. Expanding the list never creates a second scroll area.
 export component ProjectBody inherits Rectangle {
@@ -59,7 +60,14 @@ export component ProjectBody inherits Rectangle {
     changed scope=>{root.reset();}
     changed visible=>{if self.visible {root.slot=-1;root.ask="";}}
     changed overview=>{root.reset();}
-    changed panel=>{if !root.panel {root.ask="";}}
+    changed panel=>{
+        if !root.panel {
+            if root.slot>=0 && root.ask!="" {
+                root.duplicate="资料已变化，请重新选择";
+            }
+            root.slot=-1;root.ask="";
+        }
+    }
     changed notes-id=>{if root.notes-id>0 {list.content-y=0px;}}
     Timer {running:root.duplicate!="";interval:4200ms;triggered=>{root.duplicate="";}}
     list:=ScrollView {
@@ -77,7 +85,7 @@ export component ProjectBody inherits Rectangle {
                     text:root.assets.length;color:Ink.dim;font-size:13px;vertical-alignment:center;horizontal-stretch:0;
                 }
                 Text {
-                    text:root.duplicate!=""?"已存在 · "+root.duplicate:"";color:Ink.dim;
+                    text:root.duplicate;color:Ink.dim;
                     font-size:13px;overflow:elide;horizontal-stretch:1;vertical-alignment:center;
                 }
                 if !root.reviewing:Tool {
@@ -140,7 +148,7 @@ export component ProjectBody inherits Rectangle {
                             height:max(Ink.target,statement.preferred-height + 14px);
                             background:verify.has-hover?Ink.soft:transparent;border-radius:8px;
                             statement:=Text {x:8px;width:parent.width - 16px;text:hint.text+"  ›";wrap:word-wrap;font-size:14px;color:Ink.link;}
-                            verify:=TouchArea {enabled:root.available;mouse-cursor:pointer;clicked=>{root.manage("preview",entry.id,""+hint.line);}}
+                            verify:=TouchArea {enabled:root.available;mouse-cursor:pointer;clicked=>{root.manage("preview",entry.id,hint.location);}}
                         }
                     }
                 }
@@ -169,7 +177,18 @@ export component ProjectBody inherits Rectangle {
                                 VerticalLayout {
                                     alignment:center;spacing:2px;horizontal-stretch:1;
                                     Text {text:item.name;font-size:15px;color:Ink.text;overflow:elide;}
-                                    if item.label!="":Text {text:item.label;font-size:12px;color:item.retry ? Ink.warning : Ink.dim;overflow:elide;}
+                                    if item.label!="":Text {text:item.label;font-size:12px;color:item.retry ? Ink.warning : item.current ? Ink.accent : Ink.dim;overflow:elide;}
+                                }
+                                if item.edition>0 && !item.retry && item.notes.length==0:Tool {
+                                    height:parent.height;label:"比较";muted:true;enabled:root.available;
+                                    go=>{root.manage("compare_versions",item.id,""+item.stamp);}
+                                }
+                                if root.scope>0 && root.writable && item.shareable && !item.retry && item.notes.length==0:Tool {
+                                    height:parent.height;label:"存入项目";enabled:root.available;
+                                    go=>{
+                                        root.selected-id=item.id;root.slot=i;root.anchor=self.absolute-position.y - root.absolute-position.y;
+                                        root.confirmed=root.scope;root.ask="share";
+                                    }
                                 }
                                 if item.retry:Tool {height:parent.height;label:"重试";enabled:root.available;go=>{root.manage("retry_source",item.id,"");}}
                                 if item.notes.length>0:Tool {height:parent.height;label:"提示";selected:root.notes-id==item.id;
@@ -228,6 +247,18 @@ export component ProjectBody inherits Rectangle {
                 ops:=VerticalLayout {
                     alignment:start;
                     if root.ask=="":VerticalLayout {
+                        if pane.file-info.edition>0:Tool {
+                            wide:true;icon:@image-url("icons/history.svg");label:"版本与差异";enabled:root.available;
+                            go=>{root.manage("compare_versions",root.selected-id,""+pane.file-info.stamp);root.slot=-1;}
+                        }
+                        if pane.file-info.edition>0 && !pane.file-info.current:Tool {
+                            wide:true;icon:@image-url("icons/tick.svg");label:pane.file-info.previous?"恢复为当前版本":"设为当前版本";
+                            enabled:root.available;go=>{root.confirmed=pane.file-info.stamp;root.ask="use";}
+                        }
+                        if root.scope>0 && root.writable && pane.file-info.shareable && (pane.file-info.retry || pane.file-info.notes.length>0):Tool {
+                            wide:true;icon:@image-url("icons/plus.svg");label:"存入项目";
+                            enabled:root.available;go=>{root.confirmed=root.scope;root.ask="share";}
+                        }
                         if pane.file-info.pdf:Tool {
                             wide:true;icon:@image-url("icons/document.svg");label:pane.file-info.parsing?"正在解析":"用 MinerU 解析";
                             enabled:root.available && !pane.file-info.parsing;go=>{root.ask="cloud";}
@@ -243,8 +274,12 @@ export component ProjectBody inherits Rectangle {
                     if root.ask!="":VerticalLayout {
                         padding:6px;spacing:6px;
                         Text {text:pane.file-info.name;font-size:14px;font-weight:600;color:Ink.text;overflow:elide;}
+                        if root.ask=="share":Text {text:pane.file-info.label;font-size:13px;color:Ink.dim;wrap:word-wrap;}
                         Text {
                             text:root.ask=="cloud" ? "将原始 PDF 发送给 MinerU 解析。"
+                                : root.ask=="share" ? "保留对话原件，另存到当前项目。项目内其他对话和已授权的主动阅读可使用这份副本，不会替换同名资料。"
+                                : root.ask=="use" ? (root.confirmed!=pane.file-info.stamp?"资料已变化，请返回重新核对。":
+                                    "采用第 "+pane.file-info.edition+" 份作为新的当前版本。其他原件和已有引用都会保留。")
                                 : pane.file-info.shared ? (root.confirmed>1?"同时移除项目中的 "+root.confirmed+" 份相同文件。":"从项目中移除这份资料。")+"原有引用将无法打开。"
                                 : "从这次待发送的消息中移除？";
                             wrap:word-wrap;font-size:14px;color:Ink.dim;
@@ -253,9 +288,12 @@ export component ProjectBody inherits Rectangle {
                             alignment:end;spacing:8px;
                             Tool {label:"取消";go=>{root.slot=-1;}}
                             Tool {
-                                primary:true;danger:root.ask!="cloud";label:root.ask=="cloud"?"发送解析":"确认移除";enabled:root.available;
+                                primary:true;danger:root.ask=="remove";label:root.ask=="cloud"?"发送解析":root.ask=="use"?"确认采用":root.ask=="share"?"存入项目":"确认移除";
+                                enabled:root.available && (root.ask!="use" || root.confirmed==pane.file-info.stamp);
                                 go=>{
                                     if root.ask=="cloud" {root.file("mineru",root.selected-id);}
+                                    else if root.ask=="share" {root.manage("save_to_project",root.selected-id,""+root.confirmed);}
+                                    else if root.ask=="use" {root.manage("choose_version",root.selected-id,""+root.confirmed);}
                                     else {root.manage("discard",root.selected-id,""+root.confirmed);}
                                     root.slot=-1;
                                 }

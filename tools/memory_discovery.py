@@ -84,14 +84,19 @@ class HistoryWindow:
             data["carry"] = request.get("carry", "")
 
 
-def plan(reader, call=ask, known=()):
-    data = dict(now=datetime.now().astimezone().isoformat(), known=known)
+FEEDBACK = """feedback 中的 message 是本范围已有消息数组的下标，从 0 开始。useful 表示用户认为这条有用，less 表示希望减少类似打扰。少推不等于停用整个项目，也不排除已有计划发生实质改变时的必要提醒。只打开或未反馈不能推断偏好。不要把私人原话或反馈传给网络搜索。"""
+
+
+def plan(reader, call=ask, known=(), *, feedback=()):
+    data = dict(now=datetime.now().astimezone().isoformat(), known=known, feedback=feedback)
     window = HistoryWindow(reader, data)
     read, usage = window.read, []
     if not data["catalog"]:
         return dict(decision={"search": False, "reason": "无可读历史"}, read=[], count=0, usage=[])
     while True:
-        answer, _, cost = call(RECALL + PAGING + PLAN, data, False)
+        answer, actions, cost = call(RECALL + FEEDBACK + PAGING + PLAN, data, False)
+        if actions:
+            raise ValueError("unexpected external action in planning")
         usage.append(cost)
         if "search" in answer:
             if type(answer["search"]) is not bool:

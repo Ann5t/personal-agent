@@ -1,4 +1,5 @@
 //! One scheduler per server. Read grants belong to the user, not to a particular client.
+pub mod feedback;
 pub mod notes;
 use crate::*;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -38,6 +39,7 @@ pub fn schema(db: &Connection) -> Result<()> {
         CREATE TRIGGER IF NOT EXISTS deleted_history AFTER DELETE ON rooms BEGIN
           UPDATE follows SET revision=revision+1 WHERE project=old.project;
         END;")?;
+    feedback::schema(db)?;
     // Honor explicit operator grants on first use. An in-app withdrawal wins
     // over a pre-existing environment variable on subsequent restarts.
     for name in ["PA_DISCOVERY_PROJECT", "PA_DISCOVERY_PROJECTS"] {
@@ -149,7 +151,14 @@ fn deliver(
 
 fn publish(db: &mut Connection, project: i64, expected: &str, out: &Value) -> Result<bool> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    if expected.is_empty() || stamp(&tx, project)? != expected {
+    if expected.is_empty()
+        || stamp(&tx, project)? != expected
+        || tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM turns WHERE state='running')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
         return Ok(false);
     }
     let mut changed = false;
@@ -195,9 +204,7 @@ fn pass(db: &mut Connection, project: i64, worker: &str) -> Result<bool> {
     {
         return Ok(false);
     }
-    let history=db.prepare("SELECT t.reply FROM discoveries d JOIN turns t ON d.initial=t.seq JOIN rooms r ON d.room=r.id WHERE d.project=? AND r.folder!='trash'
-        AND NOT EXISTS(SELECT 1 FROM source_news s WHERE s.room=d.room AND s.retired=1)")?
-        .query_map([project],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let history = feedback::inbox(db, project)?;
     let mut child =
         Command::new(std::env::var_os("PA_DISCOVERY_PYTHON").unwrap_or_else(|| "python".into()))
             .env_remove("OPENAI_API_KEY")
@@ -217,6 +224,9 @@ fn pass(db: &mut Connection, project: i64, worker: &str) -> Result<bool> {
             .spawn()?;
     serde_json::to_writer(child.stdin.take().context("input")?, &history)?;
     let output = child.wait_with_output()?;
+    if output.status.code() == Some(75) || stamp(db, project)? != before {
+        return Ok(false);
+    }
     ensure!(output.status.success(), "discovery failed");
     let report: Value = serde_json::from_slice(&output.stdout)?;
     record_usage("discovery_usage", &report["usage"]);

@@ -99,7 +99,7 @@ fn offline_push_remains_unread_is_device_bound_and_disappears_after_reading() ->
         )?,
         1
     );
-    s.activate_alert(&json!({"ticket":ticket}))?;
+    s.activate_alert(&json!({"ticket":ticket}), None)?;
     assert_eq!(s.db.active, room);
     assert_eq!(
         s.db.db

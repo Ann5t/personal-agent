@@ -8,7 +8,9 @@ pub const RULES: &str = r#"Use read_history when past decisions, corrections, un
 
 // A changed tool contract requires a fresh model session. Existing local conversations
 // remain readable and the user can continue without splitting or duplicating them.
-fn tools() -> i64 { if crate::execution::available(){2}else{1} }
+fn tools() -> i64 {
+    5
+}
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("
       CREATE TABLE IF NOT EXISTS bindings(room INTEGER PRIMARY KEY, tools INTEGER NOT NULL, remote TEXT NOT NULL);
@@ -32,6 +34,13 @@ pub fn schema(db: &Connection) -> Result<()> {
       CREATE TRIGGER IF NOT EXISTS detach_source BEFORE DELETE ON assets BEGIN
         DELETE FROM bindings WHERE room IN (SELECT t.room FROM turns t
              JOIN material_spans m ON m.turn=t.seq WHERE m.asset=old.id);
+      END;
+      CREATE TRIGGER IF NOT EXISTS detach_finding AFTER UPDATE OF retired ON source_news
+      WHEN old.retired=0 AND new.retired=1 BEGIN
+        DELETE FROM bindings WHERE room=new.room OR room IN (
+          SELECT t.room FROM turns t JOIN prior_reads p ON p.turn=t.seq
+           JOIN discoveries d ON d.initial=p.source WHERE d.room=new.room);
+        DELETE FROM prior_reads WHERE source=(SELECT initial FROM discoveries WHERE room=new.room);
       END;
       CREATE TRIGGER IF NOT EXISTS forget_turn BEFORE DELETE ON turns BEGIN
         DELETE FROM bindings WHERE room=old.room OR room IN (
@@ -84,7 +93,8 @@ pub fn bridge(db: &Connection, room: i64) -> Result<Option<Value>> {
     let latest = db
         .query_row(
             "SELECT t.seq,t.prompt,t.reply FROM turns t WHERE t.room=? AND t.state='complete'
-             AND t.prompt!='' ORDER BY t.seq DESC LIMIT 1",
+             AND t.prompt!='' AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)
+             ORDER BY t.seq DESC LIMIT 1",
             [room],
             |r| {
                 Ok((
@@ -132,6 +142,7 @@ pub fn read(db: &Connection, room: i64, current: i64, args: &Value) -> Result<Ve
         let mut stmt=tx.prepare("SELECT t.seq,t.room,r.title,t.prompt,t.reply FROM turns t
          JOIN rooms r ON r.id=t.room
          WHERE r.project=?1 AND r.folder IN ('inbox','archive') AND t.state='complete' AND t.seq<?2
+          AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)
           AND (?3=0 OR t.room=?3) AND (?4=0 OR t.seq=?4) AND (?4>0 OR ?5=0 OR t.seq<?5)
           AND NOT EXISTS(SELECT 1 FROM discoveries d WHERE d.room=r.id AND d.initial=t.seq AND
              (d.project<>?1 OR EXISTS(SELECT 1 FROM source_news n WHERE n.room=r.id AND n.retired=1)))
@@ -214,8 +225,12 @@ pub fn evidence(db: &Connection, room: i64, turn: i64, page: i64) -> Result<Valu
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let (statements, personal) = crate::personal::evidence(db, room, turn, page, rows.len())?;
+    if let Some(v) = personal {
+        return Ok(v);
+    }
     let (source, title) = rows
-        .get(usize::try_from(page - 1)?)
+        .get(usize::try_from(page - 1)? - statements)
         .context("missing reference")?;
     let (prompt, reply): (String, String) = db.query_row(
         "SELECT prompt,reply FROM turns WHERE seq=?",
@@ -239,13 +254,14 @@ pub fn evidence(db: &Connection, room: i64, turn: i64, page: i64) -> Result<Valu
     } else {
         "这轮只调取了片段。这里显示的是整段对话。"
     };
-    let pos = if rows.len() > 1 {
-        format!("{page} / {}  ·  {title}", rows.len())
+    let count = rows.len() + statements;
+    let pos = if count > 1 {
+        format!("{page} / {count}  ·  {title}")
     } else {
         title.to_owned()
     };
     Ok(
-        json!({"event":"preview","asset":turn,"trace":true,"count":rows.len(),"part":page,
+        json!({"event":"preview","asset":turn,"trace":true,"count":count,"part":page,
         "position":pos,"text":prompt,"reply":reply,"warning":warning}),
     )
 }

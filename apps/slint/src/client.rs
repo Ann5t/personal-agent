@@ -10,10 +10,13 @@ use std::{
 #[path = "../../diagnostics.rs"]
 mod diagnostics;
 mod files;
+mod compute;
 mod settings;
 mod attention;
 mod paused_view;
+mod resume;
 mod pairing;
+mod profiles;
 mod playback;
 #[cfg(feature="surface-lab")]
 mod surface_fixture;
@@ -97,6 +100,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     links::install(ui);
     settings::install(ui);
     let expanded = Rc::new(std::cell::RefCell::new(std::collections::HashSet::new()));
+    let opened_projects = expanded.clone();
     let set = expanded.clone();
     ui.on_is_open(move |id, _revision| set.borrow().contains(&id));
     let weak = ui.as_weak();
@@ -170,8 +174,9 @@ fn install_chat(ui: &Chat) -> slint::Timer {
         {
             return;
         }
-        if matches!(op.as_str(),"preview"|"trace"|"calculation") {
+        if matches!(op.as_str(),"preview"|"trace"|"calculation"|"compare_versions") {
             ui.set_ready(false);
+            if op=="compare_versions" {ui.set_duplicate("正在比较原文…".into());}
         } else if op != "search" && op != "reorder" && op != "continue_queue" {
             saved.borrow_mut().insert(
                 key(ui.get_active(), ui.get_project()),
@@ -206,6 +211,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
         }
     });
     let weak = ui.as_weak();
+    compute::install(ui);
     let draft_ui = ui.as_weak();
     ui.on_save_draft(move |text| {
         if direct_mode()
@@ -216,24 +222,27 @@ fn install_chat(ui: &Chat) -> slint::Timer {
         }
         write(json!({"op":"draft","text":text.as_str()}));
     });
-    ui.on_remember(|id, y, anchor, ratio| {
+    let reading_ui = ui.as_weak();
+    ui.on_remember(move |id, y, anchor, ratio| {
         if id > 0 {
+            let bookmark = json!({"op":"bookmark","id":id,"offset":y,"anchor":anchor.as_str(),"ratio":ratio});
             if direct_mode() {
-                store_snapshot(
-                    "position",
-                    &json!({"id":id,"bookmark":y,"anchor":anchor.as_str(),"ratio":ratio}),
-                );
+                let mut reader = READER.lock().unwrap();
+                let sent = reading_ui.upgrade().is_some_and(|ui| ui.get_connected()) && write(bookmark);
+                let pos = reader.moved(json!({"id":id,"bookmark":y,"anchor":anchor.as_str(),"ratio":ratio}), sent);
+                store_snapshot("position", pos);
+            } else {
+                write(bookmark);
             }
-            write(
-                json!({"op":"bookmark","id":id,"offset":y,"anchor":anchor.as_str(),"ratio":ratio}),
-            );
         }
     });
     ui.on_send(move |op| {
         let Some(ui)=weak.upgrade() else{return};
         let draft=ui.get_draft();
-        if !ui.get_connected() || !ui.get_ready() || !ui.get_writable() || draft.trim().is_empty(){return}
-        if !write(json!({"op":op.as_str(),"id":ui.get_active(),"generation":ui.get_generation(),"text":draft.as_str()})){
+        if ui.get_pairing() || !ui.get_connected() || !ui.get_ready() || !ui.get_writable() || draft.trim().is_empty(){return}
+        let target=ui.get_compute_target();
+        if op=="steer" && !target.is_empty() {return}
+        if !write(json!({"op":op.as_str(),"id":ui.get_active(),"project":ui.get_project(),"generation":ui.get_generation(),"text":draft.as_str(),"executor":target.as_str()})){
             failed(&ui,"连接已断开");return;
         }
         ui.set_ready(false);
@@ -253,6 +262,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
         }
     });
     let (tx, rx) = mpsc::sync_channel::<Value>(128);
+    let next_session = tx.clone();
     if direct_mode() {
         let retry_ui = ui.as_weak();
         let retry_tx = tx.clone();
@@ -279,6 +289,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     let timer = slint::Timer::default();
     let mut inbox=attention::Inbox::default();
     let mut answer = String::new();
+    let mut active_status=String::new();
     let mut live = None;
     let mut dirty = false;
     let mut complete = false;
@@ -288,6 +299,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     let mut restore: Option<(f32, f32)> = None;
     let mut hits=Vec::<Room>::new();
     let mut seek: Option<(slint::SharedString, f32)> = None;
+    let mut preview:Option<files::Preview>=None;
     timer.start(
         slint::TimerMode::Repeated,
         Duration::from_millis(32),
@@ -311,13 +323,18 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                 if room != 0 && room != ui.get_active() && event!=Some("reorganized") {
                     continue;
                 }
+                if ui.get_previewing() && preview.as_ref().is_some_and(|p|p.obsolete(&v)) {
+                    files::preview(&ui,&json!({"position":"内容已变化","text":"此前的资料或提醒已更新或移除。请返回查看最新内容。"}));
+                    preview=None;
+                }
                 match event {
                     Some("peers"|"peer_error"|"ticket")=>settings::receive(&ui,&v),
                     Some("paired") => {
                         settings::load(&ui);
-                        ui.set_pairing(false);
-                        ui.set_invited_host("".into());
-                        ui.set_invitation("".into());
+                        if let Some(p) = cached("connection") {
+                            ui.set_current_server(profiles::label(&p).into());
+                        }
+                        ui.invoke_finish_pairing();
                     }
                     Some("pair_error") => {
                         ui.set_pair_error(text.into());
@@ -326,6 +343,13 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     Some("clip") if direct_mode() => playback::receive(&ui,&v),
                     Some("playing") => {
                         ui.set_playing(v["text"].as_str().unwrap_or_default().into())
+                    }
+                    Some("feedback_changed") => ui.set_feedback_notice("反馈或跟进范围已变化。请核对后再选。".into()),
+                    Some("personal_changed") if v["room"]==ui.get_active() && ui.get_previewing() && ui.get_personal_evidence() => {
+                        ui.invoke_close_reference();
+                        ui.set_exchange(Default::default());
+                        ui.set_preview_text("".into());
+                        ui.set_personal_evidence(false);
                     }
                     Some("reorganized") => {
                         let id=v["room"].as_i64().unwrap_or_default() as i32;
@@ -343,9 +367,16 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         hits.retain(|row:&Room|row.id!=id);
                         ui.set_matches(Rc::new(VecModel::from(hits.clone())).into());
                     }
+                    Some("preview") if v["version_project"].is_i64() && (v["version_project"]!=ui.get_project() || !ui.get_viewing_project_files()) => {
+                        ui.set_duplicate("".into());
+                        ui.set_ready(true);
+                    }
                     Some("preview") => {
+                        preview=files::Preview::watch(&v,ui.get_active(),ui.get_project());
+                        if v["version_project"].is_i64() {ui.set_duplicate("".into());}
                         ui.set_playing("".into());
                         ui.set_evidence(v["trace"]==true);
+                        ui.set_personal_evidence(v["personal"]==true);
                         ui.set_calculation(v["calculation"]==true);
                         let mut exchange=vec![];
                         if ui.get_calculation() {
@@ -377,7 +408,10 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     }
                     Some("library") => files::library(&ui, &v),
                     Some("attention")=>inbox.offer(&ui,&v),
-                    Some("revoked") => {
+                    Some("revoked" | "client_profile_changed") => {
+                        let changed = event == Some("client_profile_changed");
+                        ui.set_reconnecting(false);
+                        ui.set_draft_unsaved(false);
                         inbox.clear(&ui);
                         Native::cancel_picker();
                         playback::stop(&ui);
@@ -402,12 +436,15 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_preview_text("".into());
                         ui.global::<Pick>().invoke_clear_range();
                         ui.set_draft("".into());
+                        ui.set_compute_target("".into());
+                        compute::refresh(&ui,&Value::Null);
                         hits.clear();
                         ui.set_matches(Default::default());
                         ui.set_rooms(Default::default());
                         ui.set_inbox(Default::default());
                         ui.set_scopes(Default::default());
-                        ui.set_disabled_device(true);
+                        ui.set_disabled_device(!changed);
+                        ui.set_pair_issue(false);
                         ui.invoke_clear_settings();
                         ui.set_peers(Default::default());
                         ui.set_title_text("设备已停用".into());
@@ -419,18 +456,62 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         initial = true;
                         restore = None;
                         seek = None;
+                        // No delayed result, search or selection from this connection
+                        // may be applied to the next one, even for an identical room id.
+                        drops.clear();
+                        sending.borrow_mut().take();
+                        transfer.borrow_mut().take();
+                        upload_interrupted = false;
+                        transfer_failed = false;
+                        preview = None;
+                        complete = false;
+                        error = false;
+                        active_status.clear();
+                        pending_search.borrow_mut().clear();
+                        positions.borrow_mut().clear();
+                        opened_projects.borrow_mut().clear();
+                        inbox = attention::Inbox::default();
+                        attention::clear_pending();
+                        ui.set_active(0);
+                        ui.set_generation(0);
+                        ui.set_queued(0);
+                        ui.set_archive_count(0);
+                        ui.set_trash_count(0);
+                        ui.set_more(false);
+                        ui.set_newer(false);
+                        ui.set_configured(false);
+                        ui.set_subscribed(false);
+                        ui.set_long_answer(false);
+                        ui.set_calculation(false);
+                        ui.set_evidence(false);
+                        ui.set_personal_evidence(false);
+                        ui.set_highlight("".into());
+                        ui.set_revealed("".into());
+                        ui.set_version("".into());
+                        ui.set_last_prompt("".into());
+                        ui.set_opening_reply(false);
+                        ui.invoke_reset_server_view();
+                        if changed {
+                            *READER.lock().unwrap() = resume::Reader::default();
+                            ui.invoke_finish_pairing();
+                            ui.set_title_text("正在连接".into());
+                            ui.set_status("正在连接…".into());
+                            start_direct(&ui, next_session.clone());
+                        }
                     }
                     Some("mobile_offline") => {
                         inbox.disconnected();
                         playback::stop(&ui);
                         ui.set_connected(false);
+                        ui.set_pair_issue(v["reason"].is_string());
+                        ui.set_reconnecting(v["reason"].as_str().is_none());
                         ui.set_ready(false);
                         ui.set_stoppable(false);
                         ui.set_status(
                             if let Some(reason)=v["reason"].as_str(){
                                 reason
                             } else if ui.get_writable() {
-                                "重连中，可继续写草稿"
+                                "重连中，可写草稿"
                             } else {
                                 "未连接 · 正在重试"
                             }
@@ -463,18 +544,16 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_ready(true);
                     }
                     Some("accepted") if v["preserve"] != true => {
-                        if direct_mode()
-                            && let Some(sent) = v["submitted"].as_str()
-                        {
-                            let file = offline_file(&ui);
-                            if let Ok(local) = std::fs::read_to_string(&file) {
-                                if local != sent {
-                                    continue;
-                                }
-                                let _ = std::fs::remove_file(file);
-                            }
+                        if direct_mode() && !acknowledge_draft(
+                            &profiles::home(), &v["submitted"], ui.get_project(), ui.get_active(),
+                            ui.get_draft().as_str(),ui.get_compute_target().as_str(),
+                        ) {
+                            continue;
                         }
                         ui.set_draft("".into());
+                        ui.set_compute_target("".into());
+                        compute::describe(&ui);
+                        ui.set_draft_unsaved(false);
                     }
                     Some("part") => {
                         if transfer
@@ -487,7 +566,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         }
                     }
                     Some("upload_failed") => transfer_failed = true,
-                    Some("duplicate") => ui.set_duplicate(v["text"].as_str().unwrap_or_default().into()),
+                    Some("duplicate") => ui.set_duplicate(format!("已存在 · {}",v["text"].as_str().unwrap_or_default()).into()),
+                    Some("version_result") => ui.set_duplicate(v["text"].as_str().unwrap_or_default().into()),
                     Some("transferred") => {
                         sending.borrow_mut().take();
                         if let Some(d) = transfer.borrow_mut().take() {
@@ -527,7 +607,9 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_search_failed(v["failed"]==true);
                         ui.set_find_next(v["next"].as_i64().unwrap_or_default() as i32);
                     }
+                    Some("executors")=>compute::refresh(&ui,&v),
                     Some("index") => {
+                        compute::refresh(&ui,&v);
                         inbox.index(&ui,&v);
                         ui.set_news_id(v["news"]["id"].as_i64().unwrap_or_default() as i32);
                         ui.set_news_title(v["news"]["title"].as_str().unwrap_or_default().into());
@@ -550,7 +632,10 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                                 project: r["project"].as_i64().or(v["project"].as_i64()).unwrap_or_default() as i32,
                                 continued: r["continued"] == true,
                                 rank: r["initial"].as_i64().unwrap_or_default() as i32,
-                                followed:false,
+                                followed:r["discovery_project"].is_i64() && v["follows"].as_array()
+                                    .is_some_and(|items|items.contains(&r["discovery_project"])),
+                                feedback:r["feedback"].as_str().unwrap_or_default().into(),
+                                feedback_revision:r["feedback_revision"].as_i64().unwrap_or_default() as i32,
                                 date:r["date"].as_str().unwrap_or_default().into(),
                                 origin:r["origin"].as_str().unwrap_or_default().into(),
                                 excerpt: r["excerpt"].as_str().unwrap_or_default().lines()
@@ -636,6 +721,9 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_rooms(Rc::new(VecModel::from(rooms)).into());
                     }
                     Some("history") => {
+                        active_status=v["turns"].as_array().and_then(|rows|rows.last())
+                            .filter(|r|r["computing"]==true && r["seq"]==v["generation"])
+                            .map(compute::progress).unwrap_or_else(||"正在回复…".into());
                         inbox.loaded(&v);
                         if v["activation"].is_object() && v["jump"][1]==3 {
                             playback::stop(&ui);
@@ -648,22 +736,23 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                             key(active, v["project"].as_i64().unwrap_or_default() as i32);
                         let y = restore.map_or_else(|| ui.invoke_reading(), |p| p.0);
                         let switched = current != destination;
-                        if switched || initial || v["reattach"] == true {
-                            ui.set_draft(v["draft"].as_str().unwrap_or_default().into());
-                            initial = false;
-                        }
+                        let entering = switched || initial;
+                        initial = false;
                         ui.set_active(active);
                         ui.set_project(v["project"].as_i64().unwrap_or_default() as i32);
-                        if direct_mode()
-                            && (switched || v["reattach"] == true)
-                            && let Ok(text) = std::fs::read_to_string(offline_file(&ui))
-                        {
-                            ui.set_draft(text.into());
+                        // A second snapshot of the same page must not reset the
+                        // editor, its selection, or an edit which failed to persist.
+                        if entering || (!direct_mode() && v["reattach"] == true) {
+                            ui.set_draft_unsaved(false);
+                            let local = direct_mode().then(|| read_draft(&offline_file(&ui)).ok()).flatten();
+                            ui.set_compute_target(local.as_ref().map_or("", |(_,id)|id.as_str()).into());
+                            compute::describe(&ui);
+                            ui.set_draft(local.as_ref().map(|(text,_)|text.as_str()).or_else(|| v["draft"].as_str()).unwrap_or_default().into());
                         }
                         ui.set_queued(v["queued"].as_i64().unwrap_or_default() as i32);
                         ui.set_generation(v["generation"].as_i64().unwrap_or_default() as i32);
                         let folder=v["folder"].as_str().unwrap_or(if v["writable"]==true {"inbox"} else {"archive"});
-                        ui.invoke_display_folder(folder.into(),switched || initial || v["reattach"]==true);
+                        ui.invoke_display_folder(folder.into(),entering || v["reattach"]==true);
                         ui.set_writable(v["writable"] == true);
                         ui.set_more(v["more"] == true);
                         ui.set_newer(v["newer"]==true);
@@ -700,16 +789,24 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                                     "（未完成）"
                                 })
                             }
-                            if row["recalled"]==true {
-                                let mut trace=message(false,"回看了历史对话");
+                            if row["memory_conflict"]==true {
+                                history.push(response(message(false,"这条记忆刚刚有变动，未覆盖。请确认后重新告诉我。")));
+                            }
+                            if row["recalled"]==true || row["memory"].is_string() {
+                                let label=match (row["memory"].as_str(),row["recalled"]==true) {
+                                    (Some("saved"),false)=>"已记住 · 查看原话",
+                                    (Some("read"),false)=>"参考了个人记忆",
+                                    (Some(_),true)=>"查看记忆和相关对话",
+                                    _=>"回看了历史对话",
+                                };
+                                let mut trace=message(false,label);
                                 trace.kind="trace".into();
                                 trace.asset=seq as i32;
                                 trace.anchor=format!("{seq}/trace").into();
                                 history.push(response(trace));
                             }
                             if let Some(n)=row["calculations"].as_i64() {
-                                let ok=row["computed"].as_i64().unwrap_or_default();
-                                let mut record=message(false,if ok==0{"计算未完成 · 查看记录"}else if ok==n{"查看计算记录"}else{"查看计算记录（含失败尝试）"});
+                                let mut record=message(false,&compute::record(row,n));
                                 record.asset=seq as i32;
                                 record.kind="calculation".into();
                                 record.anchor=format!("{seq}/compute").into();
@@ -775,11 +872,13 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         };
                         restore = Some(target);
                         if v["refresh"] == true && ui.get_ready() && ui.get_connected() {
-                            ui.set_status(if ui.get_busy() { "正在回复…" } else { "" }.into());
+                            ui.set_status(if ui.get_busy() { active_status.as_str() } else { "" }.into());
                         }
                     }
                     Some("ready") => {
+                        ui.set_pair_issue(false);
                         ui.set_disabled_device(false);
+                        ui.set_reconnecting(false);
                         ui.set_connected(true);
                         ui.set_ready(true);
                         if direct_mode() && v["initial"] == true && !cfg!(feature = "surface-lab") {
@@ -787,13 +886,13 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         }
                         ui.set_status(
                             if v["uncertain"] == true {
-                                "上次发送未确认，请核对历史。"
+                                "上次发送未确认，重发前请先核对对话。"
                             } else if std::mem::take(&mut upload_interrupted) {
                                 "上传连接中断。若资料未出现，请在原位置重选同一文件续传。"
                             } else if v["online"] == false {
                                 "模型未连接，可查看历史。"
                             } else if ui.get_busy() {
-                                "正在回复…"
+                                active_status.as_str()
                             } else {
                                 ""
                             }
@@ -810,13 +909,14 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         dirty = true;
                     }
                     Some("work") if ui.get_busy() && v["room"]==ui.get_active() && v["seq"]==ui.get_generation() && ui.get_stoppable() =>{
-                        ui.set_status(match v["kind"].as_str(){
-                            Some("web")=>"正在核实公开来源…",
-                            Some("material")=>"正在阅读资料…",
-                            Some("history")=>"正在回看之前的对话…",
-                            Some("compute")=>"正在服务端计算…",
-                            _=>"正在回复…",
-                        }.into());
+                        active_status=match v["kind"].as_str(){
+                            Some("web")=>"正在核实公开来源…".into(),
+                            Some("material")=>"正在阅读资料…".into(),
+                            Some("history")=>"正在回看之前的对话…".into(),
+                            Some("compute")=>compute::progress(&v),
+                            _=>"正在回复…".into(),
+                        };
+                        ui.set_status(active_status.as_str().into());
                     }
                     Some("delta") => {
                         if ui.get_stoppable() {ui.set_status("正在回复…".into());}
@@ -872,8 +972,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
             }
             inbox.tick(&ui,restore.is_none() && !dirty);
             if Native::DELIVERY == Delivery::System {
-                // Do not cover offline drafts while the service is unreachable.
-                ui.set_opening_reply(attention::pending().is_some() && (ui.get_connected() || ui.get_status().is_empty()));
+                // Offline the pending tap gets a non-blocking hint above the editor.
+                ui.set_opening_reply(attention::pending().is_some());
             }
         },
     );

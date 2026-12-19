@@ -30,10 +30,11 @@ public final class Alerts extends JobService {
                 new Thread(()->{
                     String path=new File(app.getFilesDir(),"direct").getAbsolutePath();
                     trace("recovery poll");
-                    String payload=check(path,0);
+                    String scope=profile(path);
+                    String payload=check(path,scope,0);
                     if(!foreground && ok(app)){
                         long ack=display(app,payload);
-                        if(ack>0)check(path,ack);
+                        if(ack>0)check(path,scope,ack);
                     }
                     timer.post(()->{
                         if(retry==this){delay=Math.min(delay*2,300000);timer.postDelayed(this,delay);}
@@ -43,9 +44,16 @@ public final class Alerts extends JobService {
         };
         timer.postDelayed(retry,4000);
     }
-    private static native void received(long seq);
+    private static native void received(long seq,String scope);
     private static native void open(long room,long seq);
-    private static native String check(String home,long received);
+    private static native String profile(String home);
+    private static native String check(String home,String scope,long received);
+    private static String current(Context c){
+        return profile(new File(c.getFilesDir(),"direct").getAbsolutePath());
+    }
+    private static boolean sameConnection(Context c,String scope){
+        return !scope.isEmpty() && scope.equals(prefs(c).getString("profile","original"));
+    }
     private static native void state(boolean active,boolean enabled,long last);
     private static final String CHANNEL="work";
     private static final int CARD=301, JOB=302, ASK=526;
@@ -64,19 +72,27 @@ public final class Alerts extends JobService {
     }
     private static void clear(Context c){
         notices(c).cancel(CARD);
-        prefs(c).edit().remove("room").remove("seq").remove("nonce").apply();
+        prefs(c).edit().remove("room").remove("seq").remove("nonce").remove("profile").apply();
     }
     private static synchronized long display(Context c,String value){
         try{
             JSONObject v=new JSONObject(value);
             String op=v.getString("event");
+            String scope=v.optString("profile","");
+            // A queued withdrawal belongs to the pairing that posted the card.
+            if(op.equals("clear")){
+                if(sameConnection(c,scope))clear(c);
+                return 0;
+            }
+            if(scope.isEmpty() || !scope.equals(current(c)))return 0;
+            if(!sameConnection(c,scope) && prefs(c).contains("nonce"))clear(c);
             if(op.equals("offline"))trace("poll offline");
             if(op.equals("error"))trace("poll rejected");
             if(op.equals("quiet")){
                 if(v.optLong("pending",0)!=prefs(c).getLong("seq",0))clear(c);
                 return 0;
             }
-            if(op.equals("clear") || op.equals("revoked")){
+            if(op.equals("revoked")){
                 clear(c);
                 return 0;
             }
@@ -96,13 +112,14 @@ public final class Alerts extends JobService {
                 .setContentIntent(start).setAutoCancel(true).setOnlyAlertOnce(true).build();
             notices(c).notify(CARD,notice);
             trace("notification submitted");
-            prefs(c).edit().putLong("room",room).putLong("seq",seq).putString("nonce",nonce).apply();
+            prefs(c).edit().putString("profile",scope).putLong("room",room).putLong("seq",seq).putString("nonce",nonce).apply();
             return seq;
         }catch(Exception denied){trace("display failed "+denied.getClass().getSimpleName());return 0;}
     }
     static synchronized void route(Context c,Intent intent){
         SharedPreferences p=prefs(c);
         String nonce=p.getString("nonce",null);
+        if(nonce!=null && !sameConnection(c,current(c))){clear(c);return;}
         if(nonce!=null && intent!=null && nonce.equals(intent.getStringExtra("notice"))){
             open(p.getLong("room",0),p.getLong("seq",0));
             intent.removeExtra("notice");
@@ -115,13 +132,17 @@ public final class Alerts extends JobService {
         trace(active?"foreground":"background");
         boolean yes=ok(c);
         monitor(c,yes && !active);
+        if(prefs(c).contains("nonce") && !sameConnection(c,current(c)))clear(c);
         state(active,yes,prefs(c).getLong("seq",0));
         if(!listening && yes){
             listening=true;
             Thread thread=new Thread(()->{
                 while(true){
-                    long seq=display(c,next());
-                    if(seq>0)received(seq);
+                    String message=next();
+                    synchronized(Alerts.class){
+                        long seq=display(c,message);
+                        if(seq>0)received(seq,prefs(c).getString("profile","original"));
+                    }
                 }
             },"pa-notifications");
             thread.setDaemon(true);
@@ -230,10 +251,11 @@ public final class Alerts extends JobService {
         new Thread(()->{
             try{
                 String path=new File(getFilesDir(),"direct").getAbsolutePath();
-                String data=check(path,0);
+                String scope=profile(path);
+                String data=check(path,scope,0);
                 if(live.get(id)!=job || foreground || !ok(this))return;
                 long ack=display(this,data);
-                if(ack>0 && live.get(id)==job)check(path,ack);
+                if(ack>0 && live.get(id)==job)check(path,scope,ack);
             }finally{
                 timer.post(()->{
                     if(live.remove(id,job))jobFinished(job,false);

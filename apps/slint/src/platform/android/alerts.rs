@@ -4,7 +4,6 @@
 use super::chars;
 use crate::{
     attention::{allow, enabled, focus, tap},
-    write,
 };
 use jni_sys::{JNIEnv, jobject, jstring};
 use serde_json::{Value, json};
@@ -36,11 +35,13 @@ pub fn enqueue(v: &Value) {
         return;
     }
     POSTED.store(v["sequence"].as_i64().unwrap_or(0), Ordering::Relaxed);
-    let _ = OUT.0.send(v.clone());
+    let mut tagged = v.clone();
+    tagged["profile"] = json!(crate::profiles::current());
+    let _ = OUT.0.send(tagged);
 }
 pub fn cancel() {
     POSTED.store(0, Ordering::Relaxed);
-    let _ = OUT.0.send(json!({"event":"clear"}));
+    let _ = OUT.0.send(json!({"event":"clear","profile":crate::profiles::current()}));
 }
 pub fn sync(v: &Value) {
     let seq = POSTED.load(Ordering::Relaxed);
@@ -50,7 +51,10 @@ pub fn sync(v: &Value) {
 }
 
 fn result(env: *mut JNIEnv, value: &Value) -> jstring {
-    let s: Vec<_> = value.to_string().encode_utf16().collect();
+    java_string(env, &value.to_string())
+}
+fn java_string(env: *mut JNIEnv, value: &str) -> jstring {
+    let s: Vec<_> = value.encode_utf16().collect();
     unsafe { ((**env).NewString.unwrap())(env, s.as_ptr(), s.len() as i32) }
 }
 #[unsafe(no_mangle)]
@@ -73,8 +77,12 @@ extern "system" fn Java_lab_pa_Alerts_next(env: *mut JNIEnv, _: jobject) -> jstr
     result(env, &v)
 }
 #[unsafe(no_mangle)]
-extern "system" fn Java_lab_pa_Alerts_received(_: *mut JNIEnv, _: jobject, id: i64) {
-    let _ = write(json!({"op":"received","id":id}));
+extern "system" fn Java_lab_pa_Alerts_received(env: *mut JNIEnv, _: jobject, id: i64, scope: jstring) {
+    let expected = chars(env, scope);
+    let link = crate::LINK.lock().unwrap();
+    if let Some(tx) = link.as_ref() && expected == crate::profiles::current() {
+        let _ = tx.send(json!({"op":"received","id":id}));
+    }
 }
 #[unsafe(no_mangle)]
 extern "system" fn Java_lab_pa_Alerts_open(_: *mut JNIEnv, _: jobject, room: i64, id: i64) {
@@ -96,16 +104,25 @@ async fn check(mut profile: Value, received: i64) -> anyhow::Result<Value> {
     }
     anyhow::bail!("connection closed")
 }
+// A JobService can start without a window or the in-memory HOME binding.
+#[unsafe(no_mangle)]
+extern "system" fn Java_lab_pa_Alerts_profile(env: *mut JNIEnv, _: jobject, path: jstring) -> jstring {
+    let dir = std::path::PathBuf::from(chars(env, path));
+    let id = crate::profiles::list(&dir).ok().and_then(|ids| ids.into_iter().next()).unwrap_or_default();
+    java_string(env, &id)
+}
 #[unsafe(no_mangle)]
 extern "system" fn Java_lab_pa_Alerts_check(
     env: *mut JNIEnv,
     _: jobject,
     path: jstring,
+    scope: jstring,
     received: i64,
 ) -> jstring {
-    let path = std::path::PathBuf::from(chars(env, path)).join("connection");
+    let base = std::path::PathBuf::from(chars(env, path));
+    let id = chars(env, scope);
     let poll = || -> anyhow::Result<Value> {
-        let profile = serde_json::from_slice(&std::fs::read(path)?)?;
+        let profile = crate::profiles::for_poll(&base, &id)?;
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
@@ -113,7 +130,10 @@ extern "system" fn Java_lab_pa_Alerts_check(
             tokio::time::timeout(Duration::from_secs(20), check(profile, received)).await?
         })
     };
-    let v = poll().unwrap_or_else(|_| json!({"event":"offline"}));
+    let mut v = poll().unwrap_or_else(|_| json!({"event":"offline"}));
+    if let Some(data) = v.as_object_mut() {
+        data.insert("profile".into(), json!(id));
+    }
     result(env, &v)
 }
 

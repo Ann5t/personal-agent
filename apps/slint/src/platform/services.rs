@@ -51,7 +51,7 @@ pub trait Services {
     fn connected(_push: bool) {}
     fn taskbar(_ui: &Chat, _show: bool) {}
     fn resume() {}
-    fn wait_before_connect(_rt: &tokio::runtime::Runtime) {}
+    async fn wait_before_connect() {}
     fn background_message(_event: &Value) {}
     fn reconcile_notifications(_index: &Value) {}
     fn revoke_notifications() {}

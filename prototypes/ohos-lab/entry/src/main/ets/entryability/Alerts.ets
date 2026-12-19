@@ -8,6 +8,7 @@ import nativeChat from 'libpachat.so';
 
 interface Notice {
   event: string;
+  profile?: string;
   target?: string;
   sequence?: string;
   kind?: string;
@@ -23,6 +24,7 @@ export class Alerts {
   private active: boolean = false;
   private ready: boolean = false;
   private connected: boolean = false;
+  private profile: string = '';
   private listening: boolean = false;
   private pending: Promise<void> = Promise.resolve();
   private readonly card: number = 301;
@@ -56,7 +58,7 @@ export class Alerts {
     // The pair-specific transport owns registration. No token in app preferences,
     // diagnostic output, the OS notification body or a conversation snapshot.
     this.currentToken = token;
-    nativeChat.alertState(JSON.stringify({ event: 'register', enabled: token.length > 0, token: token }));
+    nativeChat.alertState(JSON.stringify({ event: 'register', profile: this.profile, enabled: token.length > 0, token: token }));
   }
 
   private stopPush(): void {
@@ -127,8 +129,14 @@ export class Alerts {
     catch (_) { return ''; }
   }
 
+  private cardProfile(): string {
+    // Notifications posted before multi-server support belong to the original pairing.
+    return this.get('profile') || 'original';
+  }
+
   private report(enabled: boolean): void {
-    nativeChat.alertState(JSON.stringify({ event: 'state', enabled: enabled, sequence: this.get('sequence') }));
+    nativeChat.alertState(JSON.stringify({ event: 'state', enabled: enabled,
+      profile: this.cardProfile(), sequence: this.get('sequence') }));
   }
 
   private async clear(): Promise<void> {
@@ -138,6 +146,7 @@ export class Alerts {
     }
     try {
       this.prefs.deleteSync('nonce');
+      this.prefs.deleteSync('profile');
       this.prefs.deleteSync('target');
       this.prefs.deleteSync('sequence');
       await this.prefs.flush();
@@ -155,28 +164,37 @@ export class Alerts {
     }
     const nonce = want.parameters?.['paNotice'];
     if (typeof nonce !== 'string' || !nonce || nonce !== this.get('nonce')) return;
-    nativeChat.alertState(JSON.stringify({
-      event: 'open', target: this.get('target'), sequence: this.get('sequence')
-    }));
-    this.queue({ event: 'clear', sequence: this.get('sequence') });
+    // On cold start the page has not yet bound the native app directory.
+    const profile = this.cardProfile();
+    if ((!this.profile || profile === this.profile) && nativeChat.bindApp(this.context.filesDir) === 1) {
+      nativeChat.alertState(JSON.stringify({
+        event: 'open', profile: profile, target: this.get('target'), sequence: this.get('sequence')
+      }));
+    }
+    this.queue({ event: 'clear', profile: profile, sequence: this.get('sequence') });
   }
 
   private async handle(msg: Notice): Promise<void> {
+    const profile = msg.profile || 'original';
     if (msg.event === 'clear') {
-      if (!msg.sequence || msg.sequence === this.get('sequence')) await this.clear();
+      if (profile === this.cardProfile() && (!msg.sequence || msg.sequence === this.get('sequence'))) await this.clear();
       return;
     }
     if (msg.event === 'revoked') {
+      if (this.profile && profile !== this.profile) return;
       this.stopPush();
       this.connected = false;
       this.push = false;
       return;
     }
     if (msg.event === 'connected') {
-      if (msg.push !== true) this.stopPush();
+      if (msg.push !== true || profile !== this.profile) this.stopPush();
+      if (this.get('sequence') && profile !== this.cardProfile()) await this.clear();
+      this.profile = profile;
       this.connected = true;
       this.push = msg.push === true;
     }
+    if (msg.event === 'attention' && this.profile && profile !== this.profile) return;
     const manual = msg.event === 'toggle';
     try {
       const first = this.connected && this.active && this.ready && !this.prefs.hasSync('enabled');
@@ -220,9 +238,9 @@ export class Alerts {
     }
     this.startPush();
     if (msg.event !== 'attention' || !msg.sequence || !msg.target || this.active) return;
-    if (msg.sequence !== this.get('sequence') && !await this.publish(msg)) return;
-    if (this.listening && msg.sequence === this.get('sequence')) {
-      nativeChat.alertState(JSON.stringify({ event: 'received', sequence: msg.sequence }));
+    if ((profile !== this.cardProfile() || msg.sequence !== this.get('sequence')) && !await this.publish(msg)) return;
+    if (this.listening && profile === this.cardProfile() && msg.sequence === this.get('sequence')) {
+      nativeChat.alertState(JSON.stringify({ event: 'received', profile: profile, sequence: msg.sequence }));
     }
   }
 
@@ -257,6 +275,7 @@ export class Alerts {
           normal: { title: title, text: '点按返回对话' }
         }
       });
+      this.prefs.putSync('profile', msg.profile || 'original');
       this.prefs.putSync('target', msg.target);
       this.prefs.putSync('sequence', msg.sequence);
       this.prefs.putSync('nonce', nonce);

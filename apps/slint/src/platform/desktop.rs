@@ -61,7 +61,7 @@ impl Services for Native {
                 _ => ui.set_pair_error("无法读取，请选择服务端生成的邀请文件".into()),
             }
         };
-        if let Some(path) = std::env::args_os().nth(1)
+        if ui.get_pairing() && let Some(path) = std::env::args_os().nth(1)
             && path != "--stdio"
         {
             import(path.into());

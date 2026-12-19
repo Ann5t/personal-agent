@@ -22,11 +22,13 @@ impl Session {
         )?;
         let items=q.query_map([current],|row|{
             let id:String=row.get(0)?;
-            let online=self.views.values().any(|v|v.device==id && v.out.is_some());
+            let executor=row.get_ref(3)?.as_str()?=="executor";
+            let online=if executor {self.runs.workers.state(&id).0}
+                else {self.views.values().any(|v|v.device==id && v.out.is_some())};
             let kind:String=row.get(2)?;
             let label:String=row.get(1)?;
             let short=id.chars().take(5).collect::<String>();
-            Ok(json!({"id":id,"self":id==*current,"online":online,"disabled":row.get::<_,bool>(4)?,
+            Ok(json!({"id":id,"self":id==*current,"executor":executor,"online":online,"disabled":row.get::<_,bool>(4)?,
                 "name":if label.is_empty(){format!("{kind} · {short}")}else{label},
                 "platform":kind,"last":row.get::<_,String>(5)?}))
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -81,16 +83,16 @@ impl Session {
         }
         ensure!(self.views[&client].watch, "open device settings first");
         let text = v["value"].as_str().unwrap_or("").trim();
-        if what == "invite" {
+        if matches!(what, "invite" | "invite_executor") {
             let dir = self
                 .db
                 .db
                 .path()
                 .and_then(|path| Path::new(path).parent())
                 .context("no storage")?;
-            let ticket = direct::issue(dir, text)?;
+            let ticket = direct::issue_role(dir, text, what == "invite_executor")?;
             let code = direct::offer(&ticket)?;
-            return self.notify(json!({"event":"ticket","value":ticket,"short":code}));
+            return self.notify(json!({"event":"ticket","value":ticket,"short":code,"executor":what=="invite_executor"}));
         }
         let target = v["peer"].as_str().context("device")?;
         let revoked: bool = self.db.db.query_row(
@@ -118,6 +120,7 @@ impl Session {
             }
             _ => anyhow::bail!("unknown operation"),
         }
+        self.updated.push(0);
         self.refresh_peers()
     }
 
@@ -130,6 +133,7 @@ impl Session {
             "unknown device"
         );
         if blocked {
+            self.runs.workers.remove(target);
             self.views.retain(|_, view| {
                 if view.device != target {
                     return true;

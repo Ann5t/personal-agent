@@ -363,7 +363,7 @@ if __name__=="__main__":
                     raise ValueError("review scope changed")
                 return ask(prompt, data, usage)
 
-            result = project_review(db, project, asset, Path("text").read_text(encoding="utf8"),
+            result = project_review(db, project, asset, Path("text").read_bytes().decode("utf8"),
                                     checked_ask, reader)
             print(json.dumps(dict(notes=result, usage=usage), ensure_ascii=False))
     elif sys.argv[1]=="review":

@@ -158,7 +158,7 @@ fn free_bytes() -> Result<u64> {
     }
     Ok(free)
 }
-fn free_disk() -> Result<u64> {
+pub(super) fn free_disk() -> Result<u64> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(std::env::temp_dir().as_os_str().as_bytes())?;
     let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();

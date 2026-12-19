@@ -72,6 +72,11 @@ EOF
     systemctl --user daemon-reload ;;
  status) exec systemctl --user status "$unit.service" --no-pager ;;
  login) exec codex login ;;
+ executor)
+    # This explicit foreground role does not start the service or need a login.
+    if [ -n "${2:-}" ]; then exec "$app" --executor "$base/executor" "$2"; fi
+    exec "$app" --executor "$base/executor" ;;
+ invite-executor) exec "$app" --invite-executor "$db" "${2:-$addr}" ;;
  start) command -v codex >/dev/null || { echo "Install Codex CLI first" >&2; exit 1; }
     if [ -f "$base/bin/media_job.py" ]; then
         export PA_MEDIA_WORKER="${PA_MEDIA_WORKER:-$base/bin/media_job.py}"
@@ -94,5 +99,5 @@ EOF
  invite) exec "$app" --invite "$db" "${2:-$addr}" ;;
  devices) exec "$app" --devices "$db" ;;
  revoke|restore-device) exec "$app" "--$1" "$db" "${2:?device id required}" ;;
- *) echo "pa install [binary] | upgrade | rollback TAG | backup DIR | verify DIR | restore DIR NEW_HOME | doctor | login | start | enable | disable | status | invite [host:port] | invite-file [host:port] | devices | revoke ID | restore-device ID" ;;
+ *) echo "pa install [binary] | upgrade | rollback TAG | backup DIR | verify DIR | restore DIR NEW_HOME | doctor | login | start | enable | disable | status | invite [host:port] | invite-file [host:port] | executor [name] | invite-executor [host:port] | devices | revoke ID | restore-device ID" ;;
 esac

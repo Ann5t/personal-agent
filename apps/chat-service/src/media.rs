@@ -33,7 +33,9 @@ pub fn resolve(files: &mut [serde_json::Value]) {
     for file in files.iter() {
         if let Some(notes) = file["notes"].as_array() {
             for note in notes {
-                if let Some(ids) = note["replaces"].as_array() {
+                if note["conflicts"].as_array().is_none_or(Vec::is_empty)
+                    && let Some(ids) = note["replaces"].as_array()
+                {
                     retired.extend(ids.iter().filter_map(|v| v.as_str().map(str::to_owned)));
                 }
             }
@@ -107,6 +109,25 @@ fn mark_failure(db: &Connection, id: i64, state: &str) -> Result<()> {
     tx.commit()?;
     Ok(())
 }
+fn review_text(db: &Connection, id: i64) -> Result<String> {
+    let mut text = String::new();
+    let mut q = db.prepare("SELECT line,body FROM passages WHERE asset=? ORDER BY part")?;
+    let mut rows = q.query([id])?;
+    let mut line = 1;
+    while let Some(r) = rows.next()? {
+        // The index omits all-whitespace blocks. Preserve the original
+        // line numbers or a later verified quote points to the wrong line.
+        let start = r.get::<_, i64>(0)?;
+        for _ in line..start {
+            text.push('\n');
+        }
+        let body = r.get_ref(1)?.as_str()?;
+        text.push_str(body);
+        line = start + body.bytes().filter(|&b| b == b'\n').count() as i64;
+    }
+    Ok(text)
+}
+
 fn process(db: &Connection, id: i64, source: &str, state: &str) -> Result<()> {
     let temp = tempfile::tempdir()?;
     let mut command =
@@ -161,11 +182,7 @@ fn process(db: &Connection, id: i64, source: &str, state: &str) -> Result<()> {
         }
         crate::ingest::source_text(db, id, &text)?;
     } else {
-        let mut text = String::new();
-        let mut q = db.prepare("SELECT body FROM passages WHERE asset=? ORDER BY part")?;
-        for body in q.query_map([id], |r| r.get::<_, String>(0))? {
-            text.push_str(&body?);
-        }
+        let text = review_text(db, id)?;
         ensure!(!text.is_empty(), "empty source");
         fs::write(temp.path().join("text"), text)?;
         let project: i64 = db.query_row(
@@ -244,6 +261,19 @@ pub fn clip(path: PathBuf, id: i64, seconds: u32) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn review_preserves_line_numbers_after_unindexed_blank_blocks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = crate::store::Store::open(dir.path())?;
+        s.project_select(-1, "课程")?;
+        let id = s.upload("话题.txt", true)?;
+        let text = format!("开场{}更正：北门集合。", "\n".repeat(4000));
+        s.append(id, text.as_bytes())?;
+        s.finish_upload(id, text.len() as i64)?;
+        crate::ingest::build(&s.db, id)?;
+        assert_eq!(review_text(&s.db, id)?, text);
+        Ok(())
+    }
     #[test]
     fn only_superseded_notice_is_retired() {
         let mut files = vec![

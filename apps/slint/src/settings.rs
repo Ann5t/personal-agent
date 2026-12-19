@@ -1,5 +1,5 @@
 use crate::platform::{Services,Native};
-use crate::{Chat, HOME, Ink, Peer, cached, direct_mode, invitation, persist, write};
+use crate::{Chat, HOME, Ink, Peer, cached, direct_mode, persist, write};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, VecModel};
 use std::rc::Rc;
@@ -56,7 +56,7 @@ pub fn install(ui: &Chat) {
     ui.on_device_action(move |action,code,text|{
         let Some(ui)=weak.upgrade() else{return};
         if action=="export" {CURRENT.with_borrow(|v|if !v.is_empty(){Native::export(&ui,v)});return;}
-        if action=="close" || action=="discard" || action=="invite" {clear(&ui);}
+        if matches!(action.as_str(),"close"|"discard"|"invite"|"invite_executor") {clear(&ui);}
         if action=="discard" {return;}
         if action=="close"{ui.set_peers(Default::default());}
         if !direct_mode() {
@@ -83,6 +83,7 @@ pub fn receive(ui: &Chat, v: &Value) {
                     code: s("id"),
                     name: s("name"),
                     online: r["online"] == true,
+                    executor: r["executor"] == true,
                     local: r["self"] == true,
                     platform: s("platform"),
                     blocked: r["disabled"] == true,
@@ -91,19 +92,21 @@ pub fn receive(ui: &Chat, v: &Value) {
             })
             .collect::<Vec<_>>();
         ui.set_peers(Rc::new(VecModel::from(rows)).into());
-    } else if v["event"] == "ticket"
-        && let Some(line) = v["value"].as_str()
-        && invitation(line).is_ok()
-    {
-        if let Some(code)=v["short"].as_str().filter(|s|s.len()==11 && s.bytes().all(|c|c.is_ascii_digit()))
-            && let Some(image)=qr_image(line){
+    } else if v["event"] == "ticket" {
+        let worker=v["executor"]==true;
+        if ui.get_ticket_kind() != if worker {2} else {1} {return;}
+        if let Some(line)=v["value"].as_str()
+            && crate::pairing::valid_issued(line,worker)
+            && let Some(code)=v["short"].as_str().filter(|s|s.len()==11 && s.bytes().all(|c|c.is_ascii_digit())) {
             let addr=line.split_whitespace().nth(1).unwrap_or("");
             if let Some(saved)=cached("connection"){
                 let _=persist("invite-endpoint",&json!({"pin":saved["pin"],"address":addr}));
                 ui.set_endpoint(addr.into());
             }
-            CURRENT.set(line.to_owned());
-            ui.set_pairing_image(image);
+            if !worker {
+                CURRENT.set(line.to_owned());
+                ui.set_pairing_image(qr_image(line).unwrap_or_default());
+            }
             ui.set_pairing_code(format!("{}  {}  {}",&code[..3],&code[3..7],&code[7..]).into());
             ui.set_peer_feedback("".into());
             let weak=ui.as_weak();
@@ -113,7 +116,7 @@ pub fn receive(ui: &Chat, v: &Value) {
                     clear(&ui);ui.set_peer_feedback("连接码已过期，请重新生成".into());
                 }
             });
-        }else{Native::export(ui,line);}
+        }else{ui.set_peer_feedback("邀请不完整，请重新生成连接码。".into());}
     } else {
         ui.set_peer_feedback("操作未完成，请检查设备状态或服务端地址".into());
     }

@@ -61,7 +61,7 @@ impl Presence {
 }
 
 impl Session {
-    pub(super) fn activate_alert(&mut self, route: &Value) -> Result<()> {
+    pub(super) fn activate_alert(&mut self, route: &Value, resume: Option<&Value>) -> Result<()> {
         let (room, seq, activation) = if let Some(ticket) = route["ticket"].as_str() {
             let (room, seq) = self.pushed_route(ticket)?.unwrap_or_default();
             (room, seq, json!({"ticket":ticket}))
@@ -85,7 +85,7 @@ impl Session {
         }
         // An attempt is acknowledged only by its corresponding history. Other
         // events (including an unrelated refresh) must not consume this tap.
-        self.history_for(true, Some(activation))?;
+        self.history_for(true, Some(activation), if valid { None } else { resume })?;
         if !valid {
             self.notify(json!({"event":"notice","text":"消息已读或已移除。"}))?;
         }
@@ -354,7 +354,8 @@ mod tests {
             tx.send(Event::Ui(
                 id,
                 json!({"op":"attach","device":format!("{id:032x}"),"paired":true,
-                "client":"harmonyos","id":prior, "activation":{"id":room,"sequence":desired}}),
+                "client":"harmonyos","id":prior, "activation":{"id":room,"sequence":desired},
+                "resume":{"id":prior,"bookmark":58,"anchor":format!("{other}/0"),"ratio":0.4}}),
             ))?;
             results.push(lines);
         }
@@ -374,6 +375,10 @@ mod tests {
             assert_eq!(snapshot["active"], if idx == 0 { room } else { prior });
             assert_eq!(snapshot["activation"]["id"], room);
             assert_eq!(snapshot["jump"] == json!([0, 3]), idx == 0);
+            assert_eq!(
+                snapshot["bookmark"].as_f64(),
+                Some(if idx == 0 { -1. } else { 58. })
+            );
             assert_eq!(all.iter().any(|v| v["event"] == "notice"), idx != 0);
         }
         assert_eq!(

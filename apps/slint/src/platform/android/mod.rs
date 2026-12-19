@@ -233,10 +233,10 @@ impl Services for Native {
     fn resume() {
         alerts::RESUMED.notify_one()
     }
-    fn wait_before_connect(rt: &tokio::runtime::Runtime) {
+    async fn wait_before_connect() {
         // A background Android job handles ID-only checks independently.
         while !attention::front() {
-            rt.block_on(alerts::RESUMED.notified());
+            alerts::RESUMED.notified().await;
         }
     }
     fn background_message(event: &Value) {

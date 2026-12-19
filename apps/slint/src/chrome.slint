@@ -15,6 +15,7 @@ export component Tool inherits Rectangle {
     in property<bool> compact;
     in property<bool> enabled:true;
     in property<bool> wide;
+    in property<bool> wrap-label;
     in property<bool> muted;
     out property<bool> hot:hit.has-hover || focus.has-focus;
     callback go();
@@ -22,7 +23,7 @@ export component Tool inherits Rectangle {
     accessible-label:label;
     accessible-enabled:enabled;
     accessible-action-default=>{if enabled {go();}}
-    height:Ink.target;
+    height:root.wrap-label ? max(Ink.target,caption.preferred-height + 16px) : Ink.target;
     min-width:wide ? 0px : compact ? Ink.target : caption.preferred-width + (icon.width>0 ? 42px : (primary ? 30px : 18px));
     horizontal-stretch:wide ? 1 : 0;
     border-radius:filled ? self.height/2 : 8px;
@@ -46,6 +47,7 @@ export component Tool inherits Rectangle {
         visible:!root.compact;
         x:root.icon.width>0 ? 36px : 9px;width:max(0px,parent.width - self.x - 6px);
         text:root.compact ? "" : root.label;overflow:elide;
+        wrap:root.wrap-label ? word-wrap : no-wrap;
         horizontal-alignment:root.primary && root.icon.width==0 ? center : left;color:root.tone;font-size:root.section ? 13px : 14px;font-weight:root.section || root.selected || root.primary ? 600 : 400;
     }
     focus:=FocusScope {

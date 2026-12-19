@@ -15,8 +15,8 @@ FIND = """按公开检索词自主联网研究，查阅原始来源。这里收�
 首次独立搜索后，若有必要回看过去发表过的公开来源来补证，可返回 recall_sources 为 true。不要为了复用而放弃新来源。\n只返回 {"items":[{"title":"具体简短标题","text":"直接讲清是什么、有何用、条件和不确定性，用自然中文，避免行话","urls":["原始公开来源"]}],"next":"下次合适检查的带时区 ISO 时间"}。允许空数组。"""
 
 
-def run(reader, delivered, call=ask):
-    p = plan(reader, call=call, known=delivered)
+def run(reader, delivered, call=ask, *, feedback=()):
+    p = plan(reader, call=call, known=delivered, feedback=feedback)
     decision = p["decision"]
     costs = list(p["usage"])
     items = []
@@ -46,7 +46,8 @@ def run(reader, delivered, call=ask):
                     items.extend(m for m in supplement["items"] if sourced(m) and m.get("title","").strip()
                                  and all(public_host(url) for url in m["urls"]) and m not in items)
     if items:
-        report = review([m["text"] for m in items], reader, call, delivered=delivered)
+        report = review([m["text"] for m in items], reader, call, delivered=delivered,
+                        feedback=feedback)
         costs.extend(report["usage"])
         items = [items[v["id"]] for v in report["votes"] if v["send"]]
     stamp = decision.get("next") or p["decision"].get("next")
@@ -54,6 +55,15 @@ def run(reader, delivered, call=ask):
     if p["count"] and (not due or due <= time.time()):
         raise ValueError("invalid schedule")
     return dict(items=items, next=due, usage=costs)
+
+
+def from_inbox(reader, inbox, call=ask):
+    # Only the original finding and an explicit vote from this scope. Opening,
+    # replying or reading a task never substitutes for feedback.
+    delivered = [item["text"] for item in inbox]
+    feedback = [dict(message=i, value=item["feedback"]) for i, item in enumerate(inbox)
+                if item["feedback"] in ("useful", "less")]
+    return run(reader, delivered, call, feedback=feedback)
 
 
 if __name__ == "__main__":
@@ -67,8 +77,10 @@ if __name__ == "__main__":
         def authorized_call(prompt, payload, live):
             grant = connection.execute("SELECT revision FROM follows WHERE project=? AND allowed=1",
                                        (int(project),)).fetchone()
-            if not grant or str(grant[0]) != os.environ.get("PA_SCOPE_REVISION"):
-                raise ValueError("scope changed")
+            if (not grant or str(grant[0]) != os.environ.get("PA_SCOPE_REVISION")
+                    or connection.execute("SELECT 1 FROM turns WHERE state='running' LIMIT 1").fetchone()):
+                # The owner polls again when the foreground task yields.
+                raise SystemExit(75)
             return ask(prompt, payload, live)
 
-        print(json.dumps(run(reader, json.load(sys.stdin), authorized_call)))
+        print(json.dumps(from_inbox(reader, json.load(sys.stdin), authorized_call)))
