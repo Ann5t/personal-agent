@@ -9,7 +9,7 @@ export struct Asset {
     removable:bool,pdf:bool,parsing:bool,copies:int,shared:bool,source:string,
     edition:int,stamp:int,current:bool,previous:bool,shareable:bool,
 }
-export struct Room { continued:bool,followed:bool,origin:string,date:string,rank:int,excerpt:string,needle:string,kind:int,project:int,id:int,title:string,folder:string,mark:string,feedback:string,feedback-revision:int,retry-ticket:string }
+export struct Room { stamp:int,chat-count:int,file-count:int,continued:bool,followed:bool,origin:string,date:string,rank:int,excerpt:string,needle:string,kind:int,project:int,id:int,title:string,folder:string,mark:string,feedback:string,feedback-revision:int,retry-ticket:string }
 
 // A single vertical surface. Expanding the list never creates a second scroll area.
 export component ProjectBody inherits Rectangle {

@@ -15,7 +15,7 @@ pub enum Delivery {
 pub type Target = (PathBuf, tempfile::NamedTempFile);
 
 pub trait Services {
-    const SCAN: bool = false;
+    fn can_scan() -> bool { false }
     const FILES: bool = false;
     const DELIVERY: Delivery = Delivery::Unavailable;
 

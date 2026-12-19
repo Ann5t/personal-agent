@@ -42,9 +42,15 @@ try {
     cargo rustc @extra --locked --release --lib --target "$arch-linux-android" -- -C "link-arg=--target=$arch-linux-android26" -C link-arg=-Wl,-z,max-page-size=16384
     $work=New-Item -ItemType Directory -Path "$env:CARGO_TARGET_DIR/apk-$([guid]::NewGuid())"
     Copy-Item android/AndroidManifest.xml,"$PSScriptRoot/Reader.java" $work
-    if($SurfaceLab){
+    if($Chat){
+        # Debug keys never occupy the published application's install identity.
         $manifest=Join-Path $work 'AndroidManifest.xml'
-        (Get-Content $manifest -Raw).Replace('package="lab.pa.chat"','package="lab.pa.surface"').Replace('android:label="Personal Agent"','android:label="PA 排版对照"')|Set-Content $manifest
+        $package=if($SurfaceLab){'lab.pa.surface'}else{'lab.pa.chat'}
+        $label=if($SurfaceLab){'PA 排版对照'}else{'Personal Agent 实验'}
+        $xml=[xml](Get-Content $manifest -Raw -Encoding utf8)
+        $xml.manifest.SetAttribute('package',$package)
+        $xml.manifest.application.SetAttribute('label','http://schemas.android.com/apk/res/android',$label) | Out-Null
+        $xml.Save($manifest)
     }
     $sources=@('Reader.java')
     if($Chat){

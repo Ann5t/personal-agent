@@ -5,11 +5,18 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::time::Instant;
 
+pub mod usage;
+
 const PAGE: usize = 24;
 
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch(
         "
+        CREATE TABLE IF NOT EXISTS task_usage(
+            turn INTEGER PRIMARY KEY, scope TEXT NOT NULL, high INTEGER, tokens INTEGER, partial INTEGER NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS remove_usage AFTER DELETE ON turns BEGIN
+            DELETE FROM task_usage WHERE turn=OLD.seq;
+        END;
         CREATE TABLE IF NOT EXISTS turn_trace(turn INTEGER PRIMARY KEY, tag TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS waiting_trace(message INTEGER PRIMARY KEY, tag TEXT NOT NULL);
         CREATE TRIGGER IF NOT EXISTS remove_trace AFTER DELETE ON turns BEGIN
@@ -175,7 +182,7 @@ pub fn page(
     };
     Ok(
         json!({"event":"progress","room":room,"seq":seq,"state":state,"ms":ms,
-        "before":before,"next":next,"steps":rows,"trace":trace(db,seq)}),
+        "before":before,"next":next,"steps":rows,"trace":trace(db,seq),"usage":usage::summary(db,seq)?}),
     )
 }
 

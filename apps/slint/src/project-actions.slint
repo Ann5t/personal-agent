@@ -1,0 +1,75 @@
+import {Ink} from "transcript.slint";
+import {Tool} from "chrome.slint";
+import {Room} from "project.slint";
+import {ScrollView} from "std-widgets.slint";
+
+export component ProjectActions inherits Rectangle {
+    in property<bool> allowed;
+    in property<length> cap;
+    in property<length> foot;
+    in property<length> safe-left;
+    in property<length> safe-right;
+    private property<Room> item;
+    private property<bool> confirm;
+    private property<bool> trash:root.item.folder=="trash";
+    private property<bool> active:root.item.folder=="inbox";
+    out property<bool> opened:root.item.project>0;
+    callback act(int,string);
+    visible:root.opened;
+    background:Ink.night ? #0007 : #18243136;
+    public function open(item:Room) {
+        root.item=item;root.confirm=false;keys.focus();
+    }
+    public function cancel() {
+        root.item.project=0;root.confirm=false;
+    }
+    function submit(action:string) {
+        if root.allowed {root.act(root.item.project,action+":"+root.item.stamp);root.cancel();}
+    }
+    keys:=FocusScope {
+        key-pressed(event)=>{if event.text==Key.Escape {root.cancel();return accept;}return reject;}
+    }
+    TouchArea {clicked=>{root.cancel();}}
+    Rectangle {
+        width:min(386px,root.width - root.safe-left - root.safe-right - 28px);
+        height:min(root.height - root.cap - root.foot - 16px,layout.preferred-height);
+        x:root.safe-left + (root.width - root.safe-left - root.safe-right - self.width)/2;
+        y:root.cap + (root.height - root.cap - root.foot - self.height)/2;
+        background:Ink.paper;border-radius:16px;clip:true;
+        drop-shadow-blur:24px;drop-shadow-color:#0002;drop-shadow-offset-y:5px;
+        TouchArea {}
+        ScrollView {
+            horizontal-scrollbar-policy:always-off;
+            content-width:self.visible-width;
+            content-height:layout.preferred-height;
+            layout:=VerticalLayout {
+                padding:16px;spacing:6px;
+                HorizontalLayout {
+                    height:Ink.target;
+                    Text {text:root.confirm?"彻底删除项目？":root.item.title;overflow:elide;font-size:18px;font-weight:600;color:Ink.text;horizontal-stretch:1;vertical-alignment:center;}
+                    Tool {compact:true;muted:true;label:"取消";icon:@image-url("icons/close.svg");go=>{root.cancel();}}
+                }
+                if root.confirm:Text {text:root.item.title;wrap:word-wrap;color:Ink.text;font-size:15px;}
+                Text {
+                    text:root.confirm ? "将移除项目资料、项目草稿附件和项目提醒，无法恢复。"+(root.item.chat-count>0 ? "其中的 "+root.item.chat-count+" 个对话和随对话发送的附件会保留。":"")
+                        : root.item.chat-count+" 个对话 · "+root.item.file-count+" 份项目资料"+(root.active && root.item.followed?"\n归档或移入回收站后，后台跟进将暂停。":"");
+                    wrap:word-wrap;color:root.confirm ? Ink.text : Ink.dim;font-size:14px;
+                }
+                Rectangle {height:6px;}
+                if !root.confirm:Tool {
+                    wide:true;label:root.active?"归档项目":"恢复项目";icon:@image-url("icons/archive.svg");enabled:root.allowed;
+                    go=>{root.submit(root.active?"archive":"inbox");}
+                }
+                if !root.confirm:Tool {
+                    wide:true;danger:true;label:root.trash?"彻底删除…":"移到回收站";icon:@image-url("icons/trash.svg");enabled:root.allowed;
+                    go=>{if root.trash {root.confirm=true;}else{root.submit("trash");}}
+                }
+                if root.confirm:HorizontalLayout {
+                    alignment:end;spacing:8px;
+                    Tool {label:"取消";go=>{root.cancel();}}
+                    Tool {label:"彻底删除项目";danger:true;enabled:root.allowed;go=>{root.submit("purge");}}
+                }
+            }
+        }
+    }
+}

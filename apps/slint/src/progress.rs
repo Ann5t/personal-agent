@@ -137,6 +137,26 @@ pub fn refresh(ui: &Chat) {
     }
 }
 
+fn usage(sample: &Value) -> String {
+    let Some(n) = sample["tokens"].as_u64() else {
+        return "本次用量未知".to_owned();
+    };
+    let label = if sample["partial"] == true {
+        "记录不全，已计"
+    } else {
+        "本次已计"
+    };
+    let digits = n.to_string();
+    let mut number = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            number.push(',');
+        }
+        number.push(c);
+    }
+    format!("{label} {number} token")
+}
+
 pub fn receive(ui: &Chat, v: &Value) {
     if ui.get_viewing_task() <= 0
         || v["room"] != ui.get_active()
@@ -180,6 +200,7 @@ pub fn receive(ui: &Chat, v: &Value) {
             .unwrap_or_default()
             .into(),
     );
+    ui.set_task_usage(usage(&v["usage"]).into());
     ui.set_task_steps(Rc::new(VecModel::from(rows)).into());
     ui.set_task_running(v["state"] == "running");
     ui.set_task_seconds(v["ms"].as_u64().map_or(-1, |n| (n / 1000) as i32));
@@ -190,6 +211,15 @@ pub fn receive(ui: &Chat, v: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn task_usage_is_separate_from_the_thread_total() {
+        assert_eq!(usage(&Value::Null), "本次用量未知");
+        assert_eq!(usage(&json!({"tokens":0})), "本次已计 0 token");
+        assert_eq!(
+            usage(&json!({"tokens":1023456,"partial":true})),
+            "记录不全，已计 1,023,456 token"
+        );
+    }
     #[test]
     fn only_plain_failed_questions_can_be_reopened() {
         let mut row = json!({"state":"interrupted","prompt":"帮我看看"});

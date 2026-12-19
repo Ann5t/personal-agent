@@ -54,19 +54,9 @@ impl Store {
     pub fn project_select(&mut self, id: i64, name: &str) -> Result<()> {
         let tx = self.db.transaction()?;
         let project = if id < 0 {
-            ensure!(!name.trim().is_empty(), "empty name");
-            tx.execute("INSERT INTO projects(name) VALUES(?1)", [name.trim()])?;
-            tx.last_insert_rowid()
+            crate::projects::create(&tx, name)?
         } else {
-            ensure!(
-                id == 0
-                    || tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
-                        [id],
-                        |r| r.get::<_, bool>(0)
-                    )?,
-                "unknown project"
-            );
+            ensure!(crate::projects::active(&tx, id)?, "unknown project");
             id
         };
         tx.execute("UPDATE focus SET id=0,project=?1", [project])?;
@@ -539,7 +529,9 @@ impl Store {
                 loc.trim_start_matches('#').parse::<i64>()?
             };
             if !(1..=pages).contains(&page) {
-                return Ok(json!({"event":"preview","text":"页码超出范围，请核对引用。"}));
+                return Ok(
+                    json!({"event":"preview","invalid":id,"text":format!("页码超出范围，请输入 1 到 {pages}。")}),
+                );
             }
             if let Ok(data) = self.pdf_image(id, page) {
                 let pixels = image::load_from_memory(&data)?.to_rgba8();
@@ -588,7 +580,7 @@ impl Store {
                 let delta = n.saturating_sub(line);
                 if delta < 0 || delta as usize >= body.lines().count() {
                     return Ok(
-                        json!({"event":"preview","text":"行号超出范围或该行没有可读内容，请核对引用。"}),
+                        json!({"event":"preview","invalid":id,"text":"行号超出范围，或这一行没有可读内容。"}),
                     );
                 } else {
                     (
@@ -940,6 +932,71 @@ mod tests {
         let s = Store::open(dir.path())?;
         assert!(s.bytes(id).is_err());
         assert_eq!(s.bytes(file)?, data);
+        Ok(())
+    }
+    #[test]
+    fn workbook_after_upgrade_keeps_sheet_and_cell_addresses() -> Result<()> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (path, doc) in [
+            (
+                "_rels/.rels",
+                r#"<Relationships><Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Id="r1" Target="xl/workbook.xml"/></Relationships>"#,
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                r#"<Relationships><Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Id="s1" Target="worksheets/sheet1.xml"/><Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Id="s2" Target="worksheets/sheet2.xml"/></Relationships>"#,
+            ),
+            (
+                "xl/workbook.xml",
+                r#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="温度" sheetId="1" r:id="s1"/><sheet name="草稿" sheetId="2" state="hidden" r:id="s2"/></sheets></workbook>"#,
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                r#"<worksheet><sheetData><row r="1"><c r="A1"><v>12</v></c><c r="B1"><f>A1*2</f><v>24</v></c><c r="AA1"><f>A1+2</f></c></row><row r="1048576"><c r="XFD1048576"><v>77</v></c></row></sheetData></worksheet>"#,
+            ),
+            (
+                "xl/worksheets/sheet2.xml",
+                r#"<worksheet><sheetData><row r="1"><c r="A1"><v>999</v></c></row></sheetData></worksheet>"#,
+            ),
+        ] {
+            zip.start_file(path, zip::write::SimpleFileOptions::default())?;
+            zip.write_all(doc.as_bytes())?;
+        }
+        let data = zip.finish()?.into_inner();
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path())?;
+        s.project_select(-1, "样表")?;
+        let id = add(&s, "测量.XLSX", true, &data)?;
+        let bad = add(&s, "加密.xlsx", true, b"PK\x03\x04bad")?;
+        let other = add(&s, "附件.bin", true, b"\0unreadable")?;
+        s.db.execute_batch("DELETE FROM ingestion_checks; DELETE FROM passages; UPDATE assets SET kind='original',sections=0;")?;
+        crate::ingest::migrate(&mut s.db)?;
+        let state = |s: &Store, n: i64| {
+            s.db.query_row("SELECT kind FROM assets WHERE id=?", [n], |r| {
+                r.get::<_, String>(0)
+            })
+        };
+        assert_eq!(state(&s, id)?, "indexing");
+        assert_eq!(state(&s, other)?, "original");
+        crate::ingest::build(&s.db, id)?;
+        assert!(crate::ingest::build(&s.db, bad).is_err());
+        crate::ingest::unavailable(&s.db, bad)?;
+        crate::ingest::migrate(&mut s.db)?;
+        assert_eq!(state(&s, bad)?, "original");
+        let view = s.preview(id, "")?;
+        let lines = view["text"].as_str().unwrap();
+        assert!(lines.contains("【温度】 A1=12") && lines.contains("B1=公式 =A1*2（缓存值 24）"));
+        assert!(lines.contains("AA1=公式 =A1+2（未缓存结果）"));
+        assert!(!lines.contains("999"));
+        assert!(
+            s.preview(id, "2")?["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("2 | 【温度】 XFD1048576=77")
+        );
+        assert_eq!(s.bytes(id)?, data);
+        assert_eq!(s.bytes(bad)?, b"PK\x03\x04bad");
         Ok(())
     }
     #[test]

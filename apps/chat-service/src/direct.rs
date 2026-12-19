@@ -165,7 +165,11 @@ fn authenticate(dir: &Path, auth: &Value) -> Result<String> {
     }
     Ok(fs::read_to_string(file)?)
 }
-pub fn start(dir: &Path, addr: &str, workers: crate::execution::remote::Registry) -> Result<()> {
+pub fn start(
+    dir: &Path,
+    addr: &str,
+    workers: crate::execution::remote::Registry,
+) -> Result<std::net::SocketAddr> {
     let path = dir.join("server.der");
     let key = dir.join("server.key");
     if !path.exists() && !key.exists() {
@@ -185,6 +189,7 @@ pub fn start(dir: &Path, addr: &str, workers: crate::execution::remote::Registry
             )?;
     let tls = TlsAcceptor::from(Arc::new(cfg));
     let socket = std::net::TcpListener::bind(addr)?;
+    let bound = socket.local_addr()?;
     socket.set_nonblocking(true)?;
     super::diagnostics::record("listening", None, None, None, None);
     let dir = dir.to_owned();
@@ -249,7 +254,7 @@ pub fn start(dir: &Path, addr: &str, workers: crate::execution::remote::Registry
             }
         })
     });
-    Ok(())
+    Ok(bound)
 }
 async fn forward(
     remote: tokio_rustls::server::TlsStream<TcpStream>,

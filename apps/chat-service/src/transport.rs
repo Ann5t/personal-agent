@@ -81,6 +81,9 @@ pub fn main() -> Result<()> {
         }
         return serve(&dir, Some(&address));
     }
+    if mode == "--pair" {
+        return terminal_invite::show(&dir, args);
+    }
     // Owner-directory commands stay local. Authenticated app controls use a separate, scoped operation.
     if mode == "--devices" || mode == "--revoke" || mode == "--restore-device" {
         let id = args.next().unwrap_or_default();
@@ -169,7 +172,11 @@ fn serve(dir: &Path, address: Option<&str>) -> Result<()> {
     });
     let mut session = Session::new(db, rx);
     if let Some(addr) = address {
-        crate::direct::start(dir, addr, session.runs.workers.clone())?;
+        session.listener = Some(crate::direct::start(
+            dir,
+            addr,
+            session.runs.workers.clone(),
+        )?);
     }
     let model = Command::new("codex")
         .args(["app-server", "--stdio"])

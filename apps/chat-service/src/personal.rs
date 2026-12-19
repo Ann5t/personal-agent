@@ -70,15 +70,18 @@ pub fn schema(db: &Connection) -> Result<()> {
       CREATE TRIGGER IF NOT EXISTS remove_personal AFTER DELETE ON personal BEGIN
         DELETE FROM personal_reads WHERE entry=OLD.id;
       END;")?;
-    context::schema(db)
+    context::schema(db)?;
+    scope::upgrade(db)
 }
 
 mod context;
+mod scope;
 
 #[derive(Default)]
 pub struct Episode {
     // Raw input before the display layer appends file names or server metadata.
     user: String,
+    restricted: bool,
     pending: BTreeMap<String, Statement>,
 }
 
@@ -118,39 +121,7 @@ fn safe_text(s: &str) -> bool {
         && !s.split(|c: char| !c.is_ascii_digit()).any(|n| n.len() >= 7)
 }
 
-// Refuse explicit privacy requests even if the model extracted only the next
-// sentence. Semantic scope is still part of the model contract.
 fn standalone(message: &str, quote: &str) -> bool {
-    let compact = message
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect::<String>()
-        .to_lowercase();
-    if [
-        "别记",
-        "不要记",
-        "不需要记",
-        "不要保存",
-        "不用记",
-        "不要跨项目",
-        "不要用于其他",
-        "仅限本次",
-        "仅限当前",
-        "只在这个项目",
-        "dontremember",
-        "don'tremember",
-        "donotremember",
-        "don’tsave",
-        "don'tsave",
-        "donotsave",
-        "privateonly",
-        "thisprojectonly",
-    ]
-    .iter()
-    .any(|v| compact.contains(v))
-    {
-        return false;
-    }
     message
         .split_inclusive(['。', '！', '？', '\n', '!', '?'])
         .any(|s| s.trim() == quote || s.trim().trim_end_matches(['。', '！', '!']) == quote)
@@ -163,11 +134,22 @@ impl Episode {
     pub fn new(text: &str) -> Self {
         Self {
             user: text.into(),
+            restricted: scope::restricted(text),
             pending: Default::default(),
         }
     }
 
+    // A privacy restriction takes effect before the steering RPC returns.
+    // A late model acknowledgement cannot make an earlier candidate public.
+    pub fn restrict(&mut self, text: &str) {
+        self.restricted |= scope::restricted(text);
+        if self.restricted {
+            self.pending.clear();
+        }
+    }
+
     pub fn guide(&mut self, text: &str) {
+        self.restrict(text);
         self.user = text.to_owned();
         // The user may have changed their mind. Ask the model to restate any
         // pending note with the latest user input instead of racing a correction.
@@ -205,7 +187,8 @@ impl Episode {
             "kind"
         );
         ensure!(
-            safe_text(&topic)
+            !self.restricted
+                && safe_text(&topic)
                 && topic.chars().count() <= 48
                 && safe_text(quote)
                 && (3..=384).contains(&quote.chars().count())

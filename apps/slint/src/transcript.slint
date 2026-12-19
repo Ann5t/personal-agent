@@ -64,7 +64,7 @@ export struct CodeBand {left:float,top:float,span:float,height:float}
 export struct LayoutResult {bands:[CodeBand],used:float,foldable:bool,runs:[Run], extent:float}
 export struct Message {quote:bool,marked:string,equations:[Equation],bullet:bool,rich:styled-text, level:int, anchor:string, asset:int,location:string, mine:bool,body:string,kind:string,label:string,picture:image,cells:[string],weights:[float],table-em:float,column-names:[string],heading-em:float,soft-heads:[string] }
 
-export struct Turn {first:Message, rest:[Message],preview:Message,force:bool}
+export struct Turn {first:Message, rest:[Message],preview:Message,force:bool,short-task:int}
 export global Pick {
     pure callback plain-block(string,bool)->Message;
     pure callback scale-picture(image,float,float)->image;
@@ -252,7 +252,7 @@ export component ChatTurn inherits Rectangle {
     property <bool> fit: mine && turn.rest.length == 0 && !turn.force && !turn.first.quote && !turn.first.bullet && turn.first.cells.length == 0 && turn.first.equations.length == 0 && turn.first.kind != "math" && turn.first.kind != "code" && turn.first.kind != "heading";
     // Preserve line breaks and selection coordinates, only trim unused trailing space.
     property <length> trim:fit && !longer ? max(0px,inner - ceil(Pick.layout-text(turn.first,inner/1px,Ink.size,Ink.gap,1px/1phx,true).used)*1px) : 0px;
-    property <length> inset:minimum + trim;
+    out property <length> inset:minimum + trim;
     property <string> identity:turn.first.anchor;
     in property<bool> reveal;
     changed identity=>{expanded=root.reveal;}

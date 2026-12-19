@@ -15,8 +15,7 @@ pub fn load(ui: &Chat) {
     ui.global::<Ink>().set_mode(mode as i32);
     let saved = cached("connection").unwrap_or_default();
     let address=saved["address"].as_str().unwrap_or("");
-    let host=address.rsplit_once(':').map_or("",|(host,_)|host.trim_matches(['[',']']));
-    let local=host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified());
+    let local=crate::pairing::local_endpoint(address);
     let public=cached("invite-endpoint").unwrap_or_default();
     let endpoint=if local && public["pin"]==saved["pin"] {public["address"].as_str().unwrap_or("")}
         else if local {""} else {address};
@@ -58,11 +57,20 @@ pub fn install(ui: &Chat) {
         if action=="export" {CURRENT.with_borrow(|v|if !v.is_empty(){Native::export(&ui,v)});return;}
         if matches!(action.as_str(),"close"|"discard"|"invite"|"invite_executor") {clear(&ui);}
         if action=="discard" {return;}
-        if action=="close"{ui.set_peers(Default::default());}
+        if action=="close"{ui.set_server_version("".into());ui.set_peers(Default::default());}
         if !direct_mode() {
             ui.set_peer_feedback("连接独立服务端后可管理设备".into());
             return;
         }
+        let text = if matches!(action.as_str(), "invite" | "invite_executor") {
+            match crate::pairing::invite_endpoint(text.as_str()) {
+                Ok(address) => address.into(),
+                Err(hint) => {
+                    ui.set_peer_feedback(hint.into());
+                    return;
+                }
+            }
+        } else { text };
         if !write(json!({"op":"peers","action":action.as_str(),"peer":code.as_str(),"value":text.as_str()})) && action!="close"{
             ui.set_peer_feedback("正在重新连接…".into());
         }
@@ -73,6 +81,10 @@ pub fn receive(ui: &Chat, v: &Value) {
         return;
     }
     if v["event"] == "peers" {
+        let version = v["version"].as_str().filter(|s| {
+            s.len() <= 48 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.'|b'-'|b'+'))
+        }).unwrap_or_default();
+        ui.set_server_version(version.into());
         let rows = v["items"]
             .as_array()
             .into_iter()

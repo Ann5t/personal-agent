@@ -81,12 +81,55 @@ def verify(folder):
     return files
 
 
-def remove_push_routes(db):
-    # A restored server has a different identity. Keep unread chat results
-    # but do not carry over a vendor ticket or a pending notification send.
-    if db.execute("select 1 from sqlite_master where type='table' and name='push_dispatch'").fetchone():
-        db.execute("pragma secure_delete=on")
-        db.execute("delete from push_dispatch")
+def prepare_copy(db, *, restored=False):
+    """Apply to a disposable copy only, including restores of older backups."""
+    db.execute("pragma trusted_schema=off")
+    db.execute("pragma secure_delete=on")
+    tables = {row[0] for row in db.execute("select name from sqlite_schema where type='table'")}
+    columns = {row[1] for row in db.execute("pragma table_info(assets)")}
+    with db:
+        if {"room", "turn", "kind"} <= columns:
+            # Shared originals have neither a room nor a turn. A sent attachment
+            # can still have a drafts_owner row. Neither is an unsent draft.
+            db.execute("""create temp table discard as select id from assets
+                          where kind='loading' or (room is not null and turn is null)""")
+            for table in ("parts", "passages", "recordings", "source_tasks", "uploads", "drafts_owner"):
+                if table in tables:
+                    db.execute(f"delete from {table} where asset in (select id from discard)")
+            db.execute("delete from assets where id in (select id from discard)")
+            db.execute("drop table discard")
+            if "uploads" in tables:
+                # Keep digests for duplicate detection, not device identities.
+                db.execute("update uploads set device=''")
+        for table in ("push_dispatch", "drafts_owner", "enrolled", "executors", "devices", "seen"):
+            if table in tables:
+                db.execute(f"delete from {table}")
+        if restored:
+            pause_background_work(db, tables)
+    # A logical DELETE alone can leave the payload and unused pages in the file.
+    db.execute("vacuum")
+
+
+def pause_background_work(db, tables):
+    # Even a legacy first-start environment variable must not resurrect a grant.
+    db.execute("""create table if not exists follows(
+                  project integer primary key, allowed integer not null,
+                  revision integer not null default 1)""")
+    db.execute("update follows set allowed=0,revision=revision+1")
+    db.execute("insert or ignore into follows(project,allowed) values(0,0)")
+    db.execute("insert or ignore into follows(project,allowed) select id,0 from projects")
+    for table in ("exploration", "discovery_failures"):
+        if table in tables:
+            db.execute(f"delete from {table}")
+    if "source_tasks" in tables:
+        db.execute("update source_tasks set state='indexed' where state='review'")
+        # A queued URL fetch must not contact an external site during restore.
+        db.execute("""update assets set kind='original' where id in
+                      (select asset from source_tasks where state='extract')""")
+        db.execute("update source_tasks set state='unreadable' where state='extract'")
+    if "conversions" in tables:
+        db.execute("""update conversions set running=0,status='恢复后已暂停，可重新转换'
+                      where running=1""")
 
 
 def backup(base, home, destination, locked=False):
@@ -95,9 +138,8 @@ def backup(base, home, destination, locked=False):
         root = Path(tmp)
         with database(base / "data" / DB) as src, contextlib.closing(sqlite3.connect(root / DB)) as dst:
             src.backup(dst)
-            remove_push_routes(dst)
-            dst.commit()
-            ids = bound_threads(src)
+            prepare_copy(dst)
+            ids = bound_threads(dst)
         files = {DB: digest(root / DB)}
         for path in (home / "sessions").rglob("rollout-*.jsonl"):
             name = path.relative_to(home).as_posix()
@@ -125,12 +167,7 @@ def restore(source, target):
             shutil.copyfile(source / name, dest)
             require(digest(dest) == checksum, "backup changed during restore")
         with contextlib.closing(sqlite3.connect(root / "data" / DB)) as db:
-            # Restored servers get a new identity. Never resurrect paired credentials.
-            remove_push_routes(db)
-            db.execute("delete from devices")
-            db.execute("delete from seen")
-            # Keep ownership restrictions on unsent attachments from old devices.
-            db.commit()
+            prepare_copy(db, restored=True)
         with database(root / "data" / DB):
             pass
         os.rename(root, target)
@@ -147,6 +184,29 @@ def doctor(base):
     print(json.dumps(report))
 
 
+def check_candidate(base, home, candidate, tag, stage):
+    # Use the full store for migration checks. Sanitized backups deliberately
+    # omit devices and drafts, which still have to work after a code swap.
+    source = base / "data" / DB
+    trial = stage / "data"
+    trial.mkdir(exist_ok=True)
+    if source.exists():
+        with database(source) as src, contextlib.closing(sqlite3.connect(trial / DB)) as dst:
+            policy = candidate / "queue-policy"
+            if not policy.is_file() or policy.read_bytes().strip() != b"explicit-resume-1":
+                has_queue = src.execute("select 1 from sqlite_master where type='table' and name='waiting'")
+                if has_queue.fetchone():
+                    require(not src.execute("select 1 from waiting limit 1").fetchone(),
+                            "older program can auto-run queued tasks; finish or cancel them first")
+            src.backup(dst)
+    result = subprocess.run([candidate / "agent-chat-service", "--check-store", trial],
+                            capture_output=True)
+    require(result.returncode == 0 and result.stdout.strip() == b"store ok", "migration check failed")
+    # Before the very first launch there is no database to back up. Snapshot
+    # the validated empty schema so the first upgrade can still be rolled back.
+    backup(base if source.exists() else stage, home, base / ("backup-" + tag), locked=True)
+
+
 def upgrade(base, home, package):
     current = base / "bin"
     require((current / "agent-chat-service").is_file(), "missing installation")
@@ -158,14 +218,7 @@ def upgrade(base, home, package):
         candidate = stage / "bin"
         for name in ("agent-chat-service", "pa", "pa_maintenance.py"):
             require((candidate / name).is_file(), "incomplete package")
-        if (base / "data" / DB).exists():
-            snapshot = base / ("backup-" + tag)
-            backup(base, home, snapshot, locked=True)
-            shutil.copyfile(snapshot / DB, stage / "data" / DB)
-        # Exercise migrations on a disposable copy before touching the live installation.
-        result = subprocess.run([candidate / "agent-chat-service", "--check-store", stage / "data"],
-                                capture_output=True)
-        require(result.returncode == 0 and result.stdout.strip() == b"store ok", "migration check failed")
+        check_candidate(base, home, candidate, tag, stage)
         swap(base, candidate, tag)
 
 
@@ -187,11 +240,11 @@ def rollback(base, home, tag):
     candidate = base / ("bin-" + tag)
     require(not candidate.is_symlink() and (candidate / "agent-chat-service").is_file(),
             "missing previous build")
-    with stopped(base):
+    with stopped(base), tempfile.TemporaryDirectory(dir=base) as tmp:
         # Only allow code rollback across the same supported database generation.
         verify(base / ("backup-" + tag))
         next_tag = str(time.time_ns())
-        backup(base, home, base / ("backup-" + next_tag), locked=True)
+        check_candidate(base, home, candidate, next_tag, Path(tmp))
         swap(base, candidate, next_tag)
 
 

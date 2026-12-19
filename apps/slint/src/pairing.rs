@@ -3,41 +3,12 @@
 use serde_json::{Value, json};
 
 const INVALID_INVITE: &str = "邀请不完整，请重新打开邀请文件或扫码。";
-const INVALID_ADDRESS: &str = "请填写服务端地址和端口。";
-const INVALID_PORT: &str = "端口需要是 1 到 65535 之间的整数。";
 const INVALID_CODE: &str = "连接码应为 11 位数字。";
-
-fn normalize(c: char) -> char {
-    match c {
-        '：' => ':',
-        '。' | '．' => '.',
-        '０'..='９' => char::from(b'0' + (c as u32 - '０' as u32) as u8),
-        _ => c,
-    }
-}
-
-fn endpoint(raw: &str) -> Result<String, &'static str> {
-    let address: String = raw.trim().chars().map(normalize).collect();
-    let (host, port) = address.rsplit_once(':').ok_or(INVALID_ADDRESS)?;
-    if port.is_empty()
-        || !port.bytes().all(|b| b.is_ascii_digit())
-        || !port.parse::<u16>().is_ok_and(|n| n > 0)
-    {
-        return Err(INVALID_PORT);
-    }
-    if !host
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'[' | b']' | b':'))
-        || !host.bytes().any(|b| b.is_ascii_alphanumeric() || b == b':')
-        || (host.contains(['[', ']', ':']) && address.parse::<std::net::SocketAddr>().is_err())
-        || (host.contains('.')
-            && host.bytes().all(|b| b == b'.' || b.is_ascii_digit())
-            && host.parse::<std::net::Ipv4Addr>().is_err())
-    {
-        return Err(INVALID_ADDRESS);
-    }
-    Ok(address)
-}
+#[path = "../../pair_endpoint.rs"]
+mod address;
+use address::{endpoint, normalize, INVALID_ADDRESS};
+#[cfg(test)]
+use address::INVALID_PORT;
 
 enum Grant<'a> {
     Code(String),
@@ -89,6 +60,22 @@ fn parse(raw: &str) -> Result<(String, Grant<'_>), &'static str> {
     ))
 }
 
+pub(super) fn local_endpoint(raw: &str) -> bool {
+    address::local_endpoint(raw)
+}
+
+/// This form is for another device. Local file imports and forwarded invites
+/// are checked separately so a same-machine desktop connection still works.
+pub(super) fn invite_endpoint(raw: &str) -> Result<String, &'static str> {
+    let address = endpoint(raw).map_err(|why| {
+        if why == INVALID_ADDRESS { "请用冒号分隔地址和端口，如 192.168.1.20:38126。" } else { why }
+    })?;
+    if local_endpoint(&address) {
+        return Err("请填写新设备能访问的地址，本机地址不能直接用于另一台设备。");
+    }
+    Ok(address)
+}
+
 pub(super) fn problem(raw: &str) -> &'static str {
     parse(raw).err().unwrap_or_default()
 }
@@ -129,6 +116,33 @@ pub(super) fn valid_issued(raw: &str, worker: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinguish_host_only_invites_from_device_addresses() {
+        assert_eq!(invite_endpoint(" １９２。１６８．１。２０：３８１２６ ").unwrap(), "192.168.1.20:38126");
+        assert!(invite_endpoint("10.0.2.2;39437").unwrap_err().contains("冒号"));
+        assert_eq!(invite_endpoint("host:99999").unwrap_err(), INVALID_PORT);
+        for local in [
+            "127.0.0.1:3",
+            "127.3.2.1:4",
+            "LOCALHOST:7",
+            "[::1]:8",
+            "0.0.0.0:9",
+            "[::]:10",
+        ] {
+            assert!(local_endpoint(local));
+            assert!(invite_endpoint(local).is_err());
+        }
+        for remote in [
+            "10.0.2.2:3",
+            "192.168.1.2:3",
+            "host.local:8",
+            "[fd00::a]:9",
+            "",
+        ] {
+            assert!(!local_endpoint(remote));
+        }
+    }
 
     #[test]
     fn worker_codes_never_pair_as_chat() {
@@ -268,13 +282,89 @@ mod layout_tests {
     }
 
     #[test]
+    fn page_field_keeps_focus_when_the_keyboard_appears() {
+        use slint::platform::{PointerEventButton, WindowEvent, update_timers_and_animations};
+        let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(win.clone()))).unwrap();
+        let ui = crate::platform::open().unwrap();
+        ui.set_touch_mode(true);
+        ui.set_pairing(false);
+        ui.set_connected(true);
+        ui.set_ready(true);
+        ui.set_library(true);
+        ui.set_preview_id(11);
+        ui.set_paged(true);
+        ui.set_part(1);
+        ui.set_last_part(100);
+        ui.set_preview_text("first page".into());
+        ui.set_previewing(true);
+        ui.show().unwrap();
+        let resize = |w, h| {
+            win.set_size(slint::PhysicalSize::new(w, h));
+            let mut buf =
+                vec![slint::platform::software_renderer::Rgb565Pixel::default(); (w * h) as usize];
+            for _ in 0..2 {
+                update_timers_and_animations();
+                win.draw_if_needed(|renderer| {
+                    renderer.render(&mut buf, w as usize);
+                });
+            }
+        };
+        resize(355, 680);
+        let (x, y) = (0..160)
+            .step_by(5)
+            .flat_map(|y| (0..170).step_by(5).map(move |x| (x as f32, y as f32)))
+            .find(|&(x, y)| ui.invoke_keyboard_at(x, y) == 4)
+            .expect("page field on narrow screen");
+        let position = slint::LogicalPosition::new(x + 18., y + 18.);
+        let button = PointerEventButton::Left;
+        win.dispatch_event(WindowEvent::PointerMoved { position });
+        win.dispatch_event(WindowEvent::PointerPressed { position, button });
+        win.dispatch_event(WindowEvent::PointerReleased { position, button });
+        resize(355, 265);
+        for digit in ["9", "0"] {
+            win.dispatch_event(WindowEvent::KeyPressed { text: digit.into() });
+            win.dispatch_event(WindowEvent::KeyReleased { text: digit.into() });
+        }
+        assert_eq!(ui.get_jump_text().as_str(), "90");
+        assert!(ui.get_draft().is_empty());
+        ui.set_previewing(false);
+        resize(355, 680);
+        assert_ne!(ui.invoke_keyboard_at(x, y), 4);
+        assert!(ui.get_jump_text().is_empty());
+    }
+
+    #[test]
     fn both_pair_fields_are_reachable_and_separated_with_or_without_the_keyboard() {
         let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Headless(win.clone()))).unwrap();
         let ui = crate::platform::open().unwrap();
         ui.set_pairing(true);
-        ui.set_supports_scan(false);
+        ui.set_supports_scan(true);
+        ui.set_supports_files(true);
         ui.show().unwrap();
+        // The file/scan landing page must not leave invisible input targets behind.
+        for touch in [true, false] {
+            ui.set_touch_mode(touch);
+            win.set_size(slint::PhysicalSize::new(340, 520));
+            slint::platform::update_timers_and_animations();
+            for y in (0..520).step_by(3) {
+                assert_eq!(ui.invoke_keyboard_at(165., y as f32), 0);
+            }
+            ui.set_invited_host("server:38126".into());
+            ui.set_invitation("pa1 test".into());
+            ui.set_connecting(true);
+            ui.invoke_pair_failed("暂时离线".into(), false);
+            assert!(!ui.get_connecting());
+            assert_eq!(ui.get_invitation(), "pa1 test");
+            assert_eq!(ui.get_invited_host(), "server:38126");
+            ui.invoke_pair_failed("请更换邀请".into(), true);
+            assert!(ui.get_invitation().is_empty() && ui.get_invited_host().is_empty());
+            assert_eq!(ui.get_pair_error(), "请更换邀请");
+            ui.invoke_enter_manual(false);
+            assert!(ui.invoke_back());
+        }
+        ui.invoke_enter_manual(false);
         for (w, h, touch) in [
             (964, 680, false),
             (375, 812, true),

@@ -9,6 +9,7 @@ export component TaskHistory inherits Rectangle {
     in property<[Step]> steps;
     in property<string> status;
     in property<string> tag;
+    in property<string> usage;
     private property<bool> details;
     in property<string> duration;
     in property<bool> online;
@@ -49,6 +50,7 @@ export component TaskHistory inherits Rectangle {
                 Text {text:root.online ? root.status : "连接已断开";font-size:14px;color:root.online ? Ink.text : Ink.warning;horizontal-stretch:1;overflow:elide;}
                 if root.online && root.duration!="":Text {text:(root.live?"已用 ":"用时 ")+root.duration;color:Ink.dim;font-size:13px;}
             }
+            if root.usage!="":HorizontalLayout {padding-left:4px;padding-right:8px;padding-bottom:6px;Text {text:root.usage;color:Ink.dim;font-size:13px;wrap:word-wrap;}}
             Rectangle {height:1px;background:Ink.rule;}
             Rectangle {
                 vertical-stretch:1;min-height:0px;clip:true;

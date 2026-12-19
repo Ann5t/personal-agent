@@ -9,6 +9,7 @@ export class Keyboard {
   private attached: number = 0;
   private readonly code: number = 2;
   private readonly address: number = 3;
+  private readonly location: number = 4;
   private busy: boolean = false;
   private changed: () => void;
 
@@ -52,8 +53,8 @@ export class Keyboard {
         const mode = inputMethod.TextInputType;
         const enter = inputMethod.EnterKeyType;
         await this.ime.attach(true, { inputAttribute: {
-          textInputType: next === this.code ? mode.NUMBER_PASSWORD : next === this.address ? mode.URL : mode.MULTILINE,
-          enterKeyType: next === this.code ? enter.DONE : next === this.address ? enter.NEXT : enter.NEWLINE
+          textInputType: next === this.code ? mode.NUMBER_PASSWORD : next === this.address ? mode.URL : next === this.location ? mode.NUMBER : mode.MULTILINE,
+          enterKeyType: (next === this.code || next === this.location) ? enter.DONE : next === this.address ? enter.NEXT : enter.NEWLINE
         }});
         this.attached = next;
         this.listen();

@@ -5,7 +5,7 @@ import re
 import sys
 
 TAG = re.compile(r"[0-9a-f]{16}")
-VERSION = re.compile(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}")
+VERSION = re.compile(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}(?:-preview\.[0-9]{1,5})?")
 PLATFORMS = {"windows": "Windows", "linux": "Linux", "android": "Android",
              "macos": "macOS", "ohos": "HarmonyOS"}
 STATES = {"complete": "已完成", "failed": "未完成", "interrupted": "已中断"}
@@ -16,6 +16,7 @@ EXECUTOR = {"executor_offer", "executor_start", "executor_finished", "executor_s
             "executor_error", "executor_incomplete"}
 SERVICE = {"send", "queued", "dequeued", "start", "web", "web_done", "reply", "retry",
            "dispatched", "computed", "compute_unconfirmed", "last_call", "usage_snapshot",
+           "task_usage", "task_usage_partial",
            "history_read", "material_read", "rebuilt", "guided", "stopping", "stop_failed",
            *STATES, *REASONS}
 
@@ -106,6 +107,14 @@ def report(rows, tag):
             # These are observed events only. Earlier rotations may be missing.
             lines.append(f"  记录内搜索 {events.count('web')} 次  重试 {events.count('retry')} 次  "
                          f"派发计算 {events.count('dispatched')} 次")
+            # The service writes a running task subtotal. Repeated logs are snapshots, not increments.
+            usage = next((r for r in reversed(group)
+                          if r["event"] in ("task_usage", "task_usage_partial")), None)
+            if usage is not None and usage["tokens"] is not None:
+                label = "（记录不全）" if usage["event"] == "task_usage_partial" else ""
+                lines.append(f"  本次任务 {display(usage['tokens'])} token{label}")
+            else:
+                lines.append("  本次任务用量未知")
             lines.append(f"  最近一次模型调用 {display(latest('last_call', 'tokens'))} token  "
                          f"会话累计快照 {display(latest('usage_snapshot', 'tokens'))} token")
         else:

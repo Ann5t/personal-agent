@@ -3,7 +3,7 @@ use super::{Asset, Chat, write};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use slint::{ComponentHandle, SharedString, VecModel};
+use slint::{ComponentHandle, VecModel};
 use std::sync::mpsc;
 use std::{cell::RefCell, io::Write, rc::Rc};
 
@@ -184,10 +184,6 @@ fn same_named_results_show_their_turn_size_and_origin(){
     assert!(attachment_source(&json!({"bytes":10})).is_none());
 }
 pub fn library(ui: &Chat, v: &Value) {
-    let mut spaces = vec![SharedString::from("独立对话")];
-    for p in v["projects"].as_array().into_iter().flatten() {
-        spaces.push(p["name"].as_str().unwrap_or_default().into());
-    }
     let mut assets = vec![];
     let mut pending = vec![];
     let mut waiting = false;
@@ -276,7 +272,6 @@ pub fn library(ui: &Chat, v: &Value) {
             removable: f["kind"] != "indexing" && (f["pending"] == true || f["shared"] == true),
         });
     }
-    ui.set_projects(Rc::new(VecModel::from(spaces)).into());
     ui.set_project(v["project"].as_i64().unwrap_or_default() as i32);
     let (shared, local): (Vec<_>, Vec<_>) = assets.iter().cloned().partition(|a| a.shared);
     ui.set_shared_files(Rc::new(VecModel::from(shared)).into());
@@ -287,6 +282,8 @@ pub fn library(ui: &Chat, v: &Value) {
 }
 
 pub fn preview(ui: &Chat, v: &Value) {
+    ui.set_jump_text("".into());
+    ui.set_jump_error("".into());
     if let (Some(w), Some(h), Some(data)) = (v["w"].as_u64(), v["h"].as_u64(), v["pixels"].as_str())
         && (1..=1800).contains(&w)
         && (1..=1800).contains(&h)

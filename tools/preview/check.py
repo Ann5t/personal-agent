@@ -1,0 +1,220 @@
+"""Check the actual Slint binary and paired service with no normal account or profile."""
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+import hashlib
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from urllib.request import urlopen
+from xml.etree import ElementTree
+
+from dependencies import ROOT, CLIENT, FONT_HASH, VERSION
+
+FONT = "https://raw.githubusercontent.com/google/fonts/a85815a42757630ce188fdad368c2dfc444d4773/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf"
+PACKAGE = "io.github.ann5t.personalagent.preview"
+NS = "{http://schemas.android.com/apk/res/android}"
+SERVICE = ["-p", "agent-chat-service", "--bin", "agent-chat-service"]
+SLINT = ["--manifest-path", str(CLIENT / "Cargo.toml"), "--bin", "personal-agent-slint"]
+
+
+def check_versions():
+    def read(path):
+        return tomllib.loads(path.read_text("utf8"))
+
+    manifest = ElementTree.parse(CLIENT / "android/AndroidManifest.xml").getroot()
+    code = int(manifest.get(NS + "versionCode"))
+    if (not re.fullmatch(r"\d+\.\d+\.\d+-preview\.\d+", VERSION)
+            or read(ROOT / "apps/chat-service/Cargo.toml")["package"]["version"] != VERSION
+            or manifest.get(NS + "versionName") != VERSION or manifest.get("package") != PACKAGE
+            or code <= int((ROOT / "apps/android/version-code").read_text().strip())
+            or manifest.find("application").get(NS + "debuggable", "false") != "false"):
+        raise ValueError("Inconsistent preview versions, package name or debug flag")
+    permissions = {item.get(NS + "name") for item in manifest.findall("uses-permission")}
+    if not {"android.permission.CAMERA", "android.permission.POST_NOTIFICATIONS"} <= permissions:
+        raise ValueError("Camera or notification permission missing")
+    cameras = {item.get(NS + "name"): item.get(NS + "required", "true")
+               for item in manifest.findall("uses-feature") if item.get(NS + "name", "").startswith("android.hardware.camera")}
+    if not {"android.hardware.camera", "android.hardware.camera.autofocus"} <= cameras.keys() or set(cameras.values()) != {"false"}:
+        raise ValueError("Pairing without a camera must remain available")
+    for name, lock in (("personal-agent-slint", CLIENT / "Cargo.lock"), ("agent-chat-service", ROOT / "Cargo.lock")):
+        if [x["version"] for x in read(lock)["package"] if x["name"] == name] != [VERSION]:
+            raise ValueError("Stale Cargo.lock for " + name)
+    print("Personal Agent", VERSION, PACKAGE, code, flush=True)
+
+
+def font(path):
+    if not path.exists():
+        with urlopen(FONT, timeout=60) as response:
+            data = response.read(20 * 1024 * 1024)
+        if hashlib.sha256(data).hexdigest() != FONT_HASH:
+            raise ValueError("Unverified font download")
+        with path.open("xb") as out:
+            out.write(data)
+    if hashlib.sha256(path.read_bytes()).hexdigest() != FONT_HASH:
+        raise ValueError("Unexpected font file")
+    return path.resolve()
+
+
+def terminal_samples(binary, data, address, folder, env):
+    """Run the real terminal command without writing an invitation to CI output."""
+    import pty
+    import termios
+
+    def screen(*args, rows=42, cols=92, success=True):
+        master, slave = pty.openpty()
+        try:
+            termios.tcsetwinsize(slave, (rows, cols))
+            result = subprocess.run([binary, "--pair", data, *args], cwd=folder, env=env, timeout=10,
+                                    stdout=slave, stderr=subprocess.PIPE)
+            if success != (result.returncode == 0):
+                raise RuntimeError("Unexpected terminal pairing result")
+            if not success:
+                return ""
+            os.set_blocking(master, False)
+            chunks = []
+            while True:
+                try:
+                    chunk = os.read(master, 8192)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                except BlockingIOError:
+                    break
+            return b"".join(chunks).decode("utf8").replace("\r", "")
+        finally:
+            os.close(slave)
+            os.close(master)
+
+    # There is deliberately no real remote host. The test client maps the advertised
+    # test address back to the disposable loopback listener after decoding the QR.
+    host = address.replace("127.0.0.1:", "phone.invalid:")
+    screen(success=False)
+    screen("0.0.0.0:9", success=False)
+    captured = subprocess.run([binary, "--pair", data, host], env=env, timeout=10, capture_output=True)
+    if captured.returncode == 0 or captured.stdout:
+        raise RuntimeError("Invitation must not be redirected into a log")
+    raw = screen(host)
+    lines = re.findall(r"^\x1b\[30;107m([ ▄▀█]+)\x1b\[0m$", raw, flags=re.MULTILINE)
+    if not lines or host not in raw or "pa1 " in raw or "连接码" in raw:
+        raise RuntimeError("Expected only the terminal QR code")
+    width = len(lines[0])
+    if len(lines) != (width + 1) // 2 or any(len(row) != width for row in lines):
+        raise RuntimeError("Truncated or wrapped QR")
+    pixels = bytes(0 if ch in ink else 255 for row in lines for ink in ("▀█", "▄█") for ch in row)
+    (folder / "terminal.gray").write_bytes(pixels[:width * width])
+    for result in (screen(host, cols=28), screen(host, rows=16), screen("--code", host)):
+        code = re.search(r"连接码  (\d{11})\n", result)
+        if not code or host not in result or "pa1 " in result or "\x1b[" in result:
+            raise RuntimeError("Expected only manual pairing")
+    (folder / "terminal.code").write_text(code[1], encoding="ascii")
+
+
+@contextmanager
+def local_server(binary, folder):
+    home = folder / "profile"
+    home.mkdir()
+    data = folder / "service"
+    data.mkdir()
+    isolated = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "COMSPEC", "PATHEXT") if k in os.environ}
+    isolated.update(TEMP=str(folder), TMP=str(folder), TMPDIR=str(folder), HOME=str(folder),
+                    USERPROFILE=str(folder), CODEX_HOME=str(home), PA_CODEX_HOME=str(home),
+                    PATH=str(folder), LANG="C.UTF-8")
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        address = "127.0.0.1:" + str(listener.getsockname()[1])
+    process = subprocess.Popen([binary, "--listen", data, address], env=isolated, cwd=folder,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(350):
+            if process.poll() is not None:
+                raise RuntimeError("Isolated service exited during startup")
+            if (data / "server.der").exists() and (data / "owner.addr").exists():
+                break
+            time.sleep(.05)
+        else:
+            raise TimeoutError("Isolated service did not start")
+        if sys.platform.startswith("linux"):
+            terminal_samples(binary, data, address, folder, isolated)
+        invitation = subprocess.check_output([binary, "--invite", data, address], cwd=folder,
+                                             env=isolated, timeout=15, text=True).strip()
+        if not invitation.startswith("pa1 " + address + " "):
+            raise ValueError("Wrong invitation endpoint")
+        ticket = folder / "pair.pa1"
+        ticket.write_text(invitation, "utf8")
+        yield ticket
+    finally:
+        if process.poll() is None:
+            process.terminate()
+        process.wait(timeout=15)
+
+
+def suite(args, env, expected, required):
+    cmd = ["cargo", "test", "--locked", *args, "--"]
+    names = subprocess.check_output([*cmd, "--ignored", "--list"], env=env, cwd=ROOT, text=True)
+    ignored = {line.split(": ")[0].split("::")[-1] for line in names.splitlines() if line.endswith(": test")}
+    if ignored != set(expected):
+        raise ValueError(f"Review changed opt-in tests first: {ignored}")
+    result = subprocess.run([*cmd, "--include-ignored", "--format", "pretty"], cwd=ROOT, env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    text = result.stdout.decode("utf8", "replace")
+    check = re.search(r"test result: ok\. (\d+) passed; 0 failed; 0 ignored; 0 measured; 0 filtered out", text)
+    ran = {line.split(" ... ")[0].split("::")[-1] for line in text.splitlines() if line.endswith(" ... ok")}
+    missing = (set(expected) | set(required)) - ran
+    if result.returncode or not check or missing:
+        print(text[-8000:])
+        raise RuntimeError(f"Test failure or missing cases: {sorted(missing)}")
+    print(args[-1], "passed", check[1], "with no skips", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--font", type=Path)
+    parser.add_argument("--versions-only", action="store_true")
+    parser.add_argument("--service-only", action="store_true")
+    args = parser.parse_args()
+    check_versions()
+    if args.versions_only:
+        return
+    temp = ROOT / "target/test-tmp" if os.name == "nt" else Path(tempfile.gettempdir())
+    temp.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=temp) as tmp:
+        folder = Path(tmp)
+        env = dict(os.environ, TEMP=tmp, TMP=tmp, TMPDIR=tmp, CARGO_TERM_COLOR="never")
+        if sys.platform.startswith("linux"):
+            env["PA_TEST_SANDBOX"] = "1"
+            suite(SERVICE, env, ["large_utf8_tail"], [
+                "first_phone_needs_no_attached_client",
+                "stop_covers_worker_before_parent_death_handler_is_ready", "isolated_python_with_cancellation",
+                "real_inputs_results_and_cancellation", "workbook_after_upgrade_keeps_sheet_and_cell_addresses",
+                "separate_tasks_deduplicate_snapshots_and_survive_reopen",
+            ])
+        elif args.service_only:
+            raise ValueError("The full service suite requires Linux")
+        if args.service_only:
+            return
+        env["READING_FONT"] = str(font(args.font or folder / "NotoSansSC.ttf"))
+        subprocess.run(["cargo", "build", "--locked", *SERVICE], check=True, env=env, cwd=ROOT)
+        target = (ROOT / env.get("CARGO_TARGET_DIR", "target")).resolve()
+        binary = target / "debug" / ("agent-chat-service.exe" if os.name == "nt" else "agent-chat-service")
+        if subprocess.check_output([binary, "--version"], text=True).strip() != VERSION:
+            raise RuntimeError("Incorrect service binary")
+        # Compile before issuing a short-lived, single-use invitation.
+        subprocess.run(["cargo", "test", "--locked", *SLINT, "--no-run"], check=True, env=env, cwd=ROOT)
+        with local_server(binary, folder) as ticket:
+            env["PA_PAIR_TEST_FILE"] = str(ticket)
+            if sys.platform.startswith("linux"):
+                env["PA_TERMINAL_TEST"] = str(folder)
+            suite(SLINT, env, ["invite_modes_share_one_grant", "host_font_covers_nested_text_and_keeps_real_math"],
+                  ["page_field_keeps_focus_when_the_keyboard_appears", "task_usage_is_separate_from_the_thread_total"])
+
+
+if __name__ == "__main__":
+    main()

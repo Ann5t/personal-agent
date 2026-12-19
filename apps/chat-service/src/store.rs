@@ -94,9 +94,11 @@ impl Store {
         crate::discovery::schema(&db)?;
         crate::recall::schema(&db)?;
         crate::progress::schema(&db)?;
+        crate::queue::schema(&db)?;
         crate::personal::schema(&db)?;
         crate::versions::schema(&db)?;
         crate::lifecycle::schema(&db)?;
+        crate::projects::schema(&db)?;
         crate::peers::schema(&db)?;
         crate::attention::schema(&db)?;
         crate::push::schema(&db)?;
@@ -220,6 +222,15 @@ impl Store {
                 )?;
             }
             "move" if matches!(arg, "inbox" | "archive" | "trash") => {
+                ensure!(
+                    crate::projects::active(&tx, self.project)?
+                        && !tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM project_folders WHERE room=?)",
+                            [id],
+                            |r| r.get::<_, bool>(0)
+                        )?,
+                    "project inactive"
+                );
                 ensure!(id > 0 && tx.query_row("SELECT EXISTS(SELECT 1 FROM rooms WHERE id=? AND project=?)
                     AND NOT EXISTS(SELECT 1 FROM waiting WHERE room=?) AND NOT EXISTS(SELECT 1 FROM turns WHERE room=? AND state='running')",
                     [id,self.project,id,id],|r|r.get::<_,bool>(0))?,"invalid move");
@@ -283,7 +294,7 @@ impl Store {
     pub fn reorder(&mut self, key: i64, delta: i64) -> Result<()> {
         let tx = self.db.transaction()?;
         let sql = if key < 0 {
-            "SELECT -id FROM projects WHERE ?1<0 ORDER BY (SELECT position FROM nav_order WHERE item=-projects.id),id"
+            "SELECT -id FROM projects WHERE ?1<0 AND id IN (SELECT project FROM project_state WHERE folder='inbox') ORDER BY (SELECT position FROM nav_order WHERE item=-projects.id),id"
         } else {
             "SELECT id FROM rooms WHERE folder='inbox'
              AND project=(SELECT project FROM rooms WHERE id=?1)
@@ -313,6 +324,9 @@ impl Store {
         Ok(())
     }
     pub fn writable(&self) -> Result<bool> {
+        if !crate::projects::active(&self.db, self.project)? {
+            return Ok(false);
+        }
         Ok(self.active == 0
             || self.db.query_row(
                 "SELECT folder='inbox' FROM rooms WHERE id=?1",

@@ -71,13 +71,15 @@ dependencies = [
 
 [[package]]
 name = "agent-chat-service"
-version = "0.16.16"
+version = "0.17.0-preview.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "calamine",
  "image",
  "libc",
  "lopdf",
+ "qrcode",
  "quick-xml",
  "rcgen",
  "reqwest 0.12.28",
@@ -4632,6 +4634,12 @@ checksum = "7f6d64c71eb498fe9eae14ce4ec935c555749aef511cca85b5568910d6e48001"
 dependencies = [
  "bytemuck",
 ]
+
+[[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 
 [[package]]
 name = "quick-error"

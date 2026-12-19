@@ -225,8 +225,8 @@ fn start_direct(ui: &Chat, events: mpsc::SyncSender<Value>) {
                             let _ = events.send(json!({"event":"paired"}));
                             break (p, Some(socket));
                         }
-                        Err(text) => {
-                            let _ = events.send(json!({"event":"pair_error","text":text}));
+                        Err(error) => {
+                            let _ = events.send(pair_error(error));
                         }
                     }
                 }
@@ -261,15 +261,22 @@ fn replay(events: &mpsc::SyncSender<Value>) {
     }
 }
 
-async fn authenticate(input: &str) -> Result<(Value, Secure), String> {
-    let mut info = pairing_input(input).map_err(|e| e.to_string())?;
+// A rejected QR/file cannot be edited. Keep a mistyped code or a retryable
+// connection intact so a network interruption never discards a valid invitation.
+fn pair_error(error: anyhow::Error) -> Value {
+    let replace = matches!(error.downcast_ref::<PairFailure>(), Some(PairFailure::Denied));
+    json!({"event":"pair_error","text":error.to_string(),"replace_invite":replace})
+}
+
+async fn authenticate(input: &str) -> Result<(Value, Secure)> {
+    let mut info = pairing_input(input)?;
     let using_code = info.get("short").is_some();
     let started = std::time::Instant::now();
     let socket = connect_pair(&mut info).await.map_err(|err| {
-        match err.downcast_ref::<PairFailure>() {
-            Some(PairFailure::Denied) if using_code => "连接码不正确或已失效，请核对或重新生成。".to_string(),
-            Some(failure) => failure.to_string(),
-            None => "未连上服务端，请检查地址和网络后重试。".to_owned(),
+        match err.downcast::<PairFailure>() {
+            Ok(PairFailure::Denied) if using_code => anyhow::anyhow!("连接码不正确或已失效，请核对或重新生成。"),
+            Ok(failure) => failure.into(),
+            Err(_) => anyhow::anyhow!("未连上服务端，请检查地址和网络后重试。"),
         }
     })?;
     diagnostics::record("paired", None, None, Some(started.elapsed().as_millis() as u64), None);
@@ -281,13 +288,13 @@ async fn register(
     base: &std::path::Path,
     ids: &[String],
     input: &str,
-) -> Result<(String, Value, Secure), String> {
+) -> Result<(String, Value, Secure)> {
     let (id, dir) = profiles::prepare(base)
-        .map_err(|_| "本机无法保存配对，请检查存储后重试。".to_owned())?;
+        .map_err(|_| anyhow::anyhow!("本机无法保存配对，请检查存储后重试。"))?;
     let (info, socket) = authenticate(input).await?;
     profiles::save(dir.path(), "connection", &info)
         .and_then(|()| profiles::select(base, ids, &id))
-        .map_err(|_| "未能保存配对。请检查存储，重开应用后换一份新邀请。".to_owned())?;
+        .map_err(|_| anyhow::anyhow!("未能保存配对。请检查存储，重开应用后换一份新邀请。"))?;
     let _ = dir.keep();
     Ok((id, info, socket))
 }
@@ -299,8 +306,8 @@ async fn change_server(
     events: &mpsc::SyncSender<Value>,
 ) -> bool {
     while let Some(request) = rx.recv().await {
-        let result: Result<(), String> = async {
-            let storage = || "无法保存新连接。请检查存储或重开应用，原连接已保留。".to_owned();
+        let result: Result<()> = async {
+            let storage = || anyhow::anyhow!("无法保存新连接。请检查存储或重开应用，原连接已保留。");
             match request {
                 profiles::Request::Invite(input) => {
                     register(base, &ids, &input).await?;
@@ -314,7 +321,7 @@ async fn change_server(
         }.await;
         match result {
             Ok(()) => return true,
-            Err(text) => {let _ = events.send(json!({"event":"pair_error","text":text}));}
+            Err(error) => {let _ = events.send(pair_error(error));}
         }
     }
     // The window was closed without selecting another profile.
@@ -620,6 +627,31 @@ mod pair_roundtrip {
         assert!(pairing_input("short:localhost:0|12345678901").is_err());
     }
 
+    // Decode exactly what the terminal renderer drew. The only network destination
+    // allowed by this test is the loopback server started by the preview check.
+    async fn first_phone(folder: &std::path::Path, address: &str) -> Result<()> {
+        let pixels = std::fs::read(folder.join("terminal.gray"))?;
+        let side = pixels.len().isqrt();
+        ensure!(side > 0 && side * side == pixels.len(), "truncated terminal");
+        let mut image = rqrr::PreparedImage::prepare_from_greyscale(side*5,side*5,|x,y|{
+            pixels[(y/5)*side+x/5]
+        });
+        let (_, line) = image.detect_grids().first().context("no QR detected")?.decode()?;
+        let mut scan = invitation(&line)?;
+        ensure!(scan["address"] == address.replace("127.0.0.1:", "phone.invalid:"), "wrong address");
+        scan["address"] = json!(address);
+        let digits = std::fs::read_to_string(folder.join("terminal.code"))?;
+        let mut code = pairing_input(&format!("short:{address}|{digits}"))?;
+        let mut replay = invitation(&line)?;
+        replay["address"] = json!(address);
+        drop(connect_pair(&mut scan).await?);
+        ensure!(connect_pair(&mut replay).await.is_err(), "QR used twice");
+        drop(connect_pair(&mut code).await?);
+        let mut again = pairing_input(&format!("short:{address}|{digits}"))?;
+        ensure!(connect_pair(&mut again).await.is_err(), "manual code used twice");
+        Ok(())
+    }
+
     #[test]
     #[ignore = "Requires PA_PAIR_TEST_FILE from a disposable loopback service"]
     fn invite_modes_share_one_grant() -> Result<()> {
@@ -628,6 +660,9 @@ mod pair_roundtrip {
         let address=owner["address"].as_str().unwrap().to_string();
         ensure!(address.starts_with("127.0.0.1:"),"test server only");
         tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
+            if let Some(folder) = std::env::var_os("PA_TERMINAL_TEST") {
+                first_phone(std::path::Path::new(&folder), &address).await?;
+            }
             let mut socket=connect_pair(&mut owner).await?;
             let commands = [
                 json!({"op":"attach","client":"desktop","platform":"windows"}),
@@ -653,11 +688,11 @@ mod pair_roundtrip {
             profiles::save(home, "connection", &owner)?;
             std::fs::write(home.join("draft-0-0"), "原连接")?;
             let prior = profiles::list(home)?;
-            assert!(register(home, &prior, &format!("short:{address}|{wrong}")).await.is_err());
+            let denial = register(home, &prior, &format!("short:{address}|{wrong}")).await.err().unwrap();
+            assert_eq!(pair_error(denial)["replace_invite"], false);
             assert_eq!(profiles::list(home)?, prior);
             assert_eq!(profiles::for_poll(home, &prior[0])?, owner);
-            let (id, mut input, socket) = register(home, &prior, &format!("short:{address}|{digits}"))
-                .await.map_err(anyhow::Error::msg)?;
+            let (id, mut input, socket) = register(home, &prior, &format!("short:{address}|{digits}")).await?;
             drop(socket);
             assert_eq!(profiles::for_poll(home, &id)?, input);
             assert!(!profiles::selected(home, &prior[0]));
@@ -671,6 +706,10 @@ mod pair_roundtrip {
             drop(connect_pair(&mut input).await?);
             assert!(connect_pair(&mut replay).await.is_err());
             assert!(connect_pair(&mut qr).await.is_err());
+            let denial = authenticate(issued["value"].as_str().unwrap()).await.err().unwrap();
+            assert_eq!(pair_error(denial)["replace_invite"], true);
+            assert_eq!(pair_error(anyhow::anyhow!("offline"))["replace_invite"], false);
+            assert_eq!(pair_error(PairFailure::Changed.into())["replace_invite"], false);
             Ok(())
         })
     }

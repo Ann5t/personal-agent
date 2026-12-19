@@ -796,7 +796,12 @@ mod tests {
             &s.db,
             r,
             seq,
-            &make("stop", "while True:pass", vec![], "取消.csv"),
+            &make(
+                "stop",
+                "import time\nend=time.monotonic()+8\nwhile time.monotonic()<end: pass",
+                vec![],
+                "取消.csv",
+            ),
         )?;
         std::thread::sleep(Duration::from_millis(200));
         pool.cancel(seq);

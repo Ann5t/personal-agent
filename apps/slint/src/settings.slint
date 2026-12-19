@@ -8,6 +8,8 @@ export struct Peer { code:string, name:string, online:bool, local:bool, platform
 // On a phone settings temporarily take the reading surface. On a large
 // screen the same content stays near the center while the conversation waits.
 export component Preferences inherits Rectangle {
+    in property<string> client-version;
+    in property<string> server-version;
     in property<length> cap;
     in property<length> foot;
     private property<length> pane-height:max(0px,root.height - root.cap - root.foot);
@@ -20,7 +22,10 @@ export component Preferences inherits Rectangle {
     in property<image> qr;
     in property<string> digits;
     property<bool> issued:invite && digits!="";
-    changed issued => {if self.issued {keys.focus();}}
+    private property<bool> show-code;
+    private property<bool> can-show-qr:!root.worker && root.qr.width>0 && root.pane-height>=444px && root.space>=276px;
+    private property<bool> showing-qr:root.can-show-qr && !root.show-code;
+    changed issued => {root.show-code=false;if self.issued {keys.focus();}}
     in-out property<string> feedback;
     in property<length> left;
     in property<length> right;
@@ -73,7 +78,7 @@ export component Preferences inherits Rectangle {
     shell:=Rectangle {
         width:root.compact?root.space:min(root.page==4 ? 490px : 406px,root.space - 28px);
         height:root.compact ? root.pane-height : min(root.pane-height - 30px,root.page==4 ?
-            min(760px,240px + Ink.target + (root.server=="" ? 0px : Ink.target + 24px) + (max(Ink.target + 16px,58px) + 6px)*root.devices.length + (root.feedback=="" ? 0px : 28px)) :
+            min(760px,268px + Ink.target + (root.server=="" ? 0px : Ink.target + 24px) + (max(Ink.target + 16px,58px) + 6px)*root.devices.length + (root.feedback=="" ? 0px : 28px)) :
             form.preferred-height);
         x:root.left + (root.width - root.left - root.right - self.width)/2;y:root.cap + (root.pane-height - self.height)/2;
         background:Ink.paper;border-radius:root.compact ? 0px : 18px;
@@ -92,8 +97,8 @@ export component Preferences inherits Rectangle {
                 }
                 if root.page==4:Tool {label:"关闭";icon:@image-url("icons/close.svg");compact:true;muted:true;go=>{root.close();}}
             }
-            if root.page!=4 && root.page!=1 && (root.pane-height>320px || (root.worker && root.issued)):Text {
-                overflow:elide;text:root.issued?field.text:root.invite?"填写新设备可访问的服务端地址和端口。":root.selected.name;
+            if root.page!=4 && root.page!=1 && (root.pane-height>320px || root.issued):Text {
+                overflow:elide;text:root.issued ? (root.endpoint!="" ? root.endpoint : field.text) : root.invite ?"填写新设备可访问的服务端地址和端口。":root.selected.name;
                 color:Ink.dim;font-size:14px;wrap:word-wrap;
             }
             Rectangle {
@@ -103,29 +108,30 @@ export component Preferences inherits Rectangle {
                 field:=TextInput {
                     x:11px;width:parent.width - 22px;single-line:true;vertical-alignment:center;
                     font-size:15px;color:Ink.text;accepted=>{if self.text!="" {root.save();}}
+                    edited=>{if root.invite {root.feedback="";}}
                     key-pressed(e)=>{if e.text==Key.Escape {root.back();return accept;}return reject;}
                 }
             }
-            if root.issued && !root.worker:HorizontalLayout {
-                alignment:center;spacing:12px;
-                if root.pane-height>440px || root.space>520px:Image {
-                    width:min(192px,max(96px,root.pane-height - 250px));height:self.width;
+            if root.issued && root.showing-qr:HorizontalLayout {
+                alignment:center;
+                Image {
+                    width:min(210px,max(112px,root.pane-height - 258px));height:self.width;
                     source:root.qr;image-rendering:pixelated;
                 }
-                if root.pane-height<=440px && root.space>520px:VerticalLayout {
-                    alignment:center;
-                    Text {text:field.text;color:Ink.dim;font-size:14px;}
-                    Text {text:root.digits;color:Ink.text;font-size:20px;font-weight:600;}
-                }
             }
-            if root.issued && (root.worker || root.pane-height>440px || root.space<=520px):Text {
+            if root.issued && !root.showing-qr:Text {
                 text:root.digits;color:Ink.text;font-size:22px;font-weight:600;horizontal-alignment:center;
+            }
+            if root.issued && !root.worker && (root.can-show-qr || (root.supports-files && root.pane-height>265px)):HorizontalLayout {
+                alignment:center;spacing:4px;height:Ink.target;
+                if root.can-show-qr:Tool {label:root.showing-qr?"显示连接码":"显示二维码";muted:true;go=>{root.show-code=!root.show-code;}}
+                if !root.showing-qr && root.supports-files:Tool {label:"保存邀请文件";muted:true;go=>{root.action("export","","");}}
             }
             if root.page!=4 && (root.pane-height>250px || root.page==3):Text {
                 text:root.invite && root.worker ? (root.issued ?
                     "在 Linux 电脑运行 agent-chat-service --executor，输入地址、空格和连接码。10 分钟内仅可用一次。只接收程序和所需文件。" :
                     "只添加你信任的 Linux 电脑。它会收到计算程序和所需文件，无法浏览对话。") :
-                    root.invite ? "仅限自己的设备使用。连接后可访问聊天、资料及管理设备。邀请 10 分钟内有效，仅可用一次。" :
+                    root.invite ? "仅供自己的设备使用。连接后可查看聊天和资料、管理设备。10 分钟内有效，仅限一次。" :
                     root.page==1 ? "只在 Personal Agent 中显示。" :
                     root.selected.executor ? (root.selected.blocked ? "再次启动执行端后，这台电脑可以接收新的计算任务。" : "这台电脑将停止接收任务。正在计算的结果可能无法确认，程序不会自动重跑。") :
                     root.selected.blocked ? "原有配对将重新生效。设备上线后可再次访问你的对话和资料。" :
@@ -135,13 +141,12 @@ export component Preferences inherits Rectangle {
             if root.issued:HorizontalLayout {
                 height:Ink.target;alignment:end;spacing:8px;
                 Tool {label:"修改地址";muted:true;go=>{root.action("discard","","");root.feedback="";field.focus();}}
-                if root.supports-files && !root.worker:Tool {label:"保存邀请文件";muted:true;go=>{root.action("export","","");}}
                 Tool {label:"完成";primary:true;go=>{root.back();}}
             }
             if root.page!=4 && !root.issued:HorizontalLayout {
                 height:Ink.target;spacing:8px;alignment:end;
                 Tool {label:"取消";muted:true;go=>{root.back();}}
-                Tool {label:root.invite ? "生成连接码" : root.page==1 ? "保存" : root.selected.blocked?"恢复连接":"确认停用";
+                Tool {label:root.invite ? (root.worker ? "生成连接码" : "生成邀请") : root.page==1 ? "保存" : root.selected.blocked?"恢复连接":"确认停用";
                     danger:root.page==3 && !root.selected.blocked;primary:true;
                     enabled:root.online && (!root.typing || field.text!="");go=>{root.save();}}
             }
@@ -177,6 +182,9 @@ export component Preferences inherits Rectangle {
                         if root.supports-alerts && Ink.touch:Text {
                             text:"锁屏时通知可能延迟。未读消息会保留在应用里。";wrap:word-wrap;font-size:13px;color:Ink.dim;
                         }
+                        if root.online && root.server-version!="" && root.server-version!=root.client-version:Text {
+                            text:"客户端和服务端版本不同，部分操作可能不可用。";color:Ink.warning;wrap:word-wrap;font-size:13px;
+                        }
                         if root.server!="":HorizontalLayout {
                             height:Ink.target + 8px;spacing:8px;
                             VerticalLayout {
@@ -211,6 +219,10 @@ export component Preferences inherits Rectangle {
                                 if !peer.local:Tool {label:peer.blocked?"恢复":"停用";muted:!peer.blocked;selected:peer.blocked;quiet:true;enabled:root.online;
                                     go=>{root.selected=peer;root.page=3;root.feedback="";keys.focus();}}
                             }
+                        }
+                        Text {
+                            text:"客户端 "+root.client-version+(root.online ? "\n服务端 "+(root.server-version!="" ? root.server-version : "版本未知") : "");
+                            color:Ink.dim;wrap:word-wrap;font-size:13px;
                         }
                     }
                 }

@@ -32,7 +32,7 @@ impl Session {
                 "name":if label.is_empty(){format!("{kind} · {short}")}else{label},
                 "platform":kind,"last":row.get::<_,String>(5)?}))
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(json!({"event":"peers","items":items}))
+        Ok(json!({"event":"peers","items":items,"version":env!("CARGO_PKG_VERSION")}))
     }
 
     pub(super) fn refresh_peers(&mut self) -> Result<()> {

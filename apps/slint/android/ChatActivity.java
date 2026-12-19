@@ -40,9 +40,10 @@ public final class ChatActivity extends Reader {
         if (!navigateBack()) super.onBackPressed();
         else getWindow().getDecorView().invalidate();
     }
-    private native void bind(String dir);
+    private native void bind(String dir,boolean camera);
+    private native void manualPair();
     private native int editing(float x,float y);
-    private static final int CODE = 2, ADDRESS = 3;
+    private static final int CODE = 2, ADDRESS = 3, LOCATION = 4;
     private int keyboard = 1;
     private native void typeText(String text);
     private native void routeChanged();
@@ -66,12 +67,18 @@ public final class ChatActivity extends Reader {
         super.onConfigurationChanged(config);
         applyTheme(config);
     }
+    // A device can advertise FEATURE_CAMERA_ANY while exposing no cameras to this scanner.
+    // Query the same API as scan() without opening a camera or requesting permission.
+    private static boolean hasScanCamera(){
+        try{return android.hardware.Camera.getNumberOfCameras()>0;}
+        catch(RuntimeException unavailable){return false;}
+    }
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
         applyTheme(getResources().getConfiguration());
         Alerts.route(this,getIntent());
         getWindow().getDecorView().setOnDragListener(this::projectDrag);
-        bind(new java.io.File(getFilesDir(),"direct").getAbsolutePath());
+        bind(new java.io.File(getFilesDir(),"direct").getAbsolutePath(),hasScanCamera());
         try{getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(route);}
         catch(RuntimeException ignored){}
     }
@@ -84,7 +91,18 @@ public final class ChatActivity extends Reader {
         super.onRequestPermissionsResult(id,keys,result);
         if(id==731){
             if(checkSelfPermission(android.Manifest.permission.CAMERA)==android.content.pm.PackageManager.PERMISSION_GRANTED)scan();
-            else android.widget.Toast.makeText(this,"也可输入连接码",android.widget.Toast.LENGTH_SHORT).show();
+            else if(shouldShowRequestPermissionRationale(android.Manifest.permission.CAMERA)) useCode("未开启相机，可直接输入连接码");
+            else if(!isFinishing()&&!isDestroyed()) {
+                new android.app.AlertDialog.Builder(this)
+                    .setTitle("无法使用相机")
+                    .setMessage("可以直接输入连接码。若要扫码，请在系统设置中允许使用相机。")
+                    .setPositiveButton("输入连接码",(d,which)->useCode(null))
+                    .setNegativeButton("去设置",(d,which)->{
+                        try {startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                android.net.Uri.parse("package:"+getPackageName())));}
+                        catch(RuntimeException failed){useCode("未能打开系统设置，可输入连接码");}
+                    }).show();
+            }
             return;
         }
         Alerts.permission(this,id,result.length>0 && result[0]==android.content.pm.PackageManager.PERMISSION_GRANTED);
@@ -189,10 +207,11 @@ public final class ChatActivity extends Reader {
     }
     @Override protected InputConnection connection(View view,EditorInfo info){
         info.inputType=keyboard==CODE ? InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            : keyboard==LOCATION ? InputType.TYPE_CLASS_NUMBER
             : keyboard==ADDRESS ? InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI
             : InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE;
         info.imeOptions=EditorInfo.IME_FLAG_NO_EXTRACT_UI | (keyboard==ADDRESS ? EditorInfo.IME_ACTION_NEXT
-            : keyboard==CODE ? EditorInfo.IME_ACTION_DONE : EditorInfo.IME_ACTION_NONE);
+            : (keyboard==CODE || keyboard==LOCATION) ? EditorInfo.IME_ACTION_DONE : EditorInfo.IME_ACTION_NONE);
         if(keyboard==CODE)info.imeOptions|=EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
         return new BaseInputConnection(view,true){
             @Override public boolean performContextMenuAction(int id){
@@ -205,8 +224,9 @@ public final class ChatActivity extends Reader {
                     showEditor(view,getSystemService(InputMethodManager.class),CODE);
                     return true;
                 }
-                if(keyboard==CODE && action==EditorInfo.IME_ACTION_DONE){
+                if((keyboard==CODE || keyboard==LOCATION) && action==EditorInfo.IME_ACTION_DONE){
                     typeText("\n");
+                    getSystemService(InputMethodManager.class).hideSoftInputFromWindow(view.getWindowToken(),0);
                     return true;
                 }
                 return super.performEditorAction(action);
@@ -244,6 +264,11 @@ public final class ChatActivity extends Reader {
     private native void ticketSaved(int result);
     private android.app.Dialog scanner;
     private native String decodeQr(byte[] image,int width,int height);
+    private void useCode(String reason){
+        manualPair();
+        getWindow().getDecorView().invalidate();
+        if(reason!=null)android.widget.Toast.makeText(this,reason,android.widget.Toast.LENGTH_LONG).show();
+    }
     private void scan(){
         android.app.Dialog dialog=new android.app.Dialog(this,android.R.style.Theme_Material_NoActionBar_Fullscreen);
         scanner=dialog;
@@ -267,18 +292,25 @@ public final class ChatActivity extends Reader {
             public void surfaceChanged(SurfaceHolder h,int f,int w,int height){}
             public void surfaceCreated(SurfaceHolder h){
                 try{
-                    android.hardware.Camera cam=android.hardware.Camera.open();
+                    android.hardware.Camera.CameraInfo info=new android.hardware.Camera.CameraInfo();
+                    int cameraId=0;
+                    for(int i=0;i<android.hardware.Camera.getNumberOfCameras();i++){
+                        android.hardware.Camera.getCameraInfo(i,info);
+                        if(info.facing==android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK){cameraId=i;break;}
+                    }
+                    android.hardware.Camera.getCameraInfo(cameraId,info);
+                    android.hardware.Camera cam=android.hardware.Camera.open(cameraId);
                     camera[0]=cam;
                     android.hardware.Camera.Parameters p=cam.getParameters();
                     android.hardware.Camera.Size best=java.util.Collections.min(p.getSupportedPreviewSizes(),
                         java.util.Comparator.comparingInt(s->Math.abs(s.width-960)));
                     p.setPreviewSize(best.width,best.height);
                     p.setPreviewFormat(android.graphics.ImageFormat.NV21);
-                    if(p.getSupportedFocusModes().contains("continuous-picture"))p.setFocusMode("continuous-picture");
+                    if(p.getSupportedFocusModes()!=null&&p.getSupportedFocusModes().contains("continuous-picture"))p.setFocusMode("continuous-picture");
                     cam.setParameters(p);
-                    android.hardware.Camera.CameraInfo info=new android.hardware.Camera.CameraInfo();
-                    android.hardware.Camera.getCameraInfo(0,info);
-                    cam.setDisplayOrientation((info.orientation+360-90*getWindowManager().getDefaultDisplay().getRotation())%360);
+                    int rotation=90*getWindowManager().getDefaultDisplay().getRotation();
+                    cam.setDisplayOrientation(info.facing==android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT
+                        ? (720-info.orientation-rotation)%360 : (info.orientation+360-rotation)%360);
                     cam.setPreviewDisplay(h);
                     cam.setPreviewCallback(new android.hardware.Camera.PreviewCallback(){
                         long next;
@@ -299,7 +331,7 @@ public final class ChatActivity extends Reader {
                     cam.startPreview();
                 }catch(Exception error){
                     dialog.dismiss();
-                    android.widget.Toast.makeText(ChatActivity.this,"相机不可用，请输入连接码",android.widget.Toast.LENGTH_SHORT).show();
+                    useCode("相机不可用，请输入连接码");
                 }
             }
         });
@@ -329,7 +361,8 @@ public final class ChatActivity extends Reader {
         if(id==0)return;
         if(id==-7){
             if(checkSelfPermission(android.Manifest.permission.CAMERA)==android.content.pm.PackageManager.PERMISSION_GRANTED)scan();
-            else requestPermissions(new String[]{android.Manifest.permission.CAMERA},731);
+            else try {requestPermissions(new String[]{android.Manifest.permission.CAMERA},731);}
+            catch(RuntimeException failed){useCode("无法使用相机，请输入连接码");}
             return;
         }
         if(id==-6){

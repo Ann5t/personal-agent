@@ -1,0 +1,218 @@
+"""Verify the signed preview first, then exercise its installers in fresh profiles."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+import tomllib
+from zipfile import ZipFile
+
+from check import PACKAGE, FONT_HASH, local_server
+from package import SERVICE
+
+LEGAL = ("LICENSE", "COPYING", "THIRD-PARTY.txt")
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def run(*args, **kwargs):
+    result = subprocess.run(args, timeout=90, check=True, text=True, capture_output=True, **kwargs)
+    return result.stdout.strip()
+
+
+def legal(path, release):
+    for name in LEGAL:
+        require((path / name).read_bytes() == (release / name).read_bytes(), "Incorrect notice " + name)
+
+
+def check_sources(path, version):
+    # Verify the Cargo.lock shipped with this exact version, including target-specific crates.
+    with ZipFile(path) as src:
+        lock = tomllib.loads(src.read("Cargo.lock").decode())
+        entries = {"Cargo.lock", "OFL.txt", "COPYING", "README.txt", "NotoSansSC.ttf"}
+        for pkg in lock["package"]:
+            if "source" not in pkg:
+                require(pkg["name"] == "personal-agent-slint" and pkg["version"] == version, "Unexpected local crate")
+                continue
+            name = "crates/" + pkg["name"] + "-" + pkg["version"] + ".crate"
+            entries.add(name)
+            require(hashlib.sha256(src.read(name)).hexdigest() == pkg["checksum"], "Crate mismatch " + name)
+        require(sorted(entries) == sorted(src.namelist()), "Unexpected source archive layout")
+        require(hashlib.sha256(src.read("NotoSansSC.ttf")).hexdigest() == FONT_HASH, "Incorrect font")
+
+
+def android(path, version):
+    sdk = Path(os.environ["ANDROID_HOME"]) / "build-tools"
+    builds = [p for p in sdk.iterdir() if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", p.name)]
+    tools = max(builds, key=lambda p: tuple(map(int, p.name.split("."))))
+    exe = ".exe" if os.name == "nt" else ""
+    signer = tools / ("apksigner.bat" if os.name == "nt" else "apksigner")
+    output = run(signer, "verify", "--verbose", "--print-certs", path.name, cwd=path.parent)
+    require(re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-f]+)", output) == [
+        "14bb66e256103da24ef45329e6502acfa2cabf3857b031703ec8eba2cbe3bacf"
+    ], "Unexpected Android signer")
+    info = run(tools / ("aapt" + exe), "dump", "badging", path.name, cwd=path.parent)
+    match = re.search(r"^package: name='([^']+)' versionCode='([0-9]+)' versionName='([^']+)'", info, re.M)
+    require(match and match[1] == PACKAGE and match[3] == version and int(match[2]) > 42, "Wrong Android package")
+    require("application-debuggable" not in info and "launchable-activity:" in info, "Wrong Android build")
+    for permission in ("CAMERA", "POST_NOTIFICATIONS"):
+        require(f"uses-permission: name='android.permission.{permission}'" in info, f"Missing {permission} permission")
+    for feature in ("android.hardware.camera", "android.hardware.camera.autofocus"):
+        require(f"uses-feature-not-required: name='{feature}'" in info, f"Expected optional {feature}")
+    require("uses-feature: name='android.hardware.camera" not in info, "APK requires camera hardware")
+    run(tools / ("zipalign" + exe), "-c", "-P", "16", "4", path.name, cwd=path.parent)
+    with ZipFile(path) as apk:
+        require(sorted(name for name in apk.namelist() if name.endswith(".so")) ==
+                ["lib/arm64-v8a/libreading.so", "lib/x86_64/libreading.so"], "Wrong APK native libraries")
+        for name in LEGAL:
+            require(apk.read("assets/" + name) == (path.parent / name).read_bytes(), "APK notice mismatch")
+    print("Android signer, package, alignment, permissions, architectures and notices verified", flush=True)
+
+
+def windows(path, work, version):
+    extracted = work / "windows"
+    app = "PersonalAgent.exe"
+    with ZipFile(path) as bundle:
+        require(sorted(bundle.namelist()) == sorted("windows/" + name for name in (
+            *LEGAL, app, "README.txt", "install-chat.ps1")), "Wrong Windows package")
+        bundle.extractall(work)
+    legal(extracted, path.parent)
+    dest = work / "preview 安装"
+    cmd = ["pwsh", "-NoProfile", "-NonInteractive", "-File", extracted / "install-chat.ps1",
+           "-Destination", dest, "-NoShortcut"]
+    expected = (extracted / app).read_bytes()
+    # Use a harmless different file as the prior payload. Never execute it.
+    (extracted / app).write_bytes(b"previous")
+    run(*cmd)
+    (extracted / app).write_bytes(expected)
+    run(*cmd)
+    run(*cmd)
+    legal(dest, path.parent)
+    require((dest / app).read_bytes() == expected and run(dest / app, "--version") == version, "Wrong Windows binary")
+    run(*cmd, "-Rollback")
+    require((dest / app).read_bytes() == b"previous", "Rollback did not restore previous binary")
+    run(*cmd, "-Rollback")
+    require((dest / app).read_bytes() == expected, "Cannot recover Windows upgrade")
+    (dest / "keep.txt").write_text("keep")
+    run(*cmd, "-Uninstall")
+    require(list(dest.iterdir()) == [dest / "keep.txt"], "Uninstall changed unrelated files")
+    print("Windows install, upgrade, version, rollback and uninstall verified")
+
+
+def linux(path, work, version, env):
+    data = Path(env["XDG_DATA_HOME"])
+    name = "io.github.ann5t.personalagent.chat"
+    dest = data / name
+    binary = dest / "personal-agent-slint"
+    menu = data / "applications" / (name + ".desktop")
+    run("sh", path, "--extract", work / "desktop", env=env)
+    source = work / "desktop/linux"
+    legal(source, path.parent)
+    payload = source / binary.name
+    expected = payload.read_bytes()
+    payload.write_bytes(b"previous")
+    run("sh", source / "install-chat.sh", env=env)
+    for _ in range(2):
+        run("sh", path, env=env)
+    legal(dest / "preview-licenses", path.parent)
+    require(binary.read_bytes() == expected and run(binary, "--version", env=env) == version, "Wrong Linux binary")
+    require(menu.is_file(), "No Linux menu entry")
+    run("sh", path, "--rollback", env=env)
+    require(binary.read_bytes() == b"previous", "Cannot rollback Linux upgrade")
+    run("sh", path, "--rollback", env=env)
+    require(binary.read_bytes() == expected, "Cannot restore Linux upgrade")
+    run("sh", path, "--uninstall", env=env)
+    require(not menu.exists() and not binary.exists(), "Linux uninstall incomplete")
+    print("Linux install, upgrade, version, rollback and uninstall verified")
+
+
+def server(path, work, version, env):
+    package = work / "server"
+    binary = "agent-chat-service"
+    base = Path(env["PA_SERVER_HOME"])
+    pa = base / "bin/pa"
+    with tarfile.open(path, "r:gz") as archive:
+        entries = ["server/" + name for name in (*LEGAL, "README.txt", binary, *SERVICE)]
+        require(sorted(entries) == sorted(archive.getnames()) and all(f.isfile() for f in archive),
+                "Unexpected server package")
+        archive.extractall(work, filter="data")
+    legal(package, path.parent)
+
+    def call(*args):
+        return run(*args, cwd=package, env=env)
+
+    call("sh", "pa-server.sh", "install")
+    require(call(pa, "version") == version and call(base / "bin" / binary, "--version") == version, "Wrong server version")
+    legal(base / "bin", path.parent)
+    for name in SERVICE:
+        actual = base / "bin" / ("pa" if name == "pa-server.sh" else name)
+        require(actual.read_bytes() == (package / name).read_bytes(), "Missing or stale helper " + name)
+
+    def cycle():
+        rows = call("sh", "pa-server.sh", "upgrade")
+        tag = re.search(r"previous version tag: ([0-9]+)", rows)[1]
+        require(call(pa, "verify", base / ("backup-" + tag)) == "verify ok", "Invalid upgrade backup")
+        call(pa, "rollback", tag)
+        require(call(pa, "version") == version, "Unexpected rollback binary")
+
+    cycle()
+    require(call(base / "bin" / binary, "--check-store", base / "data") == "store ok", "Cannot open store")
+    cycle()
+    backup = work / "fresh backup"
+    call(pa, "backup", backup)
+    call(pa, "verify", backup)
+    restored = work / "restored"
+    call(pa, "restore", backup, restored)
+    require(call(base / "bin" / binary, "--check-store", restored / "data") == "store ok", "Broken restore")
+    # Start the installed service without any model credentials or real device.
+    instance = work / "isolated"
+    instance.mkdir()
+    with local_server(base / "bin" / binary, instance) as invitation:
+        require(invitation.is_file(), "No invitation")
+    print("Server install, all helpers, startup, invitation, upgrade, restore and rollback verified")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("version")
+    parser.add_argument("--staged", action="store_true")
+    parser.add_argument("--android", action="store_true")
+    args = parser.parse_args()
+    folder = args.folder.resolve(strict=True)
+    subprocess.run(["node", Path(__file__).with_name("verify.mjs"), folder, args.version,
+                    *(["--staged"] if args.staged else [])], check=True)
+
+    def asset(suffix):
+        return folder / f"personal-agent-{args.version}-{suffix}"
+
+    check_sources(asset("client-dependencies.zip"), args.version)
+    if args.android:
+        android(asset("android.apk"), args.version)
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        if os.name == "nt":
+            windows(asset("windows-x64.zip"), work, args.version)
+        else:
+            env = dict(HOME=tmp, TMPDIR=tmp, PATH="/usr/bin:/bin", LANG="C.UTF-8",
+                       PA_SERVER_HOME=str(work / "service 安装"), XDG_DATA_HOME=str(work / "user data"))
+            linux(asset("linux-x64.run"), work, args.version, env)
+            server(asset("server-linux-x64.tar.gz"), work, args.version, env)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as exc:
+        if exc.stderr:
+            print(exc.stderr[-1500:], file=sys.stderr)
+        raise

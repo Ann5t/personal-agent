@@ -49,6 +49,16 @@ class DiagnosticTests(unittest.TestCase):
         for wrong in ["1,210 token", "962 ms", "未完成\n"]:
             self.assertNotIn(wrong, result)
 
+    def test_task_subtotal_does_not_add_snapshots_or_guess_from_old_logs(self):
+        self.add(self.service, "last_call", tokens=180)
+        self.add(self.service, "usage_snapshot", tokens=1410)
+        self.assertIn("本次任务用量未知", report(logs(self.root, []), TAG))
+        for n in (130, 310, 310):
+            self.add(self.service, "task_usage", tokens=n)
+        self.assertIn("本次任务 310 token", report(logs(self.root, []), TAG))
+        self.add(self.service, "task_usage_partial", tokens=325)
+        self.assertIn("本次任务 325 token（记录不全）", report(logs(self.root, []), TAG))
+
     def test_no_paths_identifiers_or_free_text_even_in_malformed_logs(self):
         self.add(self.service, "login_required", text=PRIVATE, version=PRIVATE, os=[PRIVATE])
         self.add(self.service, PRIVATE)

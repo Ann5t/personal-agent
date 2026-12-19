@@ -342,7 +342,10 @@ fn only_current_user_sentences_and_completed_turns_are_reusable() -> Result<()> 
         assert!(ep.call(&s.db, s.active, seq, &help(quote, 0)).is_err());
     }
     ep.guide(UPDATE);
-    assert!(ep.call(&s.db, s.active, seq, &help(UPDATE, 0)).is_ok());
+    assert!(ep.call(&s.db, s.active, seq, &help(UPDATE, 0)).is_err());
+    let mut allowed = Episode::new(FIRST);
+    allowed.guide(UPDATE);
+    assert!(allowed.call(&s.db, s.active, seq, &help(UPDATE, 0)).is_ok());
     assert_eq!(
         ep.call(&s.db, s.active, seq, &query(""))?["items"],
         json!([])
@@ -391,5 +394,96 @@ fn paged_lookup_reaches_last_item_and_coexists_with_original_history() -> Result
     )?;
     assert_eq!(recall::evidence(&s.db, s.active, ask, 1)?["count"], 18);
     assert_eq!(recall::evidence(&s.db, s.active, ask, 18)?["reply"], "回答");
+    Ok(())
+}
+
+#[test]
+fn scope_applies_across_sentences_and_steering() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    let seq = s.begin("one", FIRST)?;
+    for limit in [
+        "这条偏好仅适用于本项目。",
+        "这是这门课的特殊要求，其他项目不要沿用。",
+        "请只在当前会话里用。",
+        "仅限这次。",
+        "Only use this in this project.",
+        "Please don’t save it.",
+        "Just for this course.",
+        "For this chat only.",
+    ] {
+        let mut ep = Episode::new(&format!("{FIRST}{limit}"));
+        assert!(
+            ep.call(&s.db, s.active, seq, &help(FIRST, 0)).is_err(),
+            "{limit}"
+        );
+        ep.guide(UPDATE);
+        assert!(
+            ep.call(&s.db, s.active, seq, &help(UPDATE, 0)).is_err(),
+            "{limit}"
+        );
+        let mut ep = Episode::new(FIRST);
+        ep.call(&s.db, s.active, seq, &help(FIRST, 0))?;
+        ep.restrict(limit);
+        assert!(!ep.changes());
+    }
+    for text in [
+        "我希望所有项目都先给出结论。",
+        "我平时只喝茶。",
+        "以后我写报告都想先看图表。",
+    ] {
+        assert!(
+            Episode::new(text)
+                .call(&s.db, s.active, seq, &help(text, 0))
+                .is_ok(),
+            "{text}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn upgrade_removes_portability_without_erasing_originals_or_valid_sources() -> Result<()> {
+    for corroborated in [true, false] {
+        let tmp = tempfile::tempdir()?;
+        let mut s = Store::open(tmp.path())?;
+        let (_, first) = save(&mut s, "old")?;
+        s.db.execute(
+            "UPDATE turns SET prompt=prompt||'仅适用于这个项目。' WHERE seq=?",
+            [first],
+        )?;
+        if corroborated {
+            s.manage("open", 0, "")?;
+            save(&mut s, "second")?;
+        }
+        s.project_select(-1, "elsewhere")?;
+        let asked = s.begin("another", "用我的习惯")?;
+        let room = s.active;
+        Episode::default().call(&s.db, room, asked, &query(""))?;
+        s.finish(asked, "answer", "complete")?;
+        recall::bind(&s.db, room, "another")?;
+        s.db.execute("DROP TABLE personal_checks", [])?;
+        drop(s);
+        let s = Store::open(tmp.path())?;
+        assert_eq!(
+            s.db.query_row("SELECT count(*) FROM available_statements", [], |r| r
+                .get::<_, i64>(0))?,
+            i64::from(corroborated)
+        );
+        assert_eq!(
+            s.db.query_row(
+                "SELECT count(*) FROM available_statements WHERE source=?",
+                [first],
+                |r| r.get::<_, i64>(0)
+            )?,
+            0
+        );
+        assert!(
+            s.db.query_row("SELECT prompt FROM turns WHERE seq=?", [first], |r| r
+                .get::<_, String>(0))?
+                .contains(FIRST)
+        );
+        assert_eq!(recall::valid(&s.db, room, "another")?, corroborated);
+    }
     Ok(())
 }

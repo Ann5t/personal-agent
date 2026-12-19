@@ -1,0 +1,119 @@
+import {Ink} from "transcript.slint";
+import {Tool} from "chrome.slint";
+import {Compose} from "compose.slint";
+
+export component QueueEditor inherits Rectangle {
+    in property<bool> allowed;
+    in property<bool> touch;
+    in property<string> current;
+    in property<length> cap;
+    in property<length> foot;
+    in property<length> safe-left;
+    in property<length> safe-right;
+    private property<int> room;
+    private property<int> message;
+    private property<int> position;
+    private property<int> count;
+    private property<string> token;
+    private property<string> original;
+    private property<string> target;
+    private property<string> ack;
+    private property<bool> removing;
+    private property<bool> leaving;
+    private property<bool> changed-text:box.draft!=root.original;
+    private property<bool> stale:root.token!=root.current;
+    private property<length> area:root.height - root.cap - root.foot;
+    private property<bool> compact:root.area<275px;
+    out property<bool> opened:root.room>0;
+    callback request(string,int,int,string,string);
+    visible:root.opened;
+    background:Ink.night ? #0007 : #18243136;
+    public function show(id:int,which:int,pos:int,total:int,stamp:string,text:string,device:string,ack:string) {
+        root.room=id;root.message=which;root.position=pos;root.count=total;
+        root.token=stamp;root.original=text;root.target=device;root.ack=ack;
+        root.removing=false;root.leaving=false;box.draft=text;box.move-end(0);keys.focus();
+    }
+    public function reset() {
+        root.room=0;root.original="";box.draft="";root.token="";root.leaving=false;root.removing=false;
+    }
+    public function close() {
+        if root.removing {root.removing=false;}
+        else if root.leaving {root.leaving=false;}
+        else if root.changed-text {root.leaving=true;keys.focus();}
+        else {root.reset();}
+    }
+    public function hit(x:float,y:float)->bool{
+        return root.opened && !root.removing && !root.leaving &&
+            x*1px>=box.absolute-position.x && x*1px<box.absolute-position.x+box.width &&
+            y*1px>=box.absolute-position.y && y*1px<box.absolute-position.y+box.height;
+    }
+    function read(pos:int) {root.request("queue_view",pos,0,root.stale?"":root.token,"");}
+    keys:=FocusScope {
+        key-pressed(event)=>{if event.text==Key.Escape {root.close();return accept;}return reject;}
+    }
+    TouchArea {clicked=>{root.close();}}
+    Rectangle {
+        width:min(514px,root.width - root.safe-left - root.safe-right - 24px);
+        height:min(root.area - 10px,layout.preferred-height);
+        x:root.safe-left + (root.width - root.safe-left - root.safe-right - self.width)/2;
+        y:root.cap + (root.area - self.height)/2;
+        background:Ink.paper;border-radius:16px;clip:true;
+        drop-shadow-blur:24px;drop-shadow-color:#0002;drop-shadow-offset-y:5px;
+        TouchArea {}
+        layout:=VerticalLayout {
+            padding:root.compact ? 6px : 14px;spacing:root.compact ? 2px : 7px;
+            HorizontalLayout {
+                height:Ink.target;
+                Text {text:root.leaving?"放弃未保存的修改？":root.removing?"撤销这条指令？":"队列已暂停";font-size:16px;font-weight:600;color:Ink.text;overflow:elide;horizontal-stretch:1;vertical-alignment:center;}
+                if root.compact && root.count>1 && !root.changed-text && !root.stale && !root.removing:Tool {
+                   compact:true;label:"上一条";icon:@image-url("icons/back.svg");enabled:root.allowed && root.position>0;go=>{root.read(root.position - 1);}
+                }
+                if !root.leaving && !root.removing:Text {text:(root.position + 1)+" / "+root.count;color:Ink.dim;font-size:14px;vertical-alignment:center;}
+                if root.compact && root.count>1 && !root.changed-text && !root.stale && !root.removing:Tool {
+                   compact:true;label:"下一条";icon:@image-url("icons/right.svg");enabled:root.allowed && root.position+1<root.count;go=>{root.read(root.position + 1);}
+                }
+                Tool {compact:true;muted:true;label:"关闭";icon:@image-url("icons/close.svg");go=>{root.close();}}
+            }
+            if !root.compact || root.stale || root.target!="":Text {
+                text:root.stale ? "队列已有变化，当前内容不会覆盖新指令。" : root.removing ? "撤销后不会执行，其他指令顺序不变。" : root.leaving ? "原指令保持不变。" : root.target!="" ? "执行设备 · "+root.target : root.ack!="" ? root.ack : "保存后仍会暂停，点「继续队列」才开始。";
+                wrap:word-wrap;color:root.stale ? Ink.warning : Ink.dim;font-size:13px;
+            }
+            Rectangle {
+                height:max(42px,min(168px,root.area - (root.compact ? 143px : 218px)));
+                background:Ink.night ? #202627 : #fff;
+                border-width:1px;border-radius:10px;border-color:box.typing ? Ink.accent : Ink.rule;
+                box:=Compose {
+                    y:0px;x:0px;width:parent.width;height:parent.height;limit:parent.height;
+                    embedded:true;night:Ink.night;touch:root.touch;ink:Ink.text;paper:Ink.paper;accent:Ink.accent;dim:Ink.dim;
+                    writable:!root.removing && !root.leaving;
+                    edited(text)=>{root.ack="";}
+                    hint:"输入要保留的指令";
+                }
+            }
+            if !root.compact && root.count>1 && !root.changed-text && !root.stale && !root.removing:HorizontalLayout {
+                alignment:space-between;
+                Tool {label:"上一条";enabled:root.allowed && root.position>0;go=>{root.read(root.position - 1);}}
+                Tool {label:"下一条";enabled:root.allowed && root.position+1<root.count;go=>{root.read(root.position + 1);}}
+            }
+            HorizontalLayout {
+                spacing:4px;
+                if root.leaving || root.removing:Tool {label:"返回";go=>{root.close();}}
+                if !root.leaving && !root.removing && !root.stale:Tool {
+                    label:"撤销这条";danger:true;enabled:root.allowed && !root.changed-text;
+                    go=>{root.removing=true;keys.focus();}
+                }
+                Rectangle {horizontal-stretch:1;}
+                if root.leaving:Tool {label:"放弃修改";danger:true;go=>{root.reset();}}
+                if root.removing:Tool {label:"确认撤销";danger:true;enabled:root.allowed && !root.stale;
+                    go=>{root.request("queue_cancel",root.position,root.message,root.token,"");}}
+                if root.stale && !root.removing && !root.leaving:Tool {label:root.changed-text?"放弃修改…":"重新查看";enabled:root.allowed;
+                    go=>{if root.changed-text {root.close();}else{root.read(root.position);}}}
+                if !root.stale && !root.leaving && !root.removing:Tool {
+                    label:root.changed-text?"保存修改":"完成";selected:root.changed-text;
+                    enabled:!root.changed-text || (root.allowed && box.draft!="");
+                    go=>{if root.changed-text {root.request("queue_edit",root.position,root.message,root.token,box.draft);}else{root.close();}}
+                }
+            }
+        }
+    }
+}

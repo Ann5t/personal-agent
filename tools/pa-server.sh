@@ -24,12 +24,18 @@ case "${1:-}" in
     mkdir -p "$base/bin" "$db"
     install -m 700 "${2:-$(dirname "$0")/agent-chat-service}" "$base/bin/service.new"
     mv -f "$base/bin/service.new" "$app"
-    for helper in pa_maintenance.py task_trace.py media_job.py project_review.py memory_discovery.py discovery_job.py notification_review.py history_terms.py explore.py; do
+    for helper in pa_maintenance.py task_trace.py media_job.py mineru_job.py mineru_archive.py project_review.py memory_discovery.py discovery_job.py notification_review.py history_terms.py explore.py; do
         if [ -f "$(dirname "$0")/$helper" ]; then
             install -m 600 "$(dirname "$0")/$helper" "$base/bin/$helper.new"
             mv -f "$base/bin/$helper.new" "$base/bin/$helper"
         fi
     done
+    for notice in LICENSE COPYING THIRD-PARTY.txt requirements-mineru.txt requirements-media.txt; do
+        if [ -f "$(dirname "$0")/$notice" ]; then
+            install -m 600 "$(dirname "$0")/$notice" "$base/bin/$notice"
+        fi
+    done
+    printf '%s\n' 'explicit-resume-1' > "$base/bin/queue-policy"
     install -m 700 "$0" "$base/bin/pa.new"
     mv -f "$base/bin/pa.new" "$base/bin/pa"
     echo "Installed: $base/bin/pa"
@@ -74,6 +80,7 @@ EOF
     rm -- "$service"
     systemctl --user daemon-reload ;;
  status) exec systemctl --user status "$unit.service" --no-pager ;;
+ version|--version) exec "$app" --version ;;
  login) exec codex login ;;
  executor)
     # This explicit foreground role does not start the service or need a login.
@@ -87,14 +94,25 @@ EOF
         if [ ! -x "$interpreter" ]; then interpreter=python3; fi
         export PA_MEDIA_PYTHON="${PA_MEDIA_PYTHON:-$interpreter}"
     fi
+    if [ -n "${MINERU_TOKEN:-}" ] && [ -f "$base/bin/mineru_job.py" ]; then
+        export PA_MINERU_WORKER="${PA_MINERU_WORKER:-$base/bin/mineru_job.py}"
+        interpreter="$base/mineru/bin/python"
+        if [ ! -x "$interpreter" ]; then interpreter=python3; fi
+        export PA_MINERU_PYTHON="${PA_MINERU_PYTHON:-$interpreter}"
+    fi
     if [ -f "$base/bin/discovery_job.py" ]; then
         export PA_DISCOVERY_WORKER="${PA_DISCOVERY_WORKER:-$base/bin/discovery_job.py}"
         export PA_DISCOVERY_PYTHON="${PA_DISCOVERY_PYTHON:-python3}"
     fi
     exec "$app" --listen "$db" "$addr" ;;
+ pair) shift; exec "$app" --pair "$db" "$@" ;;
  invite-file)
     file=$(mktemp "$base/invite-XXXXXXXX.pa1")
     if "$app" --invite "$db" "${2:-$addr}" > "$file"; then
+        case "${2:-$addr}" in
+            127.*|localhost:*|'[::1]:'*|0.0.0.0:*|'[::]:'*)
+                echo '这份邀请通常只能在本机使用。连接手机请确认监听地址，再运行 pa pair。' >&2 ;;
+        esac
         printf '%s\n' "$file"
     else
         rm -- "$file"; exit 1
@@ -102,5 +120,5 @@ EOF
  invite) exec "$app" --invite "$db" "${2:-$addr}" ;;
  devices) exec "$app" --devices "$db" ;;
  revoke|restore-device) exec "$app" "--$1" "$db" "${2:?device id required}" ;;
- *) echo "pa install [binary] | upgrade | rollback TAG | backup DIR | verify DIR | restore DIR NEW_HOME | doctor | trace [ID [LOG ...]] | login | start | enable | disable | status | invite [host:port] | invite-file [host:port] | executor [name] | invite-executor [host:port] | devices | revoke ID | restore-device ID" ;;
+ *) echo "pa install [binary] | upgrade | rollback TAG | backup DIR | verify DIR | restore DIR NEW_HOME | doctor | version | trace [ID [LOG ...]] | login | start | enable | disable | status | pair [--code] [host:port] | invite [host:port] | invite-file [host:port] | executor [name] | invite-executor [host:port] | devices | revoke ID | restore-device ID" ;;
 esac

@@ -46,7 +46,8 @@ extern "system" fn Java_lab_pa_Reader_input(_: *mut JNIEnv, _: jobject, kind: i3
     touch::input(kind, x, y)
 }
 #[unsafe(no_mangle)]
-extern "system" fn Java_lab_pa_ChatActivity_bind(env: *mut JNIEnv, _: jobject, path: jstring) {
+extern "system" fn Java_lab_pa_ChatActivity_bind(env: *mut JNIEnv, _: jobject, path: jstring, camera: u8) {
+    HAS_CAMERA.set(camera != 0);
     let _ = HOME.set(chars(env, path).into());
 }
 pub(crate) fn chars(env: *mut JNIEnv, s: jstring) -> String {
@@ -81,9 +82,19 @@ extern "system" fn Java_lab_pa_ChatActivity_routeChanged(_: *mut JNIEnv, _: jobj
     ROUTE.send_replace(());
 }
 
+#[unsafe(no_mangle)]
+extern "system" fn Java_lab_pa_ChatActivity_manualPair(_: *mut JNIEnv, _: jobject) {
+    PHONE.with_borrow(|state| {
+        if let Some(p) = state && p.ui.get_pairing() && p.ui.get_invited_host().is_empty() {
+            p.ui.invoke_enter_manual(false);
+        }
+    });
+}
+
 include!("actions.rs");
 
 thread_local! {
+    static HAS_CAMERA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TICKET:RefCell<Option<String>>=const{RefCell::new(None)};
     static OPEN:RefCell<Option<String>>=const{RefCell::new(None)};
 }
@@ -174,7 +185,7 @@ pub mod audio {
 
 pub struct Native;
 impl Services for Native {
-    const SCAN: bool = true;
+    fn can_scan() -> bool { HAS_CAMERA.get() }
     const FILES: bool = true;
     const DELIVERY: Delivery = Delivery::System;
     fn browse(url: &url::Url) -> bool {

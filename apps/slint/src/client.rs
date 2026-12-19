@@ -101,6 +101,13 @@ fn install_chat(ui: &Chat) -> slint::Timer {
 
     links::install(ui);
     settings::install(ui);
+    let weak=ui.as_weak();
+    ui.on_name_taken(move |name,except|{
+        let normalize=|s:&str|s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        let key=normalize(&name);
+        !key.is_empty() && weak.upgrade().is_some_and(|ui| ui.get_rooms().iter()
+            .any(|r|r.kind==3 && r.project!=except && normalize(&r.title)==key))
+    });
     let expanded = Rc::new(std::cell::RefCell::new(std::collections::HashSet::new()));
     let opened_projects = expanded.clone();
     let set = expanded.clone();
@@ -145,8 +152,26 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     let saved = positions.clone();
     let pending_search=Rc::new(std::cell::RefCell::new(String::new()));
     let needle=pending_search.clone();
+    let queue=ui.as_weak();
+    ui.on_inspect_queue(move |op,pos,id,stamp,text| {
+        let Some(ui)=queue.upgrade() else {return;};
+        if !ui.get_ready() || !ui.get_connected() || ui.get_active()<=0 {return;}
+        if !write(json!({"op":op.as_str(),"id":ui.get_active(),"position":pos,"message":id,
+            "stamp":stamp.as_str(),"text":text.as_str()})) {
+            ui.set_status("未连接，队列未修改。".into());
+        }
+    });
     ui.on_manage(move |op, id, text| {
         let Some(ui) = weak.upgrade() else { return };
+        let (op,text)=if op=="jump" {
+            let n=text.trim().parse::<i64>().ok().filter(|n| *n>0);
+            if n.is_none() || (ui.get_paged() && n.unwrap_or_default()>i64::from(ui.get_last_part())) {
+                let msg=if ui.get_paged() {format!("请输入 1 到 {} 的页码。",ui.get_last_part())} else {"行号从 1 开始，请输入整数。".to_owned()};
+                ui.set_jump_error(msg.into());
+                return;
+            }
+            ("preview".into(),text.trim().into())
+        }else{(op,text)};
         if direct_mode() && matches!(op.as_str(),"listen"|"stop_audio"|"preview"|"trace"|"calculation"|"project"|"navigate"|"open"|"activate"|"move"|"locate"|"relocate"|"purge") {
             let request=playback::stop(&ui);
             if op=="stop_audio" {return}
@@ -349,8 +374,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.invoke_finish_pairing();
                     }
                     Some("pair_error") => {
-                        ui.set_pair_error(text.into());
-                        ui.set_connecting(false);
+                        ui.invoke_pair_failed(text.into(), v["replace_invite"] == true);
                     }
                     Some("clip") if direct_mode() => playback::receive(&ui,&v),
                     Some("playing") => {
@@ -362,6 +386,36 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_exchange(Default::default());
                         ui.set_preview_text("".into());
                         ui.set_personal_evidence(false);
+                    }
+                    Some("queue_item") if v["room"]==ui.get_active() => {
+                        let count=v["count"].as_i64().unwrap_or_default() as i32;
+                        let ack=match v["action"].as_str() {
+                            Some("queue_edit")=>"修改已保存，队列仍暂停。",
+                            Some("queue_cancel")=>"已撤销一条指令，队列仍暂停。",
+                            _=>"",
+                        };
+                        let stamp=slint::SharedString::from(v["stamp"].as_str().unwrap_or_default());
+                        ui.set_queue_stamp(stamp.clone());
+                        ui.invoke_show_queued(v["message"].as_i64().unwrap_or_default() as i32,
+                            v["position"].as_i64().unwrap_or_default() as i32,count,stamp,
+                            v["text"].as_str().unwrap_or_default().into(),
+                            v["target"].as_str().unwrap_or_default().into(),ack.into());
+                    }
+                    Some("project_changed") => {
+                        let project=v["project"].as_i64().unwrap_or_default() as i32;
+                        if v["reset"]==true {
+                            playback::stop(&ui);
+                            ui.set_exchange(Default::default());
+                            ui.set_preview_text("".into());
+                            ui.set_photo(Default::default());
+                        }
+                        if v["folder"]=="purge" {
+                            positions.borrow_mut().remove(&-project);
+                            opened_projects.borrow_mut().remove(&project);
+                        }
+                        hits.clear();
+                        ui.set_matches(Default::default());
+                        ui.invoke_project_changed(v["reset"]==true,v["own"]==true,v["folder"].as_str().unwrap_or_default().into());
                     }
                     Some("reorganized") => {
                         let id=v["room"].as_i64().unwrap_or_default() as i32;
@@ -381,6 +435,10 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     }
                     Some("preview") if v["version_project"].is_i64() && (v["version_project"]!=ui.get_project() || !ui.get_viewing_project_files()) => {
                         ui.set_duplicate("".into());
+                        ui.set_ready(true);
+                    }
+                    Some("preview") if ui.get_previewing() && v["invalid"]==ui.get_preview_id() => {
+                        ui.set_jump_error(text.into());
                         ui.set_ready(true);
                     }
                     Some("preview") => {
@@ -436,7 +494,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_busy(false);
                         ui.set_stoppable(false);
                         ui.set_library(false);
-                        ui.set_projects(Default::default());
+                        ui.set_active_project(Default::default());
                         ui.set_project(0);
                         ui.set_shared_files(Default::default());
                         ui.set_local_files(Default::default());
@@ -706,6 +764,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                                     .join(" ")
                                     .into(),
                                 folder: r["folder"].as_str().unwrap_or_default().into(),
+                                ..Default::default()
                             };
                             if room.id == active {
                                 ui.set_version(r["seq"].to_string().into());
@@ -738,18 +797,23 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_inbox(Rc::new(VecModel::from(assistant)).into());
                         for project in v["projects"].as_array().into_iter().flatten() {
                             let id = project["id"].as_i64().unwrap_or_default() as i32;
-                            scopes.push(scope(id,project["title"].as_str().unwrap_or_default()));
+                            let folder=project["folder"].as_str().unwrap_or("inbox");
+                            if folder=="inbox" {scopes.push(scope(id,project["title"].as_str().unwrap_or_default()));}
                             let mut children = groups.remove(&id).unwrap_or_default();
                             for row in &mut children {
                                 if row.folder!="inbox" {row.origin=project["title"].as_str().unwrap_or_default().into();}
                             }
                             rooms.push(Room {
-                                kind: 3, project: id, id: -id,followed:scopes.last().is_some_and(|s|s.followed),
+                                kind: 3, project: id, id: -id,followed:scopes.last().is_some_and(|s|s.id==id && s.followed),
+                                stamp:project["revision"].as_i64().unwrap_or_default() as i32,
+                                folder:folder.into(),
+                                chat_count:project["chats"].as_i64().unwrap_or_default() as i32,
+                                file_count:project["materials"].as_i64().unwrap_or_default() as i32,
                                 title: project["title"].as_str().unwrap_or_default().into(),
                                 mark: if children.iter().any(|r|r.folder=="inbox" && !r.mark.is_empty()) {"●"} else {""}.into(),
                                 ..Default::default()
                             });
-                            rooms.extend(children);
+                            if folder=="inbox" {rooms.extend(children);}
                         }
                         ui.set_retry_needed(scopes.iter().any(|s|!s.excerpt.is_empty()));
                         ui.set_scopes(Rc::new(VecModel::from(scopes)).into());
@@ -757,13 +821,14 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         rooms.extend(groups.remove(&0).unwrap_or_default());
                         let mut ranks = std::collections::HashMap::new();
                         for room in &mut rooms {
-                            if room.kind == 3 || (room.kind == 0 && room.folder == "inbox") {
+                            if (room.kind == 3 || room.kind == 0) && room.folder=="inbox" {
                                 let key = if room.kind == 3 { -1 } else { room.project };
                                 let rank = ranks.entry(key).or_insert(0);
                                 room.rank = *rank;
                                 *rank += 1;
                             }
                         }
+                        ui.set_active_project(rooms.iter().find(|r|r.kind==3 && v["project"]==r.project).cloned().unwrap_or_default());
                         ui.set_archive_count(rooms.iter().filter(|r|r.folder=="archive").count() as i32);
                         ui.set_trash_count(rooms.iter().filter(|r|r.folder=="trash").count() as i32);
                         ui.set_rooms(Rc::new(VecModel::from(rooms)).into());
@@ -804,6 +869,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                             ui.set_draft(local.as_ref().map(|(text,_)|text.as_str()).or_else(|| v["draft"].as_str()).unwrap_or_default().into());
                             if !ui.get_draft().is_empty(){ui.invoke_draft_end();}
                         }
+                        ui.set_queue_stamp(v["queue_stamp"].as_str().unwrap_or_default().into());
+                        ui.set_queue_paused(v["queue_paused"]==true);
                         ui.set_queued(v["queued"].as_i64().unwrap_or_default() as i32);
                         ui.set_generation(v["generation"].as_i64().unwrap_or_default() as i32);
                         let folder=v["folder"].as_str().unwrap_or(if v["writable"]==true {"inbox"} else {"archive"});
@@ -826,7 +893,11 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                             let anchor = slint::SharedString::from(format!("{seq}/prompt"));
                             ui.set_last_prompt(anchor.clone());
                             if let Some(prompt) = row["prompt"].as_str().filter(|p| !p.is_empty()) {
-                                history.push(user_turn(prompt, anchor));
+                                let mut question=user_turn(prompt, anchor);
+                                if folder!="trash" && row["state"]=="complete" && row["trace"].is_string() && !row["progress"].is_object() {
+                                    question.short_task=seq as i32;
+                                }
+                                history.push(question);
                             }
                             let mut body = row["reply"].as_str().unwrap_or_default().to_owned();
                             if row["state"] == "running" {

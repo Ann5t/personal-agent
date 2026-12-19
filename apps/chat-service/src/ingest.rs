@@ -18,6 +18,17 @@ pub fn migrate(db: &mut Connection) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS material_ids(id INTEGER PRIMARY KEY AUTOINCREMENT);
     INSERT OR IGNORE INTO material_ids(id) SELECT max(id) FROM assets HAVING max(id) IS NOT NULL;",
     )?;
+    // Reuse the worker for older saved originals once. Failed/encrypted files stay downloadable.
+    let t = db.transaction()?;
+    t.execute_batch("CREATE TABLE IF NOT EXISTS ingestion_checks(version TEXT PRIMARY KEY);")?;
+    if t.execute(
+        "INSERT OR IGNORE INTO ingestion_checks VALUES('workbooks-1')",
+        [],
+    )? != 0
+    {
+        t.execute("UPDATE assets SET kind='indexing' WHERE kind='original' AND (lower(name) LIKE '%.xlsx' OR lower(name) LIKE '%.xlsm' OR lower(name) LIKE '%.xls')", [])?;
+    }
+    t.commit()?;
     Ok(())
 }
 
@@ -207,6 +218,7 @@ pub fn build(db: &Connection, id: i64) -> Result<()> {
             binary = archive
                 || bytes.starts_with(b"%PDF-")
                 || bytes.starts_with(b"PK\x03\x04")
+                || bytes.starts_with(crate::workbook::OLE)
                 || image::guess_format(&bytes).is_ok();
         }
         idx = i;
@@ -244,7 +256,16 @@ pub fn build(db: &Connection, id: i64) -> Result<()> {
             }
         }
     } else if bytes.starts_with(b"PK\x03\x04") {
-        crate::materials::docx(&bytes, |s| splitter.push(s, 0))?;
+        if zip::ZipArchive::new(std::io::Cursor::new(&bytes))?
+            .index_for_name("xl/workbook.xml")
+            .is_some()
+        {
+            crate::workbook::read(&bytes, |s| splitter.push(s, 0))?;
+        } else {
+            crate::materials::docx(&bytes, |s| splitter.push(s, 0))?;
+        }
+    } else if bytes.starts_with(crate::workbook::OLE) {
+        crate::workbook::read(&bytes, |s| splitter.push(s, 0))?;
     } else if binary {
         let (k, body) = crate::materials::extract(&bytes).context("no text")?;
         kind = k;

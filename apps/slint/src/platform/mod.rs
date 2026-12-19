@@ -7,11 +7,11 @@ pub mod android;
 pub mod desktop;
 pub mod fonts;
 #[cfg(any(pa_mobile, test))]
-mod notifications;
-#[cfg(any(pa_mobile, test))]
 pub mod geometry;
 #[cfg(target_env = "ohos")]
 pub mod harmony;
+#[cfg(any(pa_mobile, test))]
+mod notifications;
 #[cfg(pa_mobile)]
 pub mod surface;
 #[cfg(pa_mobile)]
@@ -66,7 +66,11 @@ pub fn system_theme(dark: bool) {
     use i_slint_core::items::ColorScheme;
     HOST_DARK.set(Some(dark));
     let _ = i_slint_core::with_existing_context(|ctx| {
-        ctx.set_color_scheme(if dark { ColorScheme::Dark } else { ColorScheme::Light });
+        ctx.set_color_scheme(if dark {
+            ColorScheme::Dark
+        } else {
+            ColorScheme::Light
+        });
     });
 }
 
@@ -76,11 +80,13 @@ pub fn open() -> Result<Chat, slint::PlatformError> {
         system_theme(dark);
     }
     let ui = Chat::new()?;
+    ui.set_client_version(env!("CARGO_PKG_VERSION").into());
+    ui.on_local_endpoint(|address| crate::pairing::local_endpoint(address.as_str()));
     ui.on_check_pair(|input| crate::pairing::problem(input.as_str()).into());
     ui.on_clearance(viewport::clearance);
     ui.on_rounded_clearance(viewport::rounded_clearance);
     ui.set_touch_mode(cfg!(pa_mobile));
-    ui.set_supports_scan(Native::SCAN);
+    ui.set_supports_scan(Native::can_scan());
     ui.set_supports_files(Native::FILES);
     ui.set_supports_alerts(Native::DELIVERY != Delivery::Unavailable);
     ui.set_face(fonts::family().into());

@@ -75,7 +75,23 @@ pub fn authorize(db: &Connection, project: i64, value: bool) -> Result<()> {
             )?,
         "unknown scope"
     );
-    if allowed(&tx, project) != value {
+    ensure!(
+        !value || crate::projects::active(&tx, project)?,
+        "project inactive"
+    );
+    set_grant(&tx, project, value)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(super) fn set_grant(tx: &Connection, project: i64, value: bool) -> Result<()> {
+    if !value {
+        tx.execute(
+            "INSERT OR IGNORE INTO follows(project,allowed) VALUES(?,0)",
+            [project],
+        )?;
+    }
+    if allowed(tx, project) != value {
         tx.execute(
             "INSERT INTO follows(project,allowed) VALUES(?,?) ON CONFLICT(project)
             DO UPDATE SET allowed=excluded.allowed,revision=revision+1",
@@ -100,7 +116,7 @@ pub fn authorize(db: &Connection, project: i64, value: bool) -> Result<()> {
             )?;
         }
     }
-    tx.commit()?;
+
     Ok(())
 }
 

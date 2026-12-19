@@ -30,7 +30,11 @@ fi
 [ -d "$base" ] && [ ! -L "$base" ] || fail "未找到由此脚本安装的客户端。"
 exec 9<"$base"
 flock -n 9 || fail "另一个安装程序正在运行。"
-for file in "$base/.owned" "$app" "$old" "$base/app.svg" "$base/install-chat.sh" "$menu"; do
+legal="$base/preview-licenses"
+if [ -L "$legal" ] || { [ -e "$legal" ] && { [ ! -d "$legal" ] || [ ! -f "$legal/.owned" ]; }; }; then
+    fail "许可目录已被占用。"
+fi
+for file in "$legal/.owned" "$legal/LICENSE" "$legal/COPYING" "$legal/THIRD-PARTY.txt" "$base/.owned" "$app" "$old" "$base/app.svg" "$base/install-chat.sh" "$menu"; do
     if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then
         fail "目标文件类型异常，未作更改。"
     fi
@@ -40,6 +44,10 @@ if [ -e "$menu" ] && ! grep -Fxq "X-PersonalAgent=$id" "$menu"; then
     fail "应用菜单入口已被占用，未作更改。"
 fi
 if [ "$mode" = --uninstall ]; then
+    if [ -f "$legal/.owned" ]; then
+        rm -f -- "$legal/COPYING" "$legal/LICENSE" "$legal/THIRD-PARTY.txt" "$legal/.owned"
+        rmdir -- "$legal" 2>/dev/null || true
+    fi
     rm -f -- "$menu" "$app" "$old" "$base/app.svg" "$base/install-chat.sh" "$base/.owned"
     rmdir -- "$base" 2>/dev/null || true
     echo "已卸载。配对信息、草稿与服务端数据已保留。"
@@ -61,6 +69,13 @@ else
     source="$src/personal-agent-slint"
     install -m 644 "$src/app.svg" "$stage/app.svg"
     install -m 700 "$src/install-chat.sh" "$stage/install-chat.sh"
+    if [ -f "$src/COPYING" ]; then
+        mkdir -p -- "$legal"
+        printf '%s\n' "$id" >"$legal/.owned"
+        for name in LICENSE COPYING THIRD-PARTY.txt; do
+            install -m 600 "$src/$name" "$legal/$name"
+        done
+    fi
     entry=$(mktemp "$data/applications/.$id.XXXXXXXX.desktop")
     # GIO checks argv[0] before expanding %% to %. Use a fixed executable
     # and pass our absolute path as a quoted argument, without a shell.
@@ -69,7 +84,8 @@ else
     cat >"$entry" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Personal Agent
+Name=Personal Agent Preview
+Name[zh_CN]=Personal Agent 预览
 Comment=Chat with your self-hosted assistant
 Comment[zh_CN]=连接自己的助手，跨设备继续对话
 Exec=/usr/bin/env -- "$exe" %f

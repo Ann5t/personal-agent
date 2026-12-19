@@ -5,12 +5,44 @@ import contextlib
 import sqlite3
 import tempfile
 import unittest
+import subprocess
+from unittest.mock import patch
 
 if sys.platform != "linux":
     raise unittest.SkipTest("Linux service maintenance")
 
 import fcntl
 import pa_maintenance as pa
+
+
+class InstalledCommands(unittest.TestCase):
+    def test_pair_arguments_and_optional_document_worker(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp) / "install space"
+            exe = Path(temp) / "service"
+            exe.write_text("""#!/bin/sh
+printf '%s\\n' "$@" "${PA_MINERU_WORKER:-off}" "${PA_MINERU_PYTHON:-off}"
+""")
+            (Path(temp) / "codex").symlink_to("/bin/false")
+            script = Path(__file__).with_name("pa-server.sh")
+            env = dict(HOME=temp, PATH=f"{temp}:/usr/bin:/bin", PA_SERVER_HOME=str(home))
+            subprocess.run(["sh", script, "install", exe], check=True, env=env, capture_output=True)
+            cmd = home / "bin" / "pa"
+
+            def output(*args):
+                return subprocess.check_output([cmd, *args], env=env, text=True).splitlines()
+
+            self.assertEqual(output("pair", "--code", "phone.invalid:8123")[:4],
+                             ["--pair", str(home / "data"), "--code", "phone.invalid:8123"])
+            self.assertEqual(output("start")[-2:], ["off", "off"])
+            env["MINERU_TOKEN"] = "synthetic"
+            self.assertEqual(output("start")[-2:], [str(home / "bin/mineru_job.py"), "python3"])
+            interpreter = home / "mineru/bin/python"
+            interpreter.parent.mkdir(parents=True)
+            interpreter.symlink_to(sys.executable)
+            self.assertEqual(output("start")[-1], str(interpreter))
+            env["PA_MINERU_PYTHON"] = "custom"
+            self.assertEqual(output("start")[-1], "custom")
 
 
 class Recovery(unittest.TestCase):
@@ -84,6 +116,78 @@ class Recovery(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM push_dispatch").fetchone(), (0,))
             self.assertEqual(db.execute("SELECT seq FROM attention").fetchone(), (17,))
 
+    def test_drafts_and_incomplete_uploads_never_leave_the_source(self):
+        with contextlib.closing(sqlite3.connect(self.base / "data" / pa.DB)) as db:
+            db.executescript("""
+                alter table assets add column room;
+                alter table assets add column turn;
+                alter table assets add column kind;
+                alter table parts add column asset;
+                create table drafts_owner(asset,device);
+                create table uploads(asset,device,digest);
+                create table passages(asset,body);
+                insert into assets values(1,2,7,'text'),(2,null,null,'text'),
+                    (3,2,null,'text'),(4,null,null,'loading'),(5,0,null,'indexing');
+                insert into drafts_owner values(1,42),(3,42),(5,42);
+                insert into parts values('sent',1),('shared',2),('private-draft',3),
+                    ('private-upload',4),('private-unindexed',5);
+                insert into uploads values(2,42,'keep-digest'),(4,42,'private-digest');
+                insert into passages values(3,'private-index');
+            """)
+        self.backup()
+        pa.restore(self.snap, self.target)
+        for file in (self.snap / pa.DB, self.target / "data" / pa.DB):
+            with pa.database(file) as db:
+                self.assertEqual(db.execute("select id from assets order by id").fetchall(), [(1,), (2,)])
+                self.assertEqual(db.execute("select data from parts where asset is not null order by asset").fetchall(),
+                                 [("sent",), ("shared",)])
+                self.assertEqual(db.execute("select device,digest from uploads").fetchall(), [("", "keep-digest")])
+            self.assertNotIn(b"private-", file.read_bytes())
+        with pa.database(self.base / "data" / pa.DB) as db:
+            self.assertEqual(db.execute("select count(*) from assets").fetchone(), (5,))
+            self.assertEqual(db.execute("select count(*) from drafts_owner").fetchone(), (3,))
+
+    def test_restore_also_cleans_legacy_snapshots_and_pauses_each_external_job(self):
+        self.backup()
+        file = self.snap / pa.DB
+        with contextlib.closing(sqlite3.connect(file)) as db:
+            db.executescript("""
+                alter table assets add column room;
+                alter table assets add column turn;
+                alter table assets add column kind;
+                alter table parts add column asset;
+                insert into assets values(1,1,null,'original'),(2,null,null,'processing');
+                insert into parts values('legacy-private-draft',1);
+                create table follows(project integer primary key,allowed,revision default 1);
+                insert into projects values(7),(9);
+                insert into follows values(0,1,4),(7,1,3);
+                create table exploration(project);
+                insert into exploration values(7);
+                create table discovery_failures(project);
+                insert into discovery_failures values(0);
+                create table source_tasks(asset,state);
+                insert into source_tasks values(2,'extract'),(3,'review'),(4,'done');
+                create table conversions(running,status);
+                insert into conversions values(1,'queued'),(0,'done');
+            """)
+        manifest = self.snap / "manifest.json"
+        meta = json.loads(manifest.read_text())
+        meta["files"][pa.DB] = pa.digest(file)
+        manifest.write_text(json.dumps(meta))
+        pa.restore(self.snap, self.target)
+        recovered = self.target / "data" / pa.DB
+        self.assertNotIn(b"legacy-private-draft", recovered.read_bytes())
+        with pa.database(recovered) as db:
+            self.assertEqual(db.execute("select * from follows order by project").fetchall(),
+                             [(0, 0, 5), (7, 0, 4), (9, 0, 1)])
+            for table in ("exploration", "discovery_failures"):
+                self.assertEqual(db.execute(f"select * from {table}").fetchall(), [])
+            self.assertEqual(db.execute("select state from source_tasks order by asset").fetchall(),
+                             [("unreadable",), ("indexed",), ("done",)])
+            self.assertEqual(db.execute("select sum(running) from conversions").fetchone(), (0,))
+        pa.verify(self.snap)
+        self.assertIn(b"legacy-private-draft", file.read_bytes())
+
     def test_no_overwrite_or_partial_restore(self):
         self.backup()
         with self.assertRaises(ValueError):
@@ -134,6 +238,43 @@ class Recovery(unittest.TestCase):
         m.write_text(json.dumps(value))
         with self.assertRaises(ValueError):
             pa.verify(self.snap)
+
+    def test_rollback_cannot_revive_waiting_tasks(self):
+        with contextlib.closing(sqlite3.connect(self.base / "data" / pa.DB)) as db:
+            db.executescript("create table waiting(id); insert into waiting values(4)")
+        candidate = self.base / "bin-41"
+        candidate.mkdir()
+        current = self.base / "bin"
+        current.mkdir()
+        (current / "version").write_text("new")
+        binary = candidate / "agent-chat-service"
+        binary.write_text("#!/bin/sh\necho store ok\n")
+        binary.chmod(0o700)
+        pa.backup(self.base, self.home, self.base / "backup-41")
+        with self.assertRaisesRegex(ValueError, "auto-run queued tasks"):
+            pa.rollback(self.base, self.home, "41")
+        self.assertEqual((current / "version").read_text(), "new")
+        (candidate / "queue-policy").write_text("explicit-resume-1\n")
+        pa.rollback(self.base, self.home, "41")
+        self.assertTrue((current / "agent-chat-service").is_file())
+        with pa.database(self.base / "data" / pa.DB) as db:
+            self.assertEqual(db.execute("select * from waiting").fetchall(), [(4,)])
+
+    def test_trial_checks_full_store_without_changing_live_devices(self):
+        candidate = self.base / "trial"
+        candidate.mkdir()
+        with self.assertRaisesRegex(ValueError, "migration check failed"):
+            def fail(command, **kwargs):
+                with contextlib.closing(sqlite3.connect(command[-1] / pa.DB)) as db:
+                    self.assertEqual(db.execute("select id from devices").fetchall(), [(42,)])
+                    db.executescript("delete from devices")
+                return subprocess.CompletedProcess(command, 1, stdout=b"")
+
+            with patch("pa_maintenance.subprocess.run", side_effect=fail):
+                pa.check_candidate(self.base, self.home, candidate, "19", candidate)
+        self.assertFalse((self.base / "backup-19").exists())
+        with pa.database(self.base / "data" / pa.DB) as db:
+            self.assertEqual(db.execute("select id from devices").fetchall(), [(42,)])
 
     def test_reject_future_version(self):
         db = sqlite3.connect(self.base / "data" / pa.DB)

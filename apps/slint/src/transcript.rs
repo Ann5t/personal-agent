@@ -102,6 +102,7 @@ pub fn turn(first: Message, rest: Vec<Message>) -> Turn {
         rest: Rc::new(VecModel::from(rest)).into(),
         preview,
         force,
+        short_task: 0,
     }
 }
 

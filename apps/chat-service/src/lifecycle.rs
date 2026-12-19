@@ -202,24 +202,15 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         idle(&tx, room)?;
+        ensure!(crate::projects::active(&tx, from)?, "project inactive");
         ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM rooms r WHERE r.id=? AND r.project=? AND r.folder='inbox'
             AND NOT EXISTS(SELECT 1 FROM discoveries d WHERE d.room=r.id AND d.initial=r.last_seq))",
             [room,from],|r|r.get::<_,bool>(0))?,"scope changed");
         let to = if let Some(name) = target.strip_prefix("new:") {
-            ensure!(!name.trim().is_empty(), "empty project");
-            tx.execute("INSERT INTO projects(name) VALUES(?)", [name.trim()])?;
-            tx.last_insert_rowid()
+            crate::projects::create(&tx, name)?
         } else {
             let p = target.parse::<i64>()?;
-            ensure!(
-                p == 0
-                    || tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?)",
-                        [p],
-                        |r| r.get::<_, bool>(0)
-                    )?,
-                "missing project"
-            );
+            ensure!(crate::projects::active(&tx, p)?, "missing project");
             p
         };
         ensure!(from != to, "already there");
@@ -250,6 +241,10 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         idle(&tx, id)?;
+        ensure!(
+            crate::projects::active(&tx, self.project)?,
+            "project inactive"
+        );
         ensure!(
             last > 0
                 && self.active == id
@@ -285,6 +280,10 @@ impl Store {
         tx.execute("UPDATE focus SET id=0 WHERE id=?", [id])?;
         tx.commit()?;
         self.active = 0;
+        self.remove_conversions(conversions);
+        Ok(())
+    }
+    pub(super) fn remove_conversions(&self, conversions: Vec<i64>) {
         if let Some(root) = self
             .db
             .path()
@@ -296,7 +295,6 @@ impl Store {
                 }
             }
         }
-        Ok(())
     }
 }
 
