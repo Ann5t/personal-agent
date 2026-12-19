@@ -1,20 +1,27 @@
 # 个人助手
 
-在自己的电脑或服务器上运行 AI 助手。主服务在线时，关掉电脑上的聊天窗口，仍可用手机追问、看结果。
+Personal Agent 是运行在自己电脑或服务器上的 AI 助手。电脑交办任务，关掉聊天窗口，手机还能看进度、改要求、接着读。主服务需保持在线。
 
-[下载正式版 0.16.16](https://github.com/Ann5t/personal-agent/releases/tag/v0.16.16) · [安装与首次使用](#从哪一步开始) · [版本说明](docs/releases/0.16.16.md)
+[**下载预览版 0.17.0-preview.1**](https://github.com/Ann5t/personal-agent/releases/tag/v0.17.0-preview.1)　·　[开发进度](docs/开发进度.md)　·　[本版变化](docs/releases/0.17.0-preview.1.md)　·　[所有版本](https://github.com/Ann5t/personal-agent/releases)
 
-> **[开发预览 0.17.0-preview.1](docs/releases/0.17.0-preview.1.md)**　电脑交办，手机看进度、停任务、接着读。停止后，排队的指令等你确认再执行。
->
-> 主服务运行在装有 Codex CLI 的 Linux x64 主机上。Windows 可用 WSL。首台手机可直接扫服务端的二维码。新客户端与 0.16 系列分开安装，数据不互通。手机熄屏后提醒可能延迟。
->
-> [安装与连接](docs/独立服务端与直连.md) · [实测范围](docs/日用版交付核对.md) · [构建与验签](tools/preview/README.md) · [查看已发布版本](https://github.com/Ann5t/personal-agent/releases)
+## 试用新版
+
+1. **准备主服务**　[下载 Linux x64 服务端](https://github.com/Ann5t/personal-agent/releases/download/v0.17.0-preview.1/personal-agent-0.17.0-preview.1-server-linux-x64.tar.gz)。需要 Codex CLI 和 Python 3.11+。Windows 可用 WSL。
+2. **装客户端**　[Android 8+ APK](https://github.com/Ann5t/personal-agent/releases/download/v0.17.0-preview.1/personal-agent-0.17.0-preview.1-android.apk)　·　[Windows x64 ZIP](https://github.com/Ann5t/personal-agent/releases/download/v0.17.0-preview.1/personal-agent-0.17.0-preview.1-windows-x64.zip)　·　[Linux x64 安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.17.0-preview.1/personal-agent-0.17.0-preview.1-linux-x64.run)
+3. **[连接第一台设备](docs/独立服务端与直连.md#初次使用)**　手机扫服务端 `pa pair` 显示的二维码。同机电脑打开 `pa invite-file` 生成的邀请文件。
+
+**更新预览版**　等任务结束，[停服、备份并升级主服务](docs/独立服务端与直连.md#服务端维护)，再[更新客户端](docs/独立服务端与直连.md#安装和更新客户端)到同一版本。保留原应用和数据。
+
+手机熄屏后提醒可能延迟。[实测范围](docs/日用版交付核对.md)　·　[构建与验签](tools/preview/README.md)
 
 ## 正式版 0.16.16
 
-[![CI](https://github.com/Ann5t/personal-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Ann5t/personal-agent/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[下载正式版](https://github.com/Ann5t/personal-agent/releases/tag/v0.16.16)　·　[版本说明](docs/releases/0.16.16.md)
 
-下方是 WebView 正式版。选一台电脑或服务器作为主服务，用一次性连接码接入其他设备。
+0.16 系列使用 WebView，和新版分开安装。已有配对、对话和草稿不会自动迁入新版。
+
+<details>
+<summary>查看 0.16.16 的截图、安装和使用说明</summary>
 
 [功能与限制](#现在可以用到哪一步) · [许可证与安全边界](#许可证安全与参与)
 
@@ -389,11 +396,14 @@ Linux 可以运行新版 `.run`，选“更新或修复当前安装”。本项�
 
 默认只监听本机。配对后文件和对话存在主服务的应用目录，阅读位置跟随主服务，未发送的草稿各自保留，正文没有全库加密。模型密钥和 ChatGPT 授权单独加密保存。发送问题会把问题、近期历史和相关资料节选交给你选的服务。不要把本机会话网址、数据目录或签名密钥分享给别人。 Linux 默认数据目录 `~/.local/share/PersonalAgent`。若需要让桌面端从完整备份回到升级前，请先停止服务，保存一份升级前的整个数据目录，并与程序版本一同保管。
 
+</details>
+
 ## 许可证、安全与参与
 
-- **许可证**：[MIT](LICENSE)。可以查看、修改、分发，需保留版权和许可声明；软件按“现状”提供，不附带担保。第三方组件的许可见各发布包中的 `THIRD-PARTY.txt`。
-- **安全说明**：这是个人自托管项目，不是经独立审计的商业安全产品。不要直接暴露数据库、管理端口、令牌或私钥；不要把未经验证的第三方技能/程序交给它。发现安全问题请先在私下向维护者报告，勿在公开问题里贴密钥、个人资料或可直接利用的细节。
-- **参与验证**：公开 CI 在 Windows runner 上运行 Rust 格式、Clippy、全工作区测试及前端类型/构建/默认 Playwright 回归；Ubuntu Linux runner 上也运行前端类型/构建、Rust 全工作区测试和默认 Playwright。结果以仓库 Actions 实际运行记录为准。带完整隔离和本机转写的发布前验证仍需要安装版/外部媒体工具，默认 CI 会按环境跳过对应项，详见[开发与验证](docs/开发与验证.md)；`out/` 中的正式发布资产由发布私钥签名的 `SHA256SUMS.sig` 校验。
-- 0.16 系列使用 React 和 WebView。Slint 预览版有独立的服务端、客户端和[验证流程](tools/preview/README.md)。[迁移记录](docs/slint-migration.md)说明了两者的取舍。项目自有代码和独立服务端采用 MIT 许可，包含 Slint 的客户端按 [GPLv3](COPYING) 分发。
+项目自有代码和独立服务端采用 [MIT](LICENSE) 许可，包含 Slint 的客户端按 [GPLv3](COPYING) 分发。第三方许可见各发布包的 `THIRD-PARTY.txt`。
 
-[产品定稿](docs/产品与交互.md) · [开发与验证](docs/开发与验证.md) · [迭代规则](docs/交付规则.md)
+项目尚未经过独立安全审计。请勿公开管理端口、私钥或个人资料。发现安全问题请私下联系维护者。
+
+[预览版验证](tools/preview/README.md)　·　[迁移记录](docs/slint-migration.md)　·　[正式版开发与验证](docs/开发与验证.md)　·　[产品设计](docs/产品与交互.md)　·　[交付规则](docs/交付规则.md)
+
+[![CI](https://github.com/Ann5t/personal-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Ann5t/personal-agent/actions/workflows/ci.yml)
