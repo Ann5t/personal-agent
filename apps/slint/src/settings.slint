@@ -3,7 +3,7 @@ import {Ink} from "transcript.slint";
 import {Tool} from "chrome.slint";
 import {ReadingTrack} from "compose.slint";
 
-export struct Peer { code:string, name:string, online:bool, local:bool, platform:string, blocked:bool, last:string, executor:bool }
+export struct Peer { code:string, name:string, online:bool, local:bool, platform:string, blocked:bool, last:string, executor:bool, automatic:bool, can-schedule:bool }
 
 // On a phone settings temporarily take the reading surface. On a large
 // screen the same content stays near the center while the conversation waits.
@@ -70,7 +70,7 @@ export component Preferences inherits Rectangle {
         if root.invite {
             if field.text!="" {root.feedback="正在准备邀请…";root.action(root.worker?"invite_executor":"invite","",field.text);}
         }else{
-            root.action(root.page==1 ? "name" : root.selected.blocked ? "enable" : "disable",root.selected.code,field.text);
+            root.action(root.page==5 ? (root.selected.automatic ? "stop_auto" : "allow_auto") : root.page==1 ? "name" : root.selected.blocked ? "enable" : "disable",root.selected.code,field.text);
             root.back();
         }
     }
@@ -93,7 +93,7 @@ export component Preferences inherits Rectangle {
                 height:Ink.target;spacing:5px;
                 if root.page!=4 && root.compact:Tool {label:"返回";icon:@image-url("icons/back.svg");compact:true;go=>{root.back();}}
                 Text {
-                    text:root.page==4 ? "设置" : root.invite ? (root.worker ? "添加计算设备" : "连接聊天设备") : root.page==1 ? "设备名称" : root.selected.blocked ? "恢复这台设备？" : "停用这台设备？";
+                    text:root.page==4 ? "设置" : root.invite ? (root.worker ? "添加计算设备" : "连接聊天设备") : root.page==1 ? "设备名称" : root.page==5 ? (root.selected.automatic?"改为仅手动指定？":"允许自动分配任务？") : root.selected.blocked ? "恢复这台设备？" : "停用这台设备？";
                     font-size:18px;font-weight:600;horizontal-stretch:1;vertical-alignment:center;color:Ink.text;
                 }
                 if root.page==4:Tool {label:"关闭";icon:@image-url("icons/close.svg");compact:true;muted:true;go=>{root.close();}}
@@ -128,12 +128,15 @@ export component Preferences inherits Rectangle {
                 if root.can-show-qr:Tool {label:root.showing-qr?"显示连接码":"显示二维码";muted:true;go=>{root.show-code=!root.show-code;}}
                 if !root.showing-qr && root.supports-files:Tool {label:"保存邀请文件";muted:true;go=>{root.action("export","","");}}
             }
-            if root.page!=4 && (root.pane-height>250px || root.page==3):Text {
+            if root.page!=4 && (root.pane-height>250px || root.page==3 || root.page==5):Text {
                 text:root.invite && root.worker ? (root.issued ?
                     "在 Linux 电脑运行 agent-chat-service --executor，输入地址、空格和连接码。10 分钟内仅可用一次。只接收程序和所需文件。" :
                     "只添加你信任的 Linux 电脑。它会收到计算程序和所需文件，无法浏览对话。") :
                     root.invite ? "仅供自己的设备使用。连接后可查看聊天和资料、管理设备。10 分钟内有效，仅限一次。" :
                     root.page==1 ? "只在 Personal Agent 中显示。" :
+                    root.page==5 ? (root.selected.automatic ?
+                        "关闭后，只有手动指定时才会给这台设备发任务。自动分配的计算可能中断。" :
+                        "允许主服务在这台电脑空闲时把计算程序和所需文件发给它。所有聊天设备共用这个设置。你仍可为单条消息指定设备。") :
                     root.selected.executor ? (root.selected.blocked ? "再次启动执行端后，这台电脑可以接收新的计算任务。" : "这台电脑将停止接收任务。正在计算的结果可能无法确认，程序不会自动重跑。") :
                     root.selected.blocked ? "原有配对将重新生效。设备上线后可再次访问你的对话和资料。" :
                     "这台设备会断开，无法再读取和发送消息。已经离线保存的内容不能远程擦除。";
@@ -147,7 +150,7 @@ export component Preferences inherits Rectangle {
             if root.page!=4 && !root.issued:HorizontalLayout {
                 height:Ink.target;spacing:8px;alignment:end;
                 Tool {label:"取消";muted:true;go=>{root.back();}}
-                Tool {label:root.invite ? (root.worker ? "生成连接码" : "生成邀请") : root.page==1 ? "保存" : root.selected.blocked?"恢复连接":"确认停用";
+                Tool {label:root.invite ? (root.worker ? "生成连接码" : "生成邀请") : root.page==1 ? "保存" : root.page==5 ? (root.selected.automatic ? "仅手动指定" : "允许自动分配") : root.selected.blocked?"恢复连接":"确认停用";
                     danger:root.page==3 && !root.selected.blocked;primary:true;
                     enabled:root.online && (!root.typing || field.text!="");go=>{root.save();}}
             }
@@ -219,6 +222,12 @@ export component Preferences inherits Rectangle {
                                     go=>{root.selected=peer;root.feedback="";root.page=1;field.text=peer.name;field.focus();field.select-all();}}
                                 if !peer.local:Tool {label:peer.blocked?"恢复":"停用";muted:!peer.blocked;selected:peer.blocked;quiet:true;enabled:root.online;
                                     go=>{root.selected=peer;root.page=3;root.feedback="";keys.focus();}}
+                            }
+                            if peer.can-schedule && !peer.blocked:HorizontalLayout {
+                                padding-left:30px; height:Ink.target; padding-right:2px;
+                                Text {text:peer.automatic?"可自动分配":"仅手动指定";overflow:elide;vertical-alignment:center;font-size:13px;color:Ink.dim;horizontal-stretch:1;}
+                                Tool {label:peer.automatic?"改为手动":"允许自动分配";muted:peer.automatic;quiet:true;selected:!peer.automatic;enabled:root.online;
+                                    go=>{root.selected=peer;root.page=5;root.feedback="";keys.focus();}}
                             }
                         }
                         Text {

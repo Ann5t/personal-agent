@@ -2,8 +2,9 @@
 // resized. For flat screenshots only, detect the three finder patterns and
 // sample the centre of each cell. The QR library still decodes and checks all
 // data. Photos take the normal perspective-aware path first.
-function resample(source: ImageData) {
+function resample(source: ImageData, mode: 'bounds' | 'full' | 'inset') {
   const { width, height, data } = source
+  if (mode !== 'bounds' && (width > 760 || Math.abs(width - height) > 2)) return
   const xs = new Uint16Array(width),
     ys = new Uint16Array(height)
   const dark = (x: number, y: number) => data[(y * width + x) * 4 + 1] < 120
@@ -24,8 +25,30 @@ function resample(source: ImageData) {
   const [left, w] = edges(xs, height / 10),
     [top, h] = edges(ys, width / 10)
   if (Math.min(w, h) < 90 || Math.abs(w - h) > Math.min(w, h) * 0.035) return
-  const test = (x: number, y: number, n: number) =>
-    dark(left + Math.floor(((x + 0.5) * w) / n), top + Math.floor(((y + 0.5) * h) / n))
+  // A full invitation has a four-cell white margin on each side. Use it
+  // as a second measurement when resizing shifts the first dark pixel.
+  const test = (x: number, y: number, n: number) => {
+    if (mode === 'bounds')
+      return dark(left + Math.floor(((x + 0.5) * w) / n), top + Math.floor(((y + 0.5) * h) / n))
+    // Rasterized SVG cells can have unequal integer widths. Interpolate
+    // at each actual centre, allowing for a one-pixel fit inside the frame.
+    function centre(module: number, size: number) {
+      const unit = size / (n + 8)
+      const middle = (Math.round((module + 4) * unit) + Math.round((module + 5) * unit)) / 2
+      return middle - 0.5 + (mode === 'inset' ? 0.5 - middle / size : 0)
+    }
+    const fx = centre(x, width)
+    const fy = centre(y, height)
+    const i = Math.floor(fx),
+      j = Math.floor(fy)
+    const a = fx - i,
+      b = fy - j
+    const row = (y: number) => {
+      const k = (y * width + i) * 4 + 1
+      return data[k] * (1 - a) + data[k + 4] * a
+    }
+    return row(j) * (1 - b) + row(j + 1) * b < 144
+  }
   let best = 20,
     dim = 0
   for (let n = 21; n <= 177 && n <= Math.min(w, h); n += 4) {
@@ -101,9 +124,11 @@ export async function readImage(file: File) {
       const frame = pen.getImageData(0, 0, canvas.width, canvas.height)
       const direct = decode(frame)
       if (direct) return direct
-      const corrected = resample(frame)
-      const code = corrected && decode(corrected)
-      if (code) return code
+      for (const mode of ['bounds', 'full', 'inset'] as const) {
+        const corrected = resample(frame, mode)
+        const code = corrected && decode(corrected)
+        if (code) return code
+      }
     }
     throw new Error('未识别到邀请。请让二维码充满画面并保留白边，或粘贴邀请。')
   } finally {

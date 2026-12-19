@@ -89,7 +89,8 @@ impl Store {
                       SELECT 1 FROM uploads u2 JOIN assets b ON b.id=u2.asset WHERE u2.digest=u.digest
                         AND b.project=a.project AND b.room IS NULL AND b.kind!='loading'),
                     numbered.ordinal,
-                    (SELECT coalesce(tt.label,'主服务') FROM calculations c LEFT JOIN turn_targets tt ON tt.turn=c.turn
+                    (SELECT coalesce(rt.label,tt.label,'主服务') FROM calculations c LEFT JOIN turn_targets tt ON tt.turn=c.turn
+                     LEFT JOIN run_routes rt ON rt.run=c.id
                      WHERE c.turn=a.turn AND c.asset=a.id)
              FROM assets a LEFT JOIN source_tasks s ON s.asset=a.id
              LEFT JOIN conversions c ON c.pdf=a.id LEFT JOIN uploads u ON u.asset=a.id

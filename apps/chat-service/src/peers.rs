@@ -16,7 +16,7 @@ impl Session {
         let current = &self.views[&client].device;
         let mut q = self.db.db.prepare(
             "SELECT d.id,e.label,e.platform,d.kind,d.revoked,
-            strftime('%m-%d %H:%M',d.last_attach,'unixepoch','localtime')
+            strftime('%m-%d %H:%M',d.last_attach,'unixepoch','localtime'),EXISTS(SELECT 1 FROM automatic_workers w WHERE w.device=d.id)
             FROM devices d JOIN enrolled e ON e.id=d.id
             ORDER BY (d.id=?1) DESC,d.revoked,d.last_attach DESC,d.id",
         )?;
@@ -28,7 +28,7 @@ impl Session {
             let kind:String=row.get(2)?;
             let label:String=row.get(1)?;
             let short=id.chars().take(5).collect::<String>();
-            Ok(json!({"id":id,"self":id==*current,"executor":executor,"online":online,"disabled":row.get::<_,bool>(4)?,
+            Ok(json!({"id":id,"self":id==*current,"executor":executor,"automatic":row.get::<_,bool>(6)?,"online":online,"disabled":row.get::<_,bool>(4)?,
                 "name":if label.is_empty(){format!("{kind} · {short}")}else{label},
                 "platform":kind,"last":row.get::<_,String>(5)?}))
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -109,6 +109,10 @@ impl Session {
                 self.db
                     .db
                     .execute("UPDATE enrolled SET label=? WHERE id=?", [text, target])?;
+            }
+            "allow_auto" | "stop_auto" => {
+                execution::remote::routing::permission(&self.db.db, target, what == "allow_auto")?;
+                self.runs.workers.refresh();
             }
             "disable" | "enable" => {
                 let disable = what == "disable";

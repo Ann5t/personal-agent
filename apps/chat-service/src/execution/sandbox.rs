@@ -130,7 +130,7 @@ fn filter() -> Result<File> {
     Ok(file)
 }
 
-fn free_bytes() -> Result<u64> {
+pub(super) fn free_bytes() -> Result<u64> {
     let available = fs::read_to_string("/proc/meminfo")?
         .lines()
         .find_map(|l| {

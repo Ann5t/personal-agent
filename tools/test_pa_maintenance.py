@@ -69,6 +69,8 @@ class Recovery(unittest.TestCase):
           PRAGMA user_version=3;
           CREATE TABLE rooms(remote TEXT);
           CREATE TABLE devices(id);
+          CREATE TABLE automatic_workers(device,ticket);
+          INSERT INTO automatic_workers VALUES(42,'sample-grant');
           CREATE TABLE seen(device);
           CREATE TABLE projects(id);
           CREATE TABLE turns(seq);
@@ -90,6 +92,7 @@ class Recovery(unittest.TestCase):
         self.assertEqual((self.target / "codex" / self.session).read_text(), "model context")
         with pa.database(self.target / "data" / pa.DB) as db:
             self.assertEqual(db.execute("select * from devices").fetchall(), [])
+            self.assertEqual(db.execute("select * from automatic_workers").fetchall(), [])
             self.assertEqual(db.execute("select * from parts").fetchone()[0], b"\0\xff")
         with self.assertRaises(ValueError):
             pa.restore(self.snap, self.target)

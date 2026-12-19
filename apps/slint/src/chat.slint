@@ -53,6 +53,7 @@ export component Chat inherits Window {
  }
  in property<[Executor]> executors;
  in property<bool> local-compute;
+ in property<bool> auto-compute;
  in property<string> compute-target;
  in property<string> compute-label:"计算设备";
  private property<bool> can-choose:root.executors.length>0 || root.compute-target!="";
@@ -1328,7 +1329,7 @@ export component Chat inherits Window {
        width:self.preferred-width;height:Ink.target;spacing:4px;
        x:parent.width - self.width - 4px;y:parent.height - self.height - (root.short-input ? 0px : 4px);
         if root.touch-mode && root.can-choose && root.compute-target=="":Tool {
-          compact:true;icon:@image-url("icons/computer.svg");label:"计算设备";muted:true;
+          compact:true;icon:@image-url("icons/computer.svg");label:root.compute-label;muted:!root.auto-compute;
           enabled:root.ready || !root.connected;go=>{computers.show();}}
         if root.can-guide && root.compute-target=="":Tool {label:"引导";enabled:root.ready && root.stoppable;go=>{root.send("steer");}}
         Tool {
@@ -1450,7 +1451,7 @@ export component Chat inherits Window {
  }
  computers:=DeviceChooser {
     width:root.width;height:root.height;cap:root.under-top;foot:root.under-bottom;left:root.safe-left*1px;right:root.safe-right*1px;
-    devices:root.executors;selected:root.compute-target;online:root.connected;queue:root.busy;
+    devices:root.executors;automatic:root.auto-compute;selected:root.compute-target;online:root.connected;queue:root.busy;
     local-compute:root.local-compute;choose(code)=>{root.choose-compute(code);}
  }
  in property<string> client-version;

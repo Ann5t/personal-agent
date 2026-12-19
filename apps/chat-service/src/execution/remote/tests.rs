@@ -5,7 +5,7 @@ use crate::{
 };
 
 fn computer() -> Target {
-    Target {
+    Target::Pinned {
         device: "desk".into(),
         label: "实验电脑".into(),
         arch: "x86_64".into(),
@@ -64,7 +64,10 @@ async fn queued_selection_is_frozen_and_offline_does_not_use_local_python() -> R
     let old = Target::queued(&s.db, message)?.unwrap();
     let seq = s.begin_queued("t", "算一下", Some(message), Some(&old))?;
     assert!(Target::queued(&s.db, message)?.is_none());
-    assert_eq!(Target::for_turn(&s.db, seq)?.unwrap().label, "实验电脑");
+    assert_eq!(
+        Target::for_turn(&s.db, seq)?.unwrap().caption(),
+        "实验电脑 · Linux x86_64"
+    );
     let mut p = Pool::default();
     let msg = request("offline", "print('must not run')", vec![]);
     assert!(p.submit(&s.db, room, seq, &msg)?.is_none());
@@ -104,7 +107,7 @@ fn interrupted_after_permission_is_not_reported_as_never_started() -> Result<()>
 
 // Drive both sides with the real framing and the normal compute pool, keeping
 // the connection in memory. A wrong receipt must also fail outside Linux CI.
-async fn exchange(mismatch: bool) -> Result<()> {
+async fn exchange(mismatch: bool, automatic: bool) -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut s = Store::open(d.path())?;
     s.project_select(-1, "里程")?;
@@ -120,12 +123,18 @@ async fn exchange(mismatch: bool) -> Result<()> {
         send(
             &mut client,
             json!({"role":"linux-python-v1","arch":std::env::consts::ARCH,
-            "version":"1.0","label":"写字台"}),
+            "version":"1.0","label":"写字台","capacity":{"cpus":8,"memory_mib":3072,"space_mib":4096,"load":12}}),
         )
         .await?;
         ensure!(read(&mut client).await?["event"] == "ready", "ready");
         let selected = hub.select(&s.db, "desk", false)?;
-        let seq = s.begin_queued("t", "算里程", None, Some(&selected))?;
+        let target = if automatic {
+            routing::permission(&s.db, "desk", true)?;
+            Target::automatic(&s.db)?.unwrap()
+        } else {
+            selected.clone()
+        };
+        let seq = s.begin_queued("t", "算里程", None, Some(&target))?;
         let program = format!("print(sum(map(int,open('/input/{data}'))))");
         let msg = request("calc", &program, vec![data]);
         assert!(pool.submit(&s.db, s.active, seq, &msg)?.is_none());
@@ -216,13 +225,172 @@ async fn exchange(mismatch: bool) -> Result<()> {
 
 #[tokio::test]
 async fn reject_stale_receipts_and_new_call_ids_for_lost_work() -> Result<()> {
-    exchange(true).await
+    exchange(true, false).await?;
+    exchange(true, true).await
 }
 #[tokio::test]
 async fn paired_sandbox_reads_exact_input_and_returns_one_result() -> Result<()> {
     if std::env::var_os("PA_TEST_SANDBOX").is_some() {
         assert!(sandbox::available());
-        exchange(false).await?;
+        exchange(false, false).await?;
+        exchange(false, true).await?;
     }
+    Ok(())
+}
+
+fn add_worker(
+    registry: &Registry,
+    db: &Connection,
+    name: &str,
+    load: u64,
+) -> Result<tokio::sync::mpsc::Receiver<Delivery>> {
+    register(db, name, name, "x86_64", "1")?;
+    let (send, rx) = tokio::sync::mpsc::channel(1);
+    registry.links.lock().unwrap().insert(
+        name.into(),
+        Link {
+            send,
+            revoked: Arc::default(),
+            busy: Arc::default(),
+            capacity: Arc::new(Mutex::new(Sample::from(
+                &json!({"cpus":4,"memory_mib":512,"space_mib":2048,"load":load}),
+            ))),
+        },
+    );
+    Ok(rx)
+}
+#[test]
+fn idle_seats_are_reserved_once_and_queued_work_cannot_gain_new_permission() -> Result<()> {
+    use crate::execution::Destination;
+    let d = tempfile::tempdir()?;
+    let mut s = Store::open(d.path())?;
+    let hub = Registry::default();
+    let db = &s.db;
+    let _first = add_worker(&hub, db, "one", 40)?;
+    let _second = add_worker(&hub, db, "two", 1)?;
+    let _third = add_worker(&hub, db, "three", 98)?;
+    assert!(Target::automatic(db)?.is_none());
+    assert!(routing::permission(db, "missing", true).is_err());
+    routing::permission(db, "one", true)?;
+    assert!(routing::permission(db, "one", true).is_err());
+    routing::permission(db, "three", true)?;
+    let policy = Target::automatic(db)?.unwrap();
+    db.execute("INSERT INTO waiting(room,body) VALUES(1,'a')", [])?;
+    let message = db.last_insert_rowid();
+    policy.queue(db, message)?;
+    routing::permission(db, "two", true)?;
+    let queued = Target::queued(db, message)?.unwrap();
+    assert_eq!(queued.caption(), "自动选择");
+    let Target::Auto(ids) = &queued else { panic!() };
+    let eligible = hub.candidates(db, ids, 0)?;
+    assert_eq!(
+        eligible.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(),
+        ["one"]
+    );
+    assert!(hub.candidates(db, ids, 2048 * 1024 * 1024)?.is_empty());
+    let Target::Auto(now) = Target::automatic(db)?.unwrap() else {
+        panic!()
+    };
+    assert_eq!(hub.candidates(db, &now, 0)?[0].id, "two");
+    let t = s.begin_queued("t", "abc", None, Some(&queued))?;
+    let db = &s.db;
+    let job = |k: &str| {
+        db.execute("INSERT INTO calculations(turn,request,program,file_name,state) VALUES(?,?,'print(1)','','running')",params![t,k])?;
+        Ok::<_, rusqlite::Error>(db.last_insert_rowid())
+    };
+    let first = job("one")?;
+    let target = Target::for_turn(db, t)?.unwrap();
+    let seat = hub.schedule(db, first, Some(&target), 0, false)?;
+    assert!(matches!(seat, Destination::Selected(_)));
+    assert!(hub.state("one").1);
+    assert!(hub.reserve("one").is_none());
+    assert!(!matches!(
+        hub.schedule(db, job("busy")?, Some(&target), 0, false)?,
+        Destination::Selected(_)
+    ));
+    let permitted = || {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM active_remote_runs WHERE run=?)",
+            [first],
+            |r| r.get::<_, bool>(0),
+        )
+    };
+    assert!(permitted()?);
+    routing::permission(db, "one", false)?;
+    assert!(!permitted()?);
+    drop(seat);
+    routing::permission(db, "one", true)?;
+    assert!(!permitted()?);
+    assert!(hub.candidates(db, ids, 0)?.is_empty());
+    db.execute("UPDATE devices SET revoked=1 WHERE id='one'", [])?;
+    db.execute("UPDATE devices SET revoked=0 WHERE id='one'", [])?;
+    assert_eq!(hub.targets(db)?[0]["automatic"], false);
+    db.execute("DELETE FROM turns WHERE seq=?", [t])?;
+    for table in ["automatic_turn", "run_routes"] {
+        assert_eq!(
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                .get::<_, i64>(0))?,
+            0
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn waiting_holds_no_seat_can_cancel_and_drains_in_order() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut s = Store::open(d.path())?;
+    let mut pool = Pool::default();
+    let mut worker = add_worker(&pool.workers, &s.db, "one", 1)?;
+    routing::permission(&s.db, "one", true)?;
+    let target = Target::automatic(&s.db)?.unwrap();
+    let seq = s.begin_queued("t", "batch", None, Some(&target))?;
+    let room = s.active;
+    let record = pool.workers.reserve("one").unwrap();
+    // The local slot, if installed, also has active work.
+    pool.pending.insert(
+        -1,
+        crate::execution::Pending {
+            requests: vec![],
+            local: true,
+            turn: -1,
+            cancel: Arc::default(),
+        },
+    );
+    let msg = request("wait", "print(21)", vec![]);
+    assert!(pool.submit(&s.db, room, seq, &msg)?.is_none());
+    assert!(pool.submit(&s.db, room, seq, &msg)?.is_none());
+    assert_eq!(pool.backlog.len(), 1);
+    assert_eq!(
+        routing::latest(&s.db, seq)?.as_deref(),
+        Some("等待空闲设备")
+    );
+    assert!(pool.drain(&s.db)?.is_empty());
+    assert!(worker.try_recv().is_err());
+    pool.cancel(seq);
+    assert_eq!(finish(&s.db, &mut pool).await?["result"]["success"], false);
+    assert!(worker.try_recv().is_err());
+    for key in ["b", "c"] {
+        assert!(
+            pool.submit(&s.db, room, seq, &request(key, key, vec![]))?
+                .is_none()
+        );
+    }
+    assert_eq!(pool.backlog.len(), 2);
+    drop(record);
+    for key in ["b", "c"] {
+        pool.next_check = None;
+        pool.drain(&s.db)?;
+        let job = tokio::time::timeout(Duration::from_secs(2), worker.recv())
+            .await?
+            .unwrap();
+        assert_eq!(job.code, key);
+        assert!(worker.try_recv().is_err());
+        assert_eq!(pool.started(), [seq]);
+        drop(job);
+        assert_eq!(finish(&s.db, &mut pool).await?["result"]["success"], false);
+    }
+    assert!(pool.backlog.is_empty());
+    assert!(pool.workers.reserve("one").is_some());
     Ok(())
 }

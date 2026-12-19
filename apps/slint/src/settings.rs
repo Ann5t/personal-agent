@@ -96,6 +96,8 @@ pub fn receive(ui: &Chat, v: &Value) {
                     name: s("name"),
                     online: r["online"] == true,
                     executor: r["executor"] == true,
+                    automatic: r["automatic"] == true,
+                    can_schedule: r["executor"] == true && r["automatic"].is_boolean(),
                     local: r["self"] == true,
                     platform: s("platform"),
                     blocked: r["disabled"] == true,

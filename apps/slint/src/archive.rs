@@ -135,6 +135,7 @@ fn report(v: &Value) -> String {
     }
     let mut lines = vec![];
     let amounts = |k| r[k].as_u64().unwrap_or_default();
+    if v["phase"]=="ready"{lines.push("这份包已保存。以下是首次迁入时的统计，重复选择不会再添加。".to_string());}
     lines.push(format!(
         "新增 {} 条，其中新版本 {} 条。跳过重复 {} 条、已清除 {} 条。",
         amounts("added"),

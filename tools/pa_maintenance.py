@@ -108,7 +108,7 @@ def prepare_copy(db, *, restored=False):
             db.execute("delete from old_packs where phase!='ready'")
             db.execute("delete from old_bytes where not exists(select 1 from old_data where digest=old_bytes.digest)")
             db.execute("update old_packs set device='backup-' || id")
-        for table in ("push_dispatch", "drafts_owner", "enrolled", "executors", "devices", "seen"):
+        for table in ("push_dispatch", "drafts_owner", "automatic_workers", "enrolled", "executors", "devices", "seen"):
             if table in tables:
                 db.execute(f"delete from {table}")
         if restored:

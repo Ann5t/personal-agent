@@ -6,6 +6,8 @@ Personal Agent 是运行在自己电脑或服务器上的 AI 助手。电脑交�
 
 **本版**　在「旧助手」里查找原话，选择要接续的对话、项目和资料。[迁入指南](docs/import.md)
 
+**开发中**　为常用电脑打开自动分配，计算时选一台空闲设备。仍可为单条消息指定电脑。
+
 ## 试用新版
 
 1. **准备主服务**　[下载 Linux x64 服务端](https://github.com/Ann5t/personal-agent/releases/download/v0.17.0-preview.3/personal-agent-0.17.0-preview.3-server-linux-x64.tar.gz)。需要 Codex CLI 和 Python 3.11+。Windows 可用 WSL。

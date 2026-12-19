@@ -282,7 +282,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
         if ui.get_pairing() || !ui.get_connected() || !ui.get_ready() || !ui.get_writable() || draft.trim().is_empty(){return}
         let target=ui.get_compute_target();
         if op=="steer" && !target.is_empty() {return}
-        if !write(json!({"op":op.as_str(),"id":ui.get_active(),"project":ui.get_project(),"generation":ui.get_generation(),"text":draft.as_str(),"executor":target.as_str()})){
+        if !write(json!({"op":op.as_str(),"id":ui.get_active(),"project":ui.get_project(),"generation":ui.get_generation(),"text":draft.as_str(),"executor":target.as_str(),"automatic":ui.get_auto_compute() && target.is_empty() && op!="steer"})){
             failed(&ui,"连接已断开");return;
         }
         ui.set_ready(false);

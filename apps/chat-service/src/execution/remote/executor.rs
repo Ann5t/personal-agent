@@ -128,7 +128,7 @@ async fn connect(path: &Path, info: &mut Value) -> Result<()> {
         if send(
             &mut s,
             json!({"role":"linux-python-v1","arch":std::env::consts::ARCH,
-            "version":env!("CARGO_PKG_VERSION"),"label":label}),
+            "version":env!("CARGO_PKG_VERSION"),"label":label,"capacity":super::routing::report()}),
         )
         .await
         .is_err()
@@ -157,7 +157,13 @@ pub(super) async fn listen(s: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> Res
     loop {
         let msg = read(s).await?;
         match msg["event"].as_str() {
-            Some("ping") => send(s, json!({"event":"pong"})).await?,
+            Some("ping") => {
+                send(
+                    s,
+                    json!({"event":"pong","capacity":super::routing::report()}),
+                )
+                .await?
+            }
             Some("offer") => {
                 let tag = msg["trace"]
                     .as_str()
@@ -242,7 +248,11 @@ async fn execute(
         Some(started.elapsed().as_millis() as u64),
         None,
     );
-    send(s, json!({"event":"output","nonce":nonce,"ok":result.ok})).await?;
+    send(
+        s,
+        json!({"event":"output","nonce":nonce,"ok":result.ok,"capacity":super::routing::report()}),
+    )
+    .await?;
     let size = result.stream.metadata()?.len();
     send_blob(s, result.stream, size).await?;
     Ok(result.ok)

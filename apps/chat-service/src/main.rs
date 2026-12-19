@@ -194,7 +194,7 @@ impl Session {
         let room = g.room;
         progress::record(&self.db.db, seq, g.started, kind, plan)?;
         let executor = if kind == "compute" {
-            execution::remote::Target::for_turn(&self.db.db, seq)?.map(|t| t.caption())
+            execution::remote::routing::latest(&self.db.db, seq)?
         } else {
             None
         };
@@ -444,6 +444,11 @@ impl Session {
                 }
             }
             let completed = self.runs.drain(&self.db.db)?;
+            for seq in self.runs.started() {
+                if self.jobs.values().any(|j| j.seq == seq && j.stop.is_none()) {
+                    self.stage(seq, "compute", None)?;
+                }
+            }
             if !completed.is_empty() {
                 worker.queue()?;
                 for (seq, result) in completed {
@@ -963,7 +968,16 @@ impl Session {
                 );
                 let target = match v.get("executor") {
                     None => None,
-                    Some(Value::String(id)) if id.is_empty() => None,
+                    Some(Value::String(id))
+                        if id.is_empty() && op != "steer" && v["automatic"] == true =>
+                    {
+                        execution::remote::Target::automatic(&self.db.db)?
+                    }
+                    Some(Value::String(id))
+                        if id.is_empty() || (id == "local" && op != "steer") =>
+                    {
+                        None
+                    }
                     Some(Value::String(id)) if op != "steer" => Some(
                         self.runs
                             .workers

@@ -48,6 +48,7 @@ export component DeviceChooser inherits Rectangle {
     in property<[Executor]> devices;
     in property<string> selected;
     in property<bool> local-compute;
+    in property<bool> automatic;
     in property<bool> online;
     in property<bool> queue;
     in property<length> cap;
@@ -65,7 +66,7 @@ export component DeviceChooser inherits Rectangle {
     keys:=FocusScope {key-pressed(e)=>{if e.text==Key.Escape {root.opened=false;return accept;}return reject;}}
     Rectangle {
         width:min(430px,root.width - root.left - root.right - 24px);
-        height:min(root.space - 16px,(Ink.touch || self.width<356px ? 142px : 112px) + (root.devices.length+1)*max(67px,Ink.target + 19px));
+        height:min(root.space - 16px,(Ink.touch || self.width<356px ? 142px : 112px) + (root.devices.length+(root.automatic?2:1))*max(67px,Ink.target + 19px));
         x:root.left+(root.width - root.left - root.right - self.width)/2;
         y:root.cap+(root.space - self.height)/2;
         border-radius:18px;background:Ink.paper;clip:true;
@@ -86,15 +87,20 @@ export component DeviceChooser inherits Rectangle {
                         HorizontalLayout {
                             padding-left:8px;padding-right:8px;padding-bottom:6px;
                             Text {
-                                text:root.online ? "执行端只接收程序和所需文件的只读副本。指定后不会换机，发送后恢复默认。"
+                                text:root.online ? (root.automatic ? "自动分配只用你允许的设备和主服务。指定后不会换机，仅对这条消息生效。" : "指定的电脑只接收程序和所需文件。可在设置中允许自动分配。")
                                  : "连接已断开。重连后可选择执行端，草稿不会自动发送。";
                                 wrap:word-wrap;color:Ink.dim;font-size:13px;
                             }
                         }
-                        DeviceRow {
-                            title:"主服务";active:root.selected=="";allowed:true;status:"默认";
-                            details:root.local-compute?"在主服务隔离计算":"仅聊天，主服务未通过计算自检";
+                        if root.automatic:DeviceRow {
+                            title:"自动选择";active:root.selected=="";allowed:true;status:"默认";
+                            details:"按空闲程度、剩余空间和文件大小选择";
                             choose=>{root.pick("");}
+                        }
+                        DeviceRow {
+                            title:"仅主服务";active:root.selected=="local" || (!root.automatic && root.selected=="");allowed:true;status:root.automatic?"不外派":"默认";
+                            details:root.local-compute?"在主服务隔离计算":"仅聊天，主服务未通过计算自检";
+                            choose=>{root.pick(root.automatic?"local":"");}
                         }
                         for item in root.devices:DeviceRow {
                             title:item.name;details:item.details;status:root.online?item.status:"待重连";

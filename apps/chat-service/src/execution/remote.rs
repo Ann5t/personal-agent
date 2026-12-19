@@ -1,5 +1,7 @@
 //! Pairing a computer for calculation is distinct from pairing a chat client.
-//! One explicit target follows a message through queueing, execution and review.
+//! Device grants follow a message through queueing, execution and review.
+pub(crate) mod routing;
+use routing::Sample;
 mod executor;
 mod wire;
 use super::{Task, sandbox};
@@ -39,57 +41,94 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         CREATE TRIGGER IF NOT EXISTS forget_dispatch AFTER DELETE ON calculations BEGIN
             DELETE FROM dispatched WHERE run=OLD.id;
         END;")?;
-    Ok(())
+    routing::schema(db)
 }
 
 #[derive(Clone, Debug)]
-pub struct Target {
-    pub device: String,
-    pub label: String,
-    pub arch: String,
+pub enum Target {
+    Pinned {
+        device: String,
+        label: String,
+        arch: String,
+    },
+    // Persist the generation of each grant. A revoked or newly added worker
+    // cannot inherit an old queued message, even if the label is identical.
+    Auto(Vec<String>),
 }
 impl Target {
     pub fn queue(&self, db: &Connection, message: i64) -> Result<()> {
-        db.execute(
-            "INSERT INTO queued_targets VALUES(?,?,?,?)",
-            params![message, self.device, self.label, self.arch],
-        )?;
+        match self {
+            Self::Pinned {
+                device,
+                label,
+                arch,
+            } => db.execute(
+                "INSERT INTO queued_targets VALUES(?,?,?,?)",
+                params![message, device, label, arch],
+            )?,
+            Self::Auto(t) => db.execute(
+                "INSERT INTO automatic_queue VALUES(?,?)",
+                params![message, serde_json::to_string(t)?],
+            )?,
+        };
         Ok(())
     }
     pub fn attach(&self, db: &Connection, turn: i64) -> Result<()> {
-        db.execute(
-            "INSERT INTO turn_targets VALUES(?,?,?,?)",
-            params![turn, self.device, self.label, self.arch],
-        )?;
+        match self {
+            Self::Pinned {
+                device,
+                label,
+                arch,
+            } => db.execute(
+                "INSERT INTO turn_targets VALUES(?,?,?,?)",
+                params![turn, device, label, arch],
+            )?,
+            Self::Auto(t) => db.execute(
+                "INSERT INTO automatic_turn VALUES(?,?)",
+                params![turn, serde_json::to_string(t)?],
+            )?,
+        };
         Ok(())
     }
     fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
-        Ok(Self {
+        Ok(Self::Pinned {
             device: row.get(0)?,
             label: row.get(1)?,
             arch: row.get(2)?,
         })
     }
+    fn lookup(db: &Connection, id: i64, fixed: &str, pool: &str) -> Result<Option<Self>> {
+        if let Some(target) = db.query_row(fixed, [id], Self::read).optional()? {
+            return Ok(Some(target));
+        }
+        let data = db
+            .query_row(pool, [id], |r| r.get::<_, String>(0))
+            .optional()?;
+        Ok(data
+            .map(|s| serde_json::from_str(&s).map(Self::Auto))
+            .transpose()?)
+    }
     pub fn queued(db: &Connection, id: i64) -> Result<Option<Self>> {
-        Ok(db
-            .query_row(
-                "SELECT device,label,arch FROM queued_targets WHERE message=?",
-                [id],
-                Self::read,
-            )
-            .optional()?)
+        Self::lookup(
+            db,
+            id,
+            "SELECT device,label,arch FROM queued_targets WHERE message=?",
+            "SELECT tickets FROM automatic_queue WHERE message=?",
+        )
     }
     pub fn for_turn(db: &Connection, id: i64) -> Result<Option<Self>> {
-        Ok(db
-            .query_row(
-                "SELECT device,label,arch FROM turn_targets WHERE turn=?",
-                [id],
-                Self::read,
-            )
-            .optional()?)
+        Self::lookup(
+            db,
+            id,
+            "SELECT device,label,arch FROM turn_targets WHERE turn=?",
+            "SELECT tickets FROM automatic_turn WHERE turn=?",
+        )
     }
     pub fn caption(&self) -> String {
-        format!("{} · Linux {}", self.label, self.arch)
+        match self {
+            Self::Pinned { label, arch, .. } => format!("{label} · Linux {arch}"),
+            Self::Auto(_) => "自动选择".to_string(),
+        }
     }
 }
 
@@ -107,6 +146,7 @@ struct Link {
     send: tokio::sync::mpsc::Sender<Delivery>,
     revoked: Arc<AtomicBool>,
     busy: Arc<AtomicBool>,
+    capacity: Arc<Mutex<Sample>>,
 }
 
 #[derive(Default, Clone)]
@@ -170,14 +210,25 @@ impl Registry {
             link.busy.load(Ordering::Acquire),
         )
     }
+    fn sample(&self, id: &str) -> Sample {
+        self.links
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|l| l.capacity.lock().unwrap().clone())
+            .unwrap_or_default()
+    }
+    pub fn refresh(&self) {
+        self.changed.store(true, Ordering::Release);
+    }
     pub fn targets(&self, db: &Connection) -> Result<Vec<Value>> {
-        let mut q=db.prepare("SELECT e.device,n.label,e.arch,e.version,d.revoked FROM executors e
+        let mut q=db.prepare("SELECT e.device,n.label,e.arch,e.version,d.revoked,EXISTS(SELECT 1 FROM automatic_workers w WHERE w.device=e.device) FROM executors e
             JOIN enrolled n ON n.id=e.device JOIN devices d ON d.id=e.device ORDER BY n.label,e.device")?;
         Ok(q.query_map([],|r|{
             let id:String=r.get(0)?;
             let (online,busy)=self.state(&id);
             Ok(json!({"id":id,"name":r.get::<_,String>(1)?,"arch":r.get::<_,String>(2)?,
-                "version":r.get::<_,String>(3)?,"online":online,"busy":busy,"disabled":r.get::<_,bool>(4)?}))
+                "version":r.get::<_,String>(3)?,"online":online,"busy":busy,"automatic":r.get::<_,bool>(5)?,"capacity":self.sample(&id).summary(),"disabled":r.get::<_,bool>(4)?}))
         })?.collect::<rusqlite::Result<Vec<_>>>()?)
     }
     pub fn select(&self, db: &Connection, id: &str, queued: bool) -> Result<Target> {
@@ -244,7 +295,9 @@ impl Registry {
         }
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Delivery>(1);
         let revoked = Arc::new(AtomicBool::new(false));
+        let capacity = Arc::new(Mutex::new(Sample::from(&hello["capacity"])));
         let link = Link {
+            capacity: capacity.clone(),
             send: tx,
             revoked: revoked.clone(),
             busy: Arc::default(),
@@ -269,7 +322,7 @@ impl Registry {
                     job=rx.recv()=>{
                         let Some(job)=job else {break};
                         tokio::select!{
-                            result=dispatch(&db,&id,&mut tls,&job)=>{
+                            result=dispatch(&db,&id,&mut tls,&job,&capacity)=>{
                                 let _=job.reply.send(result?);
                             }
                             _=stopped(&job.cancel)=>anyhow::bail!("cancelled")
@@ -277,7 +330,12 @@ impl Registry {
                     }
                     _=tokio::time::sleep(Duration::from_secs(4))=>{
                         send(&mut tls,json!({"event":"ping"})).await?;
-                        ensure!(read(&mut tls).await?["event"]=="pong","heartbeat");
+                        let msg=read(&mut tls).await?;
+                        ensure!(msg["event"]=="pong","heartbeat");
+                        let mut prev=capacity.lock().unwrap();
+                        let next=Sample::from(&msg["capacity"]);
+                        if prev.state()!=next.state(){ self.refresh(); }
+                        *prev=next;
                     }
                 }
             }
@@ -338,13 +396,16 @@ async fn dispatch(
     id: &str,
     s: &mut (impl AsyncRead + AsyncWrite + Unpin),
     job: &Delivery,
+    capacity: &Mutex<Sample>,
 ) -> Result<sandbox::Output> {
     let authorized = || -> Result<bool> {
-        Ok(!job.cancel.load(Ordering::Acquire) && db.query_row("SELECT EXISTS(
-            SELECT 1 FROM calculations c JOIN turns t ON t.seq=c.turn JOIN turn_targets tt ON tt.turn=t.seq
-            JOIN devices d ON d.id=tt.device JOIN executors e ON e.device=d.id
-            WHERE c.id=? AND tt.device=? AND e.arch=tt.arch AND d.revoked=0
-            AND t.state='running' AND c.state='running')",params![job.id,id],|r|r.get::<_,bool>(0))?)
+        Ok(!job.cancel.load(Ordering::Acquire)
+            && db.query_row(
+                "SELECT EXISTS(
+            SELECT 1 FROM active_remote_runs WHERE run=? AND device=?)",
+                params![job.id, id],
+                |r| r.get::<_, bool>(0),
+            )?)
     };
     ensure!(authorized()?, "inactive");
     let nonce = uuid::Uuid::new_v4().simple().to_string();
@@ -362,9 +423,13 @@ async fn dispatch(
     send(s, json!({"event":"end"})).await?;
     ensure!(read(s).await?["prepared"] == nonce, "missing input");
     ensure!(authorized()?, "inactive");
-    ensure!(db.execute("INSERT INTO dispatched SELECT c.id FROM calculations c JOIN turn_targets t ON t.turn=c.turn
-        JOIN devices d ON t.device=d.id WHERE c.id=? AND c.state='running' AND d.revoked=0 AND t.device=?",
-        params![job.id,id])?==1,"no longer authorized");
+    ensure!(
+        db.execute(
+            "INSERT INTO dispatched SELECT run FROM active_remote_runs WHERE run=? AND device=?",
+            params![job.id, id]
+        )? == 1,
+        "no longer authorized"
+    );
     send(s, json!({"run":nonce})).await?;
     crate::diagnostics::tagged("dispatched", tag.as_deref(), Some(job.turn), None, None);
     loop {
@@ -380,6 +445,9 @@ async fn dispatch(
         let mut stream = tempfile::tempfile()?;
         receive(s, &mut stream).await?;
         ensure!(authorized()?, "retired");
+        if let Some(v) = state.get("capacity") {
+            *capacity.lock().unwrap() = Sample::from(v);
+        }
         return Ok(sandbox::Output { stream, ok });
     }
 }
