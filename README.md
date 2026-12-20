@@ -2,23 +2,21 @@
 
 Personal Agent 是运行在自己电脑或服务器上的 AI 助手。电脑交办任务，关掉聊天窗口，手机还能看进度、改要求、接着读。主服务需保持在线。
 
-[**下载预览版 0.17.0-preview.10**](https://github.com/Ann5t/personal-agent/releases/tag/v0.17.0-preview.10)　·　[开发进度](docs/开发进度.md)　·　[本版变化](docs/releases/0.17.0-preview.10.md)　·　[所有版本](https://github.com/Ann5t/personal-agent/releases)
+[**下载预览版 0.17.0-preview.11**](https://github.com/Ann5t/personal-agent/releases/tag/v0.17.0-preview.11)　·　[开发进度](docs/开发进度.md)　·　[本版变化](docs/releases/0.17.0-preview.11.md)　·　[所有版本](https://github.com/Ann5t/personal-agent/releases)
 
-**本版**　直接在聊天里更正偏好，同一句旧说法换个标题也会一并停用。[怎么改](docs/releases/0.17.0-preview.10.md#怎么改)
-
-**下一版**　[后台阅读](docs/releases/0.17.0-preview.11.md)已合入，安装包验证中。
+**本版**　助手[反复读到同一段内容](docs/releases/0.17.0-preview.11.md)时会暂停。文件仍可打开，点「重试」接着整理。
 
 ## 试用新版
 
-1. **准备主服务**　[下载 Linux x64 服务端](https://github.com/Ann5t/personal-agent/releases/download/v0.17.0-preview.10/personal-agent-0.17.0-preview.10-server-linux-x64.tar.gz)。需要 Codex CLI 和 Python 3.11+。Windows 可用 WSL。
-2. **装客户端**　[Android 8+ APK](https://github.com/Ann5t/personal-agent/releases/download/v0.17.0-preview.10/personal-agent-0.17.0-preview.10-android.apk)　·　[Windows x64 ZIP](https://github.com/Ann5t/personal-agent/releases/download/v0.17.0-preview.10/personal-agent-0.17.0-preview.10-windows-x64.zip)　·　[Linux x64 安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.17.0-preview.10/personal-agent-0.17.0-preview.10-linux-x64.run)
+1. **准备主服务**　[下载 Linux x64 服务端](https://github.com/Ann5t/personal-agent/releases/download/v0.17.0-preview.11/personal-agent-0.17.0-preview.11-server-linux-x64.tar.gz)。需要 Codex CLI 和 Python 3.11+。Windows 可用 WSL。
+2. **装客户端**　[Android 8+ APK](https://github.com/Ann5t/personal-agent/releases/download/v0.17.0-preview.11/personal-agent-0.17.0-preview.11-android.apk)　·　[Windows x64 ZIP](https://github.com/Ann5t/personal-agent/releases/download/v0.17.0-preview.11/personal-agent-0.17.0-preview.11-windows-x64.zip)　·　[Linux x64 安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.17.0-preview.11/personal-agent-0.17.0-preview.11-linux-x64.run)
 3. **[连接第一台设备](docs/独立服务端与直连.md#初次使用)**　手机扫服务端 `pa pair` 显示的二维码。同机电脑打开 `pa invite-file` 生成的邀请文件。
 
 **更新预览版**　等任务结束，[停服、备份并升级主服务](docs/独立服务端与直连.md#服务端维护)，再[更新客户端](docs/独立服务端与直连.md#安装和更新客户端)到同一版本。保留原应用和数据。
 
 手机熄屏后提醒可能延迟。[实测范围](docs/日用版交付核对.md)　·　[构建与验签](tools/preview/README.md)
 
-![更正讲题顺序后，点已更正记忆可以核对原话](docs/screens/preview/memory-change.png)
+![跟进范围中，周末散步已暂停，可点立即重试](docs/screens/preview/reading-paused.png)
 
 ## 正式版 0.16.16
 
