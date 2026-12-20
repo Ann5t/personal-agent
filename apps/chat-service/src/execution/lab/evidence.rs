@@ -229,7 +229,7 @@ pub(super) fn program(db: &Connection, id: i64) -> Result<Option<String>> {
     .transpose()
 }
 
-pub(super) fn raw(db: &Connection, id: i64) -> Result<String> {
+pub(crate) fn raw(db: &Connection, id: i64) -> Result<String> {
     let (bytes,digest)=db.query_row("SELECT output,output_digest FROM trial_receipts WHERE trial=? AND received IS NOT NULL",[id],
         |r|Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,String>(1)?))).optional()?.context("no output")?;
     ensure!(hex(&Sha256::digest(&bytes)) == digest, "bad receipt");

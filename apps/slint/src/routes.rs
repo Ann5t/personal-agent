@@ -1,5 +1,6 @@
 //! Viewer-local selection. Only a matching service receipt changes a choice.
 use super::*;
+mod records;
 fn n(v: &Value) -> i32 {
     v.as_i64()
         .and_then(|x| x.try_into().ok())
@@ -17,6 +18,9 @@ fn line(title: &str, body: &str) -> RouteLine {
 }
 
 fn note(v: &Value) -> RouteCard {
+    if v["document"]["kind"] == "test" {
+        return records::card(v);
+    }
     let d = &v["document"];
     let choice = n(&v["choice"]);
     let mut lines = vec![

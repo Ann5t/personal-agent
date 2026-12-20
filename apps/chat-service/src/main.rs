@@ -1741,7 +1741,7 @@ impl Session {
                     && answer.is_some()
                 {
                     self.stage(seq, "route", None)?;
-                    if p["arguments"]["action"] != "read" {
+                    if !matches!(p["arguments"]["action"].as_str(), Some("trials" | "read")) {
                         self.routes_changed(room);
                     }
                 }

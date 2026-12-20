@@ -5,7 +5,7 @@ import {ReadingTrack} from "compose.slint";
 
 export struct RouteLine { title:string, body:string, copy:string, action:string, choice:int, selected:bool }
 export struct RouteCard {
-    id:int, order:int, header:string, title:string, summary:string, pending:bool,
+    id:int, order:int, header:string, title:string, summary:string, pending:bool, open-label:string,
     token:string, address:string, version:int, lines:[RouteLine],
 }
 export struct RoutePage { opened:bool, room:int, project:int, key:string, notice:string,
@@ -77,7 +77,7 @@ export component RoutePanel inherits Rectangle {
                             Detail {text:item.title;font-size:17px;font-weight:600;}
                             if item.summary!="":Detail {text:item.summary;color:Ink.dim;}
                             if root.position==0:HorizontalLayout {
-                                Tool {label:item.pending?"核对要发出的内容":item.address!=""?"查看查证记录":"比较方案";
+                                Tool {label:item.pending?"核对要发出的内容":item.address!=""?"查看查证记录":item.open-label!=""?item.open-label:"比较方案";
                                     selected:item.pending;go=>{root.action("expand",item.order,0);}}
                                 Rectangle {horizontal-stretch:1;}
                             }
@@ -94,7 +94,7 @@ export component RoutePanel inherits Rectangle {
                                         Rectangle {horizontal-stretch:1;}
                                     }
                                     if line.choice>0 && root.writable:HorizontalLayout {
-                                        Tool {label:line.selected?"撤销倾向":"倾向这个方案";selected:line.selected;enabled:root.free;
+                                        Tool {label:line.action!=""?(line.selected?"撤回标记":line.action):line.selected?"撤销倾向":"倾向这个方案";selected:line.selected;enabled:root.free;
                                             go=>{root.action("prefer",item.order,line.selected?0:line.choice);}}
                                         Rectangle {horizontal-stretch:1;}
                                     }

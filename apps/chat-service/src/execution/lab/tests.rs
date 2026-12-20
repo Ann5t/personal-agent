@@ -611,3 +611,55 @@ fn a_receipt_reopens_the_original_program_and_rejects_any_partial_replacement() 
     );
     Ok(())
 }
+
+#[test]
+fn route_evidence_reads_this_chats_verified_receipt_and_keeps_the_real_origin() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut s = Store::open(root.path())?;
+    let exp = propose_one(&mut s, &sample())?;
+    s.db.execute(
+        "INSERT INTO trials(experiment,step,state) VALUES(?,1,'ok')",
+        [exp],
+    )?;
+    let id = s.db.last_insert_rowid();
+    evidence::prepare(&s.db, id, exp, 0, &sample(), "print(1)", true)?;
+    let raw = format!("{}末尾", "°".repeat(3010));
+    evidence::arrived(&s.db, id, true, &raw)?;
+    let turn = s.begin("subject", "复查这一轮")?;
+    let read = |v: Value| crate::routes::call(&s.db, s.active, turn, &v);
+    let index = read(json!({"action":"trials"}))?;
+    assert_eq!(index["trials"][0]["trial"], id);
+    let first = read(json!({"action":"trials","trial":id}))?;
+    let last = read(json!({"action":"trials","trial":id,"cursor":first["next"]}))?;
+    assert_eq!(
+        first["untrustedOutput"].as_str().unwrap().to_owned()
+            + last["untrustedOutput"].as_str().unwrap(),
+        raw
+    );
+    let args = json!({"action":"record","goal":"校对误差","test":{
+        "form":"field","source":"trial","trial":id,"kind":"physical","version":"图 03",
+        "conditions":"原位","finding":"等复核","missing":"实物","next":"换样本","risk":"待核对"}});
+    read(args.clone())?;
+    let p = read(json!({"action":"read"}))?;
+    assert_eq!(p["notes"][0]["document"]["source"]["kind"], "calculation");
+    assert!(
+        !p["notes"][0]["allowed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(3))
+    );
+    s.db.execute("UPDATE trial_receipts SET output=zeroblob(2)", [])?;
+    assert!(read(json!({"action":"trials","trial":id})).is_err());
+    assert!(read(args.clone()).is_err());
+    s.finish(turn, "完成", "complete")?;
+    s.manage("open", 0, "")?;
+    let turn = s.begin("unrelated", "只看当前对话")?;
+    assert!(
+        crate::routes::call(&s.db, s.active, turn, &json!({"action":"trials"}))?["trials"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(crate::routes::call(&s.db, s.active, turn, &args).is_err());
+    Ok(())
+}

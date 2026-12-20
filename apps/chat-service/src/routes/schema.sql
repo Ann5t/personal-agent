@@ -39,7 +39,9 @@ CREATE TRIGGER IF NOT EXISTS route_prefer AFTER INSERT ON route_choices BEGIN
 END;
 CREATE VIEW IF NOT EXISTS route_preferences AS
  SELECT e.id AS event,n.id AS note,n.project,n.turn,n.room,
- json_extract(n.document,'$.goal')||' · '||CASE WHEN c.preference=0 THEN '暂不倾向任何一个方案'
+ json_extract(n.document,'$.goal')||' · '||CASE WHEN json_extract(n.document,'$.kind')='test'
+ THEN CASE c.preference WHEN 0 THEN '撤回标记' WHEN 1 THEN '核对过记录' WHEN 2 THEN '用于拟合' WHEN 3 THEN '留作复核，独立性待查' ELSE '需要更正' END
+ WHEN c.preference=0 THEN '暂不倾向任何一个方案'
  ELSE '倾向'||json_extract(n.document,'$.options['||(c.preference-1)||'].name') END||'（未授权执行）' AS body
  FROM history_events e JOIN route_notes n ON n.id=e.ref AND e.turn=n.turn
  JOIN route_choices c ON c.rev=e.version AND c.note=n.id WHERE e.kind='preference';
@@ -87,3 +89,19 @@ END;
 -- Never replay an uncertain outside request on service startup.
 UPDATE public_checks SET state='unknown' WHERE state='sent';
 UPDATE public_checks SET state='withdrawn' WHERE state='approved';
+
+-- Retain only separation tokens, never original measurements or names. An
+-- undo, deletion or a second upload must not retroactively make data unseen.
+CREATE TABLE IF NOT EXISTS record_uses(
+    token BLOB PRIMARY KEY, purpose INTEGER NOT NULL CHECK(purpose IN (2,3))
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS record_assets ON route_notes(json_extract(document,'$.source.asset'))
+ WHERE json_extract(document,'$.kind')='test';
+CREATE TRIGGER IF NOT EXISTS records_remove_asset AFTER DELETE ON assets BEGIN
+ DELETE FROM route_notes WHERE json_extract(document,'$.kind')='test'
+ AND json_extract(document,'$.source.asset')=old.id;
+END;
+CREATE TRIGGER IF NOT EXISTS records_remove_trial AFTER DELETE ON trials BEGIN
+ DELETE FROM route_notes WHERE json_extract(document,'$.kind')='test'
+ AND json_extract(document,'$.source.trial')=old.id;
+END;

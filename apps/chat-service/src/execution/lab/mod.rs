@@ -3,6 +3,7 @@
 mod control;
 mod engine;
 pub(super) mod evidence;
+pub(crate) use evidence::raw as raw_receipt;
 mod plan;
 pub(super) mod space;
 #[cfg(test)]

@@ -147,7 +147,7 @@ fn file_ok(name: &str) -> bool {
         )
 }
 
-fn input_len(db: &Connection, room: i64, asset: i64) -> Result<u64> {
+pub(crate) fn input_len(db: &Connection, room: i64, asset: i64) -> Result<u64> {
     Ok(u64::try_from(db.query_row(
         "SELECT a.bytes FROM assets a JOIN rooms r ON a.project=r.project
         WHERE r.id=? AND r.folder='inbox' AND a.id=? AND a.kind!='loading' AND (

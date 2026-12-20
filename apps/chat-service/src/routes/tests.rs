@@ -210,3 +210,133 @@ fn revocation_crash_and_late_receipts_do_not_replay() -> Result<()> {
     }
     Ok(())
 }
+
+fn specimen() -> Value {
+    json!({"action":"record","goal":"装配前后同位置读数","test":{
+        "form":"field","source":"report","excerpt":"界面越看越烦",
+        "version":"件 B · 图 3","conditions":"距标线 20 mm，正入射","metric":"偏移",
+        "unit":"mm","value":2.8,"target":1.1,"tolerance":0.2,"cohort":"二号架第1次",
+        "assembly":"夹具偏右","calibration":"本次未归零",
+        "missing":"未核零点","next":"保留位置，只重新归零再读","risk":"先断电"}})
+}
+
+#[test]
+fn observations_keep_their_source_and_do_not_create_independent_results() -> Result<()> {
+    let (_root, s, turn) = case()?;
+    let db = &s.db;
+    let mut v = specimen();
+    v["test"]["excerpt"] = json!("伪造的实验");
+    assert!(call(db, 1, turn, &v).is_err());
+    let mut v = specimen();
+    v["test"]["independent"] = json!(true);
+    let id = call(db, 1, turn, &v)?["id"].clone();
+    let doc = page(db, 1, 0, 0)?["notes"][0]["document"].clone();
+    assert_eq!(doc["source"]["kind"], "report");
+    assert_eq!(doc["source"]["turn"], turn);
+    assert_eq!(doc["independent"], false);
+    assert_eq!(doc["numeric"]["within"], false);
+    assert!(!doc.to_string().contains("银枫"));
+    assert_eq!(id, call(db, 1, turn, &v)?["id"]);
+    v["test"]["unit"] = json!("µm");
+    v["test"]["baseline"] = id;
+    v["test"]["conditions"] = json!("距离变了");
+    call(db, 1, turn, &v)?;
+    let d = page(db, 1, 0, 0)?["notes"][0]["document"].clone();
+    assert_eq!(d["comparison"]["aligned"], false);
+    assert!(d["comparison"]["delta"].is_null());
+    assert_eq!(page(db, 1, 0, 0)?["notes"].as_array().unwrap().len(), 2);
+    v["test"]["source"] = json!("real");
+    assert!(call(db, 1, turn, &v).is_err());
+    Ok(())
+}
+
+#[test]
+fn renamed_calibration_files_and_same_cohort_never_become_holdouts() -> Result<()> {
+    let (_root, mut s, first) = case()?;
+    let mut v = specimen();
+    v["test"]["source"] = json!("file");
+    let mut ids = vec![];
+    for i in 1..=4 {
+        let turn = if i == 1 {
+            first
+        } else {
+            s.begin("private-room", "另一批实验记录")?
+        };
+        let db = &s.db;
+        let digest = if i == 2 { 1 } else { i };
+        db.execute(
+            "INSERT INTO assets(id,room,turn,project,kind,name) VALUES(?,1,?,0,'text',?)",
+            params![i, turn, format!("{i}.csv")],
+        )?;
+        db.execute(
+            "INSERT INTO uploads VALUES(?,'desk',?)",
+            params![i, format!("{digest:064x}")],
+        )?;
+        v["test"]["asset"] = json!(i);
+        if i == 2 || i == 4 {
+            v["test"]["cohort"] = json!(format!("新组{i}"));
+        }
+        if i == 3 {
+            v["test"]["cohort"] = json!("二号架第1次");
+        }
+        ids.push(call(db, 1, turn, &v)?["id"].clone());
+        s.finish(turn, "待核对", "complete")?;
+    }
+    let db = &s.db;
+    let pick = |i: usize, rev: i64, choice: i64| {
+        review::choose(
+            db,
+            1,
+            0,
+            "desk",
+            &json!({"id":ids[i-1],"action":"prefer","revision":rev,"choice":choice}),
+        )
+    };
+    pick(1, 0, 2)?;
+    assert!(pick(1, 0, 1).is_err());
+    pick(1, 1, 0)?;
+    assert!(pick(2, 0, 3).is_err());
+    assert!(pick(3, 0, 3).is_err());
+    pick(4, 0, 3)?;
+    assert!(pick(4, 1, 2).is_err());
+    db.execute("DELETE FROM assets WHERE id=1", [])?;
+    assert!(pick(2, 0, 3).is_err());
+    let p = page(db, 1, 0, 0)?;
+    assert_eq!(p["notes"].as_array().unwrap().len(), 3);
+    assert!(
+        p["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|x| x["document"]["independent"] == false)
+    );
+    Ok(())
+}
+
+#[test]
+fn price_compatibility_and_field_limits_survive_every_export() -> Result<()> {
+    let (_root, s, turn) = case()?;
+    let db = &s.db;
+    let mut v = specimen();
+    v["test"]["movePart"] = json!("更换支架");
+    assert!(call(db, 1, turn, &v).is_err());
+    v["test"]["form"] = json!("compatibility");
+    v["test"]["environment"] = json!("只编译了目标文件");
+    call(db, 1, turn, &v)?;
+    let p = page(db, 1, 0, 0)?;
+    assert_eq!(p["notes"][0]["document"]["permissions"], "待核对");
+    assert_eq!(p["notes"][0]["allowed"], json!([1, 4]));
+    v["test"]["form"] = json!("quote");
+    v["test"]["priceKind"] = json!("reply");
+    v["test"]["source"] = json!("proposal");
+    assert!(call(db, 1, turn, &v).is_err());
+    v["test"]["priceKind"] = json!("estimate");
+    v["test"]["amount"] = json!("暂估 430 元");
+    call(db, 1, turn, &v)?;
+    let p = page(db, 1, 0, 0)?;
+    let price = &p["notes"][0]["document"];
+    assert_eq!(price["tax"], "待核对");
+    assert_eq!(price["amount"], "暂估 430 元");
+    assert!(p["checks"].as_array().unwrap().is_empty());
+    Ok(())
+}

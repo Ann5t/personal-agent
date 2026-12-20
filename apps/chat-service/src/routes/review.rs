@@ -30,7 +30,9 @@ fn note(db: &Connection, id: i64) -> Result<Value> {
         (SELECT created,preference FROM route_choices WHERE note=n.id ORDER BY rev DESC LIMIT 12)))
         FROM route_notes n LEFT JOIN route_choices c ON n.id=c.note AND c.rev=(SELECT max(rev) FROM route_choices WHERE note=n.id) WHERE n.id=?")?
         .query_row([id],|r|r.get::<_,String>(0))?;
-    Ok(serde_json::from_str(&raw)?)
+    let mut note = serde_json::from_str(&raw)?;
+    records::enrich(db, &mut note)?;
+    Ok(note)
 }
 
 fn check(db: &Connection, id: i64) -> Result<Value> {
@@ -78,7 +80,13 @@ pub fn page(db: &Connection, room: i64, project: i64, cursor: i64) -> Result<Val
     )
 }
 
-fn choose(db: &Connection, room: i64, project: i64, device: &str, v: &Value) -> Result<()> {
+pub(super) fn choose(
+    db: &Connection,
+    room: i64,
+    project: i64,
+    device: &str,
+    v: &Value,
+) -> Result<()> {
     let tx = immediate(db)?;
     let id = v["id"].as_i64().context("id")?;
     ensure!(device_ok(&tx, device)?, "revoked");
@@ -107,7 +115,13 @@ fn choose(db: &Connection, room: i64, project: i64, device: &str, v: &Value) -> 
                 .contains(&choice),
             "unknown"
         );
-        ensure!(crate::changes::check(&tx, turn, true)?, "changed");
+        if n["document"]["kind"] == "test" {
+            // An owner marking a preserved observation is not asking us to
+            // resume an old plan. Never release an execution hold here.
+            records::mark(&tx, &n, choice)?;
+        } else {
+            ensure!(crate::changes::check(&tx, turn, true)?, "changed");
+        }
         tx.execute(
             "INSERT INTO route_choices(note,rev,preference,device) VALUES(?,?,?,?)",
             params![id, n["revision"].as_i64().unwrap_or(0) + 1, choice, device],
@@ -160,6 +174,12 @@ pub fn context(db: &Connection, room: i64) -> Result<Option<Value>> {
         if let Some(id) = r.get::<_, Option<i64>>(0)? {
             let n = note(db, id)?;
             let choice = n["choice"].as_u64().unwrap_or_default() as usize;
+            if n["document"]["kind"] == "test" {
+                items.push(json!({"evidence":id,"goal":n["document"]["goal"],"origin":n["document"]["source"]["label"],
+                    "status":match choice{1=>"checked record only",2=>"fitting only",3=>"reserved, independence unconfirmed",4=>"needs correction, do not rely on it",_=>"unconfirmed"},
+                    "missing":n["document"]["missing"]}));
+                continue;
+            }
             let label = choice
                 .checked_sub(1)
                 .map(|i| n["document"]["options"][i]["name"].clone());

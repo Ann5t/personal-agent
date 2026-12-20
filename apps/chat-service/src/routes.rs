@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 mod gateway;
 mod lookup;
 mod model;
+mod records;
 mod review;
 
 // Used only by the separate, owner-invoked CLI experiment with a reviewed
