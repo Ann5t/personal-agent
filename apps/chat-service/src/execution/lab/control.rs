@@ -244,14 +244,18 @@ fn trial(db: &Connection, exp: i64, v: &Value) -> Result<Value> {
     let mut result=db.query_row("SELECT id,step,state,elapsed,score,note,machine,resources,
             EXISTS(SELECT 1 FROM trials WHERE experiment=?1 AND id<?2),
             EXISTS(SELECT 1 FROM trials WHERE experiment=?1 AND id>?2),
-            artifact!='',start,substr(artifact,1,300)
+            artifact!='',start,substr(artifact,1,300),strftime('%Y-%m-%d %H:%M:%S UTC',start,'unixepoch')
             FROM trials WHERE experiment=?1 AND id=?2",[exp,chosen],|r|Ok(json!({
                  "id":chosen,"step":r.get::<_,i64>(1)?,"state":r.get::<_,String>(2)?,
                  "elapsed":r.get::<_,i64>(3)?,"score":r.get::<_,Option<f64>>(4)?,"note":r.get::<_,String>(5)?,
                  "machine":r.get::<_,String>(6)?,"resources":r.get::<_,String>(7)?,
                  "earlier":r.get::<_,bool>(8)?,"later":r.get::<_,bool>(9)?,"artifact":r.get::<_,bool>(10)?,
-                 "start":r.get::<_,i64>(11)?,"preview":r.get::<_,String>(12)?
+                 "start":r.get::<_,i64>(11)?,"preview":r.get::<_,String>(12)?,"started_at":r.get::<_,Option<String>>(13)?
             }))).optional()?.context("stale")?;
+    result["evidence"] = super::evidence::summary(db, chosen)?;
+    if v["action"] == "raw" {
+        result["raw"] = json!(super::evidence::raw(db, chosen)?);
+    }
     if v["action"] == "artifact" {
         result["content"] = json!(db.query_row(
             "SELECT artifact FROM trials WHERE experiment=? AND id=? AND state='ok'",
@@ -283,6 +287,7 @@ fn detail(db: &Connection, project: i64, v: &Value) -> Result<Value> {
             .unwrap_or_else(|| "主服务".to_owned())
     );
     result["available"] = json!(source_ok(db, id)?);
+    result["protocol"] = super::evidence::protocol(&result["plan"]);
     if let Some(b) = result["plan"].get("bench") {
         let caption = format!(
             "{} · Linux {}",
@@ -319,7 +324,12 @@ fn detail(db: &Connection, project: i64, v: &Value) -> Result<Value> {
         .collect::<rusqlite::Result<Vec<Value>>>()?;
     result["inputs"] = json!(inputs);
     let mut info = trial(db, id, v)?;
-    if v["action"] == "program" {
+    if v["action"] == "program"
+        && let Some(id) = info["id"].as_i64()
+        && let Some(program) = super::evidence::program(db, id)?
+    {
+        info["source"] = json!(program);
+    } else if v["action"] == "program" {
         let step = info["step"].as_i64().unwrap_or(1);
         let (state, best) = if step == 1 {
             (Value::Null, None)
@@ -356,7 +366,7 @@ fn request(db: &Connection, project: i64, paired: bool, v: &Value) -> Result<Val
             allow_background(&tx, project, v, action == "on")?;
             list(&tx, project, v)?
         }
-        "detail" | "poll" | "artifact" | "program" => detail(&tx, project, v)?,
+        "detail" | "poll" | "artifact" | "raw" | "program" => detail(&tx, project, v)?,
         "start" | "resume" | "pause" | "delete" | "take" | "return" => {
             change(&tx, project, v, action)?;
             if action == "delete" {
@@ -378,6 +388,8 @@ pub(crate) fn command(db: &Connection, project: i64, paired: bool, v: &Value) ->
         Ok(result) => json!({"event":"lab","ticket":ticket,"page":result}),
         Err(err) => {
             let reason = match err.to_string().as_str() {
+                "bad receipt" => "保存内容与本轮摘要不一致，请从原设备核对，暂勿据此复现。",
+                "no output" => "本轮未留存完整输出。请核对执行状态和已有结果。",
                 "scope" => "当前设备或项目已切换，请重新打开实验。",
                 "changed" => "实验依据有变动。请回原对话核对，再决定是否继续。",
                 "review" => "请更新客户端，核对工具和设备后再批准。",

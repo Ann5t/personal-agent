@@ -27,6 +27,12 @@ export global LabDesk {
     in-out property<string> machine;
     in-out property<string> preview;
     in-out property<string> content;
+    in-out property<string> scope-note;
+    in-out property<string> criteria;
+    in-out property<bool> recorded;
+    in-out property<bool> raw-ready;
+    in-out property<int> part;
+    in-out property<bool> more-content;
     in-out property<bool> loaded;
     in-out property<bool> previous;
     in-out property<bool> more;
@@ -99,7 +105,18 @@ export component LabPanel inherits Rectangle {
         LabDesk.confirm=="return" ? "交回空闲跟进" :
         LabDesk.tool ? (LabDesk.capture ? "批准本次采集" : "批准本次运行") :
         LabDesk.confirm=="resume" ? "继续实验" : "开始实验";
-    changed section=>{body.content-y=0px;}
+    private property<length> detail-offset;
+    private property<bool> returning;
+    function view(action:string){
+        root.detail-offset=body.content-y;
+        LabDesk.action(action,0);
+    }
+    changed section=>{
+        if root.section==1 && root.returning {
+            body.content-y=clamp(root.detail-offset,min(0px,body.visible-height - body.content-height),0px);
+        }else{body.content-y=0px;}
+        root.returning=root.section>=2;
+    }
     changed ask=>{body.content-y=0px;}
     public function back(){LabDesk.action("back",0);}
     public function open(){LabDesk.action("open",0);keys.focus();}
@@ -114,6 +131,7 @@ export component LabPanel inherits Rectangle {
             height:Ink.target;spacing:3px;
             if !root.list:Tool {compact:true;label:"返回";icon:@image-url("icons/back.svg");go=>{root.back();}}
             Text {text:root.ask ? root.doing : root.list ? root.scope+" · 实验" : root.detail ? "实验记录" :
+                       root.section==4 ? "本轮依据" : root.section==5 ? "原始输出" :
                        root.section==2 ? (LabDesk.tool ? "仿真程序" : "本轮程序") : LabDesk.tool ? "完整输出" : "本轮产物";
                 font-size:17px;font-weight:600;color:Ink.text;horizontal-stretch:1;min-width:0px;overflow:elide;vertical-alignment:center;}
             if root.list || root.detail:Tool {muted:true;label:"刷新";enabled:root.active;go=>{LabDesk.action("refresh",0);}}
@@ -173,6 +191,8 @@ export component LabPanel inherits Rectangle {
                     Line {text:LabDesk.status;color:Ink.accent;font-size:14px;font-weight:600;}
                     Line {text:LabDesk.title;font-size:20px;font-weight:600;}
                     Line {text:LabDesk.question;}
+                    if LabDesk.scope-note!="":Line {text:LabDesk.scope-note;muted:true;}
+                    if LabDesk.criteria!="" && !LabDesk.has-trial:Line {text:LabDesk.criteria;muted:true;}
                     if LabDesk.reason!="":Line {text:LabDesk.reason;color:Ink.warning;font-size:14px;}
                     if !LabDesk.tool && (LabDesk.has-trial || LabDesk.can-pause):Line {text:LabDesk.progress;font-size:14px;font-weight:600;}
                     if !LabDesk.tool && (LabDesk.can-pause || LabDesk.can-resume):Rectangle {
@@ -190,9 +210,15 @@ export component LabPanel inherits Rectangle {
                         if LabDesk.notes!="":Line {text:LabDesk.notes;}
                         Line {text:LabDesk.machine;muted:true;}
                         if LabDesk.artifact && !LabDesk.tool:Line {text:LabDesk.preview;muted:true;}
-                        if LabDesk.artifact || LabDesk.best || LabDesk.fixed-trial:HorizontalLayout {
+                        if LabDesk.recorded:HorizontalLayout {
                             height:Ink.target;
-                            if LabDesk.artifact:Tool {label:LabDesk.tool ? "完整输出" : "查看产物";selected:true;enabled:root.active;go=>{LabDesk.action("artifact",0);}}
+                            Tool {label:"本轮依据";enabled:root.active;go=>{root.view("receipt");}}
+                            if LabDesk.raw-ready:Tool {label:"原始输出";selected:true;enabled:root.active;go=>{root.view("raw");}}
+                            Rectangle {horizontal-stretch:1;}
+                        }
+                        if (LabDesk.artifact && !(LabDesk.tool && LabDesk.raw-ready)) || LabDesk.best || LabDesk.fixed-trial:HorizontalLayout {
+                            height:Ink.target;
+                            if LabDesk.artifact && !(LabDesk.tool && LabDesk.raw-ready):Tool {label:LabDesk.tool ? "完整输出" : "查看产物";selected:true;enabled:root.active;go=>{root.view("artifact");}}
                             if LabDesk.best:Tool {label:"看最佳";enabled:root.active;go=>{LabDesk.action("best",0);}}
                             if LabDesk.fixed-trial:Tool {label:"看最新";enabled:root.active;go=>{LabDesk.action("current",0);}}
                             Rectangle {horizontal-stretch:1;}
@@ -207,11 +233,12 @@ export component LabPanel inherits Rectangle {
                     }
                     HorizontalLayout {
                         height:Ink.target;
-                        if !LabDesk.capture:Tool {label:"查看程序";enabled:root.active;go=>{LabDesk.action("program",0);}}
+                        if !LabDesk.capture:Tool {label:"查看程序";enabled:root.active;go=>{root.view("program");}}
                         if LabDesk.can-delete:Tool {label:"删除实验";muted:true;enabled:root.active;go=>{LabDesk.action("delete",0);}}
                         Rectangle {horizontal-stretch:1;}
                     }
                 }
+                if root.content && (root.section==2 || root.section==3 || root.section==5):Line {text:LabDesk.scope-note;muted:true;}
                 if root.content:Line {text:LabDesk.content;font-size:14px;wrap:char-wrap;}
             }
         }
@@ -219,6 +246,12 @@ export component LabPanel inherits Rectangle {
             height:Ink.target;spacing:6px;
             Tool {label:"取消";go=>{root.back();}}
             Tool {wide:true;primary:true;danger:root.deleting;label:root.doing;enabled:root.active;go=>{LabDesk.action("confirm",0);}}
+        }
+        if root.content && (LabDesk.part>0 || LabDesk.more-content):HorizontalLayout {
+            spacing:6px;
+            Tool {label:"上一段";enabled:LabDesk.part>0;go=>{LabDesk.action("before",0);body.content-y=0px;}}
+            Text {text:"第 "+(LabDesk.part+1)+" 段";color:Ink.dim;font-size:13px;horizontal-stretch:1;horizontal-alignment:center;vertical-alignment:center;min-width:0px;overflow:elide;}
+            Tool {label:"下一段";enabled:LabDesk.more-content;go=>{LabDesk.action("after",0);body.content-y=0px;}}
         }
         if root.content:HorizontalLayout {
             height:Ink.target;spacing:6px;

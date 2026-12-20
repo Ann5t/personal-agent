@@ -21,7 +21,7 @@ pub(crate) fn spec() -> Value {
       "description":"Propose one reviewed run on a configured device. ngspice: a single batch netlist with .print, .meas or .op. iverilog: self-contained Verilog/SystemVerilog testbench with $display and $finish. avr: bare-metal AVR C for ATmega328P at 16 MHz, UART output, exit via sleep_cpu with interrupts disabled. serial: capture up to 32 complete UTF-8 lines for 5s on the host-selected USB board. serial-demo: three synthetic readings. Both serial modes require empty source. No files, host commands, or network. Use a short title and describe the question in the user's language.",
       "inputSchema":{"type":"object","properties":{
         "tool":{"type":"string","enum":["ngspice","iverilog","avr","serial","serial-demo"]},
-        "title":{"type":"string"},"question":{"type":"string"},"source":{"type":"string"}},
+        "title":{"type":"string"},"question":{"type":"string"},"source":{"type":"string"},"protocol":lab::evidence::spec()},
         "required":["tool","title","question","source"],"additionalProperties":false}})
 }
 
@@ -204,8 +204,11 @@ pub(crate) fn propose(
         "serial-demo" => "从独立的虚拟串口读取三条示例数据，不接触真实设备。",
         _ => body,
     };
-    let plan = json!({"title":params["title"],"question":params["question"],"metric":"输出字节","direction":"max","target":null,
+    let mut plan = json!({"title":params["title"],"question":params["question"],"metric":"输出字节","direction":"max","target":null,
        "rounds":1,"patience":1,"seconds":if read{9}else{30},"fixed":false,"inputs":[],"program":program,"bench":bench});
+    if let Some(protocol) = params.get("protocol") {
+        plan["protocol"] = protocol.clone();
+    }
     lab::review(db, room, turn, &plan)?;
     Ok(
         json!({"ok":true,"status":"Awaiting one-time approval in 侧栏 → 实验. The operation has NOT run."}),

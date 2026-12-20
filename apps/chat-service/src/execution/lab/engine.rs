@@ -266,6 +266,7 @@ fn start(
         "UPDATE trials SET machine=?,resources=? WHERE id=?",
         params![machine, resources, id],
     )?;
+    super::evidence::prepare(&tx, id, experiment, project, &plan, &code, !unavailable)?;
     if unavailable {
         tx.execute("UPDATE trials SET state='unavailable' WHERE id=?", [id])?;
         let reason = if instrument.is_some() {
@@ -367,6 +368,9 @@ fn finish(
         reason = Some("stopped")
     }
     let result = if reason.is_none() { result.ok() } else { None };
+    if let Some((ok, body)) = &result {
+        super::evidence::arrived(&tx, id, *ok, body)?;
+    }
     let evaluated = result
         .as_ref()
         .filter(|p| p.0)

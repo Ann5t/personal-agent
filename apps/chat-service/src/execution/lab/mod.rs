@@ -2,6 +2,7 @@
 //! Background calculations have a separate, revocable project grant.
 mod control;
 mod engine;
+pub(super) mod evidence;
 mod plan;
 pub(super) mod space;
 #[cfg(test)]
@@ -99,6 +100,7 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
      UPDATE experiments SET state='paused',reason='服务重启，最后一轮结果未确认。不会自动重跑。',rev=rev+1,control=control+1
         WHERE state='running';
      UPDATE trials SET state='unknown' WHERE state='running';")?;
+    evidence::schema(db)?;
     Ok(())
 }
 

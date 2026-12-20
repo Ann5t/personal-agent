@@ -265,7 +265,22 @@ fn real_offline_trials_checkpoint_reproduce_decline_wrong_files_and_stop() -> Re
     assert_eq!(result["state"], "target", "{result}");
     assert_eq!(result["completed"], 2);
     assert_eq!(result["trial"]["earlier"], true);
+    let raw = act(&s, id, 2, "raw");
+    let evidence = &raw["page"]["trial"]["evidence"];
+    let snapshot = &evidence["snapshot"];
+    assert_eq!(snapshot["protocol"]["origin"], "calculation");
+    assert_eq!(snapshot["inputs"][0]["id"], file);
+    assert_eq!(snapshot["inputs"][0]["digest"], key("0.1"));
+    let data = raw["page"]["trial"]["raw"].as_str().context("output")?;
+    assert!(data.contains("artifact") && data.contains("state"));
+    assert_eq!(evidence["output_digest"], key(data));
     let program = act(&s, id, 2, "program");
+    assert_eq!(
+        evidence["program_digest"],
+        key(program["page"]["trial"]["source"]
+            .as_str()
+            .context("code")?)
+    );
     assert!(
         program["page"]["trial"]["source"]
             .as_str()
@@ -284,6 +299,11 @@ fn real_offline_trials_checkpoint_reproduce_decline_wrong_files_and_stop() -> Re
         1
     );
     assert_eq!(act(&s, id, 2, "delete")["page"]["count"], 0);
+    assert_eq!(
+        s.db.query_row("SELECT count(*) FROM trial_receipts", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
     assert_eq!(
         s.db.query_row(
             "SELECT count(*) FROM turns WHERE reply LIKE '%幂级数%'",
@@ -498,5 +518,96 @@ fn blocked_device_keeps_its_slot_without_stalling_other_owners() -> Result<()> {
     assert_eq!(engine::next_ready(&s.db, false, true, |_| false)?, Some(1));
     s.db.execute("UPDATE experiments SET background=1 WHERE id=2", [])?;
     assert_eq!(engine::next_ready(&s.db, false, false, |_| true)?, None);
+    Ok(())
+}
+
+#[test]
+fn evidence_is_a_receipt_not_an_assertion_in_the_plan_or_result() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut s = Store::open(d.path())?;
+    let mut v = sample();
+    v["protocol"] = json!({"unit":"V","baseline":"5 V 输入","tolerance":"0.02 V",
+        "conditions":"相同探头、同一位置","next":"换一个未标定的电压点"});
+    let exp = propose_one(&mut s, &v)?;
+    let page = act(&s, exp, 1, "detail")["page"].clone();
+    assert_eq!(page["protocol"]["origin"], "calculation");
+    assert_eq!(page["protocol"]["unit"], "V");
+    assert_ne!(page["protocol"]["independent"], true);
+    v["protocol"]["origin"] = json!("physical");
+    v["protocol"]["independent"] = json!(true);
+    assert!(plan::validate(&v, false).is_err());
+    // Legacy programs remain readable, without fabricated observations.
+    s.db.execute(
+        "INSERT INTO trials(experiment,step,state,artifact) VALUES(?,1,'ok','实物达标')",
+        [exp],
+    )?;
+    let lab = act(&s, exp, 1, "detail");
+    assert_eq!(lab["page"]["trial"]["evidence"]["recorded"], false);
+    assert!(act(&s, exp, 1, "raw")["failure"].is_string());
+    Ok(())
+}
+
+#[test]
+fn a_receipt_reopens_the_original_program_and_rejects_any_partial_replacement() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut s = Store::open(d.path())?;
+    let exp = propose_one(&mut s, &sample())?;
+    s.db.execute(
+        "INSERT INTO trials(experiment,step,state) VALUES(?,1,'ok')",
+        [exp],
+    )?;
+    let id = s.db.last_insert_rowid();
+    let script = "print(1)";
+    let raw = "含单位 V\n看不见的尾部 0.02\n";
+    evidence::prepare(&s.db, id, exp, 0, &sample(), script, true)?;
+    evidence::arrived(&s.db, id, true, raw)?;
+    assert!(evidence::arrived(&s.db, id, true, "另一个结果").is_err());
+    assert_eq!(
+        act(&s, exp, 1, "program")["page"]["trial"]["source"],
+        script
+    );
+    assert_eq!(act(&s, exp, 1, "raw")["page"]["trial"]["raw"], raw);
+    assert!(
+        command(
+            &s.db,
+            0,
+            false,
+            &json!({"action":"raw","experiment":exp,"project":0})
+        )["failure"]
+            .is_string()
+    );
+    assert!(
+        command(
+            &s.db,
+            1,
+            true,
+            &json!({"action":"raw","experiment":exp,"project":1})
+        )["failure"]
+            .is_string()
+    );
+    s.db.execute(
+        "UPDATE trial_receipts SET output=?,program='print(2)' WHERE trial=?",
+        params![raw.replace("0.02", "0.03").as_bytes(), id],
+    )?;
+    for action in ["program", "raw"] {
+        assert!(
+            act(&s, exp, 1, action)["failure"]
+                .as_str()
+                .unwrap()
+                .contains("不一致")
+        );
+    }
+    assert_eq!(
+        evidence::protocol(&instrument("serial-demo"))["origin"],
+        "mock"
+    );
+    assert_eq!(
+        evidence::protocol(&instrument("serial"))["origin"],
+        "serial"
+    );
+    assert_eq!(
+        evidence::protocol(&instrument("ngspice"))["origin"],
+        "simulation"
+    );
     Ok(())
 }

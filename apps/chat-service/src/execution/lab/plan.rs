@@ -14,11 +14,12 @@ pub(crate) fn spec() -> Value {
         "direction":{"type":"string","enum":["min","max"]},"target":{"type":["number","null"]},
         "rounds":{"type":"integer","minimum":1,"maximum":100000},"patience":{"type":"integer","minimum":1},
         "seconds":{"type":"integer","minimum":1,"maximum":3600},"fixed":{"type":"boolean"},
-        "program":{"type":"string"},"inputs":{"type":"array","items":{"type":"integer"}}
+        "protocol":super::evidence::spec(),"program":{"type":"string"},"inputs":{"type":"array","items":{"type":"integer"}}
       },"required":["title","question","metric","direction","target","rounds","patience","seconds","fixed","program","inputs"],"additionalProperties":false}})
 }
 
 pub(super) fn validate(value: &Value, background: bool) -> Result<Vec<i64>> {
+    super::evidence::validate(value)?;
     for (key, n) in [
         ("title", 160),
         ("question", 4000),

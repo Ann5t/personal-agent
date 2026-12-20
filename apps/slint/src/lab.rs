@@ -1,5 +1,6 @@
 //! The experiments panel is scoped to the current project. Never replay a
 //! mutation after reconnecting or switch rooms behind the user's draft.
+mod record;
 use crate::{Chat, LabDesk, LabRow, Native, Pick, Services, write};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, VecModel};
@@ -21,6 +22,7 @@ pub struct State {
     waiting: Option<Instant>,
     poll: Option<Instant>,
     content: String,
+    part: usize,
 }
 pub type Panel = Rc<RefCell<State>>;
 fn s(v: &Value) -> &str {
@@ -43,7 +45,7 @@ fn status(v: &Value) -> &'static str {
         "queued" => "等待运行",
         "running" => "运行中",
         "paused" => "已暂停",
-        "target" => "已达目标",
+        "target" => "达到数值目标",
         "limit" => "已到轮数上限",
         "flat" => "连续多轮未改善",
         "ended" => "程序提前结束",
@@ -129,6 +131,13 @@ fn inputs(v: &Value) -> String {
     }
 }
 fn summary(v: &Value) -> String {
+    let scope = record::limits(v);
+    if scope.is_empty() {
+        return observation(v);
+    }
+    format!("{}\n{}", scope, observation(v))
+}
+fn observation(v: &Value) -> String {
     let p = &v["plan"];
     let r = &v["trial"];
     if p["bench"].is_object() {
@@ -232,6 +241,14 @@ fn render_detail(ui: &Chat, state: &State) {
     let available = v["available"] == true;
     let tool = p["bench"].is_object();
     let read = matches!(s(&p["bench"]["tool"]), "serial" | "serial-demo");
+    a.set_scope_note(record::limits(v).into());
+    a.set_criteria(record::constraints(&v["protocol"]).into());
+    a.set_recorded(v["trial"]["evidence"]["recorded"] == true);
+    a.set_raw_ready(
+        v["trial"]["evidence"]["bytes"]
+            .as_u64()
+            .is_some_and(|n| n > 0),
+    );
     a.set_tool(tool);
     a.set_capture(read);
     a.set_physical(p["bench"]["tool"] == "serial");
@@ -319,7 +336,9 @@ fn render_detail(ui: &Chat, state: &State) {
     a.set_fraction((num(&v["completed"]) as f32 / num(&p["rounds"]).max(1) as f32).clamp(0., 1.));
     a.set_can_pause(running);
     a.set_can_take(auto && (running || paused && !busy) && available);
-    a.set_can_return(!auto && (running || paused && !busy) && available && p.get("bench").is_none());
+    a.set_can_return(
+        !auto && (running || paused && !busy) && available && p.get("bench").is_none(),
+    );
     a.set_can_start(available && v["state"] == "proposal");
     a.set_can_resume(
         available
@@ -350,7 +369,22 @@ fn render_detail(ui: &Chat, state: &State) {
         notes.push(format!("{} {}", clean(&p["metric"]), score(&t["score"])))
     }
     if !s(&t["note"]).is_empty() && s(&t["note"]) != a.get_reason().as_str() {
-        notes.push(s(&t["note"]).to_owned())
+        let mut body = s(&t["note"]);
+        if tool && v["protocol"].is_object() && t["state"] == "ok" {
+            // The adapter already shows this distinction above the result.
+            for prefix in [
+                "虚拟串口样例，非实物读数",
+                "USB 串口读数",
+                "AVR 模拟器输出，未烧录或操作实物",
+                "仿真程序输出，未验证实际电路",
+            ] {
+                if let Some(raw) = body.strip_prefix(&format!("{prefix}\n\n")) {
+                    body = raw;
+                    break;
+                }
+            }
+        }
+        notes.push(body.to_owned())
     }
     a.set_notes(notes.join("\n").into());
     let elapsed = if t["state"] == "running" {
@@ -420,11 +454,12 @@ fn request(ui: &Chat, state: &mut State, action: &str, direction: &str) {
     }
     let ticket = uuid::Uuid::new_v4().simple().to_string();
     let v = &state.page;
-    let trial = if matches!(action, "program" | "artifact") || !direction.is_empty() {
-        num(&v["trial"]["id"])
-    } else {
-        state.trial
-    };
+    let trial =
+        if matches!(action, "program" | "artifact" | "raw" | "receipt") || !direction.is_empty() {
+            num(&v["trial"]["id"])
+        } else {
+            state.trial
+        };
     let cmd = json!({"op":"lab","action":action,"project":state.scope,"experiment":state.id,
         "control":v["control"],"review":v["plan"]["bench"]["ticket"],"trial":trial,"direction":direction,"offset":state.offset,"ticket":ticket,
         "grant":v["access"]["revision"],"scope_revision":v["access"]["scope_revision"],
@@ -433,6 +468,10 @@ fn request(ui: &Chat, state: &mut State, action: &str, direction: &str) {
         a.set_notice("".into());
     }
     state.poll = None;
+    let mut cmd = cmd;
+    if action == "receipt" {
+        cmd["action"] = json!("detail");
+    }
     if !write(cmd) {
         a.set_notice("未发出，请检查连接。".into());
         return;
@@ -486,12 +525,17 @@ fn show_content(ui: &Chat, state: &mut State) {
     let a = ui.global::<LabDesk>();
     // Draw at most one modest piece of a large UTF-8 artifact. Saving and
     // copying use the whole value, and never interpret it as a link or markup.
-    let mut text = state.content.chars().take(10000).collect::<String>();
-    if text.len() < state.content.len() {
-        text.push_str("\n\n这里只预览开头，可保存完整内容。")
-    }
+    let mut chars = state.content.chars().skip(state.part * 8000);
+    let text = chars.by_ref().take(8000).collect::<String>();
+    a.set_more_content(chars.next().is_some());
+    a.set_part(state.part as i32);
     a.set_content(text.into());
-    a.set_tab(if state.action == "program" { 2 } else { 3 });
+    a.set_tab(match state.action.as_str() {
+        "program" => 2,
+        "receipt" => 4,
+        "raw" => 5,
+        _ => 3,
+    });
     state.poll = None;
 }
 fn save(ui: &Chat, state: &State) -> bool {
@@ -499,10 +543,11 @@ fn save(ui: &Chat, state: &State) -> bool {
         "experiment-{}-{}-{}.txt",
         state.id,
         num(&state.page["trial"]["step"]).max(1),
-        if ui.global::<LabDesk>().get_tab() == 2 {
-            "source"
-        } else {
-            "result"
+        match ui.global::<LabDesk>().get_tab() {
+            2 => "source",
+            4 => "evidence",
+            5 => "raw",
+            _ => "result",
         }
     );
     let Some((path, mut file)) = Native::destination(ui, &name) else {
@@ -536,14 +581,14 @@ pub fn install(ui: &Chat) -> Panel {
         if op == "close" {
             return close_inner(&ui, &mut state);
         }
-        if op=="from-source" && idx>0{
-            close_inner(&ui,&mut state);
-            state.scope=ui.get_project();
-            state.id=i64::from(idx);
-            state.trial=0;
+        if op == "from-source" && idx > 0 {
+            close_inner(&ui, &mut state);
+            state.scope = ui.get_project();
+            state.id = i64::from(idx);
+            state.trial = 0;
             a.set_tab(1);
             a.set_loaded(false);
-            return request(&ui,&mut state,"detail","");
+            return request(&ui, &mut state, "detail", "");
         }
         if op == "open" {
             close_inner(&ui, &mut state);
@@ -577,6 +622,15 @@ pub fn install(ui: &Chat) -> Panel {
                 .collect::<String>();
             close_inner(&ui, &mut state);
             ui.invoke_append_to_draft(format!("实验记录（仅供参考）\n{quote}\n").into(), true);
+            return;
+        }
+        if a.get_tab() >= 2 && (op == "before" || op == "after") {
+            if op == "before" && state.part > 0 {
+                state.part -= 1
+            } else if op == "after" && a.get_more_content() {
+                state.part += 1
+            }
+            show_content(&ui, &mut state);
             return;
         }
         if op == "copy" {
@@ -707,13 +761,17 @@ pub fn receive(ui: &Chat, v: &Value, state: &Panel) {
             a.set_notice("已删除实验、每轮记录和产物。".into());
         }
     } else if page["id"] == w.id {
-        if matches!(w.action.as_str(), "artifact" | "program") {
-            let field = if w.action == "artifact" {
-                "content"
-            } else {
-                "source"
+        if matches!(
+            w.action.as_str(),
+            "artifact" | "program" | "receipt" | "raw"
+        ) {
+            w.part = 0;
+            w.content = match w.action.as_str() {
+                "receipt" => record::report(page),
+                "raw" => s(&page["trial"]["raw"]).into(),
+                "artifact" => s(&page["trial"]["content"]).into(),
+                _ => s(&page["trial"]["source"]).into(),
             };
-            w.content = s(&page["trial"][field]).into();
             if !w.content.is_empty() {
                 w.page = page.clone();
                 render_detail(ui, &w);
