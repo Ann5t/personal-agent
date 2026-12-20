@@ -4,7 +4,9 @@ import {Ink} from "transcript.slint";
 import {ReadingTrack} from "compose.slint";
 
 export struct Note { location:string, text:string }
+export struct MaterialHint { room:int,missing:int,id:int,name:string,reads:int,token:string,compare:bool }
 export struct Asset {
+    locked:bool,dismissed:string,
     retry:bool,notes:[Note],id:int,name:string,label:string,size:string,
     removable:bool,pdf:bool,parsing:bool,copies:int,shared:bool,source:string,
     edition:int,stamp:int,current:bool,previous:bool,shareable:bool,
@@ -18,6 +20,12 @@ export struct Room { work:FindingWork,stamp:int,chat-count:int,file-count:int,co
 
 // A single vertical surface. Expanding the list never creates a second scroll area.
 export component ProjectBody inherits Rectangle {
+    in property<MaterialHint> hint;
+    in property<int> active;
+    in property<bool> can-switch;
+    callback switch-scope();
+    private property<bool> here:root.hint.room>0 && root.hint.room==root.active && root.writable && root.scope>0;
+    private property<string> saving;
     in property<bool> supports-files;
     in property <[Asset]> assets;
     in property <[Room]> rooms;
@@ -47,6 +55,7 @@ export component ProjectBody inherits Rectangle {
     private property <length> side:max(8px,gutter);
     clip:true;
     function reset(){
+        root.saving="";
         root.selected-id=-1;root.slot=-1;root.ask="";root.adding=false;
         root.all=false;url.text="";list.content-y=0px;root.notes-id=-1;
     }
@@ -63,8 +72,9 @@ export component ProjectBody inherits Rectangle {
             && y*1px<url.absolute-position.y+url.height;
     }
     changed scope=>{root.reset();}
-    changed visible=>{if self.visible {root.slot=-1;root.ask="";}}
+    changed visible=>{if self.visible {root.slot=-1;root.ask="";root.saving="";}}
     changed overview=>{root.reset();}
+    changed reviewing=>{root.reset();}
     changed panel=>{
         if !root.panel {
             if root.slot>=0 && root.ask!="" {
@@ -89,9 +99,9 @@ export component ProjectBody inherits Rectangle {
                 if root.assets.length>0 && root.duplicate=="":Text {
                     text:root.assets.length;color:Ink.dim;font-size:13px;vertical-alignment:center;horizontal-stretch:0;
                 }
-                Text {
-                    text:root.duplicate;color:Ink.dim;
-                    font-size:13px;overflow:elide;horizontal-stretch:1;vertical-alignment:center;
+                Rectangle {horizontal-stretch:1;}
+                if root.can-switch:Tool {
+                    label:root.reviewing?"对话附件":"项目资料";muted:true;go=>{root.switch-scope();}
                 }
                 if !root.reviewing:Tool {
                     label:root.adding?"收起":"添加";enabled:root.available && (root.overview || root.writable);
@@ -101,6 +111,30 @@ export component ProjectBody inherits Rectangle {
                         else {root.file("pick",0);}
                     }
                 }
+            }
+            if root.duplicate!="":Text {text:root.duplicate;color:Ink.dim;wrap:word-wrap;font-size:13px;}
+            if root.here && !root.overview && !root.reviewing && root.hint.id>0:VerticalLayout {
+                spacing:4px;padding-top:6px;padding-bottom:12px;
+                Text {text:"已有 "+root.hint.reads+" 轮查过「"+root.hint.name+"」";font-size:15px;font-weight:600;color:Ink.text;wrap:word-wrap;}
+                Text {text:"原件留在这里。另存的副本可供项目内其他对话和已授权的主动阅读使用。"+(root.hint.compare?"同名资料不会被替换。":"");
+                  font-size:13px;color:Ink.dim;wrap:word-wrap;}
+                HorizontalLayout {
+                    alignment:start;spacing:4px;
+                    Tool {label:"看原件";muted:true;enabled:root.available;go=>{root.file("preview",root.hint.id);}}
+                    if root.hint.compare:Tool {label:"比较差异";enabled:root.available;go=>{root.manage("compare_offer",root.hint.id,root.hint.token);}}
+                }
+                HorizontalLayout {
+                    alignment:start;spacing:6px;
+                    Tool {label:root.saving==root.hint.token?"确认存入":"存入项目";primary:true;enabled:root.available;
+                      go=>{if root.saving==root.hint.token {root.manage("accept_material",root.hint.id,root.saving);root.saving="";}else{root.saving=root.hint.token;}}}
+                    Tool {label:root.saving==root.hint.token?"取消":"不再提醒";muted:true;enabled:root.available;
+                      go=>{if root.saving==root.hint.token {root.saving="";}else{root.manage("mute_material",root.hint.id,root.hint.token);}}}
+                }
+            }
+            if root.here && (root.overview || root.reviewing) && root.hint.missing>0:VerticalLayout {
+                spacing:4px;padding-bottom:8px;
+                Text {text:"锁定的原件已被移除，部分项目资料暂不可用于本对话。原有引用不会改指其他文件。";font-size:14px;color:Ink.warning;wrap:word-wrap;}
+                Tool {label:"解除这次锁定，跟随项目";enabled:root.available;go=>{root.manage("follow_material",root.hint.missing,root.active+".0");}}
             }
             Rectangle {
                 height:root.adding ? Ink.target + 24px : 0px;visible:root.adding;clip:true;
@@ -188,7 +222,7 @@ export component ProjectBody inherits Rectangle {
                                     height:parent.height;label:"比较";muted:true;enabled:root.available;
                                     go=>{root.manage("compare_versions",item.id,""+item.stamp);}
                                 }
-                                if root.scope>0 && root.writable && item.shareable && !item.retry && item.notes.length==0:Tool {
+                                if root.scope>0 && root.writable && item.shareable && !item.retry && item.notes.length==0 && item.id!=root.hint.id && root.width>=340px:Tool {
                                     height:parent.height;label:"存入项目";enabled:root.available;
                                     go=>{
                                         root.selected-id=item.id;root.slot=i;root.anchor=self.absolute-position.y - root.absolute-position.y;
@@ -252,6 +286,15 @@ export component ProjectBody inherits Rectangle {
                 ops:=VerticalLayout {
                     alignment:start;
                     if root.ask=="":VerticalLayout {
+                        if root.here && pane.file-info.dismissed!="":Tool {
+                            wide:true;label:"恢复存入提醒";enabled:root.available;
+                            go=>{root.manage("unmute_material",root.selected-id,pane.file-info.dismissed);root.slot=-1;}
+                        }
+                        if root.here && pane.file-info.shared && pane.file-info.stamp>0:Tool {
+                            wide:true;label:pane.file-info.locked?"跟随项目选择":"本对话锁定这份";
+                            enabled:root.available;go=>{root.manage(pane.file-info.locked?"follow_material":"pin_material",
+                               root.selected-id,root.active+"."+pane.file-info.stamp);root.slot=-1;}
+                        }
                         if pane.file-info.edition>0:Tool {
                             wide:true;icon:@image-url("icons/history.svg");label:"版本与差异";enabled:root.available;
                             go=>{root.manage("compare_versions",root.selected-id,""+pane.file-info.stamp);root.slot=-1;}
@@ -260,7 +303,7 @@ export component ProjectBody inherits Rectangle {
                             wide:true;icon:@image-url("icons/tick.svg");label:pane.file-info.previous?"恢复为当前版本":"设为当前版本";
                             enabled:root.available;go=>{root.confirmed=pane.file-info.stamp;root.ask="use";}
                         }
-                        if root.scope>0 && root.writable && pane.file-info.shareable && (pane.file-info.retry || pane.file-info.notes.length>0):Tool {
+                        if root.scope>0 && root.writable && pane.file-info.shareable && pane.file-info.id!=root.hint.id && (root.width<340px || pane.file-info.retry || pane.file-info.notes.length>0):Tool {
                             wide:true;icon:@image-url("icons/plus.svg");label:"存入项目";
                             enabled:root.available;go=>{root.confirmed=root.scope;root.ask="share";}
                         }

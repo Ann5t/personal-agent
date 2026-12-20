@@ -28,6 +28,7 @@ pub fn spec() -> Value {
 
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("
+      CREATE TABLE IF NOT EXISTS forgotten_statements(fingerprint BLOB PRIMARY KEY) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS personal(
         id INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT NOT NULL, kind TEXT NOT NULL,
         quote TEXT NOT NULL, retired INTEGER NOT NULL DEFAULT 0);
@@ -78,6 +79,8 @@ pub fn schema(db: &Connection) -> Result<()> {
 }
 
 mod context;
+mod forget;
+pub use forget::forget;
 mod copies;
 mod scope;
 
@@ -202,6 +205,10 @@ impl Episode {
                 && standalone(&self.user, quote),
             "not a reusable user statement"
         );
+        ensure!(
+            !forget::blocked(db, quote)?,
+            "the owner removed this statement, do not store or rephrase it"
+        );
         // A correction is linked by the previously read id, even if the model
         // translated or reworded the subject while preparing it.
         let topic = if replaces > 0 {
@@ -261,7 +268,9 @@ impl Episode {
         for (topic, note) in &self.pending {
             // A relabelled copy could have been corrected while this turn
             // was waiting for the model. Check again inside the finish transaction.
-            if note.previous.is_none() && copies::obsolete(db, &note.kind, &note.quote)? {
+            if forget::blocked(db, &note.quote)?
+                || (note.previous.is_none() && copies::obsolete(db, &note.kind, &note.quote)?)
+            {
                 copies::conflict(db, turn)?;
                 continue;
             }
@@ -418,7 +427,7 @@ pub fn evidence(
     page: i64,
     history: usize,
 ) -> Result<(usize, Option<Value>)> {
-    let mut stmt=db.prepare("SELECT a.topic,a.kind,a.quote,a.source,r.title FROM available_statements a
+    let mut stmt=db.prepare("SELECT a.topic,a.kind,a.quote,a.source,r.title,min(a.id) FROM available_statements a
        JOIN rooms r ON r.id=a.room
        WHERE EXISTS(SELECT 1 FROM turns t JOIN rooms o ON o.id=t.room WHERE t.seq=?1 AND o.id=?2 AND o.folder!='trash')
          AND (a.source=?1 OR EXISTS(
@@ -448,7 +457,7 @@ pub fn evidence(
         };
         found = Some(
             json!({"event":"preview","asset":turn,"trace":true,"personal":true,"part":page,
-           "position":pos,"text":row.get::<_,String>(2)?,
+           "position":pos,"entry":row.get::<_,i64>(5)?,"text":row.get::<_,String>(2)?,
            "warning":"只引用这句原话。若有变化，回到对话直接告诉助手。"}),
         );
     }

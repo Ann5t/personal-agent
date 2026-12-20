@@ -93,7 +93,8 @@ pub fn bridge(db: &Connection, room: i64) -> Result<Option<(i64, Value)>> {
     let latest = db
         .query_row(
             "SELECT t.seq,t.prompt,t.reply FROM turns t WHERE t.room=? AND t.state='complete'
-             AND t.prompt!='' AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)
+             AND (t.prompt!='' OR EXISTS (SELECT 1 FROM old_links l WHERE l.kind='summary' AND l.dest=t.seq))
+             AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)
              AND NOT EXISTS(SELECT 1 FROM change_steps WHERE turn=t.seq AND late)
              ORDER BY t.seq DESC LIMIT 1",
             [room],

@@ -25,7 +25,8 @@ ROLES = {"user": "user", "human": "user", "assistant": "assistant", "model": "as
 EXTRA_KINDS = {"project", "chat", "message", "memory", "task", "plugin", "setting", "file"}
 REDACT = [
     re.compile(r"-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*PRIVATE KEY-----|\Z)", re.S),
-    re.compile(r"(?i)\b(?:sk-[a-z0-9_-]{8,}|gh[pousr]_[a-z0-9_]{12,}|github_pat_[\w-]{10,}|"
+    # An ASCII token can directly touch Chinese words on either side.
+    re.compile(r"(?ai)\b(?:sk-[a-z0-9_-]{8,}|gh[pousr]_[a-z0-9_]{12,}|github_pat_[\w-]{10,}|"
                r"AKIA[A-Z0-9]{16}|xox[baprs]-[a-z0-9-]{8,}|eyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]{4,})\b"),
     re.compile(r"(?i)\b(?:bearer|basic)\s+[a-z0-9=_./+-]{6,}"),
     re.compile(r"""(?i)(?:\b(?:api[_ -]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|authorization|cookie|token)\b|密码|密钥|令牌)["']?\s*[:=：]\s*["']?[^,\n;，。}]+"""),
@@ -242,7 +243,7 @@ class Writer:
         if leaf and leaf not in mapping:
             self.skipped["unknown_branch"] += 1
             leaf = ""
-        if not leaf and mapping:
+        elif not leaf and mapping:
             parents = {str(n.get("parent")) for n in mapping.values() if isinstance(n, dict)}
             leaves = [k for k in mapping if k not in parents]
             if len(leaves) == 1:
@@ -382,6 +383,43 @@ class Writer:
                         at=event.get("timestamp"), role=role, selected=True, order=seen, text=value)
         require(cid and seen, "No supported visible messages in the selected JSONL")
 
+    def summary(self, path):
+        """Only assistant-authored notes. No dialogue, user quote, file or active task."""
+        readable_file(path)
+        require(path.stat().st_size <= SOURCE_LIMIT, "请把交接摘要分成几个文件。")
+        rows = json.loads(path.read_text("utf-8-sig"))
+        require(isinstance(rows, list) and rows, "请把交接摘要保存为非空的 JSON 数组。")
+        labels = {"background": "个人背景", "project": "项目进度", "task": "未完成项", "source": "来源说明"}
+        allowed = {"kind", "id", "title", "text", "source", "at", "project"}
+        seen = {}
+        for i, row in enumerate(rows, 1):
+            require(isinstance(row, dict) and row.keys() <= allowed
+                    and all(isinstance(v, str) for v in row.values()),
+                    f"第 {i} 项有多余的字段或非文字内容。请只保留交接摘要。")
+            kind, uid = row.get("kind"), row.get("id", "")
+            require(kind in labels and uid.strip() == uid and uid and uid == safe_id(uid)
+                    and len(f"summary:{kind}:{uid}".encode()) <= 512 and row.get("text", "").strip(),
+                    f"请核对第 {i} 项的 kind、id 和 text。")
+            key = (kind, uid)
+            require(key not in seen or seen[key] == row, f"第 {i} 项和另一项的编号冲突。")
+            seen[key] = row
+        for i, row in enumerate(rows, 1):
+            kind = row["kind"]
+            project = row.get("project", "")
+            title = row.get("title", "").strip()
+            if kind == "project":
+                require(title and not project, f"请为第 {i} 个条目填写项目标题，去掉上级项目。")
+            else:
+                require(not project or ("project", project) in seen, f"第 {i} 项的所属项目不在摘要中。")
+                title = labels[kind] + (f" · {title}" if title else "")
+            at = row.get("at", "").strip() or "时间未知"
+            require(at == safe_id(at), f"请核对第 {i} 项的时间说明。")
+            origin = row.get("source", "").strip() or "未知"
+            text = row["text"].strip() + f"\n\n来源说明 · {origin}\n未附原件，内容未核实。"
+            self.record(kind if kind in ("project", "task") else "memory",
+                        f"summary:{kind}:{row['id']}", title=title, text=text, at=at,
+                        role="assistant", state="summary", project=f"summary:project:{project}" if project else None)
+
     def extra(self, path, index):
         """An optional, explicit inventory. No path in that document is opened."""
         readable_file(path)
@@ -427,7 +465,9 @@ class Writer:
             self.record(kind, uid, **clean)
 
 
-def pack(output, provider, account, inputs, inventory=None, files=()):
+def pack(output, provider, account, inputs, inventory=None, files=(), *, summary=None):
+    require(summary is None or not (inputs or inventory or files),
+            "交接摘要请单独打包，不能同时选取导出、清单或原件。")
     require(output.suffix == ".pah" and not output.exists(), "Choose an unused .pah filename")
     require(all(x.strip() and len(x.encode()) <= 100 and x.isprintable() and x == redact(x)
                 for x in (provider, account)), "Use short source labels without credentials")
@@ -438,6 +478,8 @@ def pack(output, provider, account, inputs, inventory=None, files=()):
         with temp.open("xb") as stream, ZipFile(stream, "w", compression=ZIP_STORED) as archive, \
                 tempfile.TemporaryFile(dir=folder) as records:
             writer = Writer(archive, records)
+            if summary is not None:
+                writer.summary(summary)
             for path in inputs:
                 with source(path) as parts:
                     for part, log in parts:
@@ -458,6 +500,8 @@ def pack(output, provider, account, inputs, inventory=None, files=()):
                     digest.update(block)
             info = {"format": FORMAT, "provider": provider, "account": account, "counts": writer.counts,
                     "omissions": writer.skipped, "records_sha256": digest.hexdigest(), "objects": len(writer.files)}
+            if summary is not None:
+                info["summary"] = True
             archive.writestr("manifest.json", encoded(info))
         require(temp.stat().st_size <= PACKAGE_LIMIT, "Package exceeds 2 GiB")
         temp.chmod(0o600)
@@ -505,7 +549,10 @@ def inspect(path):
             require(z.getinfo(name).file_size == size <= FILE_LIMIT, "File size mismatch")
             with z.open(name) as f:
                 require(hashlib.file_digest(f, "sha256").hexdigest() == sha, "File checksum mismatch")
-        return {k: meta[k] for k in ("format", "counts", "omissions", "objects")}
+        report = {k: meta[k] for k in ("format", "counts", "omissions", "objects")}
+        if meta.get("summary") is True:
+            report["summary"] = True
+        return report
 
 
 def review(path, output):
@@ -527,10 +574,11 @@ def review(path, output):
 def main():
     parser = argparse.ArgumentParser(description="把你指定的旧助手记录打成一个迁入包。只在本机处理。")
     cmd = parser.add_subparsers(dest="cmd", required=True)
-    build = cmd.add_parser("pack", help="打包选中的 JSON、ZIP、Codex 或 DeepSeek Harness 会话")
+    build = cmd.add_parser("pack", help="打包交接摘要、导出文件、Codex 或 DeepSeek Harness 会话")
     build.add_argument("--provider", required=True, help="来源，如 ChatGPT、Codex 或 DeepSeek")
     build.add_argument("--account", required=True, help="同一来源固定用一个别名，请勿填写密码或密钥")
     build.add_argument("--out", required=True, type=Path)
+    build.add_argument("--summary", type=Path, help="只打包交接摘要 JSON，无需对话导出或原件")
     build.add_argument("--inventory", type=Path, help="可选的项目、偏好、设置、插件和附件清单")
     build.add_argument("--file", action="append", nargs=2, metavar=("ID", "PATH"), default=[])
     build.add_argument("inputs", type=Path, nargs="*")
@@ -539,7 +587,8 @@ def main():
     verify.add_argument("--review", type=Path, help="另存仅供本机核对的私人文本，不含附件正文")
     args = parser.parse_args()
     if args.cmd == "pack":
-        pack(args.out, args.provider, args.account, args.inputs, args.inventory, [(k, Path(p)) for k, p in args.file])
+        pack(args.out, args.provider, args.account, args.inputs, args.inventory,
+             [(k, Path(p)) for k, p in args.file], summary=args.summary)
         path = args.out
     else:
         path = args.package

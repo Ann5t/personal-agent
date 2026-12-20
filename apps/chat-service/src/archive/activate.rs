@@ -116,7 +116,7 @@ fn files(
     room: i64,
     last: i64,
 ) -> Result<usize> {
-    let mut q=db.prepare("SELECT title,digest,size,chat,uid FROM old_current WHERE source=?1 AND kind='file'
+    let mut q=db.prepare("SELECT title,digest,size,chat,uid FROM old_branch_files WHERE source=?1
  AND digest!='' AND ((?2!='' AND project=?2 AND chat='') OR (?3!='' AND chat=?3 AND (project=?2 OR project='')))
  ORDER BY id")?;
     let mut entries = q.query(params![src, p, chat])?;
@@ -211,6 +211,54 @@ fn memory(db: &Connection, src: &str, uid: &str, d: &Value, v: &Value) -> Result
     Ok(json!({"mode":"adopted","room":id}))
 }
 
+fn summary(db: &Connection, id: i64, src: &str, d: &Value) -> Result<Value> {
+    ensure!(
+        d["state"] == "summary"
+            && d["role"] == "assistant"
+            && matches!(d["kind"].as_str(), Some("memory" | "task" | "project")),
+        "scope"
+    );
+    // The link identifies this revision and this assistant turn, even after
+    // the user adds more turns. A newer revision never overwrites a local copy.
+    let key = id.to_string();
+    if let Some(seq) = linked(db, src, "summary", &key)? {
+        let (room, dest): (i64, i64) = db
+            .query_row(
+                "SELECT r.id,r.project FROM turns t JOIN rooms r ON t.room=r.id
+                 WHERE t.seq=? AND r.folder='inbox'",
+                [seq],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .context("inactive")?;
+        ensure!(dest == 0 || projects::active(db, dest)?, "inactive");
+        return Ok(json!({"mode":"open","room":room,"project":dest,"existing":true}));
+    }
+    let p = if d["kind"] == "project" {
+        &d["uid"]
+    } else {
+        &d["project"]
+    };
+    let p = p.as_str().context("scope")?;
+    ensure!(p.is_empty() || d["project_id"] != 0, "scope");
+    let dest = project(db, src, p)?;
+    let heading = d["title"].as_str().unwrap_or("");
+    let room = room(db, dest, &title(heading, "交接摘要"), false)?;
+    // The detail page is paged. Copy the complete record, never its preview.
+    let (source, at, body): (String, String, String) = db.query_row(
+        "SELECT label,stamp,body FROM old_current WHERE id=? AND source=?",
+        params![id, src],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let at = if at.is_empty() { "时间未知" } else { &at };
+    let reply = format!(
+        "旧助手交接摘要 · {source} · {at}\n无原件，内容未核实，仅供参考。旧任务和授权未生效。\n\n{heading}\n{body}"
+    );
+    let seq = turn(db, room, "", &reply)?;
+    remember(db, src, "summary", &key, seq)?;
+    Ok(json!({"mode":"open","room":room,"project":dest,"existing":false}))
+}
+
 pub(super) fn apply(db: &Connection, id: i64, action: &str, v: &Value) -> Result<Value> {
     let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
     let d = catalog::detail(&tx, id, 0)?;
@@ -220,6 +268,12 @@ pub(super) fn apply(db: &Connection, id: i64, action: &str, v: &Value) -> Result
     );
     let src = d["source"].as_str().context("source")?;
     let uid = d["uid"].as_str().context("uid")?;
+    if action == "summary" {
+        let out = summary(&tx, id, src, &d)?;
+        tx.commit()?;
+        return Ok(out);
+    }
+    ensure!(d["state"] != "summary", "scope");
     if action == "adopt" {
         let out = memory(&tx, src, uid, &d, v)?;
         tx.commit()?;

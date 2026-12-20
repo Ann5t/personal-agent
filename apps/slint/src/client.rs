@@ -231,9 +231,9 @@ fn install_chat(ui: &Chat) -> slint::Timer {
         {
             return;
         }
-        if matches!(op.as_str(),"preview"|"trace"|"calculation"|"compare_versions") {
+        if matches!(op.as_str(),"preview"|"trace"|"calculation"|"compare_versions"|"compare_offer") {
             ui.set_ready(false);
-            if op=="compare_versions" {ui.set_duplicate("正在比较原文…".into());}
+            if op=="compare_versions" || op=="compare_offer" {ui.set_duplicate("正在比较原文…".into());}
         } else if op != "search" && op != "reorder" && op != "continue_queue" {
             saved.borrow_mut().insert(
                 key(ui.get_active(), ui.get_project()),
@@ -434,6 +434,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     Some("changes")=>changes::receive(&ui,&v),
                     Some("graph_changed")=>origins::expired(&ui,"另一台设备更新了记录，请查看最新依据。"),
                     Some("budget")=>allowance::update(&ui,&v["budget"]),
+                    Some("memory_result")=>ui.set_file_notice(text.into()),
                     Some("personal_changed") if v["room"]==ui.get_active() && ui.get_previewing() && ui.get_evidence() => {
                         ui.invoke_close_reference();
                         ui.set_exchange(Default::default());
@@ -486,7 +487,9 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         hits.retain(|row:&Room|row.id!=id);
                         ui.set_matches(Rc::new(VecModel::from(hits.clone())).into());
                     }
-                    Some("preview") if v["version_project"].is_i64() && (v["version_project"]!=ui.get_project() || !ui.get_viewing_project_files()) => {
+                    Some("preview") if (v["version_project"].is_i64() && (v["version_project"]!=ui.get_project() || !ui.get_viewing_project_files()))
+                     || (v["offer_room"].is_i64() && (v["offer_room"]!=ui.get_active() || !ui.get_library()
+                         || v["offer_key"]!=ui.get_material_hint().token.as_str())) => {
                         ui.set_duplicate("".into());
                         ui.set_ready(true);
                     }
@@ -496,10 +499,11 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     }
                     Some("preview") => {
                         preview=files::Preview::watch(&v,ui.get_active(),ui.get_project());
-                        if v["version_project"].is_i64() {ui.set_duplicate("".into());}
+                        if v["version_project"].is_i64() || v["offer_room"].is_i64() {ui.set_duplicate("".into());}
                         ui.set_playing("".into());
                         ui.set_evidence(v["trace"]==true);
                         ui.set_personal_evidence(v["personal"]==true);
+                        ui.set_statement_entry(v["entry"].as_i64().unwrap_or(0) as i32);
                         ui.set_calculation(v["calculation"]==true);
                         let mut exchange=vec![];
                         if ui.get_calculation() {

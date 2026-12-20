@@ -110,7 +110,8 @@ impl Scope {
           LEFT JOIN assets a ON s.kind='selection' AND a.id=s.ref AND a.project=s.project AND a.room IS NULL
           WHERE s.project=?1 AND s.event>?2 AND (?3=0 OR s.event=?3)
            AND s.source!=?4 AND (?5=0 OR s.room=?6)
-           AND ((s.kind='selection' AND a.id IS NOT NULL) OR
+           AND ((s.kind='selection' AND a.id IS NOT NULL AND (s.room=0 OR s.room=?6)
+           AND a.id NOT IN (SELECT value FROM json_each(?7))) OR
              (h.project=s.project AND h.origin=s.project AND NOT h.stale
               AND (h.state='complete' OR (s.kind IN ('message','flag') AND h.state='running'))
               AND (s.kind NOT IN ('flag','queued') OR s.kind='flag' AND s.ref=?4)))
@@ -121,7 +122,8 @@ impl Scope {
             event,
             self.turn,
             self.local,
-            self.room
+            self.room,
+            serde_json::to_string(&crate::versions::excluded(db, self.room)?)?
         ])?;
         let mut items = vec![];
         let mut next = None;

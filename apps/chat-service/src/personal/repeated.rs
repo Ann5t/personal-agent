@@ -3,6 +3,70 @@ use crate::{recall, store::Store};
 
 const OLD: &str = "我平时习惯先看原理。";
 const NEW: &str = "今后我习惯先看结论。";
+
+#[test]
+fn forgetting_removes_relabelled_entries_and_blocks_rebuilding_and_late_import() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut s = Store::open(dir.path())?;
+    let (a, origin) = remember(&mut s, "讲解", OLD, "")?;
+    let (b, _) = remember(&mut s, "讲解顺序", OLD.trim_end_matches('。'), "")?;
+    let (c, independent) = remember(&mut s, "不同", "我平时不习惯先看原理。", "")?;
+    let reader = s.begin(s.thread()?.unwrap().as_str(), "参考过去的偏好")?;
+    search(&s.db, reader, &json!({"query":"先看原理","cursor":0}))?;
+    s.finish(reader, "照此做", "complete")?;
+    s.manage("open", 0, "")?;
+    let next = s.begin("recipient", "再说明")?;
+    s.db.execute(
+        "INSERT INTO prior_reads(turn,source) VALUES(?,?)",
+        [next, reader],
+    )?;
+    s.finish(next, "", "complete")?;
+    s.manage("open", 0, "")?;
+    let late = s.begin("late", OLD)?;
+    let mut pending = Episode::new(OLD);
+    pending.stage(
+        &s.db,
+        late,
+        &json!({"quote":OLD,"topic":"习惯","kind":"lesson","replaces":0}),
+    )?;
+    let view = recall::evidence(&s.db, a, origin, 1)?;
+    let id = view["entry"].as_i64().unwrap();
+    assert!(forget(&s.db, b, origin, id).is_err());
+    let changed = forget(&s.db, a, origin, id)?;
+    assert!(changed.contains(&a) && changed.contains(&b) && changed.contains(&c));
+    assert!(forget(&s.db, a, origin, id).is_err());
+    pending.commit(&s.db, late)?;
+    s.finish(late, "", "complete")?;
+    drop(s);
+    let s = Store::open(dir.path())?;
+    crate::history_graph::tick(&s.db)?;
+    for t in [origin, reader, next, late] {
+        assert!(s.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM stale_personal WHERE turn=?)",
+            [t],
+            |r| r.get::<_, bool>(0)
+        )?);
+    }
+    assert!(adopt(&s.db, late, OLD, "旧助手偏好").is_err());
+    assert_eq!(
+        s.db.query_row("SELECT count(*) FROM personal", [], |r| r.get::<_, i64>(0))?,
+        1
+    );
+    assert!(s.db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM available_statements WHERE source=?)",
+        [independent],
+        |r| r.get::<_, bool>(0)
+    )?);
+    assert_eq!(
+        s.db.query_row("SELECT prompt FROM turns WHERE seq=?", [origin], |r| r
+            .get::<_, String>(
+            0
+        ))?,
+        OLD
+    );
+    assert!(recall::evidence(&s.db, a, origin, 1).is_err());
+    Ok(())
+}
 fn remember(s: &mut Store, label: &str, text: &str, old: &str) -> Result<(i64, i64)> {
     s.manage("open", 0, "")?;
     let turn = s.begin(&uuid::Uuid::new_v4().to_string(), text)?;

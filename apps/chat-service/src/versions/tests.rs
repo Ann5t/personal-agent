@@ -1,5 +1,140 @@
 use super::*;
 
+#[test]
+fn after_the_last_copy_disappears_the_numeric_lock_only_excludes_its_own_family() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut s = Store::open(dir.path())?;
+    s.project_select(-1, "课堂笔记")?;
+    let f = put(&s, "离线记录.txt", "文字一", true)?;
+    let other = put(&s, "独立讲义.txt", "可独立查看", true)?;
+    let t = s.begin("prep", "查看讲义")?;
+    s.finish(t, "", "complete")?;
+    let room = s.active;
+    assert!(s.pin_material(room, f, 1, true)?);
+    s.discard(f)?;
+    let new = put(&s, "离线记录.txt", "文字二", true)?;
+    let view = Value::Array(s.catalog("还有什么资料")?.1);
+    assert!(view.to_string().contains("独立讲义"));
+    assert!(!view.to_string().contains("离线记录"));
+    s.read_for_turn(room, &json!({"asset":other,"part":1}), None)?;
+    assert!(
+        s.read_for_turn(room, &json!({"asset":new,"part":1}), None)
+            .is_err()
+    );
+    assert!(s.pin_material(room, new, 1, true)?);
+    assert!(s.library()?["missing_pin"].is_null());
+    Ok(())
+}
+
+#[test]
+fn one_read_twice_is_not_a_suggestion_and_dismissal_follows_the_content() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    s.project_select(-1, "成像")?;
+    let proj = s.project;
+    let f = put(&s, "记录.txt", "光程 2 m", false)?;
+    let read = |s: &Store, t| -> Result<()> {
+        s.read_for_turn(s.active, &json!({"asset":f,"part":1}), Some(t))?;
+        Ok(())
+    };
+    let first = s.begin("lab", "试算")?;
+    read(&s, first)?;
+    read(&s, first)?;
+    s.finish(first, "第一次", "complete")?;
+    assert!(s.library()?["suggestion"].is_null());
+    let second = s.begin("lab", "再算")?;
+    read(&s, second)?;
+    assert!(s.library()?["suggestion"].is_null());
+    s.finish(second, "第二次", "complete")?;
+    let prompt = s.library()?["suggestion"].clone();
+    assert_eq!(prompt["id"], f, "a second completed turn should be enough");
+    let key = prompt["token"].as_str().unwrap();
+    let room = s.active;
+    put(&s, "记录.txt", "另有修订", true)?;
+    assert!(s.accept_material(f, key).is_err());
+    let prompt = s.library()?["suggestion"].clone();
+    let key = prompt["token"].as_str().unwrap();
+    let report = compare_offer(&s.db, proj, room, f, key)?;
+    assert!(report["text"].as_str().unwrap().contains("另有修订"));
+    assert!(report["text"].as_str().unwrap().contains("光程 2 m"));
+    s.remind_material(f, key, false)?;
+    assert!(s.accept_material(f, key).is_err());
+    drop(s);
+    let mut s = Store::open(tmp.path())?;
+    s.device = "另一台".into();
+    s.navigate(room)?;
+    assert!(s.library()?["suggestion"].is_null());
+    let hidden = s.library()?["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == f)
+        .unwrap()["dismissed"]
+        .clone();
+    s.remind_material(f, hidden.as_str().unwrap(), true)?;
+    let last = s.library()?["suggestion"].clone();
+    put(&s, "改名.txt", "光程 2 m", true)?;
+    assert!(s.library()?["suggestion"].is_null());
+    assert!(
+        s.accept_material(f, last["token"].as_str().unwrap())
+            .is_err()
+    );
+    assert_eq!(s.save_to_project(f, proj)?.as_deref(), Some("改名.txt"));
+    Ok(())
+}
+
+#[test]
+fn a_pinned_original_survives_a_new_project_choice_but_cannot_be_replaced_by_deletion() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let mut s = Store::open(dir.path())?;
+    s.project_select(-1, "讲义")?;
+    let name = "公式.txt";
+    let a = put(&s, name, "甲结论", true)?;
+    let b = put(&s, name, "乙结论", true)?;
+    let t = s.begin("phone", "看材料")?;
+    s.finish(t, "", "complete")?;
+    let room = s.active;
+    let token = stamp(&s, a);
+    assert!(s.pin_material(room, a, token, true)?);
+    assert!(!s.pin_material(room, b, token, true)?);
+    let t = s.begin("phone", "只看锁定版")?;
+    s.read_for_turn(room, &json!({"asset":a,"part":1}), Some(t))?;
+    assert_eq!(s.choose_version(b, stamp(&s, b))?, Some(1));
+    assert!(crate::changes::check(&s.db, t, false)?);
+    crate::changes::check_input(&s.db, t, a)?;
+    assert!(crate::changes::check_input(&s.db, t, b).is_err());
+    assert!(
+        s.read_for_turn(room, &json!({"asset":b,"part":1}), Some(t))
+            .is_err()
+    );
+    let results = s.read_for_turn(room, &json!({"asset":0,"query":"结论"}), Some(t))?;
+    let found = serde_json::to_string(&results)?;
+    assert!(found.contains("甲结论") && !found.contains("乙结论"));
+    assert!(
+        s.catalog("查")?.1[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("\"locked\":1")
+    );
+    s.finish(t, "", "complete")?;
+    s.manage("open", 0, "")?;
+    let other = s.begin("desktop", "按项目")?;
+    assert!(!s.pin_material(room, b, stamp(&s, b), true)?);
+    s.read_for_turn(s.active, &json!({"asset":b,"part":1}), Some(other))?;
+    s.finish(other, "", "complete")?;
+    s.navigate(room)?;
+    s.db.execute("DELETE FROM assets WHERE id=?", [a])?;
+    assert_eq!(s.library()?["missing_pin"], a);
+    assert!(
+        s.read_for_turn(room, &json!({"asset":b,"part":1}), None)
+            .is_err()
+    );
+    assert!(s.pin_material(room, a, 0, false)?);
+    s.read_for_turn(room, &json!({"asset":b,"part":1}), None)?;
+    Ok(())
+}
+
 fn put(s: &Store, name: &str, data: &str, shared: bool) -> Result<i64> {
     use sha2::{Digest, Sha256};
     let hash = Sha256::digest(data.as_bytes())

@@ -155,7 +155,7 @@ pub(super) fn detail(db: &Connection, id: i64, offset: i64) -> Result<Value> {
         |r| r.get(0),
     )?;
     let (files,missing):(i64,i64)=db.query_row(
- "SELECT count(nullif(digest,'')),count(*)-count(nullif(digest,'')) FROM old_current WHERE source=?1 AND kind='file'
+ "SELECT count(nullif(digest,'')),count(*)-count(nullif(digest,'')) FROM old_branch_files WHERE source=?1
  AND ((?2!='' AND project=?2 AND chat='') OR (?3!='' AND chat=?3 AND (project=?2 OR project='')))",
  params![source,project,chat],|r|Ok((r.get(0)?,r.get(1)?)))?;
     let (chosen, total): (i64, i64) = if chat.is_empty() {
@@ -291,6 +291,13 @@ pub(super) fn forget(db: &Connection, id: i64, v: &Value) -> Result<Value> {
         tx.execute("INSERT OR IGNORE INTO old_removed SELECT source,kind,uid FROM old_data d WHERE d.source=?1
      AND ((?2='project' AND project=?3) OR EXISTS(SELECT 1 FROM old_removed r WHERE r.source=?1 AND r.kind='chat' AND r.uid=d.chat))",
      params![source,kind,uid])?;
+        tx.execute(
+            "DELETE FROM old_links WHERE source=?1 AND kind IN ('chat','with')
+             AND uid IN (SELECT d.chat FROM old_current d JOIN old_removed r
+                ON r.source=d.source AND r.kind=d.kind AND r.uid=d.uid
+                WHERE d.source=?1 AND d.kind='message' AND d.selected)",
+            [&source],
+        )?;
         tx.execute("DELETE FROM old_data WHERE source=?1 AND EXISTS
       (SELECT 1 FROM old_removed r WHERE r.source=?1 AND r.kind=old_data.kind AND r.uid=old_data.uid)",[&source])?;
     }

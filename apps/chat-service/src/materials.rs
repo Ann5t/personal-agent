@@ -116,13 +116,19 @@ impl Store {
             }))
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
         crate::media::resolve(&mut files);
-        let versions = crate::versions::catalog(&self.db, self.project)?;
+        let versions = crate::versions::visible(&self.db, self.active, self.project)?;
         for file in &mut files {
             if let Some(v) = file["id"].as_i64().and_then(|id| versions.get(&id)) {
                 file["version"] = v.clone();
             }
         }
-        Ok(json!({"event":"library","project":self.project,"projects":projects,"files":files}))
+        let suggestion =
+            crate::versions::suggestions(&self.db, self.project, self.active, &mut files)?;
+        let missing = crate::versions::missing(&self.db, self.active)?;
+        Ok(
+            json!({"event":"library","room":self.active,"missing_pin":missing,"suggestion":suggestion,
+            "project":self.project,"projects":projects,"files":files}),
+        )
     }
     pub fn upload(&self, name: &str, shared: bool) -> Result<i64> {
         ensure!(
@@ -220,6 +226,14 @@ impl Store {
             &self.db,
             rusqlite::TransactionBehavior::Immediate,
         )?;
+        self.copy_attachment(tx, id, expected)
+    }
+    pub(crate) fn copy_attachment(
+        &self,
+        tx: rusqlite::Transaction<'_>,
+        id: i64,
+        expected: i64,
+    ) -> Result<Option<String>> {
         let (name, size, digest) = tx.query_row(
             "SELECT a.name,a.bytes,u.digest FROM assets a JOIN rooms r ON r.id=a.room
              JOIN turns t ON t.seq=a.turn AND t.room=r.id LEFT JOIN uploads u ON u.asset=a.id

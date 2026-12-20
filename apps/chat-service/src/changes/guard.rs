@@ -158,6 +158,8 @@ fn new_file(db: &Connection, turn: i64, selection: i64) -> Result<bool> {
        "SELECT EXISTS(SELECT 1 FROM assets picked JOIN assets used
          ON used.project=picked.project AND used.name=picked.name AND used.id!=picked.id AND used.room IS NULL
          WHERE picked.id=?1 AND
+         NOT EXISTS(SELECT 1 FROM material_pins p JOIN turns t ON p.room=t.room
+                    WHERE p.asset=used.id AND t.seq=?2) AND
          (EXISTS(SELECT 1 FROM change_inputs i WHERE i.kind='asset' AND i.source=used.id AND i.turn=?2)
          OR EXISTS(SELECT 1 FROM lab_inputs l JOIN experiments e ON e.id=l.experiment WHERE l.asset=used.id AND e.turn=?2)
          OR EXISTS(SELECT 1 FROM calculation_inputs i JOIN calculations c ON c.id=i.run
@@ -190,7 +192,9 @@ fn evaluate(
                 .query_row([e.reference], |r| r.get::<_, bool>(0))?;
             Ok(live.then_some("revised"))
         }
-        "selection" if new_file(db, turn, e.reference)? => Ok(Some("input")),
+        "selection" if (e.room == 0 || e.room == room) && new_file(db, turn, e.reference)? => {
+            Ok(Some("input"))
+        }
         "flag" if e.reference == turn => Ok(Some("question")),
         "message" | "queued" if e.source != turn && e.room != room => {
             let message: Option<String> = if e.kind == "queued" {

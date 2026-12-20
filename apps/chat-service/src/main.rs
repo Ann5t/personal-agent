@@ -266,7 +266,11 @@ impl Session {
         Ok(())
     }
     fn memory_changed(&mut self, room: i64, turn: i64) -> Result<()> {
-        for affected in personal::dependents(&self.db.db, room, turn)? {
+        self.notify_memory_change(room, personal::dependents(&self.db.db, room, turn)?);
+        Ok(())
+    }
+    fn notify_memory_change(&mut self, room: i64, rooms: Vec<i64>) {
+        for affected in rooms {
             let mut open = false;
             for view in self
                 .views
@@ -280,7 +284,6 @@ impl Session {
                 self.updated.push(affected);
             }
         }
-        Ok(())
     }
     fn index(&mut self) -> Result<()> {
         let mut rooms = self.db.index()?;
@@ -810,6 +813,11 @@ impl Session {
                 | "source_link"
                 | "mineru"
                 | "save_to_project"
+                | "accept_material"
+                | "mute_material"
+                | "unmute_material"
+                | "pin_material"
+                | "follow_material"
                 | "choose_version"
                 | "discard"
                 | "rename"
@@ -1335,8 +1343,41 @@ impl Session {
     ) -> Result<()> {
         let client = self.current;
         match op {
-            "save_to_project" => {
-                let text = match self.db.save_to_project(id, arg.parse()?) {
+            "mute_material" | "unmute_material" | "pin_material" | "follow_material" => {
+                let state = match op {
+                    "mute_material" | "unmute_material" => self
+                        .db
+                        .remind_material(id, arg, op == "unmute_material")
+                        .map(|_| {
+                            if op == "mute_material" {
+                                "该内容不再提醒，可在附件菜单恢复"
+                            } else {
+                                "已恢复提醒"
+                            }
+                        })
+                        .ok(),
+                    _ => {
+                        let (room, stamp) = arg.split_once('.').context("missing room")?;
+                        self.db
+                            .pin_material(room.parse()?, id, stamp.parse()?, op == "pin_material")?
+                            .then_some(if op == "pin_material" {
+                                "仅此对话锁定了这份原件"
+                            } else {
+                                "本对话将跟随项目选择"
+                            })
+                    }
+                };
+                self.notify(json!({"event":"version_result","text":state.unwrap_or("资料已变化，请重新查看")}))?;
+                self.history(true)?;
+                self.updated.push(0);
+            }
+            "save_to_project" | "accept_material" => {
+                let result = if op == "save_to_project" {
+                    self.db.save_to_project(id, arg.parse()?)
+                } else {
+                    self.db.accept_material(id, arg)
+                };
+                let text = match result {
                     Ok(Some(name)) => format!("项目中已有 {name}"),
                     Ok(None) => {
                         worker.queue()?;
@@ -1357,20 +1398,26 @@ impl Session {
                 self.history(true)?;
                 self.updated.push(0);
             }
-            "compare_versions" => {
+            "compare_versions" | "compare_offer" => {
                 let view = self.views.get_mut(&client).context("closed")?;
                 let out = view.out.as_ref().context("closed")?.clone();
                 let project = self.db.project;
                 let path = Path::new(self.db.db.path().context("database")?).to_owned();
-                let stamp = arg.parse()?;
+                let offer = (op == "compare_offer").then(|| arg.to_owned());
+                let stamp = if offer.is_some() { 0 } else { arg.parse()? };
+                let room = self.db.active;
                 if view.comparison.as_ref().is_some_and(|j| !j.is_finished()) {
                     self.notify(json!({"event":"version_result","text":"仍在比较上一份资料"}))?;
                     return self.notify(json!({"event":"ready"}));
                 }
                 view.comparison = Some(std::thread::spawn(move || {
                     let result=rusqlite::Connection::open_with_flags(path,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                        .map_err(anyhow::Error::from).and_then(|db|versions::compare(&db,project,id,stamp))
-                        .unwrap_or_else(|_|json!({"event":"preview","version_project":project,"text":"无法比较，资料可能已有变化。请返回项目重新选择。"}));
+                        .map_err(anyhow::Error::from).and_then(|db|match &offer{
+                           Some(key)=>versions::compare_offer(&db,project,room,id,key),
+                           None=>versions::compare(&db,project,id,stamp)
+                        })
+                        .unwrap_or_else(|_|if offer.is_some(){json!({"event":"preview","offer_room":room,"offer_key":offer,"text":"附件或资料已变化，请重新查看。"})}
+                        else{json!({"event":"preview","version_project":project,"text":"无法比较，资料可能已有变化。请返回项目重新选择。"})});
                     let _ = out.send(result.to_string());
                 }));
             }
@@ -1526,6 +1573,19 @@ impl Session {
                 let view=execution::receipt(&self.db.db,self.db.active,id,arg.parse().unwrap_or(1))
                     .unwrap_or_else(|_|json!({"event":"preview","text":"当前无法查看计算记录，原资料或对话可能已移除。"}));
                 self.notify(view)?;
+            }
+            "forget_statement" => {
+                let entry: i64 = arg.parse()?;
+                let message = match personal::forget(&self.db.db, self.db.active, id, entry) {
+                    Ok(rooms) => {
+                        self.notify_memory_change(self.db.active, rooms);
+                        self.updated.push(self.db.active);
+                        "已忘掉这句原话，原对话保留。"
+                    }
+                    Err(_) => "这条记忆已变化，请重新查看依据。",
+                };
+                self.history(true)?;
+                self.notify(json!({"event":"memory_result","text":message}))?;
             }
             "trace" => {
                 let view =

@@ -12,6 +12,7 @@ pub type Upload = Rc<RefCell<Option<mpsc::Sender<u64>>>>;
 // Track the identity, not the quoted text. A second device can replace
 // a finding or change the current version while this page stays open.
 pub enum Preview {
+    Offer(String),
     Notice(i32),
     Note(i64,i64,usize),
     Comparison(i64,i64,i64),
@@ -19,6 +20,7 @@ pub enum Preview {
 impl Preview {
     pub fn watch(v:&Value, room:i32, project:i32)->Option<Self> {
         let asset=v["asset"].as_i64()?;
+        if let Some(key)=v["offer_key"].as_str(){return Some(Self::Offer(key.to_owned()));}
         if let Some(stamp)=v["version_stamp"].as_i64(){
             return Some(Self::Comparison(project as i64,asset,stamp));
         }
@@ -32,6 +34,7 @@ impl Preview {
     pub fn obsolete(&self,v:&Value)->bool{
         let file=|p:i64,a:i64|v["files"].as_array()?.iter().find(|f|v["project"]==p && f["id"]==a);
         match *self {
+            Self::Offer(ref key)=>v["event"]=="library" && v["suggestion"]["token"]!=key.as_str(),
             Self::Notice(id)=>v["event"]=="index" && v["rooms"].as_array().is_some_and(|rows|
                 !rows.iter().any(|r|r["id"]==id && r["retired"]!=true && r["folder"]!="trash")),
             Self::Note(p,a,idx)=>v["event"]=="library" && file(p,a).is_none_or(|f| f["notes"][idx]["attention"]!=true),
@@ -291,7 +294,9 @@ pub fn library(ui: &Chat, v: &Value) {
             _ if kind.is_empty() => attachment_source(f).unwrap_or_else(||scope.to_owned()),
             _ => format!("{scope} · {kind}"),
         };
-        let label=if number==0 {status} else {
+        let locked=number>0 && version["locked"]==number;
+        let multiple=version["multiple"]!=false;
+        let label=if !multiple || number==0 {status} else {
             let state=if current {format!("当前版本 {}",version["version"])}
                 else if version["current"].is_null() {"同名资料".to_string()}
                 else if version["previously_used"]==true {"曾采用".to_string()}
@@ -300,8 +305,10 @@ pub fn library(ui: &Chat, v: &Value) {
             format!("第 {number} 份 · {state}{suffix}")
         };
         assets.push(Asset {
+            locked,
+            dismissed:f["dismissed"].as_str().unwrap_or_default().into(),
             shareable:f["shared"]==false && f["pending"]==false && f["in_project"]!=true && matches!(f["kind"].as_str(),Some("original"|"text")),
-            edition:number as i32,
+            edition:if multiple {number as i32}else{0},
             current,
             previous:version["previously_used"]==true,
             stamp:version["stamp"].as_i64().unwrap_or_default() as i32,
@@ -316,12 +323,21 @@ pub fn library(ui: &Chat, v: &Value) {
                 && f["converted"] != true
                 && name.to_ascii_lowercase().ends_with(".pdf"),
             name: name.into(),
-            label: label.into(),
+            label: if locked {let prefix=format!("第 {number} 份"); if multiple {format!("锁定{label}").into()}else if label.is_empty(){format!("锁定{prefix}").into()}else{format!("锁定{prefix} · {label}").into()}}else{label.into()},
             size: f["bytes"].to_string().into(),
             removable: f["kind"] != "indexing" && (f["pending"] == true || f["shared"] == true),
         });
     }
     ui.set_project(v["project"].as_i64().unwrap_or_default() as i32);
+    let c=&v["suggestion"];
+    ui.set_material_hint(super::MaterialHint{
+        room:v["room"].as_i64().unwrap_or_default() as i32,
+        missing:v["missing_pin"].as_i64().unwrap_or_default() as i32,
+        id:c["id"].as_i64().unwrap_or_default() as i32,
+        name:c["name"].as_str().unwrap_or_default().into(),
+        reads:c["count"].as_i64().unwrap_or_default() as i32,
+        token:c["token"].as_str().unwrap_or_default().into(),compare:c["other"].is_i64(),
+    });
     let (shared, local): (Vec<_>, Vec<_>) = assets.iter().cloned().partition(|a| a.shared);
     ui.set_shared_files(Rc::new(VecModel::from(shared)).into());
     ui.set_local_files(Rc::new(VecModel::from(local)).into());
@@ -331,6 +347,7 @@ pub fn library(ui: &Chat, v: &Value) {
 }
 
 pub fn preview(ui: &Chat, v: &Value) {
+    ui.set_comparing(v["version_project"].is_i64() || v["offer_room"].is_i64());
     ui.set_jump_text("".into());
     ui.set_jump_error("".into());
     if let (Some(w), Some(h), Some(data)) = (v["w"].as_u64(), v["h"].as_u64(), v["pixels"].as_str())

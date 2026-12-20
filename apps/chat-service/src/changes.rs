@@ -34,12 +34,19 @@ pub fn isolated(db: &Connection, turn: i64) -> Result<bool> {
 }
 
 pub fn check_input(db: &Connection, turn: i64, asset: i64) -> Result<()> {
+    let room = db.query_row("SELECT room FROM turns WHERE seq=?", [turn], |r| r.get(0))?;
+    ensure!(
+        !crate::versions::excluded(db, room)?.contains(&asset),
+        "chat locked to a different original"
+    );
     // A model may have seen a catalog before it actually named an input.
     // Check at first use even if the change cursor already passed that event.
     ensure!(!db.query_row("SELECT EXISTS(SELECT 1 FROM change_steps step JOIN assets original ON original.id=?2
         JOIN version_groups g ON g.project=original.project AND g.name=original.name
         JOIN change_stream e ON e.project=g.project AND e.kind='selection' AND e.ref=g.selected
-        WHERE step.turn=?1 AND e.event>step.opened AND original.room IS NULL AND g.selected!=original.id)",
+        WHERE step.turn=?1 AND e.event>step.opened AND original.room IS NULL AND g.selected!=original.id
+        AND (e.room=0 OR e.room=step.room)
+        AND NOT EXISTS(SELECT 1 FROM material_pins p WHERE p.asset=original.id AND p.room=step.room))",
         [turn,asset],|r|r.get::<_,bool>(0))?,"the selected input changed");
     ensure!(
         !isolated(db, turn)?

@@ -18,6 +18,70 @@ class ArchiveTests(unittest.TestCase):
         with ZipFile(self.bundle) as z:
             return [json.loads(s) for s in z.read("records.jsonl").splitlines()]
 
+    def test_summary_only_keeps_sources_and_scope_without_user_quotes_or_originals(self):
+        src = self.base / "handoff.json"
+        secret = "sk-" + "synthetic" * 4
+        rows = [
+            {"kind": "background", "id": "a", "text": "我喜欢蓝色。", "source": "旧助手推测"},
+            {"kind": "project", "id": "a", "title": "同名项目", "text": "第一次测量", "source": "课堂笔记"},
+            {"kind": "project", "id": "b", "title": "同名项目", "text": "另一个目标", "at": "2026-01-02"},
+            {"kind": "task", "id": "t", "project": "b", "text": "等待复测", "source": "口头讨论"},
+            {"kind": "source", "id": "s", "project": "a", "text": "未带原始报告。旧密钥" + secret + "已失效"},
+        ]
+        src.write_text(json.dumps(rows + rows[:1]), "utf-8-sig")
+        pack(self.bundle, "助手", "家用", [], summary=src)
+        report = inspect(self.bundle)
+        self.assertIs(report["summary"], True)
+        self.assertEqual(report["counts"], {"memory": 2, "project": 2, "task": 1})
+        self.assertEqual(report["objects"], 0)
+        self.assertEqual(report["omissions"]["duplicates"], 1)
+        self.assertEqual(report["omissions"]["redacted_fields"], 1)
+        self.assertNotIn(secret.encode(), self.bundle.read_bytes())
+        records = self.rows()
+        background, first, second, task, note = records
+        self.assertTrue(all(r["role"] == "assistant" and r["state"] == "summary" for r in records))
+        self.assertTrue(all("未核实" in r["text"] and "原件" in r["text"] for r in records))
+        self.assertIn("旧助手推测", background["text"])
+        self.assertIn("未知", background["at"])
+        self.assertEqual(second["at"], "2026-01-02")
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(task["project"], second["id"])
+        self.assertEqual(note["project"], first["id"])
+        self.assertIn("未完成", task["title"])
+        self.assertIn("来源", note["title"])
+        self.assertNotIn("project", background)
+        self.assertNotIn("chat", task)
+        src.write_text(json.dumps([dict(rows[0], text="更正为绿色")]), "utf8")
+        self.bundle = self.base / "again.pah"
+        pack(self.bundle, "助手", "家用", [], summary=src)
+        self.assertEqual(self.rows()[0]["id"], background["id"])
+
+    def test_summary_rejects_mixed_inputs_extra_authority_and_wrong_project(self):
+        src = self.base / "handoff.json"
+        row = {"kind": "task", "id": "t", "text": "复测"}
+        for invalid in [[dict(row, role="user")], [dict(row, kind="file", path="original.pdf")],
+                        [dict(row, command="run")], [dict(row, project="missing")],
+                        [row, dict(row, text="不同的任务")]]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                src.write_text(json.dumps(invalid), "utf8")
+                pack(self.bundle, "助手", "家用", [], summary=src)
+            self.assertFalse(self.bundle.exists())
+        src.write_text(json.dumps([row]), "utf8")
+        conversation = self.base / "conversation.json"
+        conversation.write_text(json.dumps({"id": "c", "messages": [{"role": "user", "text": "old"}]}), "utf8")
+        for inputs, inventory, files in [([conversation], None, []), ([], src, []), ([], None, [("t", src)])]:
+            with self.assertRaisesRegex(ValueError, "单独打包"):
+                pack(self.bundle, "助手", "家用", inputs, inventory, files, summary=src)
+            self.assertFalse(self.bundle.exists())
+
+    def test_explicitly_missing_current_node_does_not_select_a_different_branch(self):
+        src = self.base / "conversations.json"
+        src.write_text(json.dumps({"id": "c", "current_node": "gone", "mapping": {
+            "remaining": {"message": {"role": "user", "text": "other branch"}}}}), "utf8")
+        pack(self.bundle, "助手", "家庭", [src])
+        self.assertEqual(inspect(self.bundle)["omissions"]["unknown_branch"], 1)
+        self.assertEqual([r["selected"] for r in self.rows() if r["kind"] == "message"], [False])
+
     def test_parallel_branches_and_archived_deepseek_keep_visible_content(self):
         def row(parent, role, value):
             return {"parent": parent, "message": {"author": {"role": role}, "content": {"parts": [value]}}}

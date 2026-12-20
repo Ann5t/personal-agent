@@ -23,7 +23,8 @@ import {ProjectActions} from "project-actions.slint";
 import {Destination} from "relocate.slint";
 import {Matches} from "find.slint";
 import {AssistantFeed} from "assistant.slint";
-import {ProjectBody, Asset, Note, Room, FindingWork} from "project.slint";
+import {ProjectBody, Asset, Note, Room, FindingWork, MaterialHint} from "project.slint";
+export { MaterialHint }
 import {FindingPanel} from "work.slint";
 import {Tool, NavHit} from "chrome.slint";
 import {Compose, ReadingTrack} from "compose.slint";
@@ -274,6 +275,8 @@ export component Chat inherits Window {
  }
  in property <[Asset]> assets;
  in property <[Asset]> shared-files;
+ in property<MaterialHint> material-hint;
+ private property<bool> has-project-files:root.active>0 && root.project>0 && root.shared-files.length>0 && !root.only-here;
  in property <[Asset]> local-files;
  in property <bool> waiting;
  in property <string> pending;
@@ -298,6 +301,9 @@ export component Chat inherits Window {
  in property <int> preview-id;
  in property<bool> evidence;
  in property<bool> personal-evidence;
+ in property<int> statement-entry;
+ private property<int> forget-entry;
+ changed statement-entry=>{root.forget-entry=0;}
  in property<bool> calculation;
  in property<[Turn]> exchange;
  in property <string> alternate;
@@ -308,7 +314,8 @@ export component Chat inherits Window {
  in property <int> last-part;
  in-out property <string> jump-error;
  in-out property <string> jump-text;
- private property <bool> can-jump:root.library && root.previewing && !root.evidence && !root.calculation
+ in property<bool> comparing;
+ private property <bool> can-jump:root.library && root.previewing && !root.evidence && !root.calculation && !root.comparing
     && root.preview-id>0 && root.last-part>(root.paged ? 1 : 0);
  function jump(){
     if root.can-jump && root.ready && root.connected && root.jump-text!="" {root.manage("jump",root.preview-id,root.jump-text);}
@@ -323,7 +330,7 @@ export component Chat inherits Window {
  in property <[Cue]> cues;
  in-out property <string> playing;
  private property <string> current-cue;
- changed previewing=>{root.enlarged=false;root.jump-text="";root.jump-error="";if !root.previewing && root.audio-player {root.manage("stop_audio",0,"");}}
+ changed previewing=>{root.forget-entry=0;root.enlarged=false;root.jump-text="";root.jump-error="";if !root.previewing && root.audio-player {root.manage("stop_audio",0,"");}}
  property <bool> enlarged:false;
 
 
@@ -1008,7 +1015,7 @@ export component Chat inherits Window {
      }
      if !root.on-project:Text {text:root.library && root.project>0 ? root.active-project.title : root.fresh && root.pane-height>410px && root.draft=="" ? "" : root.project>0 && root.main-width<=590px && root.active==0 ? root.active-project.title : root.title-text;overflow:elide;horizontal-alignment:left;vertical-alignment:center;font-size:15px;font-weight:600;color:Ink.text;horizontal-stretch:1;}
      if (!root.library || root.on-project) && root.can-changes && root.active==0 && !root.editing-project:Tool {
-        label:root.only-here?"仅用本对话":"只用本对话";selected:root.only-here;muted:!self.selected;
+        label:root.only-here?"仅本对话":root.on-project && root.main-width<380px?"限本次":"只用本对话";selected:root.only-here;muted:!self.selected;
         enabled:root.ready && root.connected;go=>{root.only-here=!root.only-here;root.save-draft(root.draft);}
      }
      if !root.library && root.active>0 && root.can-origins && root.current-folder!="trash" && root.main-width >= 330px:Tool {
@@ -1037,9 +1044,10 @@ export component Chat inherits Window {
          if Notebook.cards.length>0:Rectangle {x:parent.width/2 + 6px;y:parent.height/2 - 11px;width:6px;height:6px;border-radius:3px;background:Ink.accent;}
          go=>{Pick.clear-range();Notebook.collection();}
      }
-     if !root.library && root.local-files.length>0 && root.pending=="":Tool {
-         icon:@image-url("icons/document.svg");label:root.main-width>540px ? "对话附件 "+root.local-files.length : ""+root.local-files.length;
-         go=>{root.overview=false;root.library=true;}
+     if !root.library && (root.local-files.length>0 || root.has-project-files) && root.pending=="":Tool {
+         icon:@image-url("icons/document.svg");compact:root.main-width<400px;
+         label:root.has-project-files?"资料和附件":"对话附件 "+root.local-files.length;
+         go=>{root.overview=false;root.reviewing=root.local-files.length==0;root.library=true;}
      }
      if root.library && !root.on-project && !root.previewing:Tool {icon:@image-url("icons/close.svg");compact:true;label:"关闭";go=>{root.overview=false;root.close-reference();}}
      if !root.sidebar && !root.library:Tool {label:"新对话";icon:@image-url("icons/plus.svg");compact:true;enabled:root.ready;go=>{root.start-chat(0);}}
@@ -1077,6 +1085,21 @@ export component Chat inherits Window {
             for exchange-turn in root.exchange:ChatTurn {turn:exchange-turn;}
             Rectangle {height:18px;}
             if root.warning!="":Text {text:root.warning;color:Ink.dim;font-size:13px;wrap:word-wrap;}
+            if root.personal-evidence && root.statement-entry>0 && root.forget-entry==0:Tool {
+                wide:true;muted:true;label:"忘掉这条认识";enabled:root.ready;
+                go=>{root.forget-entry=root.statement-entry;}
+            }
+            if root.personal-evidence && root.statement-entry>0 && root.forget-entry==root.statement-entry:VerticalLayout {
+                padding-top:10px;spacing:6px;
+                Text {text:"移除各项目中同一句个人记忆，并保留指纹以阻止自动记回。其他说法可能仍在。原始对话和独立副本需另行清除，旧备份和已发出的内容无法收回。";
+                      font-size:14px;color:Ink.warning;wrap:word-wrap;}
+                HorizontalLayout {
+                    alignment:start;spacing:8px;
+                    Tool {label:"取消";go=>{root.forget-entry=0;}}
+                    Tool {label:"确认忘掉";danger:true;enabled:root.ready;
+                        go=>{root.manage("forget_statement",root.preview-id,""+root.forget-entry);root.forget-entry=0;}}
+                }
+            }
           }
         }
         ReadingTrack {transient:Ink.touch;dim:Ink.dim;viewport:previous.visible-height;extent:previous.content-height;offset:previous.content-y;
@@ -1149,6 +1172,9 @@ export component Chat inherits Window {
       }
     }
     materials:=ProjectBody {
+     hint:root.material-hint;active:root.active;
+     can-switch:root.has-project-files && root.local-files.length>0 && !root.overview;
+     switch-scope=>{root.reviewing=!root.reviewing;}
         supports-files:root.supports-files;
      visible:root.library && !root.previewing;
      width:parent.width;height:parent.height;
@@ -1363,6 +1389,14 @@ export component Chat inherits Window {
       Text {text:root.late-reply?"有答复仍按旧条件生成":root.change-count>1?root.change-count+" 处变动待核对":"这一步的依据有变动";
          font-size:14px;wrap:word-wrap;color:Ink.warning;vertical-alignment:center;horizontal-stretch:1;}
       Tool {label:"查看变动";enabled:root.ready && root.connected;go=>{Pick.clear-range();root.review-change("show");}}
+    }
+    if !root.library && root.active>0 && root.material-hint.room==root.active && root.writable
+       && root.change-count==0 && !root.busy && root.pending=="" && (root.material-hint.missing>0 || root.material-hint.id>0):HorizontalLayout {
+      padding-left:root.compose-inner;padding-right:root.compose-inner;spacing:4px;
+      Text {text:root.material-hint.missing>0?"锁定的原件已移除":root.material-hint.reads+" 轮读过 · "+root.material-hint.name;
+        font-size:13px;color:root.material-hint.missing>0?Ink.warning:Ink.dim;overflow:elide;vertical-alignment:center;horizontal-stretch:1;}
+      Tool {label:root.material-hint.missing>0?"核对资料":"要存入项目吗？";muted:true;enabled:root.ready;
+        go=>{root.overview=false;root.reviewing=root.material-hint.missing>0;root.library=true;}}
     }
     if root.file-notice!="":HorizontalLayout {
       Text {text:root.file-notice;wrap:word-wrap;color:Ink.warning;vertical-alignment:center;horizontal-stretch:1;}

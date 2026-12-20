@@ -37,8 +37,11 @@ fn bundle(rows: &[Value], account: &str, data: &[u8]) -> Result<Vec<u8>> {
         content.push('\n');
         file |= row["digest"].is_string();
     }
-    let meta = json!({"format":"personal-agent-history/1","provider":"Test","account":account,"counts":counts,"omissions":{},
+    let mut meta = json!({"format":"personal-agent-history/1","provider":"Test","account":account,"counts":counts,"omissions":{},
   "records_sha256":sha(content.as_bytes()),"objects":usize::from(file)});
+    if rows.iter().any(|r| r["state"] == "summary") {
+        meta["summary"] = true.into();
+    }
     zip.start_file("manifest.json", opt)?;
     zip.write_all(meta.to_string().as_bytes())?;
     zip.start_file("records.jsonl", opt)?;
@@ -338,5 +341,125 @@ fn same_project_title_gets_context_before_choosing_a_destination() -> Result<()>
     assert_ne!(a["snippet"], b["snippet"]);
     assert!(a["snippet"].as_str().unwrap().contains("Other"));
     assert!(b["snippet"].as_str().unwrap().contains("Current"));
+    Ok(())
+}
+
+#[test]
+fn summaries_are_unverified_and_only_the_chosen_note_enters_its_own_scope() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let s = Store::open(dir.path())?;
+    let db = &s.db;
+    let project = "summary:project:a";
+    let task = "summary:task:t";
+    let background = "summary:background:b";
+    let tail = format!("{}尾部的来源说明", "光".repeat(2600));
+    let mut rows = vec![
+        json!({"kind":"project","id":project,"title":"同名项目","role":"assistant","state":"summary","text":"甲的进展"}),
+        json!({"kind":"project","id":"summary:project:b","title":"同名项目","role":"assistant","state":"summary","text":"乙的进展"}),
+        json!({"kind":"task","id":task,"project":project,"title":"未完成项","role":"assistant","state":"summary","text":tail,"at":"时间未知"}),
+        json!({"kind":"memory","id":background,"title":"个人背景","role":"assistant","state":"summary","text":"我喜欢蓝色。"}),
+        json!({"kind":"memory","id":"summary:source:s","title":"来源说明","role":"assistant","state":"summary","text":"旧授权和脚本只供查阅"}),
+    ];
+    let data = bundle(&rows, "one", RAW)?;
+    let id = stage(db, "phone", &data)?;
+    assert_eq!(status(db, "phone", id)?["report"]["summary"], true);
+    assert_eq!(count(db, "old_current"), 0);
+    approved(db, "phone", id)?;
+    assert_eq!(count(db, "rooms") + count(db, "projects"), 0);
+    let bg = lookup(db, background);
+    assert!(activate::apply(db, bg, "adopt", &token(db, background)).is_err());
+    assert!(activate::apply(db, bg, "summary", &json!({})).is_err());
+    let detail = catalog::detail(db, lookup(db, task), 0)?;
+    assert_eq!(detail["at"], "时间未知");
+    assert_eq!(detail["project_id"], lookup(db, project));
+    let open = |uid| activate::apply(db, lookup(db, uid), "summary", &token(db, uid));
+    let t = open(task)?;
+    let room = t["room"].as_i64().unwrap();
+    assert_eq!(open(task)?["room"], room);
+    assert_eq!(count(db, "turns"), 1);
+    let (prompt, reply): (String, String) = db.query_row(
+        "SELECT t.prompt,t.reply FROM turns t JOIN old_links l ON t.seq=l.dest
+         WHERE l.kind='summary' AND t.room=? AND t.state='complete'",
+        [room],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    assert!(prompt.is_empty());
+    for text in ["尾部的来源说明", "未核实", "原件", "Test · one", "时间未知"] {
+        assert!(reply.contains(text), "{text}");
+    }
+    assert!(!reply.contains("进展") && !reply.contains("旧授权"));
+    assert_eq!(open(project)?["project"], t["project"]);
+    assert_ne!(open("summary:project:b")?["project"], t["project"]);
+    assert_eq!(open(background)?["project"], 0);
+    for table in ["personal", "waiting", "assets", "bindings", "old_bytes"] {
+        assert_eq!(count(db, table), 0, "{table}");
+    }
+    let old = lookup(db, task);
+    let stale = token(db, task);
+    rows[2]["text"] = "更正后的待办".into();
+    let updated = bundle(&rows, "one", RAW)?;
+    approved(db, "pc", stage(db, "pc", &updated)?)?;
+    assert!(activate::apply(db, old, "summary", &stale).is_err());
+    assert_ne!(open(task)?["room"], room);
+    catalog::forget(db, lookup(db, project), &token(db, project))?;
+    assert_eq!(count(db, "old_links WHERE kind='summary'"), 2);
+    assert_eq!(count(db, "turns"), 5); // Explicitly copied conversations are independent.
+    let again = stage(db, "second", &data)?;
+    assert_eq!(status(db, "second", again)?["report"]["removed"], 2);
+    approved(db, "second", again)?;
+    assert_eq!(count(db, "old_current"), 3);
+    assert_eq!(count(db, "old_history WHERE kind='task'"), 0);
+    Ok(())
+}
+
+#[test]
+fn summary_package_cannot_claim_user_words_or_smuggle_an_original() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let s = Store::open(dir.path())?;
+    let db = &s.db;
+    let mut rows = vec![
+        json!({"kind":"memory","id":"summary:background:b","role":"user","state":"summary","text":"我喜欢蓝色。"}),
+    ];
+    for attempt in 0..2 {
+        let id = stage(db, "phone", &bundle(&rows, "one", RAW)?)?;
+        assert_eq!(status(db, "phone", id)?["phase"], "failed");
+        assert_eq!(count(db, "old_data") + count(db, "old_bytes"), 0);
+        if attempt == 0 {
+            rows[0]["role"] = "assistant".into();
+            rows.push(fixture()[8].clone());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn switching_branches_does_not_reopen_an_earlier_copy_or_attach_sibling_files() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let s = Store::open(dir.path())?;
+    let db = &s.db;
+    let mut rows = fixture();
+    rows[5]["node"] = "alternate".into();
+    rows[6]["node"] = "chosen".into();
+    rows.push(
+        json!({"kind":"file","id":"other-file","chat":"c","project":"a","node":"alternate",
+        "title":"another.txt","digest":sha(RAW),"bytes":RAW.len()}),
+    );
+    approved(db, "pc", stage(db, "pc", &bundle(&rows, "one", RAW)?)?)?;
+    let id = lookup(db, "c");
+    assert_eq!(catalog::detail(db, id, 0)?["available"], 1);
+    let before = activate::apply(db, id, "with", &token(db, "c"))?;
+    assert_eq!(before["files"], 1);
+    rows[5]["selected"] = true.into();
+    rows[6]["selected"] = false.into();
+    approved(db, "pc", stage(db, "pc", &bundle(&rows, "one", RAW)?)?)?;
+    assert_eq!(catalog::detail(db, id, 0)?["available"], 2);
+    let after = activate::apply(db, id, "with", &token(db, "c"))?;
+    assert_ne!(before["room"], after["room"]);
+    assert_eq!(after["files"], 1);
+    assert_eq!(count(db, "turns WHERE reply='old answer'"), 1);
+    assert_eq!(
+        activate::apply(db, id, "with", &token(db, "c"))?["room"],
+        after["room"]
+    );
     Ok(())
 }

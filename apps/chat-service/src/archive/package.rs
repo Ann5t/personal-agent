@@ -20,6 +20,9 @@ pub(super) fn run(path: &Path, id: i64) {
             let hint = match err.to_string().as_str() {
                 "pending" => "同一来源有一份待核对的迁入包。请先完成或取消它。",
                 "removed" => "此来源已清除。旧包不会恢复它。",
+                "summary" => {
+                    "交接摘要只能包含旧助手整理的背景、进度、未完成项和来源说明。请单独重新打包。"
+                }
                 "version" => "不支持此版本。请用同版打包工具重新生成。",
                 "size" => "文件过大。请分成较小的迁入包。",
                 _ => "未迁入。请在本机检查原包、剩余空间和校验结果，重新选择文件。",
@@ -77,6 +80,7 @@ fn label<'a>(row: &'a Value, key: &str) -> Result<&'a str> {
 
 #[derive(Default)]
 struct Stats {
+    summary: bool,
     counts: BTreeMap<String, u64>,
     objects: HashMap<String, u64>,
     added: u64,
@@ -103,6 +107,30 @@ impl Stats {
             !uid.is_empty() && KINDS.contains(&kind) && ordinal >= 0,
             "record"
         );
+        if self.summary {
+            let namespace = match kind {
+                "memory" => {
+                    uid.starts_with("summary:background:") || uid.starts_with("summary:source:")
+                }
+                "project" => uid.starts_with("summary:project:") && project.is_empty(),
+                "task" => uid.starts_with("summary:task:"),
+                _ => false,
+            };
+            ensure!(
+                field("state")? == "summary"
+                    && role == "assistant"
+                    && namespace
+                    && (project.is_empty() || project.starts_with("summary:project:"))
+                    && !body.trim().is_empty()
+                    && row.as_object().is_some_and(|fields| fields.keys().all(|k| {
+                        matches!(
+                            k.as_str(),
+                            "kind" | "id" | "title" | "text" | "role" | "state" | "at" | "project"
+                        )
+                    })),
+                "summary"
+            );
+        }
         if kind == "message" {
             ensure!(
                 !chat.is_empty() && !body.is_empty() && matches!(role, "user" | "assistant"),
@@ -183,7 +211,10 @@ fn records(
     zip: &mut ZipArchive<File>,
     meta: &Value,
 ) -> Result<Stats> {
-    let mut stats = Stats::default();
+    let mut stats = Stats {
+        summary: meta["summary"] == true,
+        ..Stats::default()
+    };
     let mut input = BufReader::new(zip.by_name("records.jsonl")?);
     let mut hash = Sha256::new();
     let mut line = Vec::new();
@@ -313,7 +344,7 @@ fn read(db: &Connection, id: i64) -> Result<()> {
     for (sha, size) in &stats.objects {
         object(db, &mut zip, sha, *size)?
     }
-    let report = json!({"counts":stats.counts,"objects":stats.objects.len(),
+    let report = json!({"summary":stats.summary,"counts":stats.counts,"objects":stats.objects.len(),
   "added":stats.added,"removed":stats.removed,"duplicates":stats.duplicates,"revisions":stats.revisions,
   "clues":stats.clues,"omissions":meta["omissions"]});
     let tx = db.unchecked_transaction()?;

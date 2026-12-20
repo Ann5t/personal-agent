@@ -6,6 +6,9 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
+mod choices;
+pub(crate) use choices::{compare_offer, excluded, missing, suggestions, visible};
+
 #[cfg(test)]
 mod tests;
 
@@ -51,7 +54,7 @@ pub fn schema(db: &Connection) -> Result<()> {
       INSERT OR IGNORE INTO version_members(asset,number)
          SELECT id,0 FROM assets WHERE room IS NULL AND project>0 AND kind!='loading'
          ORDER BY id;")?;
-    Ok(())
+    choices::schema(db)
 }
 
 #[derive(Clone)]
@@ -262,7 +265,12 @@ impl<'a> Cursor<'a> {
                 _ => break,
             }
         }
-        Ok(format!("第 {number} 份 · 第 {line} 行\n{text}"))
+        let label = if number == 0 {
+            "对话附件".to_owned()
+        } else {
+            format!("第 {number} 份")
+        };
+        Ok(format!("{label} · 第 {line} 行\n{text}"))
     }
 }
 fn difference(db: &Connection, a: &File, b: &File) -> Result<String> {

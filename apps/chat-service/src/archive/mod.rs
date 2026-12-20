@@ -47,10 +47,17 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
  CREATE TABLE IF NOT EXISTS old_removed(source TEXT,kind TEXT,uid TEXT,PRIMARY KEY(source,kind,uid)) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS old_links(source TEXT,kind TEXT,uid TEXT,dest INTEGER NOT NULL,
  PRIMARY KEY(source,kind,uid)) WITHOUT ROWID;
+ CREATE INDEX IF NOT EXISTS old_destinations ON old_links(kind,dest);
  CREATE TABLE IF NOT EXISTS old_copies(asset INTEGER PRIMARY KEY, source TEXT NOT NULL,uid TEXT NOT NULL);
  CREATE TRIGGER IF NOT EXISTS old_drop_copy AFTER DELETE ON assets BEGIN DELETE FROM old_copies WHERE asset=old.id; END;
  CREATE TRIGGER IF NOT EXISTS old_drop_room AFTER DELETE ON rooms BEGIN
  DELETE FROM old_links WHERE kind IN ('chat','with','memory') AND dest=old.id;
+ END;
+ CREATE TRIGGER IF NOT EXISTS old_drop_summary_turn AFTER DELETE ON turns BEGIN
+ DELETE FROM old_links WHERE kind='summary' AND dest=old.seq;
+ END;
+ CREATE TRIGGER IF NOT EXISTS old_drop_summary_source AFTER DELETE ON old_data WHEN old.state='summary' BEGIN
+ DELETE FROM old_links WHERE source=old.source AND kind='summary' AND uid=CAST(old.id AS TEXT);
  END;
  CREATE TRIGGER IF NOT EXISTS old_drop_project AFTER DELETE ON projects BEGIN
  DELETE FROM old_links WHERE kind='project' AND dest=old.id;
@@ -64,6 +71,11 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
  CREATE VIEW IF NOT EXISTS old_current AS
  SELECT h.* FROM old_history h WHERE NOT EXISTS (
  SELECT 1 FROM old_history n WHERE n.source=h.source AND n.kind=h.kind AND n.uid=h.uid AND n.id>h.id);
+ CREATE VIEW IF NOT EXISTS old_branch_files AS
+ SELECT f.* FROM old_current f WHERE f.kind='file' AND
+ (f.chat='' OR f.node='' OR EXISTS(SELECT 1 FROM old_current m WHERE m.source=f.source
+ AND m.kind='message' AND m.chat=f.chat AND m.node=f.node AND m.selected
+ AND (m.project='' OR f.project='' OR m.project=f.project)));
  -- A process interruption is resumable from the acknowledged input.
  DELETE FROM old_data WHERE pack IN (SELECT id FROM old_packs WHERE phase='read');
  UPDATE old_packs SET phase='parts',source='',label='',report='{}' WHERE phase='read';
@@ -136,6 +148,16 @@ fn status(db: &Connection, device: &str, id: i64) -> Result<Value> {
 
 fn approved(db: &Connection, device: &str, id: i64) -> Result<Value> {
     let tx = db.unchecked_transaction()?;
+    // Keep earlier local conversations, but do not reopen one as if it still
+    // contained the selected branch. Duplicate rows never reach this pack.
+    tx.execute(
+        "DELETE FROM old_links WHERE kind IN ('chat','with')
+         AND source=(SELECT source FROM old_packs WHERE id=?1 AND device=?2 AND phase='review')
+         AND uid IN (SELECT d.chat FROM old_data d WHERE d.pack=?1 AND d.kind='message'
+           AND (d.selected OR EXISTS(SELECT 1 FROM old_current m WHERE m.source=d.source
+             AND m.kind='message' AND m.uid=d.uid AND m.selected)))",
+        params![id, device],
+    )?;
     ensure!(tx.execute("UPDATE old_packs SET phase='ready' WHERE id=? AND device=? AND phase IN ('review','ready')",params![id,device])?==1,"pending");
     tx.commit()?;
     status(db, device, id)
@@ -324,7 +346,9 @@ impl Session {
                     ensure!(self.archive_job.is_none(), "busy");
                     catalog::forget(db, id, v)
                 }
-                "chat" | "with" | "project" | "adopt" => activate::apply(db, id, action, v),
+                "chat" | "with" | "project" | "adopt" | "summary" => {
+                    activate::apply(db, id, action, v)
+                }
                 _ => bail!("action"),
             }
         })();
