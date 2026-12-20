@@ -340,3 +340,191 @@ fn price_compatibility_and_field_limits_survive_every_export() -> Result<()> {
     assert!(p["checks"].as_array().unwrap().is_empty());
     Ok(())
 }
+
+fn study_pair(start: usize) -> Value {
+    let q = |i| {
+        json!({"asset":1,"part":i,"task":format!("在条件 {i} 下求读数。"),
+        "formula":["量除以时间","量乘以时间"],"condition":["同一段时间","任意时长"],
+        "answer":[format!("答案{i}"),"以上都不对"],"why":format!("对照例题 {i}，检查分母。")})
+    };
+    json!({"topic":"平均值","difficulty":"基础","questions":[q(start),q(start+1)]})
+}
+
+fn papers(db: &Connection, turn: i64) -> Result<Value> {
+    db.execute("INSERT INTO assets(id,room,turn,project,kind,name,pages,sections) VALUES(1,1,?,0,'pdf','讲义&原文.pdf',100,100)",[turn])?;
+    db.execute("INSERT INTO uploads VALUES(1,'desk',?)", ["7".repeat(64)])?;
+    for page in 1..=100 {
+        db.execute(
+            "INSERT INTO passages VALUES(1,?1,?1,?1,?2,'')",
+            params![
+                page,
+                format!("第{page}课《速度》 [10:05] 原文 <script>fetch('/x')</script>")
+            ],
+        )?;
+    }
+    Ok(
+        json!({"action":"guide","goal":"期末查阅","feedback":"界面越看越烦",
+        "materials":[{"asset":1}],
+        "notes":[{"asset":1,"part":99,"topic":"平均速度","keys":"速度、比值","formula":"总路程 / 时间","condition":"时长非零","explain":"先把单位换成秒"}],
+        "pairs":[study_pair(45),study_pair(99)]}),
+    )
+}
+
+fn study_owner(s: &Store, req: &Value) -> Value {
+    let mut v = req.clone();
+    v["room"] = json!(1);
+    v["project"] = json!(0);
+    if v["action"].is_null() {
+        v["action"] = json!("study");
+    }
+    command(&mut Worker::default(), &s.db, 1, 0, "desk", &v)
+}
+
+#[test]
+fn hundred_page_print_pair_keeps_every_page_and_never_exposes_held_questions() -> Result<()> {
+    let (_root, s, turn) = case()?;
+    let db = &s.db;
+    let v = papers(db, turn)?;
+    let mut bad = v.clone();
+    bad["feedback"] = json!("杜撰反馈");
+    assert!(call(db, 1, turn, &bad).is_err());
+    let record = call(db, 1, turn, &v)?;
+    let id = &record["id"];
+    assert_eq!(id, &call(db, 1, turn, &v)?["id"]);
+    let read = call(db, 1, turn, &json!({"action":"read"}))?.to_string();
+    for private in ["答案99", "条件 100", "对照例题", "<script>"] {
+        assert!(!read.contains(private));
+    }
+    s.finish(turn, "已整理两版", "complete")?;
+    for edition in ["a", "b"] {
+        let response = study_owner(&s, &json!({"id":id,"cmd":edition}));
+        let html = response["download"]["html"].as_str().unwrap();
+        assert!(!html.contains("<script>"));
+        assert!(!html.contains("答案99"));
+        for i in 1..=100 {
+            assert!(html.contains(&format!("第{i}课《速度》")));
+        }
+        assert!(html.contains("[10:05]") && html.contains("讲义&amp;原文.pdf"));
+        assert_eq!(html.contains("先把单位换成秒"), edition == "b");
+        assert!(html.contains("界面越看越烦"));
+        assert_eq!(
+            html.matches("<section ").count() as i64,
+            response["download"]["pages"].as_i64().unwrap()
+        );
+    }
+    db.execute("DELETE FROM assets WHERE id=1", [])?;
+    assert_eq!(study_owner(&s, &json!({"id":id,"cmd":"b"}))["ok"], false);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM study_books", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn study_tries_are_counterbalanced_and_retries_do_not_erase_a_wrong_first_page() -> Result<()> {
+    let (_root, mut s, turn) = case()?;
+    let db = &s.db;
+    let mut v = papers(db, turn)?;
+    v["pairs"][1]["questions"][0]["task"] = v["pairs"][0]["questions"][0]["task"].clone();
+    assert!(call(db, 1, turn, &v).is_err());
+    v["pairs"][1] = study_pair(99);
+    let id = call(db, 1, turn, &v)?["id"].clone();
+    s.finish(turn, "两组", "complete")?;
+    let mut rev = 0;
+    for (i, edition) in ["a", "b", "b", "a"].into_iter().enumerate() {
+        let req = |cmd: &str, choice: i64, revision: i64| json!({"id":id,"cmd":cmd,"choice":choice,"revision":revision});
+        let mut p = study_owner(&s, &req("begin", 0, rev));
+        assert_eq!(p["ok"], true);
+        rev += 1;
+        let ui = &p["notes"][0]["study"];
+        assert_eq!(ui["edition"], edition);
+        assert_eq!(ui["stage"], "page");
+        assert!(!p.to_string().contains("对照例题"));
+        let first = req("page", 1, rev);
+        p = study_owner(&s, &first);
+        rev += 1;
+        assert_eq!(study_owner(&s, &first)["ok"], false);
+        for phase in ["formula", "condition", "answer"] {
+            assert_eq!(p["notes"][0]["study"]["stage"], phase);
+            p = study_owner(&s, &req("pick", 1, rev));
+            assert_eq!(p["ok"], true);
+            rev += 1;
+        }
+        if i < 3 {
+            assert!(!p.to_string().contains("对照例题"));
+        }
+    }
+    let last = study_owner(&s, &json!({"action":"list"}));
+    let ui = &last["notes"][0]["study"];
+    assert_eq!(ui["stage"], "review");
+    assert_eq!(ui["attempts"][0]["page"], 1);
+    assert_eq!(ui["attempts"][0]["located"], false);
+    assert_eq!(ui["attempts"].as_array().unwrap().len(), 4);
+    assert_eq!(ui["versions"]["a"]["found"], 0);
+    assert_eq!(
+        study_owner(
+            &s,
+            &json!({"id":id,"cmd":"cause","revision":rev,"choice":3})
+        )["ok"],
+        true
+    );
+    let turn = s.begin("private-room", "请根据误翻情况改进资料")?;
+    let summary = call(&s.db, 1, turn, &json!({"action":"read"}))?;
+    assert_eq!(
+        summary["notes"][0]["completedStudy"]["attempts"][0]["ownerNote"],
+        "关键词"
+    );
+    assert!(!summary.to_string().contains("答案45"));
+    assert!(!summary.to_string().contains("条件 45"));
+
+    assert_eq!(
+        study_owner(&s, &json!({"id":id,"cmd":"begin","revision":rev}))["ok"],
+        false
+    );
+    Ok(())
+}
+
+#[test]
+fn long_passages_keep_their_entire_printed_locator_and_seen_items_leave_the_pair() -> Result<()> {
+    let (_root, s, turn) = case()?;
+    let mut v = papers(&s.db, turn)?;
+    s.db.execute(
+        "UPDATE passages SET body=? WHERE part=45",
+        ["长段落".repeat(900)],
+    )?;
+    v["pairs"].as_array_mut().unwrap().truncate(1);
+    let id = call(&s.db, 1, turn, &v)?["id"].as_i64().unwrap();
+    let raw: String = s.db.query_row(
+        "SELECT questions FROM study_books WHERE note=?",
+        [id],
+        |r| r.get(0),
+    )?;
+    let q: Value = serde_json::from_str(&raw)?;
+    let q = &q[0];
+    let end = q["until"].as_i64().unwrap();
+    assert!(end > q["page"].as_i64().unwrap());
+    s.finish(turn, "已排版", "complete")?;
+    for (rev, (cmd, val)) in [
+        ("begin", 0),
+        ("page", end),
+        ("pick", 1),
+        ("pick", 1),
+        ("pick", 1),
+        ("begin", 0),
+        ("seen", 0),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let p = study_owner(&s, &json!({"id":id,"cmd":cmd,"choice":val,"revision":rev}));
+        assert_eq!(p["ok"], true);
+    }
+    let p = study_owner(&s, &json!({"action":"list"}));
+    let result = &p["notes"][0]["study"];
+    assert_eq!(result["versions"]["a"]["tested"], 0);
+    assert_eq!(result["attempts"][0]["located"], true);
+    assert_eq!(result["attempts"][1]["excluded"], true);
+    Ok(())
+}

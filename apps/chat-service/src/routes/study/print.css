@@ -1,0 +1,20 @@
+@page{size:A4;margin:0}
+*{box-sizing:border-box}
+body{margin:0;background:#e4e9e6;color:#182d2a;font:10.8pt/1.55 "Noto Sans CJK SC","Microsoft YaHei","PingFang SC",sans-serif}
+section{margin:6mm auto;width:210mm;height:296mm;padding:14mm 17mm 12mm;background:white;break-after:page;display:grid;grid-template-rows:33mm minmax(0,1fr) 11mm}
+section:last-child{break-after:auto}
+header{border-top:1.1mm solid #22584d;padding-top:2mm}
+header span,header p,footer,.small{font-size:9pt;color:#3c635b}
+h1{margin:1mm 0;font-weight:650;font-size:14pt;line-height:1.35}
+header p{margin:0}
+main div{height:6.85mm;line-height:6.85mm;white-space:pre}
+.key{font-weight:700;color:#194f43}
+.hint{border-left:.7mm solid #578b7f;padding-left:3mm;color:#194f43}
+.entry,footer{display:flex;align-items:center;justify-content:space-between;border-bottom:.2mm solid #c5d3cd}
+.entry{height:9.7mm;font-size:10.4pt}
+.entry b,footer b{font-weight:400}
+.entry span,footer span{font-weight:650;font-variant-numeric:tabular-nums}
+footer{border-top:.4mm solid #7c9b93;border-bottom:none}
+a{color:inherit;text-decoration:none}
+@media screen{a:hover{color:#125b4e;text-decoration:underline}}
+@media print{html,body,section{background:white;margin:0}section{break-inside:avoid}}

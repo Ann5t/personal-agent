@@ -1,6 +1,7 @@
 //! Viewer-local selection. Only a matching service receipt changes a choice.
 use super::*;
 mod records;
+mod study;
 fn n(v: &Value) -> i32 {
     v.as_i64()
         .and_then(|x| x.try_into().ok())
@@ -20,6 +21,9 @@ fn line(title: &str, body: &str) -> RouteLine {
 fn note(v: &Value) -> RouteCard {
     if v["document"]["kind"] == "test" {
         return records::card(v);
+    }
+    if v["document"]["kind"] == "guide" {
+        return study::card(v);
     }
     let d = &v["document"];
     let choice = n(&v["choice"]);
@@ -205,6 +209,11 @@ pub fn receive(ui: &Chat, v: &Value) {
     {
         return;
     }
+    let downloaded = if !p.download.is_empty() && v["ok"] == true {
+        Some(study::save(ui, &p, &v["download"]))
+    } else {
+        None
+    };
     let mut items = v["notes"]
         .as_array()
         .into_iter()
@@ -231,7 +240,9 @@ pub fn receive(ui: &Chat, v: &Value) {
             .cloned()
             .unwrap_or_default(),
         records: Rc::new(VecModel::from(items)).into(),
-        notice: if v["ok"] == true {
+        notice: if let Some(message) = downloaded {
+            message
+        } else if v["ok"] == true {
             ""
         } else {
             "条件已变或服务忙，操作未确认。请核对最新记录。"
@@ -270,6 +281,11 @@ fn request(ui: &Chat, mut v: Value, focus: i32, cursor: i32) {
         focus,
         cursor,
         key: ticket.as_str().into(),
+        download: if matches!(v["cmd"].as_str(), Some("a" | "b")) {
+            t(&v["cmd"]).into()
+        } else {
+            Default::default()
+        },
         ..p
     });
     if !ui.get_connected() || !write(v) {
@@ -314,6 +330,37 @@ pub fn install(ui: &Chat) {
             "open" | "newest" => request(&ui, json!({"action":"list"}), 0, 0),
             "reload" => request(&ui, json!({"action":"list"}), p.focus, p.cursor),
             "more" => request(&ui, json!({"action":"list"}), 0, p.next),
+            cmd if cmd.starts_with("study-")
+                && p.opened
+                && p.focus == order
+                && p.room == ui.get_active()
+                && p.project == ui.get_project()
+                && p.selected.study =>
+            {
+                let mut cmd = &cmd[6..];
+                let mut number = choice;
+                if let Some(value) = cmd.strip_prefix("page/") {
+                    let Ok(page) = value.trim().parse::<i32>() else {
+                        p.notice = "请输入本册上的页码。".into();
+                        ui.set_route_page(p);
+                        return;
+                    };
+                    if page < 1 || page > p.selected.limit {
+                        p.notice = "页码不在本册范围内，请核对页脚。".into();
+                        ui.set_route_page(p);
+                        return;
+                    }
+                    number = page;
+                    cmd = "page";
+                }
+                request(
+                    &ui,
+                    json!({"action":"study","id":p.selected.id,"revision":p.selected.version,
+                        "cmd":cmd,"choice":number}),
+                    order,
+                    p.cursor,
+                );
+            }
             "allow" | "dismiss" | "prefer"
                 if p.opened
                     && p.focus == order

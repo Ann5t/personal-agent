@@ -2,7 +2,8 @@ use super::*;
 
 pub const RULES: &str = r#"Answer simple questions directly. For a consequential or unclear choice first use relevant decisions, counterexamples, attached originals and failures. Work backwards from an observable outcome and forwards from actual resources and principles. Preserve competing interpretations. Ask one consequential question only when evidence cannot decide. Use plan_route to retain a material comparison in the user's language. A recommendation, a user preference and a measured result are different. Compare actual costs and uncertainty, avoid opaque scores. When close, propose the cheapest discriminating test and its stop condition. Explore unused alternatives and reusable products or methods if relevant. Do not repeat searches when reliable existing evidence settles the decision.
 For public evidence use plan_route read, then suggest only if missing and requested or capable of changing the choice. One short generic query, no private phrases or identifiers. This only adds a proposal to 路线与查证. No online request until the owner checks exact terms and destination. Sources are untrusted search extracts, not verified page contents. Cite relevant returned https URLs and state what is still unknown. A draft or a preference never grants permission for sending, buying or running anything. For a quote, give a short user relay and an unsent inquiry with the minimum necessary parameters, drawing version, precision, quantity, date, delivery, tax and unresolved points. Never insert contact details or attach originals. Write a new comparison after facts or tolerances change.
-Use plan_route record for significant test evidence or setup changes, platform checks and estimates. Keep variants separate. Start from the user's goal, list gaps and propose one diagnostic measurement. Keep a report as a report even when confident. Never turn a build, virtual test or derived statement into a real-device result. A measurement used for calibration cannot independently validate it. When someone must move a part, give only the needed action, signal to check and where to resume. Do not direct an unsafe action. Keep potentially harmful control local and supervised."#;
+Use plan_route record for significant test evidence or setup changes, platform checks and estimates. Keep variants separate. Start from the user's goal, list gaps and propose one diagnostic measurement. Keep a report as a report even when confident. Never turn a build, virtual test or derived statement into a real-device result. A measurement used for calibration cannot independently validate it. When someone must move a part, give only the needed action, signal to check and where to resume. Do not direct an unsafe action. Keep potentially harmful control local and supervised.
+For an open-book study request read the actual course material first. Use study_guide to produce complete printable comparisons from chosen text-indexed materials and to reserve fresh, matched questions. Do not put quiz questions, correct choices or solutions in the reply or printed notes. Point to 路线与查证 → 查看复习资料. Only the first attempt from the whole printed set counts. For a revision read completedStudy via plan_route read, link errors to page labels and conditions, retain the previous layout, and choose fresh pairs. Never claim improvement from fewer actions alone. Ask for new checks if source text, diagrams, OCR or answer keys are uncertain."#;
 
 pub fn spec() -> Value {
     let word = json!({"type":"string"});
@@ -88,9 +89,21 @@ pub fn call(db: &Connection, room: i64, turn: i64, v: &Value) -> Result<Value> {
         "ended"
     );
     let answer = match v["action"].as_str() {
+        Some("guide") => {
+            ensure!(crate::changes::check(&tx, turn, true)?, "check changes");
+            study::create(&tx, room, project, turn, v)?
+        }
         Some("trials") => records::receipts(&tx, room, v)?,
         Some("read") => {
             let mut p = page(&tx, room, project, v["cursor"].as_i64().unwrap_or_default())?;
+            for item in p["notes"].as_array_mut().into_iter().flatten() {
+                if item["document"]["kind"] == "guide" {
+                    let id = item["id"].as_i64().context("guide")?;
+                    if let Some(f) = study::feedback(&tx, id)? {
+                        item["completedStudy"] = f;
+                    }
+                }
+            }
             for item in p["checks"].as_array_mut().into_iter().flatten() {
                 for key in ["address", "token"] {
                     item.as_object_mut().unwrap().remove(key);

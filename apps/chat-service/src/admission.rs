@@ -92,6 +92,7 @@ impl Pending {
             recall::spec(),
             crate::changes::spec(),
             crate::routes::spec(),
+            crate::routes::guide_spec(),
             personal::spec(),
             execution::spec(),
             execution::lab::spec(),

@@ -869,7 +869,9 @@ impl Session {
                     v,
                 );
                 result["key"] = json!(v["key"].as_str().filter(|s| s.len() <= 80));
-                let changed = result["ok"] == true && v["action"] != "list";
+                let changed = result["ok"] == true
+                    && v["action"] != "list"
+                    && !matches!(v["cmd"].as_str(), Some("a" | "b"));
                 self.notify(result)?;
                 if changed {
                     self.routes_changed(active);
@@ -1728,14 +1730,19 @@ impl Session {
         }
         if m["method"] == "item/tool/call" {
             let p = &m["params"];
-            if p["tool"] == "plan_route" {
+            if matches!(p["tool"].as_str(), Some("plan_route" | "study_guide")) {
                 let job = p["threadId"]
                     .as_str()
                     .and_then(|id| self.jobs.get(id))
                     .filter(|g| p["turnId"] == g.turn && g.stop.is_none())
                     .map(|g| (g.room, g.seq));
                 let answer = job.and_then(|(room, seq)| {
-                    routes::call(&self.db.db, room, seq, &p["arguments"]).ok()
+                    let mut args = p["arguments"].clone();
+                    if p["tool"] == "study_guide" {
+                        args.as_object_mut()?
+                            .insert("action".into(), json!("guide"));
+                    }
+                    routes::call(&self.db.db, room, seq, &args).ok()
                 });
                 if let Some((room, seq)) = job
                     && answer.is_some()

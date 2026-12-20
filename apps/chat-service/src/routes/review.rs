@@ -145,17 +145,27 @@ pub fn command(
             v["room"] == room && v["project"] == project && crate::projects::active(db, project)?,
             "scope"
         );
+        let mut file = None;
         match v["action"].as_str() {
+            Some("study") => {
+                file = study::command(db, room, project, device, v)?;
+            }
             Some("allow") => worker.start(db, room, project, device, v)?,
             Some("prefer" | "dismiss") => choose(db, room, project, device, v)?,
             Some("list") => {}
             _ => anyhow::bail!("invalid action"),
         }
-        page(db, room, project, cursor)
+        let mut p = page(db, room, project, cursor)?;
+        study::attach(db, &mut p)?;
+        if let Some(f) = file {
+            p["download"] = f;
+        }
+        Ok(p)
     };
     action().unwrap_or_else(|_| {
         let mut p = page(db, room, project, cursor)
             .unwrap_or_else(|_| json!({"event":"routes","room":room,"project":project}));
+        let _ = study::attach(db, &mut p);
         p["ok"] = json!(false);
         p
     })
@@ -173,6 +183,10 @@ pub fn context(db: &Connection, room: i64) -> Result<Option<Value>> {
     while let Some(r) = rows.next()? {
         if let Some(id) = r.get::<_, Option<i64>>(0)? {
             let n = note(db, id)?;
+            if n["document"]["kind"] == "guide" {
+                items.push(json!({"print":id,"goal":n["document"]["goal"],"coverage":n["document"]["judgement"]}));
+                continue;
+            }
             let choice = n["choice"].as_u64().unwrap_or_default() as usize;
             if n["document"]["kind"] == "test" {
                 items.push(json!({"evidence":id,"goal":n["document"]["goal"],"origin":n["document"]["source"]["label"],

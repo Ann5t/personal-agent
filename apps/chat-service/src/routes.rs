@@ -6,6 +6,8 @@ mod lookup;
 mod model;
 mod records;
 mod review;
+mod study;
+pub(crate) use study::spec as guide_spec;
 
 // Used only by the separate, owner-invoked CLI experiment with a reviewed
 // query file. There is no equivalent raw dispatch op on a device connection.
@@ -30,6 +32,7 @@ pub use review::{command, context, summary};
 
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch(include_str!("routes/schema.sql"))?;
+    db.execute_batch(include_str!("routes/study/schema.sql"))?;
     Ok(())
 }
 
