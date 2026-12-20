@@ -5,6 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 mod draft;
+mod exams;
 mod recall;
 mod review;
 #[cfg(test)]
@@ -17,6 +18,12 @@ pub const RULES: &str = r#"Use method_book when earlier practice, a correction, 
 
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch(include_str!("methods/schema.sql"))?;
+    db.execute(
+        "INSERT INTO method_environment VALUES(1,?,?) ON CONFLICT(id)
+        DO UPDATE SET service=excluded.service,model=excluded.model
+        WHERE service!=excluded.service OR model!=excluded.model",
+        (env!("CARGO_PKG_VERSION"), crate::MODEL),
+    )?;
     Ok(())
 }
 

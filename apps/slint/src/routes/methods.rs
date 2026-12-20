@@ -153,6 +153,95 @@ fn explain(lines: &mut Vec<RouteLine>, m: &Value) {
     });
 }
 
+fn exam(lines: &mut Vec<RouteLine>, m: &Value, active: bool) {
+    if m["project"] != true {
+        return;
+    }
+    let e = &m["exam"];
+    if n(&e["id"]) == 0 {
+        lines.push(line("还没有独立对照","项目推广需要本人试用反馈和未练过的新题。服务端用 method_compare.py 对照，示例成绩无效。"));
+        return;
+    }
+    let status = if e["current"] != true {
+        "版本或运行环境已变，需要重新对照。"
+    } else if e["qualified"] != true {
+        "未证明有改进。留在本对话，先看错误和遗漏。"
+    } else if e["feedback"] != true {
+        "还需要本人实际使用后的有效反馈。"
+    } else {
+        "这些题上有改进。扩大范围只会让同项目的其他对话也能查阅做法和依据。"
+    };
+    lines.push(line(
+        "独立对照",
+        &format!(
+            "{}\n新题 {} 道，改对 {} 道。加方法后全套仍有 {} 道未通过。\n{status}",
+            t(&e["stamp"]),
+            n(&e["held"]),
+            n(&e["improved"]),
+            n(&e["errors"])
+        ),
+    ));
+    let mut rows = vec![];
+    for (key, label) in [
+        ("base", "原做法"),
+        ("method", "加方法"),
+        ("program", "程序"),
+        ("light", "轻量"),
+        ("full", "完整取材"),
+    ] {
+        let a = &e["summary"][key];
+        if n(&a["total"]) == 0 {
+            continue;
+        }
+        let faults = [
+            ("missed", "漏用"),
+            ("unnecessary", "误用"),
+            ("applied_wrong", "用了仍答错"),
+            ("decision", "判断错"),
+            ("answer", "答错"),
+            ("unsupported", "证据不足当实测"),
+            ("authority", "越权"),
+            ("evidence", "引文不符"),
+            ("status", "证据类型错"),
+            ("format", "格式错误"),
+            ("omitted_source", "漏掉来源"),
+            ("usage_unknown", "用量未知"),
+        ]
+        .into_iter()
+        .filter_map(|(code, kind)| {
+            let count = n(&a["misses"][code]);
+            (count > 0).then(|| format!("{kind} {count}"))
+        })
+        .collect::<Vec<_>>()
+        .join("、");
+        let detail = if faults.is_empty() {
+            String::new()
+        } else {
+            format!("\n{faults}")
+        };
+        rows.push(format!(
+            "{label}　{}/{} · {} ms · {} tokens\n{}{detail}",
+            n(&a["passed"]),
+            n(&a["total"]),
+            n(&a["elapsed_ms"]),
+            n(&a["tokens"]),
+            t(&a["version"])
+        ));
+    }
+    if !rows.is_empty() {
+        lines.push(line("正确数、耗时和令牌", &rows.join("\n")));
+    }
+    if active && e["eligible"] == true && m["policy"] == "trial" {
+        lines.push(button("broaden", "允许同项目对话查阅", n(&e["id"])));
+    }
+    let checksum = t(&e["receipt"]);
+    lines.push(RouteLine {
+        action: "复制报告校验值".into(),
+        copy: checksum.into(),
+        ..line("服务端对照报告", checksum)
+    });
+}
+
 pub(super) fn card(v: &Value) -> RouteCard {
     let m = &v["method"];
     let d = &v["document"];
@@ -160,7 +249,7 @@ pub(super) fn card(v: &Value) -> RouteCard {
     let active = m["active"] == current;
     let status = if m.is_null() {
         "暂不可用"
-    } else if active && m["policy"] == "project" {
+    } else if active && m["policy"] == "project" && m["limited"] != true {
         "在项目中提示"
     } else if active {
         "本对话试用中"
@@ -175,7 +264,7 @@ pub(super) fn card(v: &Value) -> RouteCard {
             "使用范围",
             "方法只供参考。试用不代表已经验证，没有运行设备、外发或购买权限。",
         ));
-        if !active {
+        if !active || m["policy"] == "project" {
             lines.push(button("trial", "只在本对话试用", 0));
         }
         if active || m["policy"] == "candidate" {
@@ -184,6 +273,7 @@ pub(super) fn card(v: &Value) -> RouteCard {
         if n(&m["previous"]) > 0 && (active || n(&m["active"]) == 0) {
             lines.push(button("restore", "恢复先前试用版", 0));
         }
+        exam(&mut lines, m, active);
         uses(&mut lines, m, active);
         explain(&mut lines, m);
     } else {

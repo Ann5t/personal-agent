@@ -20,6 +20,9 @@ case "${1:-}" in
  history)
     shift
     exec python3 -B "$base/bin/assistant_archive.py" "$@" ;;
+ compare-method)
+    shift
+    exec python3 -B "$base/bin/method_compare.py" "$@" ;;
  trace)
     shift
     exec python3 -B "$base/bin/task_trace.py" "$base" "$@" ;;
@@ -32,7 +35,7 @@ case "${1:-}" in
     mkdir -p "$base/bin" "$db"
     install -m 700 "${2:-$(dirname "$0")/agent-chat-service}" "$base/bin/service.new"
     mv -f "$base/bin/service.new" "$app"
-    for helper in pa_maintenance.py assistant_archive.py task_trace.py media_job.py mineru_job.py mineru_archive.py project_review.py memory_discovery.py discovery_job.py notification_review.py history_terms.py explore.py private_model.py bench_job.py window_job.py window_host.py window_cdp.py window_web.py NotoSansSC.ttf OFL.txt; do
+    for helper in pa_maintenance.py assistant_archive.py task_trace.py media_job.py mineru_job.py mineru_archive.py project_review.py memory_discovery.py discovery_job.py notification_review.py history_terms.py explore.py private_model.py method_exam.py method_compare.py notification-cases.json bench_job.py window_job.py window_host.py window_cdp.py window_web.py NotoSansSC.ttf OFL.txt; do
         if [ -f "$(dirname "$0")/$helper" ]; then
             install -m 600 "$(dirname "$0")/$helper" "$base/bin/$helper.new"
             mv -f "$base/bin/$helper.new" "$base/bin/$helper"

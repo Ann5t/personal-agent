@@ -77,3 +77,32 @@ CREATE TRIGGER IF NOT EXISTS method_evaluation AFTER INSERT ON method_reviews
  WHEN new.turn IS NOT NULL BEGIN
  INSERT INTO history_events(turn,kind,ref,version) VALUES(new.turn,'method',new.note,10+new.revision);
 END;
+
+-- Only the operator's local comparison tool writes these rows. A pasted reply
+-- or a dynamic tool call cannot publish a score. Raw cases stay outside chat.
+CREATE TABLE IF NOT EXISTS method_environment(
+ id INTEGER PRIMARY KEY CHECK(id=1), service TEXT NOT NULL, model TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS method_exams(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, note INTEGER NOT NULL, fingerprint TEXT NOT NULL,
+ version INTEGER NOT NULL, service TEXT NOT NULL, model TEXT NOT NULL,
+ receipt TEXT NOT NULL UNIQUE, held INTEGER NOT NULL, improved INTEGER NOT NULL,
+ errors INTEGER NOT NULL, summary TEXT NOT NULL CHECK(json_valid(summary)),
+ created INTEGER NOT NULL DEFAULT(unixepoch()));
+CREATE INDEX IF NOT EXISTS method_reports ON method_exams(note,id DESC);
+CREATE TABLE IF NOT EXISTS method_seen(
+ digest TEXT PRIMARY KEY, first_seen INTEGER NOT NULL DEFAULT(unixepoch())) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS method_erase_exams AFTER DELETE ON method_defs BEGIN
+ DELETE FROM method_exams WHERE note=old.note;
+END;
+CREATE TRIGGER IF NOT EXISTS method_renew AFTER INSERT ON method_exams
+WHEN EXISTS(SELECT 1 FROM method_state WHERE active=new.note AND policy='project') BEGIN
+ UPDATE method_state SET revision=revision+1,policy='trial' WHERE active=new.note;
+ INSERT INTO method_reviews(family,revision,note,feedback,device)
+ SELECT family,revision,new.note,
+     CASE WHEN new.errors>0 OR new.improved<1 OR new.held<3 THEN 'regression' ELSE 'recheck' END,
+     'local-check' FROM method_state WHERE active=new.note;
+ INSERT INTO route_choices(note,rev,preference,device)
+ SELECT new.note,revision,1,'local-check' FROM method_state WHERE active=new.note;
+ DELETE FROM bindings WHERE room IN (SELECT t.room FROM method_turns u JOIN turns t ON t.seq=u.turn
+     WHERE u.note=new.note);
+END;

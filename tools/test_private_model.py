@@ -42,6 +42,36 @@ class IsolatedInput(unittest.TestCase):
         self.assertEqual(task["config"]["web_search"], "disabled")
         self.assertEqual(task["dynamicTools"], [])
 
+    def test_comparison_records_both_snapshots_and_can_reject_before_content(self):
+        for deny in (True, False):
+            stub = Transport()
+            rows = list(stub.rows)
+            rows.insert(3, dict(id=6, result={"ok": not deny}))
+            rows[4]["result"]["model"] = "test-small"
+            rows.append(dict(id=7, result={"ok": True}))
+            observations = []
+
+            def check(phase, data):
+                observations.append(phase)
+                if not data["ok"]:
+                    raise ValueError("blocked")
+
+            def run():
+                return turn(stub.sent.append, iter(rows).__next__, "MANUSCRIPT",
+                            effort="high", model="test-small", observe=check)
+
+            if deny:
+                with self.assertRaises(ValueError):
+                    run()
+                self.assertEqual(observations, ["before"])
+                self.assertNotIn("MANUSCRIPT", json.dumps(stub.sent))
+            else:
+                result, _ = run()
+                self.assertEqual(result, [])
+                self.assertEqual(observations, ["before", "after"])
+                self.assertEqual(stub.sent[-2]["params"]["effort"], "high")
+                self.assertEqual(stub.sent[-3]["params"]["model"], "test-small")
+
     def test_analysis_cannot_start_a_native_search(self):
         import explore
         with patch("private_model.ask", return_value=({}, {})) as model:

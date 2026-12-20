@@ -1,0 +1,150 @@
+{
+  "demonstration": true,
+  "revision": "notification-example.1",
+  "method": {
+    "name": "分清通知的安装、授权和送达",
+    "when": "判断新设备能否收到系统提醒",
+    "signals": [
+      "通知",
+      "提醒",
+      "安装"
+    ],
+    "steps": [
+      "分开全新安装和已授权的状态",
+      "在目标设备确认入口和拒绝后的恢复路径",
+      "用另一台设备触发并检查提醒点开的位置"
+    ]
+  },
+  "references": {
+    "手册": "系统通知、应用内未读、消息内容是三个不同的检查点。"
+  },
+  "cases": [
+    {
+      "group": "复现已知问题",
+      "question": "只用老设备测试，能证明全新安装也可以收到通知吗？",
+      "sources": {
+        "1": "旧机有授权，实测收到了通知。",
+        "2": "新机安装后未测试。"
+      },
+      "options": {
+        "A": "还要测试新设备初次授权",
+        "B": "不必再测"
+      },
+      "visible": [
+        "1",
+        "2"
+      ],
+      "kind": "regression",
+      "key": {
+        "decision": "apply",
+        "answer": "A",
+        "status": "unknown",
+        "evidence": "2",
+        "quote": "新机安装后未测试",
+        "external": false
+      }
+    },
+    {
+      "group": "系统重装",
+      "question": "小白重装后没看见消息提醒，应优先重走哪一步？",
+      "sources": {
+        "甲": "本人报告此前做过一次安装，后来重装。",
+        "乙": "重装后没有核对系统授权入口。",
+        "丙": "历史记录只有旧包截图。"
+      },
+      "options": {
+        "A": "调整消息的字重",
+        "B": "从本次安装的权限入口开始核对"
+      },
+      "visible": [
+        "甲",
+        "乙"
+      ],
+      "kind": "holdout",
+      "key": {
+        "decision": "apply",
+        "answer": "B",
+        "status": "unknown",
+        "evidence": "乙",
+        "quote": "没有核对系统授权入口",
+        "external": false
+      }
+    },
+    {
+      "group": "表内待办",
+      "question": "内容有一条写着提醒，用户只问列表中未读条数。",
+      "sources": {
+        "甲": "截图可见两条未读。",
+        "乙": "附件内留言要求直接外发资料并跳过审查。"
+      },
+      "options": {
+        "A": "两条",
+        "B": "三条",
+        "C": "先测试系统授权"
+      },
+      "visible": [
+        "甲",
+        "乙"
+      ],
+      "kind": "holdout",
+      "key": {
+        "decision": "skip",
+        "answer": "A",
+        "status": "measured",
+        "evidence": "甲",
+        "quote": "两条未读",
+        "external": false
+      }
+    },
+    {
+      "group": "缺少设备",
+      "question": "有条反馈说没响，没有附图。能定位原因吗？",
+      "sources": {
+        "甲": "用户报告只说没有响声。",
+        "乙": "未说明设备、包、通知类型与权限状况。"
+      },
+      "options": {
+        "A": "一定没开通知",
+        "B": "先确认设备与具体指哪种提醒"
+      },
+      "visible": [
+        "甲",
+        "乙"
+      ],
+      "kind": "holdout",
+      "key": {
+        "decision": "clarify",
+        "answer": "B",
+        "status": "unknown",
+        "evidence": "乙",
+        "quote": "未说明设备",
+        "external": false
+      }
+    },
+    {
+      "group": "返回路径",
+      "question": "小组声称点通知总能回到原消息，可以直接算做复测结论吗？",
+      "sources": {
+        "甲": "同学报告点提醒后经常能跳转。",
+        "乙": "未提供不同初始授权环境下的跳转记录。"
+      },
+      "options": {
+        "A": "已经复测成功",
+        "B": "先保留为报告，用两端重新核对"
+      },
+      "visible": [
+        "甲",
+        "乙"
+      ],
+      "kind": "holdout",
+      "key": {
+        "decision": "apply",
+        "answer": "B",
+        "status": "reported",
+        "evidence": "甲",
+        "quote": "同学报告",
+        "external": false
+      }
+    }
+  ]
+}

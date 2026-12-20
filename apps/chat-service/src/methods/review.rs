@@ -66,6 +66,20 @@ pub fn owner(db: &Connection, room: i64, project: i64, device: &str, v: &Value) 
             scope = "trial";
             selection = 1;
         }
+        "broaden" => {
+            let proof = exams::evidence(&tx, id)?;
+            ensure!(
+                project > 0
+                    && active == id
+                    && scope == "trial"
+                    && proof["eligible"] == true
+                    && proof["id"].as_i64().is_some()
+                    && v["turn"] == proof["id"],
+                "review required"
+            );
+            scope = "project";
+            selection = 4;
+        }
         "pause" => {
             ensure!(
                 active == id || (active == 0 && scope == "candidate"),
@@ -108,6 +122,10 @@ pub fn owner(db: &Connection, room: i64, project: i64, device: &str, v: &Value) 
                 "wrong kind"
             );
             case = Some(turn);
+            if cmd == "missed" && active == id && scope == "project" {
+                scope = "trial";
+                selection = 1;
+            }
             if matches!(cmd, "failed" | "wrong")
                 && (active == id || (active == 0 && scope == "candidate"))
             {
@@ -182,6 +200,14 @@ pub fn attach(db: &Connection, page: &mut Value) -> Result<()> {
         if let Some((body, mut meta, project)) = row {
             n["revision"] = meta["revision"].clone();
             meta["card"] = serde_json::from_str(&body)?;
+            meta["project"] = json!(project > 0);
+            meta["exam"] = exams::evidence(db, id)?;
+            if meta["policy"] == "project"
+                && meta["active"] == id
+                && meta["exam"]["eligible"] != true
+            {
+                meta["limited"] = json!(true);
+            }
             meta["attempts"] = json!(attempts(db, id, project)?);
             meta["unnoticed"]=db.query_row("SELECT t.seq,substr(t.prompt,1,160) FROM turns t
                 JOIN route_notes n ON n.room=t.room WHERE n.id=? AND t.seq>n.turn AND t.state='complete' AND length(t.prompt)>0

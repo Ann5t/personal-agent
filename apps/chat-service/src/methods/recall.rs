@@ -17,7 +17,16 @@ fn brief(db: &Connection, turn: i64, room: i64, cursor: i64, limit: i64) -> Resu
             !db.query_row("SELECT EXISTS(SELECT 1 FROM assets WHERE room=? AND id=? AND turn IS NOT NULL)",
                       [room,a],|r|r.get::<_,bool>(0))?)){continue;}
         let active = r.get::<_, i64>(5)?;
-        let policy = r.get::<_, String>(6)?;
+        let mut policy = r.get::<_, String>(6)?;
+        if active == id && policy == "project" && !exams::eligible(db, id)? {
+            let home = db.query_row("SELECT room FROM route_notes WHERE id=?", [id], |r| {
+                r.get::<_, i64>(0)
+            })?;
+            if home != room {
+                continue;
+            }
+            policy = "trial".into();
+        }
         let status = if active == id {
             policy.as_str()
         } else if policy == "candidate" || active != 0 {

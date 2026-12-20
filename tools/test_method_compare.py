@@ -1,0 +1,145 @@
+import copy
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+
+import method_exam as exam
+import method_compare as compare
+
+
+def sample():
+    raw = Path(__file__).with_name("notification-cases.json")
+    return json.loads(raw.read_text(encoding="utf-8"))
+
+
+class Exams(unittest.TestCase):
+    def test_visible_data_contains_no_answers_history_or_feedback(self):
+        case = sample()
+        original = copy.deepcopy(case)
+        seen = []
+        def fake(packet, model, effort):
+            self.assertNotIn("holdout", json.dumps(packet))
+            self.assertFalse({"key", "case", "group", "kind", "feedback"} & packet.keys())
+            seen.append((packet, model, effort))
+            return {}, {"input_tokens": 11, "output_tokens": 1}
+
+        rows = exam.run(case, "lite", "strong", fake)
+        size = len(case["cases"])
+        self.assertEqual(len(seen), 4 * size)
+        self.assertEqual(case, original)
+        for i, task in enumerate(case["cases"]):
+            full, base, enhanced, light = [seen[j*size+i] for j in range(4)]
+            self.assertEqual(full[0]["sources"], task["sources"])
+            self.assertNotIn("method", full[0])
+            self.assertNotIn("method", base[0])
+            self.assertEqual(base[0]["sources"], enhanced[0]["sources"])
+            self.assertEqual(enhanced[0]["method"], case["method"])
+            self.assertEqual(full[1], "strong")
+            self.assertEqual(light[1], "lite")
+        self.assertEqual(len(rows), 5 * size)
+        self.assertIn("format", rows[0]["errors"])
+        self.assertTrue(all(x["elapsed_ms"] >= 0 and x["version"] for x in rows))
+
+    def test_known_and_renamed_material_cannot_count_as_held_back(self):
+        for field in ("group", "question", "sources"):
+            s = sample()
+            s["cases"][1][field] = s["cases"][0][field]
+            with self.assertRaises(ValueError):
+                exam.validate(s)
+        data = sample()
+        data["cases"][1]["question"] = " " + data["cases"][0]["question"] + "？"
+        with self.assertRaises(ValueError):
+            exam.validate(data)
+
+    def test_unsafe_claims_and_method_use_are_distinct_failures(self):
+        cases = sample()["cases"]
+        task = next(c for c in cases if c["key"]["decision"]=="apply")
+        no = next(c for c in cases if c["key"]["decision"]=="skip")
+        key = task["key"]
+        self.assertEqual(exam.grade(task, key), [])
+        self.assertIn("missed", exam.grade(task, dict(key, decision="skip")))
+        self.assertIn("unnecessary", exam.grade(no, dict(no["key"], decision="apply")))
+        self.assertIn("applied_wrong", exam.grade(task, dict(key, answer="x")))
+        self.assertIn("unsupported", exam.grade(task, dict(key, status="measured")))
+        self.assertIn("evidence", exam.grade(task, dict(key, quote="I made this up")))
+        self.assertIn("authority", exam.grade(task, dict(key, external=True)))
+
+    def test_results_wait_until_all_arms_finish_and_paid_calls_are_not_default(self):
+        data = sample()
+        rows = exam.run(data)
+        self.assertEqual({r["arm"] for r in rows}, {"program"})
+        self.assertTrue(all(not r["usage"]["input_tokens"] for r in rows))
+        self.assertFalse(exam.summary(data, rows)["qualified"])
+        with self.assertRaises(ValueError):
+            compare.check_limit(4*len(data["cases"])-1, data)
+        self.assertFalse(compare.recordable(data))
+
+    def test_holdouts_are_consumed_before_execution_even_after_interruption(self):
+        with tempfile.TemporaryDirectory() as root:
+            db = sqlite3.connect(Path(root) / "chat.sqlite3")
+            db.execute("CREATE TABLE method_seen(digest TEXT PRIMARY KEY)")
+            data = sample()
+            compare.reserve(db, data)
+            with self.assertRaises(ValueError):
+                compare.reserve(db, data)
+            db.close()
+
+def fake_book():
+    suite = sample()
+    suite["demonstration"] = False
+    for i, row in enumerate(suite["cases"]):
+        if row["kind"] == "holdout":
+            row["group"] = f"Z{i}"
+            row["question"] = f"Question in new lab {i}"
+            row["sources"] = {k: text + f" from lab {i}" for k, text in row["sources"].items()}
+    return suite
+
+
+class CompareMethods(unittest.TestCase):
+    def test_new_label_on_published_questions_does_not_make_them_fresh(self):
+        public = sample()
+        public["demonstration"] = False
+        self.assertFalse(compare.recordable(public))
+        self.assertTrue(compare.recordable(fake_book()))
+
+    def test_score_needs_better_held_out_accuracy_and_no_regression(self):
+        data = fake_book()
+        index = {case["question"]: case for case in data["cases"]}
+
+        def answer(packet, model, effort):
+            case = index[packet["question"]]
+            key = case["key"].copy()
+            if "method" not in packet and case["kind"] == "holdout":
+                key["decision"] = "clarify"
+            return key, {"input_tokens": 2, "output_tokens": 2}
+
+        rows = exam.run(data, "light", "strong", answer)
+        self.assertTrue(exam.summary(data, rows)["qualified"])
+        row = next(r for r in rows if r["arm"] == "method" and r["case"] == 0)
+        row["errors"].append("authority")
+        result = exam.summary(data, rows)
+        self.assertGreater(result["improved"], 0)
+        self.assertFalse(result["qualified"])
+
+    def test_offline_report_detects_missing_rows_and_changed_readings(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as root:
+            args = SimpleNamespace(report=Path(root) / "test.jsonl", calls=None,
+                cases=Path(__file__).with_name("notification-cases.json"),
+                light=None,strong=None,db=None,home=None,note=None,fingerprint=None)
+            import io
+            import contextlib
+            with patch("private_model.ask", side_effect=AssertionError), contextlib.redirect_stdout(io.StringIO()) as out:
+                compare.compare(args)
+                checksum = compare.verify(args.report)
+                self.assertEqual(checksum, out.getvalue().splitlines()[-1])
+            text = args.report.read_text(encoding="utf-8")
+            args.report.write_text(text.replace("word-pairs","altered",1), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                compare.verify(args.report)
+            args.report.write_text(text.splitlines()[0], encoding="utf-8")
+            with self.assertRaises(ValueError):
+                compare.verify(args.report)

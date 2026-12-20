@@ -182,3 +182,58 @@ fn never_load_an_external_card_as_a_permission_and_invalidate_it_on_removal() ->
     assert!(call(&s.db, 1, next, &json!({"action":"read","id":id})).is_err());
     Ok(())
 }
+
+#[test]
+fn project_hints_require_matched_holdouts_real_feedback_and_the_exact_review() -> Result<()> {
+    let (_d, mut s, _) = sample()?;
+    s.project_select(-1, "试验")?;
+    let t = s.begin("one", "第一次装还不知道怎么开通知")?;
+    let (room, project) = (s.active, s.project);
+    let id = call(&s.db, room, t, &definition())?["id"].as_i64().unwrap();
+    s.finish(t, "可先试用", "complete")?;
+    let choose = |s: &Store, cmd: &str, revision: i64, arg: i64| {
+        owner(
+            &s.db,
+            room,
+            project,
+            "desk",
+            &json!({"id":id,"cmd":cmd,"revision":revision,"turn":arg}),
+        )
+    };
+    choose(&s, "trial", 0, 0)?;
+    let turn = s.begin("one", "实机通知到了吗")?;
+    call(&s.db, room, turn, &json!({"action":"read","id":id}))?;
+    call(
+        &s.db,
+        room,
+        turn,
+        &json!({"action":"use","id":id,"reason":"核对渠道"}),
+    )?;
+    s.finish(turn, "请核对", "complete")?;
+    let exam = |s: &Store, won: i64| -> Result<i64> {
+        s.db.execute("INSERT INTO method_exams(note,fingerprint,version,service,model,receipt,held,improved,errors,summary)
+           SELECT note,fingerprint,version,?2,?3,?4,4,?5,?6,'{}' FROM method_defs WHERE note=?1",
+           params![id,env!("CARGO_PKG_VERSION"),crate::MODEL,hash(&format!("result{won}")),won,if won>0{0}else{1}])?;
+        Ok(s.db.last_insert_rowid())
+    };
+    let first = exam(&s, 1)?;
+    assert!(choose(&s, "broaden", 1, first).is_err());
+    choose(&s, "good", 1, turn)?;
+    let second = exam(&s, 2)?;
+    assert!(choose(&s, "broaden", 2, first).is_err());
+    choose(&s, "broaden", 2, second)?;
+    s.manage("open", 0, "")?;
+    let a = s.begin("two", "换新手机看通知")?;
+    assert!(index(&s.db, s.active, a, "通知")?.is_some());
+    s.finish(a, "说明", "complete")?;
+    s.db.execute("INSERT INTO local_context VALUES(?)", [s.active])?;
+    let b = s.begin("two", "通知")?;
+    assert!(index(&s.db, s.active, b, "通知")?.is_none());
+    s.finish(b, "说明", "complete")?;
+    exam(&s, 0)?;
+    s.manage("open", 0, "")?;
+    let c = s.begin("three", "通知")?;
+    assert!(index(&s.db, s.active, c, "通知")?.is_none());
+    assert!(choose(&s, "broaden", 4, second).is_err());
+    Ok(())
+}

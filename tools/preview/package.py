@@ -19,7 +19,7 @@ SERVICE = (
     "bench_job.py", "window_job.py", "window_host.py", "window_cdp.py", "window_web.py", "NotoSansSC.ttf", "OFL.txt",
     "pa-server.sh", "pa_maintenance.py", "assistant_archive.py", "task_trace.py", "media_job.py", "project_review.py",
     "memory_discovery.py", "discovery_job.py", "notification_review.py", "history_terms.py",
-    "explore.py", "private_model.py", "mineru_job.py", "mineru_archive.py", "requirements-mineru.txt", "requirements-media.txt",
+    "explore.py", "private_model.py", "method_exam.py", "method_compare.py", "notification-cases.json", "mineru_job.py", "mineru_archive.py", "requirements-mineru.txt", "requirements-media.txt",
 )
 INSTRUCTIONS = {
     "windows": """解压整个 ZIP，双击 PersonalAgent.exe 即可打开。
