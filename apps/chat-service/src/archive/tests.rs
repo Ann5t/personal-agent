@@ -243,6 +243,15 @@ fn adopting_a_confirmed_quote_protects_existing_corrections_and_scopes() -> Resu
     );
     assert_eq!(count(db, "rooms WHERE folder='inbox'"), 0);
     assert!(activate::apply(db, id, "adopt", &token(db, "m")).is_err());
+    let copy = bundle(
+        &[json!({"kind":"memory","id":"copy","role":"user","text":"我喜欢蓝色"})],
+        "another",
+        RAW,
+    )?;
+    approved(db, "b", stage(db, "b", &copy)?)?;
+    let mut v = token(db, "copy");
+    v["topic"] = json!("喜欢的颜色");
+    assert!(activate::apply(db, lookup(db, "copy"), "adopt", &v).is_err());
     let second = bundle(
         &[json!({"kind":"memory","id":"z","role":"user","text":"我喜欢红色。"})],
         "two",

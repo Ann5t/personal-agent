@@ -179,7 +179,7 @@ export component ArchivePanel inherits Rectangle {
                 if root.confirming:VerticalLayout {
                     spacing:12px;padding-top:8px;
                     Body {text:root.adopting ? ArchiveDesk.body : (ArchiveDesk.confirm=="forget_source" ? ArchiveDesk.source-label : ArchiveDesk.title);font-weight:600;}
-                    Body {text:root.adopting ? "这句话会作为你的个人偏好，供其他项目的模型参考。依据保存在归档对话里。同主题已有记忆时不会覆盖。只确认现在仍适用的本人原话。" :
+                    Body {text:root.adopting ? "这句话会作为你的个人偏好，供其他项目的模型参考。依据保存在归档对话里。相同原话或同一主题已有记录时不会覆盖。只确认现在仍适用的本人原话。" :
                         root.deleting ? (ArchiveDesk.confirm=="discard" ? "移除这份未迁入的包和已传内容？原文件不受影响。" : "从所有设备的旧助手历史清除这项及相关旧记录？此操作无法撤销，同一来源的旧包也不能恢复。已接续的对话、资料和已采用的偏好需分别处理。") :
                         ArchiveDesk.confirm=="chat" ? "只把当前分支的文字带到独立对话。发送新问题后，模型可参考这段历史。不会带入附件或运行旧任务。" :
                         ArchiveDesk.confirm=="project" ? "带回这个项目和项目内共享的原件。对话仍在旧历史里，需要时再接续。工作区内的助手可以读取带回的资料。" :

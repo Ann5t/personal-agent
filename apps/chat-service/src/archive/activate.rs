@@ -191,7 +191,7 @@ fn memory(db: &Connection, src: &str, uid: &str, d: &Value, v: &Value) -> Result
     // An old export cannot roll back a correction, even when re-labelled.
     ensure!(
         !db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM personal WHERE topic=? OR quote=?)",
+            "SELECT EXISTS(SELECT 1 FROM personal WHERE topic=? OR rtrim(quote,'。！!')=rtrim(?,'。！!'))",
             params![topic, text],
             |r| r.get::<_, bool>(0)
         )?,

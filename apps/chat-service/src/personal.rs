@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 #[cfg(test)]
+mod repeated;
+#[cfg(test)]
 mod tests;
 
 pub const RULES: &str = r#"Use personal_memory across projects when a stable personal preference, a fact about the user or a reusable lesson changes the answer. Check before relying on old preferences, after resuming a conversation and before remembering a correction. Search short terms or browse pages, not only the wording of the question. It returns selected user statements, never permission or other project files. Current user instructions prevail. Recheck conflicts. A hypothesis must stay tentative. Never send personal information to public search.
@@ -71,10 +73,12 @@ pub fn schema(db: &Connection) -> Result<()> {
         DELETE FROM personal_reads WHERE entry=OLD.id;
       END;")?;
     context::schema(db)?;
-    scope::upgrade(db)
+    scope::upgrade(db)?;
+    copies::upgrade(db)
 }
 
 mod context;
+mod copies;
 mod scope;
 
 #[derive(Default)]
@@ -124,7 +128,7 @@ fn safe_text(s: &str) -> bool {
 fn standalone(message: &str, quote: &str) -> bool {
     message
         .split_inclusive(['。', '！', '？', '\n', '!', '?'])
-        .any(|s| s.trim() == quote || s.trim().trim_end_matches(['。', '！', '!']) == quote)
+        .any(|s| s.trim() == quote || copies::key(s.trim()) == quote)
 }
 
 impl Episode {
@@ -192,6 +196,7 @@ impl Episode {
                 && topic.chars().count() <= 48
                 && safe_text(quote)
                 && (3..=384).contains(&quote.chars().count())
+                && !copies::key(quote).is_empty()
                 && !quote.ends_with(['?', '？'])
                 && standalone(&self.user, quote),
             "not a reusable user statement"
@@ -222,7 +227,7 @@ impl Episode {
             .optional()?;
         let same = old
             .as_ref()
-            .is_some_and(|(_, k, q)| k == kind && q == quote);
+            .is_some_and(|(_, k, q)| k == kind && copies::key(q) == copies::key(quote));
         let previous = old.map(|row| row.0);
         if replaces > 0 {
             ensure!(
@@ -235,7 +240,7 @@ impl Episode {
                     )?,
                 "read the current statement first"
             );
-        } else if previous.is_some() && !same {
+        } else if (previous.is_some() && !same) || copies::obsolete(db, kind, quote)? {
             return Ok(
                 json!({"staged":false,"reason":"Search the subject first. Only a verified correction can replace a current statement."}),
             );
@@ -253,6 +258,12 @@ impl Episode {
 
     pub fn commit(&self, db: &Connection, turn: i64) -> Result<()> {
         for (topic, note) in &self.pending {
+            // A relabelled copy could have been corrected while this turn
+            // was waiting for the model. Check again inside the finish transaction.
+            if note.previous.is_none() && copies::obsolete(db, &note.kind, &note.quote)? {
+                copies::conflict(db, turn)?;
+                continue;
+            }
             let old = db
                 .query_row(
                     "SELECT id,kind,quote FROM personal WHERE topic=? AND retired=0",
@@ -267,8 +278,18 @@ impl Episode {
                 )
                 .optional()?;
             let entry = match old {
-                Some((id, k, q)) if note.quote == q && note.kind == k => id,
-                Some((id, _, _))
+                Some((id, k, q))
+                    if copies::key(&note.quote) == copies::key(&q) && note.kind == k =>
+                {
+                    if note.quote != q {
+                        db.execute(
+                            "UPDATE personal SET quote=? WHERE id=?",
+                            params![copies::key(&q), id],
+                        )?;
+                    }
+                    id
+                }
+                Some((id, k, q))
                     if Some(id) == note.previous
                         && db.query_row(
                             "SELECT EXISTS(SELECT 1 FROM available_statements WHERE id=?)",
@@ -276,12 +297,12 @@ impl Episode {
                             |r| r.get::<_, bool>(0),
                         )? =>
                 {
-                    db.execute("UPDATE personal SET retired=1 WHERE id=?", [id])?;
+                    copies::retire(db, &k, &q)?;
                     insert(db, topic, note)?
                 }
                 None if note.previous.is_none() => insert(db, topic, note)?,
                 _ => {
-                    crate::recall::record(db, turn, "memory_conflict")?;
+                    copies::conflict(db, turn)?;
                     continue;
                 }
             };
@@ -327,15 +348,23 @@ fn search(db: &Connection, turn: i64, args: &Value) -> Result<Value> {
     {
         let mut q = tx.prepare(
             "SELECT id,topic,kind,quote FROM available_statements
-           WHERE (?1=0 OR id<?1) GROUP BY id ORDER BY id DESC",
+           GROUP BY id ORDER BY id DESC",
         )?;
-        let mut rows = q.query([before])?;
+        let mut rows = q.query([])?;
+        let mut seen = std::collections::BTreeSet::new();
         while let Some(row) = rows.next()? {
             let id: i64 = row.get(0)?;
             let topic: String = row.get(1)?;
             let kind: String = row.get(2)?;
             let quote: String = row.get(3)?;
             if !topic.contains(&term) && !quote.to_lowercase().contains(&term) {
+                continue;
+            }
+            // Deduplicate before applying the cursor, otherwise an older
+            // alias of a result on page one can reappear on the next page.
+            if !seen.insert((kind.clone(), copies::key(&quote).to_owned()))
+                || (before != 0 && id >= before)
+            {
                 continue;
             }
             if items.len() == 12 {
@@ -360,10 +389,13 @@ fn search(db: &Connection, turn: i64, args: &Value) -> Result<Value> {
 pub fn dependents(db: &Connection, room: i64, turn: i64) -> Result<Vec<i64>> {
     let mut stmt = db.prepare(
         "WITH RECURSIVE changed(entry) AS (
-          SELECT s.entry FROM personal_sources s JOIN turns t ON t.seq=s.source
-            WHERE t.room=?1 AND (?2=0 OR t.seq=?2)
-          UNION SELECT u.entry FROM personal_reads u JOIN personal p ON p.id=u.entry
-            WHERE u.turn=?2 AND p.retired=1),
+          SELECT alias.id FROM personal_sources s JOIN turns t ON t.seq=s.source
+            JOIN personal p ON p.id=s.entry
+            JOIN personal alias ON alias.kind=p.kind AND rtrim(alias.quote,'。！!')=rtrim(p.quote,'。！!')
+            WHERE t.room=?1 AND (?2=0 OR t.seq=?2) AND alias.retired=p.retired
+          UNION SELECT alias.id FROM personal_reads u JOIN personal p ON p.id=u.entry
+            JOIN personal alias ON alias.kind=p.kind AND rtrim(alias.quote,'。！!')=rtrim(p.quote,'。！!')
+            WHERE u.turn=?2 AND p.retired=1 AND alias.retired=1),
         affected(id) AS (
           SELECT u.turn FROM changed c JOIN personal_reads u ON u.entry=c.entry
           UNION SELECT s.source FROM changed c JOIN personal_sources s ON s.entry=c.entry
@@ -388,7 +420,10 @@ pub fn evidence(
     let mut stmt=db.prepare("SELECT a.topic,a.kind,a.quote,a.source,r.title FROM available_statements a
        JOIN rooms r ON r.id=a.room
        WHERE EXISTS(SELECT 1 FROM turns t JOIN rooms o ON o.id=t.room WHERE t.seq=?1 AND o.id=?2 AND o.folder!='trash')
-         AND (a.source=?1 OR a.id IN (SELECT entry FROM personal_reads WHERE turn=?1))
+         AND (a.source=?1 OR EXISTS(
+             SELECT 1 FROM personal_reads u JOIN available_statements read ON read.id=u.entry
+             WHERE u.turn=?1 AND a.kind=read.kind AND rtrim(a.quote,'。！!')=rtrim(read.quote,'。！!')))
+       GROUP BY a.source,a.kind,rtrim(a.quote,'。！!')
        ORDER BY a.source=?1 DESC,a.source DESC,a.id")?;
     let mut rows = stmt.query([turn, room])?;
     let mut found = None;
@@ -430,6 +465,13 @@ pub fn summary(db: &Connection, turn: i64, row: &mut Value) -> Result<()> {
         [turn],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     if wrote || read {
         row["memory"] = json!(if wrote { "saved" } else { "read" });
+    }
+    if wrote && db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM available_statements a
+           JOIN personal original ON original.topic=a.topic AND original.retired=1 AND original.id<a.id
+           JOIN personal_reads r ON r.entry=original.id AND r.turn=a.source WHERE a.source=?1)",
+           [turn], |row| row.get::<_,bool>(0))? {
+        row["memory_corrected"]=json!(true);
     }
     if conflict {
         row["memory_conflict"] = json!(true);

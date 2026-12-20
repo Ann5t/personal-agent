@@ -966,10 +966,11 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                                 history.push(response(activity));
                             }
                             if row["memory_conflict"]==true {
-                                history.push(response(message(false,"这条记忆刚刚有变动，未覆盖。请确认后重新告诉我。")));
+                                history.push(response(message(false,"记忆已有更新，这次没有覆盖。如需再改，请说明现在以哪条为准。")));
                             }
                             if row["recalled"]==true || row["memory"].is_string() {
                                 let label=match (row["memory"].as_str(),row["recalled"]==true) {
+                                    (Some("saved"),false) if row["memory_corrected"]==true=>"已更正记忆 · 查看原话",
                                     (Some("saved"),false)=>"已记住 · 查看原话",
                                     (Some("read"),false)=>"参考了个人记忆",
                                     (Some(_),true)=>"查看记忆和相关对话",

@@ -1,6 +1,6 @@
 [package]
 name = "agent-chat-service"
-version = "0.17.0-preview.9"
+version = "0.17.0-preview.10"
 edition.workspace = true
 rust-version.workspace = true
 publish = false
