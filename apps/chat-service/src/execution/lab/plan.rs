@@ -52,6 +52,17 @@ pub(super) fn validate(value: &Value, background: bool) -> Result<Vec<i64>> {
     );
     let files = value["inputs"].as_array().context("inputs")?;
     ensure!(files.len() <= 64, "too many inputs");
+    if let Some(bench) = value.get("bench") {
+        ensure!(
+            !background
+                && rounds == 1
+                && files.is_empty()
+                && bench["ticket"].is_string()
+                && bench["device"].is_string()
+                && value["target"].is_null(),
+            "user approval only"
+        );
+    }
     if background {
         ensure!(
             !value["target"].is_null()
@@ -70,6 +81,9 @@ pub(super) fn validate(value: &Value, background: bool) -> Result<Vec<i64>> {
 }
 
 pub(super) fn program(plan: &Value, i: i64, previous: &Value, best: Option<f64>) -> Result<String> {
+    if plan.get("bench").is_some() {
+        return Ok(plan["program"].as_str().context("source")?.to_owned());
+    }
     let state = json!({"round":i,"state":previous,"best":best,"rounds":plan["rounds"]});
     Ok(format!(
         "import json\npa=json.loads({})\n{}\n",
@@ -93,6 +107,27 @@ pub(super) fn assess(
     last: i64,
     out: &str,
 ) -> Result<Verdict> {
+    if let Some(b) = plan.get("bench") {
+        ensure!(
+            !out.trim().is_empty() && out.len() <= 1024 * 1024,
+            "empty or oversized trial"
+        );
+        let label = match b["tool"].as_str() {
+            Some("serial") => "USB 串口读数",
+            Some("serial-demo") => "虚拟串口样例，非实物读数",
+            Some("avr") => "AVR 模拟器输出，未烧录或操作实物",
+            _ => "仿真程序输出，未验证实际电路",
+        };
+        let preview = super::super::bench::summary(b["tool"].as_str().context("tool")?, out);
+        return Ok(Verdict {
+            score: out.len() as f64,
+            improved: true,
+            finish: "limit",
+            note: format!("{label}\n\n{preview}"),
+            state: "null".into(),
+            artifact: out.to_owned(),
+        });
+    }
     let v: Value = serde_json::from_str(out.trim())?;
     let score = v["score"]
         .as_f64()

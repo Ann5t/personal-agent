@@ -9,7 +9,11 @@ addr=${PA_LISTEN:-127.0.0.1:38126}
 unit=${PA_UNIT:-personal-agent-chat}
 case "$unit" in ""|*[!a-zA-Z0-9_-]*) exit 2;; esac
 service="$HOME/.config/systemd/user/$unit.service"
+if [ -f "$base/bin/bench_job.py" ]; then
+    export PA_BENCH_WORKER="$base/bin/bench_job.py"
+fi
 case "${1:-}" in
+ tools-check) exec /usr/bin/python3 -IB "$base/bin/bench_job.py" --check ;;
  upgrade)
     exec python3 -B "$(dirname "$0")/pa_maintenance.py" upgrade "$base" "$(dirname "$0")" ;;
  window-check) exec /usr/bin/python3 -IB "$base/bin/window_job.py" --check ;;
@@ -28,7 +32,7 @@ case "${1:-}" in
     mkdir -p "$base/bin" "$db"
     install -m 700 "${2:-$(dirname "$0")/agent-chat-service}" "$base/bin/service.new"
     mv -f "$base/bin/service.new" "$app"
-    for helper in pa_maintenance.py assistant_archive.py task_trace.py media_job.py mineru_job.py mineru_archive.py project_review.py memory_discovery.py discovery_job.py notification_review.py history_terms.py explore.py window_job.py window_host.py window_cdp.py window_web.py NotoSansSC.ttf OFL.txt; do
+    for helper in pa_maintenance.py assistant_archive.py task_trace.py media_job.py mineru_job.py mineru_archive.py project_review.py memory_discovery.py discovery_job.py notification_review.py history_terms.py explore.py bench_job.py window_job.py window_host.py window_cdp.py window_web.py NotoSansSC.ttf OFL.txt; do
         if [ -f "$(dirname "$0")/$helper" ]; then
             install -m 600 "$(dirname "$0")/$helper" "$base/bin/$helper.new"
             mv -f "$base/bin/$helper.new" "$base/bin/$helper"
@@ -127,5 +131,5 @@ EOF
  invite) exec "$app" --invite "$db" "${2:-$addr}" ;;
  devices) exec "$app" --devices "$db" ;;
  revoke|restore-device) exec "$app" "--$1" "$db" "${2:?device id required}" ;;
- *) echo "pa install [binary] | upgrade | rollback TAG | backup DIR | verify DIR | restore DIR NEW_HOME | doctor | version | history pack ... | history check FILE | trace [ID [LOG ...]] | login | start | enable | disable | status | pair [--code] [host:port] | invite [host:port] | invite-file [host:port] | executor [name] | invite-executor [host:port] | devices | revoke ID | restore-device ID" ;;
+ *) echo "pa install [binary] | upgrade | rollback TAG | backup DIR | verify DIR | restore DIR NEW_HOME | doctor | version | window-check | tools-check | history pack ... | history check FILE | trace [ID [LOG ...]] | login | start | enable | disable | status | pair [--code] [host:port] | invite [host:port] | invite-file [host:port] | executor [name] | invite-executor [host:port] | devices | revoke ID | restore-device ID" ;;
 esac

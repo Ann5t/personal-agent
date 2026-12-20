@@ -59,7 +59,29 @@ fn status(v: &Value) -> &'static str {
         _ => "请刷新",
     }
 }
+fn test_name(plan: &Value) -> String {
+    match s(&plan["bench"]["tool"]) {
+        "serial" => format!("USB 串口 · {}", clean(&plan["bench"]["label"])),
+        "serial-demo" => "虚拟串口 · 示例数据".to_owned(),
+        "ngspice" => "ngspice · 电路仿真".to_owned(),
+        "iverilog" => "Icarus Verilog · 逻辑仿真".to_owned(),
+        "avr" => "AVR GCC + simavr · ATmega328P".to_owned(),
+        _ => String::new(),
+    }
+}
+
 fn conditions(p: &Value) -> String {
+    if p["bench"].is_object() {
+        return match s(&p["bench"]["tool"]) {
+            "serial" => {
+                "只接收文本，最多 5 秒或 32 行。打开串口可能使开发板复位。不会发送命令或烧录。"
+                    .into()
+            }
+            "serial-demo" => "使用独立的虚拟串口，接收三条模拟读数。不会连接实物。".into(),
+            "avr" => "只在模拟器里运行一次，时钟 16 MHz，限时 30 秒。不会连接或烧录实物。".into(),
+            _ => "在离线环境仿真一次，限时 30 秒。结果仅供核对，仍需实物验证。".into(),
+        };
+    }
     let marker = if p["direction"] == "min" {
         "≤"
     } else {
@@ -109,6 +131,17 @@ fn inputs(v: &Value) -> String {
 fn summary(v: &Value) -> String {
     let p = &v["plan"];
     let r = &v["trial"];
+    if p["bench"].is_object() {
+        return format!(
+            "{}\n{} · {}\n{}\n{}\n{}",
+            clean(&p["title"]),
+            test_name(p),
+            clean(&v["device"]),
+            clean(&p["question"]),
+            status(&r["state"]),
+            s(&r["note"])
+        );
+    }
     let mut text = format!(
         "{}\n{}\n{}\n{} · 完成 {} 轮",
         clean(&p["title"]),
@@ -150,6 +183,7 @@ fn render_list(ui: &Chat, state: &mut State) {
         .flatten()
         .enumerate()
         .map(|(i, item)| {
+            let tool = item["instrument"].is_string();
             let extra = if item["best"].is_number() {
                 format!("最佳 {}", score(&item["best"]))
             } else if item["background"] == true {
@@ -160,8 +194,18 @@ fn render_list(ui: &Chat, state: &mut State) {
             LabRow {
                 at: i as i32,
                 title: clean(&item["title"]).into(),
-                status: status(&item["state"]).into(),
-                sub: format!("{} / {} 轮　{}", item["completed"], item["rounds"], extra).into(),
+                status: if tool && item["state"] == "limit" {
+                    "已完成"
+                } else {
+                    status(&item["state"])
+                }
+                .into(),
+                sub: if tool {
+                    format!("{} · 单次运行", clean(&item["instrument"]))
+                } else {
+                    format!("{} / {} 轮　{}", item["completed"], item["rounds"], extra)
+                }
+                .into(),
                 pending: item["state"] == "proposal",
             }
         })
@@ -186,14 +230,24 @@ fn render_detail(ui: &Chat, state: &State) {
     let active = running || paused && busy;
     let auto = v["background"] == true;
     let available = v["available"] == true;
-    let label = if paused && busy {
+    let tool = p["bench"].is_object();
+    let read = matches!(s(&p["bench"]["tool"]), "serial" | "serial-demo");
+    a.set_tool(tool);
+    a.set_capture(read);
+    a.set_physical(p["bench"]["tool"] == "serial");
+    let label = if tool && v["state"] == "limit" {
+        "已完成"
+    } else if paused && busy {
         "正在停止"
     } else if v["state"] == "queued" && num(&v["completed"]) > 0 {
         "准备下一轮"
     } else {
         status(&v["state"])
     };
-    let kind = if auto {
+    let bench = test_name(p);
+    let kind = if tool {
+        bench.as_str()
+    } else if auto {
         "主动实验 · 空闲时运行"
     } else if v["origin"] == "auto" {
         "你已接手"
@@ -204,7 +258,13 @@ fn render_detail(ui: &Chat, state: &State) {
     a.set_title(title.into());
     a.set_question(s(&p["question"]).trim().into());
     a.set_settings(conditions(p).into());
-    a.set_inputs(inputs(v).into());
+    a.set_inputs(if read {
+        "本次仅在所示设备上采集，输出保存在主服务。".into()
+    } else if tool {
+        "只运行所示程序，不读取附件。请先核对程序和设备。".into()
+    } else {
+        inputs(v).into()
+    });
     a.set_compute(
         format!(
             "{} · {}{}",
@@ -223,6 +283,12 @@ fn render_detail(ui: &Chat, state: &State) {
             "原对话未完成或已移出这里，暂时无法启动。"
         } else if paused && busy {
             "等待设备确认停止。"
+        } else if tool {
+            if paused && v["spent"] == true && s(&v["reason"]).is_empty() {
+                "本次串口授权已用完。请先核对采集记录。"
+            } else {
+                s(&v["reason"])
+            }
         } else if !running && !paused && v["state"] != "target" && v["state"] != "proposal" {
             if p["target"].is_number() {
                 "未达到设定目标。"
@@ -254,13 +320,32 @@ fn render_detail(ui: &Chat, state: &State) {
     a.set_can_pause(running);
     a.set_can_take(auto && (running || paused && !busy) && available);
     a.set_can_start(available && v["state"] == "proposal");
-    a.set_can_resume(available && paused && !busy && (!auto || v["allowed"] == true));
+    a.set_can_resume(
+        available
+            && paused
+            && !busy
+            && v["expired"] != true
+            && v["spent"] != true
+            && (!auto || v["allowed"] == true),
+    );
     a.set_can_delete(!active);
     let t = &v["trial"];
     a.set_has_trial(t["id"].is_number());
-    a.set_trial(format!("第 {} 轮 · {}", t["step"], status(&t["state"])).into());
+    a.set_trial(
+        if tool {
+            let outcome = if read && t["state"] == "error" {
+                "未取得读数"
+            } else {
+                status(&t["state"])
+            };
+            format!("{} · {outcome}", test_name(p))
+        } else {
+            format!("第 {} 轮 · {}", t["step"], status(&t["state"]))
+        }
+        .into(),
+    );
     let mut notes = vec![];
-    if t["score"].is_number() {
+    if !tool && t["score"].is_number() {
         notes.push(format!("{} {}", clean(&p["metric"]), score(&t["score"])))
     }
     if !s(&t["note"]).is_empty() && s(&t["note"]) != a.get_reason().as_str() {
@@ -275,9 +360,13 @@ fn render_detail(ui: &Chat, state: &State) {
     a.set_machine(
         format!(
             "{}{}\n{}",
-            clean(&t["machine"]),
+            if tool {
+                clean(&v["device"])
+            } else {
+                clean(&t["machine"])
+            },
             elapsed,
-            s(&t["resources"])
+            if tool { "" } else { s(&t["resources"]) }
         )
         .trim()
         .into(),
@@ -336,7 +425,7 @@ fn request(ui: &Chat, state: &mut State, action: &str, direction: &str) {
         state.trial
     };
     let cmd = json!({"op":"lab","action":action,"project":state.scope,"experiment":state.id,
-        "control":v["control"],"trial":trial,"direction":direction,"offset":state.offset,"ticket":ticket,
+        "control":v["control"],"review":v["plan"]["bench"]["ticket"],"trial":trial,"direction":direction,"offset":state.offset,"ticket":ticket,
         "grant":v["access"]["revision"],"scope_revision":v["access"]["scope_revision"],
         "busy":v["busy"],"rev":v["rev"]});
     if action != "poll" {
@@ -636,6 +725,19 @@ pub fn receive(ui: &Chat, v: &Value, state: &Panel) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quoted_reading_identifies_the_simulator_and_never_claims_a_board_measurement() {
+        let mut v = json!({"state":"limit","best":88,"device":"书房", "plan":{"title":"串口样例",
+             "question":"查看温度","bench":{"tool":"serial-demo","label":"温度计"}},
+             "trial":{"state":"ok","note":"sample 19.5"}});
+        let text = summary(&v);
+        assert!(text.contains("虚拟串口") && text.contains("书房") && text.contains("19.5"));
+        assert!(!text.contains("88") && !text.contains("USB"));
+        v["plan"]["bench"]["tool"] = json!("serial");
+        assert!(test_name(&v["plan"]).contains("温度计"));
+        assert!(conditions(&v["plan"]).contains("复位"));
+    }
+
     #[test]
     fn distinguishes_ending_from_success_and_preserves_precision() {
         let v = json!({"state":"limit","completed":8,"best_step":5,"best":0.000000018,

@@ -1,6 +1,6 @@
 //! The sending client chooses a policy. Only the hub knows which workers
 //! have been admitted to it. A queued request never gains new permissions.
-use super::super::{Destination, available};
+use super::super::{Destination, available, bench};
 use super::{Registry, Target};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -49,6 +49,7 @@ pub(super) struct Capacity {
     memory: u64,
     space: u64,
     load: u64,
+    tools: Value,
 }
 const MIB: u64 = 1024 * 1024;
 
@@ -64,6 +65,7 @@ fn measure() -> Option<Capacity> {
     let load = (100. * load / cpus as f64).round() as u64;
     Some(Capacity {
         cpus,
+        tools: bench::advertised(),
         load,
         memory: sandbox::free_bytes().ok()? / MIB,
         space: sandbox::free_disk().ok()? / MIB,
@@ -86,7 +88,7 @@ pub(in crate::execution) fn local_description() -> String {
 pub(super) fn report() -> Value {
     measure().map_or(
         Value::Null,
-        |c| json!({"cpus":c.cpus,"memory_mib":c.memory,"space_mib":c.space,"load":c.load}),
+        |c| json!({"cpus":c.cpus,"memory_mib":c.memory,"space_mib":c.space,"load":c.load,"tools":c.tools}),
     )
 }
 
@@ -95,6 +97,7 @@ impl Capacity {
         let cpus = v["cpus"].as_u64().filter(|n| (1..=65536).contains(n))?;
         Some(Self {
             cpus,
+            tools: bench::public(&v["tools"]),
             memory: v["memory_mib"].as_u64()?,
             space: v["space_mib"].as_u64()?,
             load: v["load"].as_u64()?,
@@ -134,7 +137,7 @@ impl Sample {
     pub(super) fn summary(&self) -> Value {
         self.current().map_or(Value::Null, |c| {
             json!({"cpus":c.cpus,"memory_mib":c.memory,"space_mib":c.space,
-            "busy":c.load>=90,"low":!c.fits(0)})
+            "busy":c.load>=90,"low":!c.fits(0),"tools":bench::labels(&c.tools)})
         })
     }
     pub(super) fn state(&self) -> Option<(u64, bool, bool)> {
@@ -250,6 +253,129 @@ impl Decision<'_> {
 }
 
 impl Registry {
+    pub(in crate::execution) fn choose_tool(
+        &self,
+        db: &Connection,
+        target: Option<&Target>,
+        tool: &str,
+    ) -> Result<Option<Value>> {
+        let offer = |tools: &Value, id: &str, label: &str, arch: &str, consent: &str| {
+            let mut spec = tools[tool].clone();
+            if !spec.is_object() {
+                return None;
+            }
+            spec["tool"] = json!(tool);
+            spec["device"] = json!(id);
+            spec["machine"] = json!(label);
+            spec["arch"] = json!(arch);
+            spec["consent"] = json!(consent);
+            Some(spec)
+        };
+        match target {
+            Some(Target::Pinned {
+                device,
+                label,
+                arch,
+            }) => {
+                return Ok(self
+                    .sample(device)
+                    .current()
+                    .and_then(|c| offer(&c.tools, device, label, arch, "")));
+            }
+            Some(Target::Auto(_)) if tool == "serial" => return Ok(None),
+            Some(Target::Auto(tickets)) => {
+                for c in self.candidates(db, tickets, 0)? {
+                    if self.state(&c.id) == (true, false)
+                        && let Some(v) =
+                            offer(&c.capacity.tools, &c.id, &c.label, &c.arch, &c.ticket)
+                    {
+                        return Ok(Some(v));
+                    }
+                }
+            }
+            None => {}
+        }
+        Ok(offer(
+            &bench::advertised(),
+            "",
+            "主服务",
+            std::env::consts::ARCH,
+            "",
+        ))
+    }
+
+    // Bind once, before approval. Never substitute another eligible device
+    // if the one the person reviewed has gone offline or changed tools.
+    pub(in crate::execution) fn schedule_tool(
+        &self,
+        db: &Connection,
+        id: i64,
+        target: Option<&Target>,
+        spec: &Value,
+        local_busy: bool,
+    ) -> Result<Destination> {
+        let missing = Destination::Unavailable;
+        let Some(device) = spec["device"].as_str() else {
+            return Ok(missing);
+        };
+        if device.is_empty() {
+            if matches!(target, Some(Target::Pinned { .. })) || !bench::authorized(spec) {
+                return Ok(missing);
+            }
+            return Ok(if local_busy {
+                Destination::Waiting(0)
+            } else {
+                Destination::Server
+            });
+        }
+        let Some(consent) = spec["consent"].as_str() else {
+            return Ok(missing);
+        };
+        let matches = match target {
+            Some(Target::Pinned {
+                device: lock, arch, ..
+            }) => lock == device && spec["arch"] == *arch && consent.is_empty(),
+            Some(Target::Auto(tickets)) => spec["tool"] != "serial"
+                && tickets.iter().any(|t| t == consent)
+                && db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM automatic_workers WHERE device=? AND ticket=?)",
+                    [device, consent],
+                    |r| r.get::<_, bool>(0),
+                )?,
+            None => false,
+        };
+        let Some(key) = spec["tool"].as_str() else {
+            return Ok(missing);
+        };
+        let sample = self.sample(device);
+        let Some(c) = sample.current() else {
+            return Ok(missing);
+        };
+        if !matches
+            || !spec["ticket"].is_string()
+            || c.tools[key]["ticket"] != spec["ticket"]
+            || c.tools[key]["label"] != spec["label"]
+            || !c.fits(0)
+        {
+            return Ok(missing);
+        }
+        if self.state(device) == (true, true) {
+            return Ok(Destination::Waiting(0));
+        }
+        let Some(seat) = self.reserve(device) else {
+            return Ok(missing);
+        };
+        Decision {
+            device,
+            label: spec["machine"].as_str().unwrap_or_default(),
+            arch: spec["arch"].as_str().unwrap_or_default(),
+            ticket: consent,
+            note: &format!("已核对设备和工具，限本次运行\n{}", c.brief()),
+        }
+        .save(db, id)?;
+        Ok(Destination::Selected(seat))
+    }
+
     pub(in crate::execution) fn schedule(
         &self,
         db: &Connection,

@@ -1,5 +1,6 @@
 //! Server-side computation is a dynamic tool of a live, owner-initiated turn.
 //! The model never receives a shell, a host path, or a network-capable runtime.
+pub(crate) mod bench;
 pub(crate) mod lab;
 pub mod remote;
 #[cfg(all(
@@ -153,6 +154,7 @@ fn input_len(db: &Connection, room: i64, asset: i64) -> Result<u64> {
 }
 
 struct Task {
+    instrument: Option<Value>,
     id: i64,
     turn: i64,
     room: i64,
@@ -318,6 +320,7 @@ impl Pool {
         tx.commit()?;
         let token = Arc::new(AtomicBool::new(false));
         let job = Task {
+            instrument: None,
             id,
             room,
             turn,

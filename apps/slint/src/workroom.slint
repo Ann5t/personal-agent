@@ -139,7 +139,7 @@ export component WindowPanel inherits Rectangle {
     property<bool> available:root.ready && root.connected && !WindowDesk.waiting;
     property<bool> control:root.available && !WindowDesk.busy && root.mine;
     property<bool> zoomed;
-    property<bool> tight:root.height<390px;
+    property<bool> tight:root.height<390px && (!(root.give || root.finish) || root.height<250px);
     property<bool> compact:root.width<520px;
     property<bool> setup-form:root.valid-room && WindowDesk.installed && !WindowDesk.loading;
     property<string> title:root.pad ? "临时文稿" : root.calc ? "计算器" : root.web ? "独立浏览器" : "离线网页";
@@ -201,7 +201,7 @@ export component WindowPanel inherits Rectangle {
                 if root.give || root.finish:Caption {
                     color:Ink.text;font-size:16px;
                     text:root.finish ? "关闭此窗口并清除临时内容。其他设备也将无法继续操作。" :
-                        root.running ? "仅允许助手在当前这轮回复中查看和操作此窗口。" : "仅允许助手在你接下来从这台设备发出的这一轮对话中查看和操作此窗口。";
+                        root.running ? "仅允许助手在当前这轮回复中查看和操作此窗口。" : "助手只能在你用这台设备发起的下一轮对话中操作窗口。";
                 }
                 if root.give:Caption {text:"画面会发给当前模型。请先移除私人信息。你可以随时接管，助手完成或连接中断时自动暂停。";}
                 if root.finish && root.pad:Caption {text:"需要保存文字时，请先接管，点「带回草稿」。";}

@@ -143,6 +143,11 @@ pub(crate) fn automatic(db: &Connection, project: i64, plan: &Value) -> Result<b
 pub(crate) fn propose(db: &Connection, room: i64, turn: i64, message: &Value) -> Result<Value> {
     let p = &message["params"];
     let plan = &p["arguments"];
+    ensure!(plan.get("bench").is_none(), "use engineering_trial");
+    review(db, room, turn, plan)
+}
+
+pub(super) fn review(db: &Connection, room: i64, turn: i64, plan: &Value) -> Result<Value> {
     let files = plan::validate(plan, false)?;
     let tx = db.unchecked_transaction()?;
     let project: i64 = tx.query_row(

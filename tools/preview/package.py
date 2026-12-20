@@ -6,6 +6,7 @@ import hashlib
 import io
 from pathlib import Path
 import shutil
+import subprocess
 import tarfile
 import tempfile
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -14,7 +15,7 @@ from check import ROOT, CLIENT, VERSION, FONT_HASH, check_versions
 
 TOOLS = ROOT / "tools"
 SERVICE = (
-    "window_job.py", "window_host.py", "window_cdp.py", "window_web.py", "NotoSansSC.ttf", "OFL.txt",
+    "bench_job.py", "window_job.py", "window_host.py", "window_cdp.py", "window_web.py", "NotoSansSC.ttf", "OFL.txt",
     "pa-server.sh", "pa_maintenance.py", "assistant_archive.py", "task_trace.py", "media_job.py", "project_review.py",
     "memory_discovery.py", "discovery_job.py", "notification_review.py", "history_terms.py",
     "explore.py", "mineru_job.py", "mineru_archive.py", "requirements-mineru.txt", "requirements-media.txt",
@@ -33,6 +34,7 @@ INSTRUCTIONS = {
   sh pa-server.sh install
   export PATH="$HOME/.local/share/personal-agent/bin:$PATH"
   pa login
+可选工程工具需在执行设备上运行 pa tools-check 检查。
 可选的独立窗口在 Linux 主服务上运行。执行 pa window-check 检查浏览器、计算器和临时文稿。
 
 手机连接时，把示例地址换成这台主机上手机能访问的局域网或专用网络地址
@@ -118,6 +120,7 @@ if __name__ == "__main__":
         parser.add_argument("--" + name, type=Path, required=True)
     options = parser.parse_args()
     check_versions()
+    subprocess.run(["cargo", "fmt", "--all", "--", "--check"], cwd=ROOT, check=True)
     if options.out.is_symlink() or options.out.exists():
         parser.error("Choose a new staging folder")
     options.out.parent.mkdir(parents=True, exist_ok=True)

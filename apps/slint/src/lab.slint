@@ -10,6 +10,9 @@ export global LabDesk {
     in-out property<string> notice;
     in-out property<string> ticket;
     in-out property<string> confirm;
+    in-out property<bool> tool;
+    in-out property<bool> capture;
+    in-out property<bool> physical;
     in-out property<string> why;
     in-out property<string> status;
     in-out property<string> title;
@@ -92,6 +95,7 @@ export component LabPanel inherits Rectangle {
     property<bool> deleting:LabDesk.confirm=="delete";
     property<string> doing:root.deleting ? "删除实验" : LabDesk.confirm=="on" ? "允许主动实验" :
         LabDesk.confirm=="off" ? "关闭主动实验" : LabDesk.confirm=="take" ? "接手实验" :
+        LabDesk.tool ? (LabDesk.capture ? "批准本次采集" : "批准本次运行") :
         LabDesk.confirm=="resume" ? "继续实验" : "开始实验";
     changed section=>{body.content-y=0px;}
     changed ask=>{body.content-y=0px;}
@@ -108,7 +112,7 @@ export component LabPanel inherits Rectangle {
             height:Ink.target;spacing:3px;
             if !root.list:Tool {compact:true;label:"返回";icon:@image-url("icons/back.svg");go=>{root.back();}}
             Text {text:root.ask ? root.doing : root.list ? root.scope+" · 实验" : root.detail ? "实验记录" :
-                       root.section==2 ? "本轮程序" : "本轮产物";
+                       root.section==2 ? (LabDesk.tool ? "仿真程序" : "本轮程序") : LabDesk.tool ? "完整输出" : "本轮产物";
                 font-size:17px;font-weight:600;color:Ink.text;horizontal-stretch:1;min-width:0px;overflow:elide;vertical-alignment:center;}
             if root.list || root.detail:Tool {muted:true;label:"刷新";enabled:root.active;go=>{LabDesk.action("refresh",0);}}
             Tool {compact:true;muted:true;icon:@image-url("icons/close.svg");label:"关闭实验";go=>{LabDesk.action("close",0);}}
@@ -124,13 +128,15 @@ export component LabPanel inherits Rectangle {
                 if root.ask:VerticalLayout {
                     spacing:14px;
                     Line {text:root.granting ? root.scope : LabDesk.title;font-size:19px;font-weight:600;}
-                    if !root.granting && !root.deleting:Line {text:LabDesk.settings;}
+                    if !root.granting && !root.deleting:Line {text:LabDesk.settings;color:LabDesk.physical ? Ink.warning : Ink.text;}
                     if !root.granting && !root.deleting:Line {text:LabDesk.compute;font-weight:600;}
                     if !root.granting && !root.deleting:Line {text:LabDesk.inputs;muted:true;}
                     Line {text:root.deleting ? "将永久删除程序、进度、每轮记录和产物，并清除结果通知里的内容。原对话和原始附件会保留。" :
                         LabDesk.confirm=="on" ? "助手可以根据你已允许回看的对话，自行设计实验。只在主服务空闲时运行离线程序，每次最多 24 轮，每轮最多 30 秒。实验不读取附件，不改动项目。关闭后会暂停未接手的主动实验。" :
                         LabDesk.confirm=="off" ? "未接手的主动实验会暂停，新实验不再自动启动。已接手和你交办的实验不受影响。" :
                         LabDesk.confirm=="take" ? "实验会按你交办的任务继续运行，不再只用空闲时间。接手不会重新开放主动实验权限。" :
+                        LabDesk.tool && LabDesk.confirm=="resume" ? "本次会重新执行。请先核对上一条记录。设备或权限变化时不会改派。" :
+                        LabDesk.tool ? "只批准这一次。权限或设备变化时不会改派，断线后不会自动重试。" :
                         LabDesk.confirm=="resume" ? "从最后一次确认的结果继续。上次未确认的那一轮会再运行一次。" :
                         "确认后，所选设备会收到程序和列出的输入副本，在隔离环境中运行。结果保存在主服务。"; }
                 }
@@ -165,8 +171,8 @@ export component LabPanel inherits Rectangle {
                     Line {text:LabDesk.title;font-size:20px;font-weight:600;}
                     Line {text:LabDesk.question;}
                     if LabDesk.reason!="":Line {text:LabDesk.reason;color:Ink.warning;font-size:14px;}
-                    if LabDesk.has-trial || LabDesk.can-pause:Line {text:LabDesk.progress;font-size:14px;font-weight:600;}
-                    if LabDesk.can-pause || LabDesk.can-resume:Rectangle {
+                    if !LabDesk.tool && (LabDesk.has-trial || LabDesk.can-pause):Line {text:LabDesk.progress;font-size:14px;font-weight:600;}
+                    if !LabDesk.tool && (LabDesk.can-pause || LabDesk.can-resume):Rectangle {
                         height:4px;border-radius:2px;background:Ink.rule;
                         Rectangle {x:0px;width:parent.width*LabDesk.fraction;height:4px;border-radius:2px;background:Ink.accent;}
                     }
@@ -180,22 +186,25 @@ export component LabPanel inherits Rectangle {
                         }
                         if LabDesk.notes!="":Line {text:LabDesk.notes;}
                         Line {text:LabDesk.machine;muted:true;}
-                        if LabDesk.artifact:Line {text:LabDesk.preview;muted:true;}
+                        if LabDesk.artifact && !LabDesk.tool:Line {text:LabDesk.preview;muted:true;}
                         if LabDesk.artifact || LabDesk.best || LabDesk.fixed-trial:HorizontalLayout {
                             height:Ink.target;
-                            if LabDesk.artifact:Tool {label:"查看产物";selected:true;enabled:root.active;go=>{LabDesk.action("artifact",0);}}
+                            if LabDesk.artifact:Tool {label:LabDesk.tool ? "完整输出" : "查看产物";selected:true;enabled:root.active;go=>{LabDesk.action("artifact",0);}}
                             if LabDesk.best:Tool {label:"看最佳";enabled:root.active;go=>{LabDesk.action("best",0);}}
                             if LabDesk.fixed-trial:Tool {label:"看最新";enabled:root.active;go=>{LabDesk.action("current",0);}}
                             Rectangle {horizontal-stretch:1;}
                         }
                         Rule {}
                     }
-                    Line {text:LabDesk.compute;font-size:14px;font-weight:600;}
-                    Line {text:LabDesk.settings;}
-                    Line {text:LabDesk.inputs;muted:true;}
+                    if !LabDesk.tool || !LabDesk.has-trial || LabDesk.can-resume:VerticalLayout {
+                        spacing:8px;
+                        Line {text:LabDesk.compute;font-size:14px;font-weight:600;}
+                        Line {text:LabDesk.settings;color:LabDesk.physical ? Ink.warning : Ink.text;}
+                        Line {text:LabDesk.inputs;muted:true;}
+                    }
                     HorizontalLayout {
                         height:Ink.target;
-                        Tool {label:"查看程序";enabled:root.active;go=>{LabDesk.action("program",0);}}
+                        if !LabDesk.capture:Tool {label:"查看程序";enabled:root.active;go=>{LabDesk.action("program",0);}}
                         if LabDesk.can-delete:Tool {label:"删除实验";muted:true;enabled:root.active;go=>{LabDesk.action("delete",0);}}
                         Rectangle {horizontal-stretch:1;}
                     }
@@ -221,7 +230,8 @@ export component LabPanel inherits Rectangle {
             }
             if LabDesk.has-trial:Tool {label:"复制结果";wide:true;centered:true;go=>{LabDesk.action("copy",0);}}
             if LabDesk.can-start || LabDesk.can-pause || LabDesk.can-resume:Tool {
-                label:LabDesk.can-start ? "确认计划" : LabDesk.can-pause ? "暂停" : "继续";
+                label:LabDesk.can-start ? (LabDesk.tool ? "核对并批准" : "确认计划") :
+                    LabDesk.can-pause ? (LabDesk.tool ? "停止" : "暂停") : LabDesk.tool ? "重新核对" : "继续";
                 wide:true;primary:true;enabled:root.active;
                 go=>{LabDesk.action(LabDesk.can-start ? "start" : LabDesk.can-pause ? "pause" : "resume",0);}
             }

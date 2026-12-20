@@ -43,6 +43,7 @@ fn options(v: &Value) -> Vec<Executor> {
                     Some(cores) if online=>format!("{arch} · {cores} 核 · v{version} · {}",&id[..5]).into(),
                     _=>format!("Linux {arch}  ·  v{version}  ·  {}", &id[..5]).into(),
                 },
+                tools: row["capacity"]["tools"].as_str().filter(|_| online).unwrap_or_default().into(),
                 available: online,
                 busy,
             })
@@ -58,6 +59,7 @@ pub fn refresh(ui: &Chat, v: &Value) {
     ui.set_auto_compute(can_route(v));
     ui.set_executors(Rc::new(VecModel::from(options(v))).into());
     ui.set_local_compute(v["local_compute"] == true);
+    ui.set_local_tools(v["local_tools"].as_str().unwrap_or_default().into());
     describe(ui);
 }
 

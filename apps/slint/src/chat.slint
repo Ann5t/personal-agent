@@ -57,10 +57,11 @@ export component Chat inherits Window {
  }
  in property<[Executor]> executors;
  in property<bool> local-compute;
+ in property<string> local-tools;
  in property<bool> auto-compute;
  in property<string> compute-target;
  in property<string> compute-label:"计算设备";
- private property<bool> can-choose:root.executors.length>0 || root.compute-target!="";
+ private property<bool> can-choose:root.local-tools!="" || root.executors.length>0 || root.compute-target!="";
  callback choose-compute(string);
  in property<string> endpoint;
  in-out property<string> peer-feedback;
@@ -1517,7 +1518,7 @@ export component Chat inherits Window {
  computers:=DeviceChooser {
     width:root.width;height:root.height;cap:root.under-top;foot:root.under-bottom;left:root.safe-left*1px;right:root.safe-right*1px;
     devices:root.executors;automatic:root.auto-compute;selected:root.compute-target;online:root.connected;queue:root.busy;
-    local-compute:root.local-compute;choose(code)=>{root.choose-compute(code);}
+    local-tools:root.local-tools;local-compute:root.local-compute;choose(code)=>{root.choose-compute(code);}
  }
  in property<string> client-version;
  in property<string> server-version;

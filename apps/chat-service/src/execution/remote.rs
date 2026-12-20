@@ -133,6 +133,7 @@ impl Target {
 }
 
 struct Delivery {
+    instrument: Option<Value>,
     id: i64,
     turn: i64,
     code: String,
@@ -178,6 +179,7 @@ impl Seat {
         self.link
             .send
             .try_send(Delivery {
+                instrument: job.instrument.clone(),
                 id: job.id,
                 turn: job.turn,
                 code: job.code.clone(),
@@ -410,8 +412,21 @@ async fn dispatch(
     ensure!(authorized()?, "inactive");
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let tag = crate::progress::trace(db, job.turn);
-    send(s, json!({"event":"offer","nonce":nonce,"trace":tag})).await?;
-    ensure!(read(s).await?["accepted"] == nonce, "wrong acceptance");
+    let mut offer = json!({"event":"offer","nonce":nonce,"trace":tag});
+    if let Some(grant) = &job.instrument {
+        ensure!(job.id < 0 && job.inputs.is_empty(), "invalid trial");
+        offer["instrument"] =
+            json!({"tool":grant["tool"],"label":grant["label"],"ticket":grant["ticket"]});
+    }
+    send(s, offer).await?;
+    let ack = read(s).await?;
+    ensure!(ack["accepted"] == nonce, "wrong acceptance");
+    if let Some(grant) = &job.instrument {
+        ensure!(
+            ack["instrument"] == grant["ticket"],
+            "executor has not confirmed this adapter"
+        );
+    }
     send_blob(s, job.code.as_bytes(), job.code.len() as u64).await?;
     for asset in &job.inputs {
         ensure!(authorized()?, "authorization changed");

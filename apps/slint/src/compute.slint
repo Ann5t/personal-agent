@@ -4,22 +4,23 @@ import {Tool} from "chrome.slint";
 import {ReadingTrack} from "compose.slint";
 
 export struct Executor {
-    code:string, name:string, status:string, details:string, available:bool, busy:bool,
+    code:string, name:string, status:string, details:string, tools:string, available:bool, busy:bool,
 }
 
 component DeviceRow inherits Rectangle {
     in property<string> title;
     in property<string> status;
     in property<string> details;
+    in property<string> tools;
     in property<bool> active;
     in property<bool> allowed;
     callback choose();
-    height:max(64px, Ink.target + 16px);
+    height:max(64px, Ink.target + 16px) + (root.tools=="" ? 0px : services.preferred-height + 6px);
     border-radius:10px;
     background:root.active ? Ink.wash : hit.pressed ? Ink.active-row : hit.has-hover && root.allowed ? Ink.rule : transparent;
     border-width:focus.has-focus ? 1px : 0px;border-color:Ink.accent;
     accessible-role:button;
-    accessible-label:(root.active ? "已选 " : "") + root.title+" "+root.status+" "+root.details;
+    accessible-label:(root.active ? "已选 " : "") + root.title+" "+root.status+" "+root.details+" "+root.tools;
     accessible-enabled:root.allowed;
     accessible-action-default=>{if root.allowed {root.choose();}}
     HorizontalLayout {
@@ -35,6 +36,10 @@ component DeviceRow inherits Rectangle {
                 Text {text:root.active && root.allowed ? "已选" : root.status;font-size:13px;color:root.allowed?Ink.accent:Ink.dim;}
             }
             Text {text:root.details;font-size:12px;color:Ink.dim;overflow:elide;}
+            services:=Text {
+                visible:root.tools!="";text:root.tools;min-width:0px;wrap:word-wrap;
+                height:self.visible ? self.preferred-height : 0px;font-size:13px;color:Ink.accent;
+            }
         }
     }
     focus:=FocusScope {
@@ -48,6 +53,7 @@ export component DeviceChooser inherits Rectangle {
     in property<[Executor]> devices;
     in property<string> selected;
     in property<bool> local-compute;
+    in property<string> local-tools;
     in property<bool> automatic;
     in property<bool> online;
     in property<bool> queue;
@@ -99,11 +105,11 @@ export component DeviceChooser inherits Rectangle {
                         }
                         DeviceRow {
                             title:"仅主服务";active:root.selected=="local" || (!root.automatic && root.selected=="");allowed:true;status:root.automatic?"不外派":"默认";
-                            details:root.local-compute?"在主服务隔离计算":"仅聊天，主服务未通过计算自检";
+                            tools:root.online ? root.local-tools : "";details:root.local-compute?"在主服务隔离计算":"主服务未通过 Python 计算自检";
                             choose=>{root.pick(root.automatic?"local":"");}
                         }
                         for item in root.devices:DeviceRow {
-                            title:item.name;details:item.details;status:root.online?item.status:"待重连";
+                            title:item.name;details:item.details;tools:root.online ? item.tools : "";status:root.online?item.status:"待重连";
                             active:root.selected==item.code;
                             allowed:root.online && item.available && (!item.busy || root.queue);
                             choose=>{root.pick(item.code);}

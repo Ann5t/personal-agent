@@ -4,6 +4,20 @@
 use super::*;
 use crate::{discovery, execution, projects};
 
+// Return a receipt for the exact proposal and control revision. Adapter
+// and executor authorizations stay on the server, including for auto routing.
+fn review_receipt(id: i64, revision: i64, plan: &Value) -> String {
+    key(&format!("review/{id}/{revision}/{plan}"))
+}
+
+fn expired(db: &Connection, id: i64) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM trials WHERE experiment=? AND state='unavailable')",
+        [id],
+        |r| r.get(0),
+    )?)
+}
+
 fn allow_background(db: &Connection, project: i64, snapshot: &Value, enabled: bool) -> Result<()> {
     let old = grant(db, project)?;
     ensure!(
@@ -93,6 +107,27 @@ fn change(db: &Connection, project: i64, v: &Value, action: &str) -> Result<()> 
         )
         .optional()?
         .context("stale")?;
+    if matches!(action, "start" | "resume" | "take") {
+        let raw: String = db.query_row("SELECT plan FROM experiments WHERE id=?", [exp], |r| {
+            r.get(0)
+        })?;
+        let plan: Value = serde_json::from_str(&raw)?;
+        if let Some(b) = plan.get("bench") {
+            // Older clients cannot approve an engineering action using their
+            // generic experiment button. A second tap must carry a new revision.
+            ensure!(
+                !background
+                    && b["ticket"].is_string()
+                    && v["review"] == review_receipt(exp, control, &plan),
+                "review"
+            );
+            ensure!(!expired(db, exp)?, "expired");
+            if b["tool"] == "serial" {
+                ensure!(!db.query_row("SELECT EXISTS(SELECT 1 FROM trials WHERE experiment=? AND state!='unavailable')",
+                     [exp],|r|r.get::<_,bool>(0))?,"spent");
+            }
+        }
+    }
     let runnable = matches!(state.as_str(), "running" | "queued");
     let next = match action {
         "delete" if !runnable && !busy => {
@@ -139,7 +174,7 @@ fn list(db: &Connection, project: i64, v: &Value) -> Result<Value> {
     while let Some(r) = rows.next()? {
         let plan: Value = serde_json::from_str(r.get_ref(1)?.as_str()?)?;
         items.push(json!({"id":r.get::<_,i64>(0)?,"title":plan["title"],"state":r.get::<_,String>(2)?,
-            "rounds":plan["rounds"],"metric":plan["metric"],"completed":r.get::<_,i64>(3)?,
+            "instrument":plan["bench"]["label"],"rounds":plan["rounds"],"metric":plan["metric"],"completed":r.get::<_,i64>(3)?,
             "best":r.get::<_,Option<f64>>(4)?,"background":r.get::<_,bool>(5)?,"reason":r.get::<_,String>(6)?}));
     }
     Ok(json!({"items":items,"count":count,"offset":offset,"access":grant(db,project)?}))
@@ -217,6 +252,28 @@ fn detail(db: &Connection, project: i64, v: &Value) -> Result<Value> {
             .unwrap_or_else(|| "主服务".to_owned())
     );
     result["available"] = json!(source_ok(db, id)?);
+    if let Some(b) = result["plan"].get("bench") {
+        let caption = format!(
+            "{} · Linux {}",
+            b["machine"].as_str().unwrap_or_default(),
+            b["arch"].as_str().unwrap_or_default()
+        );
+        let spent = b["tool"] == "serial"
+            && db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM trials WHERE experiment=? AND state!='unavailable')",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )?;
+        let receipt = review_receipt(
+            id,
+            result["control"].as_i64().context("revision")?,
+            &result["plan"],
+        );
+        result["plan"]["bench"] = json!({"tool": b["tool"],"label":b["label"],"ticket":receipt});
+        result["expired"] = json!(expired(db, id)?);
+        result["device"] = json!(caption);
+        result["spent"] = json!(spent);
+    }
     result["allowed"] = json!(active(db, project));
     let inputs = db
         .prepare(
@@ -291,6 +348,9 @@ pub(crate) fn command(db: &Connection, project: i64, paired: bool, v: &Value) ->
         Err(err) => {
             let reason = match err.to_string().as_str() {
                 "scope" => "当前设备或项目已切换，请重新打开实验。",
+                "review" => "请更新客户端，核对工具和设备后再批准。",
+                "expired" => "原设备或工具不可用。请核对后重新提出实验。",
+                "spent" => "该串口采集已使用过一次授权。需要再次采集时请重新提出。",
                 "needs_scope" => "权限已变更，请重新检查主动助手和实验授权。",
                 "source" => "原对话未完成或已移出当前项目。",
                 "stale" => "记录已更新，请刷新后再试。",
@@ -344,9 +404,18 @@ pub(super) fn completed(
     } else {
         "本次没有确认达到目标。"
     };
-    let body = format!(
-        "实验「{title}」{reason}。共完成 {done} 轮，{metric}的最佳值为 {best}，出现在第 {step} 轮。{conclusion}\n\n在「{scope}」的侧栏打开「实验」，可查看程序、每轮记录和产物。"
-    );
+    let body = if let Some(b) = plan.get("bench") {
+        let note = match b["tool"].as_str() {
+            Some("serial") => "已取得串口读数",
+            Some("serial-demo") => "已生成虚拟串口样例，未连接实物",
+            _ => "仿真已结束，结果不能替代实物验证",
+        };
+        format!("「{title}」{note}。在「{scope}」的侧栏打开「实验」，可查看设备和输出。")
+    } else {
+        format!(
+            "实验「{title}」{reason}。共完成 {done} 轮，{metric}的最佳值为 {best}，出现在第 {step} 轮。{conclusion}\n\n在「{scope}」的侧栏打开「实验」，可查看程序、每轮记录和产物。"
+        )
+    };
     let key = format!("lab/{exp}");
     Ok(discovery::deliver(db, project, &key, "实验结果", &body)?.is_some())
 }

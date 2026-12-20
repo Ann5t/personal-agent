@@ -170,7 +170,13 @@ pub(super) async fn listen(s: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> Res
                     .filter(|v| crate::diagnostics::valid_tag(v));
                 let start = std::time::Instant::now();
                 crate::diagnostics::tagged("executor_offer", tag, None, None, None);
-                let result = execute(s, msg["nonce"].as_str().context("job")?, tag).await;
+                let result = execute(
+                    s,
+                    msg["nonce"].as_str().context("job")?,
+                    tag,
+                    msg.get("instrument").cloned(),
+                )
+                .await;
                 let event = match result {
                     Ok(true) => "executor_sent",
                     Ok(false) => "executor_error",
@@ -201,12 +207,18 @@ async fn execute(
     s: &mut (impl AsyncRead + AsyncWrite + Unpin),
     nonce: &str,
     tag: Option<&str>,
+    instrument: Option<Value>,
 ) -> Result<bool> {
     ensure!(
         nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_hexdigit()),
         "invalid job id"
     );
-    send(s, json!({"accepted":nonce})).await?;
+    let mut ack = json!({"accepted":nonce});
+    if let Some(grant) = &instrument {
+        ensure!(super::super::bench::authorized(grant), "tool changed");
+        ack["instrument"] = grant["ticket"].clone();
+    }
+    send(s, ack).await?;
     let mut source = tempfile::tempfile()?;
     receive(s, &mut source).await?;
     let mut code = String::new();
@@ -218,6 +230,7 @@ async fn execute(
         if meta["event"] == "end" {
             break;
         }
+        ensure!(instrument.is_none(), "tools do not accept host files");
         let id = meta["input"]
             .as_i64()
             .filter(|i| *i > 0)
@@ -231,7 +244,10 @@ async fn execute(
     let flag = stop.0.clone();
     crate::diagnostics::tagged("executor_start", tag, None, None, None);
     let started = std::time::Instant::now();
-    let mut task = tokio::task::spawn_blocking(move || sandbox::run(&code, input.path(), &flag));
+    let mut task = tokio::task::spawn_blocking(move || match instrument {
+        Some(permit) => super::super::bench::run(&permit, &code, &flag),
+        None => sandbox::run(&code, input.path(), &flag),
+    });
     let result = loop {
         tokio::select! {
             result=&mut task=>break result??,

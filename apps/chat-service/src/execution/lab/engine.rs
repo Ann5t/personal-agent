@@ -71,7 +71,10 @@ fn run(path: String, job: Task, digests: Vec<(i64, String)>) -> Result<(bool, St
     }
     job.check(&db)?;
     let result = match &job.destination {
-        Destination::Server => sandbox::run(&job.code, files.path(), &job.cancelled)?,
+        Destination::Server => match &job.instrument {
+            Some(permit) => execution::bench::run(permit, &job.code, &job.cancelled)?,
+            None => sandbox::run(&job.code, files.path(), &job.cancelled)?,
+        },
         Destination::Selected(seat) => seat.calculate(&job, files)?,
         _ => anyhow::bail!("no slot"),
     };
@@ -94,19 +97,62 @@ fn skip(db: &Connection, id: i64, why: &str) -> Result<()> {
 }
 type Work = (i64, i64, i64, i64, String, bool, i64, Option<f64>);
 
+// A busy owner of one experiment must not block an unrelated device.
+// Keep the chosen machine fixed and leave its experiment in place. Auto
+// Python plans still go through schedule(), which evaluates input sizes.
+pub(super) fn next_ready(
+    db: &Connection,
+    foreground: bool,
+    local_busy: bool,
+    busy: impl Fn(&str) -> bool,
+) -> Result<Option<i64>> {
+    let mut q = db.prepare_cached(
+        "SELECT e.id,e.background,coalesce(json_extract(e.plan,'$.bench.device'),t.device,
+                CASE WHEN a.turn IS NULL THEN '' END),
+                (unixepoch()-e.touched NOT BETWEEN 0 AND 30 AND json_extract(e.plan,'$.bench.tool') IS 'serial')
+         FROM experiments e LEFT JOIN turn_targets t ON t.turn=e.turn
+         LEFT JOIN automatic_turn a ON a.turn=e.turn
+         WHERE e.state='queued' AND (e.background=0 OR ?=0)
+         ORDER BY e.background,e.touched,e.id",
+    )?;
+    let mut rows = q.query([foreground])?;
+    let mut waiting = false;
+    while let Some(row) = rows.next()? {
+        if waiting && row.get::<_, bool>(1)? {
+            break;
+        }
+        let device: Option<String> = row.get(2)?;
+        let blocked = match device.as_deref() {
+            Some("") => local_busy,
+            Some(id) => busy(id),
+            None => false,
+        };
+        if !blocked || row.get::<_, bool>(3)? {
+            return Ok(Some(row.get(0)?));
+        }
+        waiting = true;
+    }
+    Ok(None)
+}
+
 fn start(
     db: &Connection,
     hub: &remote::Registry,
     foreground: bool,
     local_busy: bool,
 ) -> Result<Option<Trial>> {
+    let Some(id) = next_ready(db, foreground, local_busy, |id| {
+        hub.state(id) == (true, true)
+    })?
+    else {
+        return Ok(None);
+    };
     let row = db
         .query_row(
             "SELECT e.id,e.project,e.turn,coalesce(t.room,0),e.plan,e.background,e.completed,e.best
         FROM experiments e LEFT JOIN turns t ON t.seq=e.turn
-        WHERE e.state='queued' AND (e.background=0 OR ?=0)
-        ORDER BY e.background,e.touched,e.id LIMIT 1",
-            [foreground],
+        WHERE e.id=? AND e.state='queued'",
+            [id],
             |r| {
                 Ok((
                     r.get(0)?,
@@ -132,6 +178,21 @@ fn start(
     }
     let plan: Value = serde_json::from_str(&raw)?;
     let inputs = plan::validate(&plan, background)?;
+    let instrument = plan.get("bench").cloned();
+    if instrument.as_ref().is_some_and(|v| v["tool"] == "serial")
+        && db.query_row(
+            "SELECT unixepoch()-touched NOT BETWEEN 0 AND 30 FROM experiments WHERE id=?",
+            [experiment],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        skip(
+            db,
+            experiment,
+            "排队超过 30 秒，串口未打开。请重新核对后批准。",
+        )?;
+        return Ok(None);
+    }
     let step = completed + 1;
     let last: Value = if completed == 0 {
         Value::Null
@@ -182,7 +243,10 @@ fn start(
     let id = tx.last_insert_rowid();
     // Negative run IDs belong to the separate experiment journal. Never
     // synthesize chat messages or allow a tool to read a trial as a chat run.
-    let destination = hub.schedule(&tx, -id, target.as_ref(), bytes, local_busy)?;
+    let destination = match &instrument {
+        Some(spec) => hub.schedule_tool(&tx, -id, target.as_ref(), spec, local_busy)?,
+        None => hub.schedule(&tx, -id, target.as_ref(), bytes, local_busy)?,
+    };
     if matches!(destination, Destination::Waiting(_))
         || local_busy && matches!(destination, Destination::Server)
     {
@@ -191,14 +255,24 @@ fn start(
     let (machine, resources) = remote::routing::details(&tx, -id)?
         .unwrap_or_else(|| ("主服务".into(), remote::routing::local_description()));
     let unavailable = matches!(destination, Destination::Unavailable)
-        || (matches!(destination, Destination::Server) && !execution::available());
+        || (instrument.is_none()
+            && matches!(destination, Destination::Server)
+            && !execution::available());
     tx.execute(
         "UPDATE trials SET machine=?,resources=? WHERE id=?",
         params![machine, resources, id],
     )?;
     if unavailable {
         tx.execute("UPDATE trials SET state='unavailable' WHERE id=?", [id])?;
-        tx.execute("UPDATE experiments SET state='paused',reason='设备不可用，请检查连接和计算环境',rev=rev+1 WHERE id=?",[experiment])?;
+        let reason = if instrument.is_some() {
+            "设备或工具已变化，本次没有启动。请核对环境后重新提出。"
+        } else {
+            "设备不可用，请检查连接和计算环境"
+        };
+        tx.execute(
+            "UPDATE experiments SET state='paused',reason=?,rev=rev+1 WHERE id=?",
+            params![reason, experiment],
+        )?;
         tx.commit()?;
         return Ok(None);
     }
@@ -209,6 +283,7 @@ fn start(
     }
     let cancel = Arc::new(AtomicBool::new(false));
     let job = Task {
+        instrument,
         id: -id,
         turn,
         room,
@@ -311,6 +386,10 @@ fn finish(
         }
     } else {
         let (state, why) = match (reason, sent, result.as_ref()) {
+            (_, _, None) if t.plan["bench"]["tool"] == "serial" => (
+                "unknown",
+                "串口操作结果未确认。本次授权已用完，不会重新采集。",
+            ),
             (Some("timeout"), _, _) => {
                 ("timeout", "这轮超时，已请求停止，请检查程序或调整单轮时限")
             }
@@ -318,6 +397,9 @@ fn finish(
             (_, true, None) => ("unknown", "任务已发出，结果未确认，请核实后再继续"),
             (Some(_), _, _) => ("stopped", "已停止"),
             (_, _, Some((true, _))) => ("invalid", "程序没有按约定返回有效观测值"),
+            (_, _, Some((false, _))) if t.plan["bench"]["tool"] == "serial" => {
+                ("error", "串口没有返回可用读数。请核对采集记录后重新提出。")
+            }
             (_, _, Some((false, _))) => ("error", "程序报错，已保留错误信息"),
             _ => ("failed", "没有取得可用输出，请检查设备、输入和单轮输出大小"),
         };

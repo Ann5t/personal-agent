@@ -309,7 +309,7 @@ impl Session {
             None
         };
         let executors = self.runs.workers.targets(&self.db.db)?;
-        self.notify(json!({"event":"index","executors":executors,"local_compute":execution::available(),"passive":passive,"projects":projects,"follows":follows,"background_errors":errors,"background_retries":retries,"can_follow":std::env::var_os("PA_DISCOVERY_WORKER").is_some(),"news":news,"rooms":rooms,"active":self.db.active,"project":self.db.project}))
+        self.notify(json!({"event":"index","executors":executors,"local_compute":execution::available(),"local_tools":execution::bench::labels(&execution::bench::advertised()),"passive":passive,"projects":projects,"follows":follows,"background_errors":errors,"background_retries":retries,"can_follow":std::env::var_os("PA_DISCOVERY_WORKER").is_some(),"news":news,"rooms":rooms,"active":self.db.active,"project":self.db.project}))
     }
     fn history(&mut self, ready: bool) -> Result<()> {
         self.history_for(ready, None, None)
@@ -456,7 +456,7 @@ impl Session {
                 // position, material lists, or transcript contents.
                 let line =
                     json!({"event":"executors","executors":self.runs.workers.targets(&self.db.db)?,
-                    "local_compute":execution::available()})
+                    "local_compute":execution::available(),"local_tools":execution::bench::labels(&execution::bench::advertised())})
                     .to_string();
                 for view in self.views.values_mut().filter(|v| !v.device.is_empty()) {
                     view.deliver(line.clone());
@@ -1514,6 +1514,16 @@ impl Session {
             if p["tool"] == "isolated_window" {
                 return self.window_tool(&m);
             }
+            if p["tool"] == "engineering_trial" {
+                let answer=p["threadId"].as_str().and_then(|id|self.jobs.get(id))
+                    .filter(|j|p["turnId"]==j.turn && j.stop.is_none())
+                    .and_then(|j|execution::bench::propose(&self.db.db,&self.runs.workers,j.room,j.seq,&p["arguments"]).ok())
+                    .unwrap_or_else(||json!({"ok":false,"error":"No proposal saved. Check the engineering tool, single-file source and current turn. Do not attempt another execution path."}));
+                return send(
+                    &mut self.model,
+                    execution::response(m["id"].clone(), Ok(answer)),
+                );
+            }
             if p["tool"] == "experiment" {
                 let answer=p["threadId"].as_str().and_then(|id|self.jobs.get(id))
                   .filter(|j|p["turnId"]==j.turn && j.stop.is_none())
@@ -1755,6 +1765,14 @@ fn main() -> Result<()> {
     if std::env::args_os().nth(1).is_some_and(|v| v == "--version") {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return Ok(());
+    }
+    if cfg!(target_os = "linux")
+        && std::env::args_os().nth(1).is_some_and(|arg| {
+            arg == "--serve" || arg == "--listen" || arg == "--executor" || arg == "--stdio"
+        })
+    {
+        // Self-tests run before accepting connections, never in a live turn.
+        execution::bench::advertised();
     }
     transport::main()
 }

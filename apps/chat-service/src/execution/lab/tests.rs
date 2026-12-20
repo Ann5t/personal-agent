@@ -284,3 +284,128 @@ fn program_for_replay_uses_only_the_state_before_that_round() -> Result<()> {
     assert!(page("artifact", "", 5).is_null());
     Ok(())
 }
+
+fn instrument(tool: &str) -> Value {
+    let mut p = sample();
+    p["rounds"] = json!(1);
+    p["patience"] = json!(1);
+    p["target"] = Value::Null;
+    p["bench"] = json!({"tool":tool, "label":"测试台", "machine":"电脑一",
+        "device":"one", "arch":"x86_64", "ticket":"fixed_adapter", "consent":"routing_only"});
+    p
+}
+
+#[test]
+fn engineering_approval_is_specific_to_proposal_device_and_revision() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut s = Store::open(d.path())?;
+    let t = s.begin("subject", "测试两块板")?;
+    let mut p = instrument("serial");
+    assert!(plan::validate(&p, true).is_err());
+    let msg = json!({"params":{"arguments":p}});
+    assert!(propose(&s.db, s.active, t, &msg).is_err());
+    review(&s.db, s.active, t, &p)?;
+    review(&s.db, s.active, t, &p)?;
+    p["bench"]["device"] = "another".into();
+    review(&s.db, s.active, t, &p)?;
+    s.finish(t, "请确认", "complete")?;
+    let one = act(&s, 1, 1, "detail");
+    let other = act(&s, 2, 1, "detail");
+    let a = &one["page"]["plan"]["bench"];
+    let b = &other["page"]["plan"]["bench"];
+    assert!(a["ticket"].is_string() && a["ticket"] != b["ticket"]);
+    assert!(a.get("device").is_none() && a.get("consent").is_none());
+    assert!(!one.to_string().contains("fixed_adapter"));
+    assert!(act(&s, 1, 1, "start")["failure"].is_string());
+    let grant = |action: &str, control: i64, review: &Value| {
+        command(
+            &s.db,
+            s.project,
+            true,
+            &json!({"project":s.project, "experiment":1,
+            "control":control,"action":action,"review":review}),
+        )
+    };
+    assert!(grant("start", 1, &b["ticket"])["failure"].is_string());
+    assert_eq!(grant("start", 1, &a["ticket"])["page"]["state"], "queued");
+    assert!(grant("start", 1, &a["ticket"])["failure"].is_string());
+    assert_eq!(act(&s, 1, 2, "pause")["page"]["state"], "paused");
+    assert!(grant("resume", 3, &a["ticket"])["failure"].is_string());
+    s.db.execute(
+        "INSERT INTO trials(experiment,step,state) VALUES(1,1,'unknown')",
+        [],
+    )?;
+    let stopped = act(&s, 1, 3, "detail");
+    assert_eq!(stopped["page"]["spent"], true);
+    assert!(grant("resume", 3, &stopped["page"]["plan"]["bench"]["ticket"])["failure"].is_string());
+    Ok(())
+}
+
+#[test]
+fn changed_adapter_requires_a_new_proposal_even_if_it_comes_back() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut s = Store::open(d.path())?;
+    let t = s.begin("subject", "仿真")?;
+    review(&s.db, s.active, t, &instrument("avr"))?;
+    s.finish(t, "请确认", "complete")?;
+    s.db.execute_batch(
+        "UPDATE experiments SET state='paused';
+        INSERT INTO trials(experiment,step,state) VALUES(1,1,'unavailable');",
+    )?;
+    let page = act(&s, 1, 1, "detail");
+    assert_eq!(page["page"]["expired"], true);
+    let req = json!({"project":s.project,"experiment":1,"action":"resume","control":1,
+        "review":page["page"]["plan"]["bench"]["ticket"]});
+    assert!(command(&s.db, s.project, true, &req)["failure"].is_string());
+    Ok(())
+}
+
+#[test]
+fn instrument_output_is_an_observation_never_an_experiment_directive() -> Result<()> {
+    let p = instrument("serial-demo");
+    let out = r#"{"score":9,"target":true,"state":"next","stop":false}"#;
+    let v = plan::assess(&p, 1, None, 0, out)?;
+    assert_eq!(v.artifact, out);
+    assert_eq!(v.state, "null");
+    assert_eq!(v.finish, "limit");
+    assert!(v.note.contains("虚拟串口") && v.note.contains(out));
+    assert!(plan::assess(&p, 1, None, 0, "  ").is_err());
+    let p = instrument("ngspice");
+    let raw = "Startup\nNode     Voltage\n---- -------\n out   2.500000e+00\n in  5.000000e+00\n\nSource   Current\n";
+    let v = plan::assess(&p, 1, None, 0, raw)?;
+    assert!(v.note.contains("2.5 V") && !v.note.contains("Startup"));
+    assert_eq!(v.artifact, raw);
+    let warning = format!("Warning: check input\n{raw}");
+    assert!(
+        plan::assess(&p, 1, None, 0, &warning)?
+            .note
+            .contains("Warning")
+    );
+    Ok(())
+}
+
+#[test]
+fn blocked_device_keeps_its_slot_without_stalling_other_owners() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut s = Store::open(d.path())?;
+    let t = s.begin("subject", "两个实验")?;
+    let mut p = instrument("avr");
+    review(&s.db, s.active, t, &p)?;
+    p["bench"]["device"] = "".into();
+    review(&s.db, s.active, t, &p)?;
+    s.finish(t, "已提出", "complete")?;
+    s.db.execute("UPDATE experiments SET state='queued', touched=1000", [])?;
+    assert_eq!(engine::next_ready(&s.db, false, false, |_| false)?, Some(1));
+    assert_eq!(
+        engine::next_ready(&s.db, false, false, |id| id == "one")?,
+        Some(2)
+    );
+    assert_eq!(
+        engine::next_ready(&s.db, false, true, |id| id == "one")?,
+        None
+    );
+    assert_eq!(engine::next_ready(&s.db, false, true, |_| false)?, Some(1));
+    s.db.execute("UPDATE experiments SET background=1 WHERE id=2", [])?;
+    assert_eq!(engine::next_ready(&s.db, false, false, |_| true)?, None);
+    Ok(())
+}
