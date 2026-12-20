@@ -140,15 +140,25 @@ fn request(ui: &Chat, action: &str, arg: i32, mode: &Rc<std::cell::RefCell<Strin
         n.set_notice("".into());
         return;
     }
-    if action == "export" {
-        let Some((path, mut tmp)) = Native::destination(
-            ui,
-            &format!("文档-{}-v{}.md", n.get_current(), n.get_base()),
-        ) else {
+    if matches!(action, "export" | "export-answer") {
+        let (title, content) = if action == "export-answer" {
+            let Some(post) = n.get_posts().iter().find(|p| {
+                p.id == arg && p.state == "complete" && !p.answer.is_empty() && !p.can_apply
+            }) else {
+                return;
+            };
+            (format!("旁问-{}-{arg}.md", n.get_current()), post.answer)
+        } else {
+            (
+                format!("文档-{}-v{}.md", n.get_current(), n.get_base()),
+                n.get_body(),
+            )
+        };
+        let Some((path, mut tmp)) = Native::destination(ui, &title) else {
             return;
         };
         let done = tmp
-            .write_all(n.get_body().as_bytes())
+            .write_all(content.as_bytes())
             .and_then(|_| tmp.flush())
             .is_ok()
             && Native::publish(path, tmp);
@@ -159,7 +169,7 @@ fn request(ui: &Chat, action: &str, arg: i32, mode: &Rc<std::cell::RefCell<Strin
                 // ChatActivity reports completion, cancellation or failure.
                 ""
             } else {
-                "文档已导出"
+                "已导出"
             }
             .into(),
         );
@@ -230,8 +240,45 @@ fn request(ui: &Chat, action: &str, arg: i32, mode: &Rc<std::cell::RefCell<Strin
         n.set_notice("尚未连接，输入已保留。".into());
     }
 }
+// Plain, editable questions. The quotation stays in its own untrusted field.
+fn learning_question(action: &str, draft: &str) -> Option<&'static str> {
+    if !draft.is_empty() {
+        return None;
+    }
+    Some(match action {
+        "term" => "这里的词是什么意思？用一句白话和一个贴近原文的例子解释，有歧义先问我。",
+        "step" => {
+            "每个词我都懂。请从已知条件开始，补上中间省略的推导，说明每一步为什么成立、哪里还缺条件。"
+        }
+        "background" => "理解这里需要哪些前置知识？从最少的背景讲起，用一个例子带我回到原文。",
+        "article" => {
+            "请围绕这里写一篇可以独立读懂的自学短文。先说要解决什么，再用例子讲清术语、推理和适用范围，区分原文和推测，最后告诉我怎样自己判断。"
+        }
+        "exercise" => {
+            "换一个情境出一道能检验我是否理解的新题。只给题目，先别给答案，等我说出思路再指出具体哪一步需要调整。"
+        }
+        _ => return None,
+    })
+}
+
 pub fn install(ui: &Chat) -> Rc<std::cell::RefCell<String>> {
     let n = ui.global::<Notebook>();
+    let weak = ui.as_weak();
+    n.on_learn(move |kind| {
+        let Some(ui) = weak.upgrade() else { return };
+        let n = ui.global::<Notebook>();
+        if n.get_tab() == 1
+            && !n.get_waiting()
+            && !n.get_busy()
+            && n.get_selected().is_empty()
+            && !n.get_dirty()
+            && !n.get_conflict()
+            && let Some(question) = learning_question(&kind, &n.get_question())
+        {
+            n.set_question(question.into());
+            n.invoke_edited();
+        }
+    });
     let weak = ui.as_weak();
     n.on_edited(move || {
         if let Some(ui) = weak.upgrade() {
@@ -549,6 +596,20 @@ pub fn receive(ui: &Chat, v: &Value, mode: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shortcuts_offer_a_draft_only_and_preserve_pending_questions() {
+        for (kind, check) in [
+            ("term", "歧义"),
+            ("step", "条件"),
+            ("background", "前置"),
+            ("article", "自学"),
+            ("exercise", "先别给答案"),
+        ] {
+            assert!(learning_question(kind, "").unwrap().contains(check));
+            assert!(learning_question(kind, "我的想法").is_none());
+        }
+        assert!(learning_question("rewrite", "").is_none());
+    }
     #[test]
     fn range_respects_utf8_reverse_drag_and_paragraphs() {
         let s = "  甲乙\n   🍵茶🌿   \n结束";

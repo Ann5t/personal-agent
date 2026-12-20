@@ -42,6 +42,7 @@ export global Notebook {
     callback action(string,int);
     callback choose(int,int);
     callback edited();
+    callback learn(string);
     pure callback at([MarginCard],string)->int;
     pure callback label([MarginCard],int)->string;
     public function close() {
@@ -87,6 +88,7 @@ export component MarginPanel inherits Rectangle {
     property<bool> collection:Notebook.tab==0;
     property<bool> rewrite:Notebook.selected!="" || (Notebook.base>0 && Notebook.body=="");
     property<bool> prompt:discussing && writeable && !Notebook.busy;
+    property<bool> learning:prompt && editable && !rewrite && !Notebook.dirty && Notebook.question=="";
     public function document-at(x:float,y:float)->bool {
         return root.editing && root.input-at(x,y);
     }
@@ -191,7 +193,7 @@ export component MarginPanel inherits Rectangle {
             changed content-height=>{if Notebook.before==0 {self.content-y=min(0px,self.visible-height - self.content-height);}}
             VerticalLayout {
                 width:parent.content-width;spacing:9px;alignment:start;padding-top:6px;
-                if Notebook.posts.length==0:CopyText {muted:true;text:Notebook.base==0 ? "只在这里讨论选文，不带入主对话。" : root.rewrite ? "说明希望怎样写。看过建议后再决定是否采用。" : "这里只讨论，文档内容保持不变。";}
+                if Notebook.posts.length==0:CopyText {muted:true;text:Notebook.base==0 ? "只讨论选文，不带入主对话。点「短文」可整理成自学文章。" : root.rewrite ? "说明希望怎样写。看过建议后再决定是否采用。" : "这里只讨论，文档内容保持不变。";}
                 if Notebook.next>0:Tool {label:"更早的讨论";enabled:root.online;go=>{Notebook.action("page",Notebook.next);}}
                 for post in Notebook.posts:VerticalLayout {
                     spacing:7px;
@@ -203,6 +205,9 @@ export component MarginPanel inherits Rectangle {
                     if post.status!="" && !post.can-apply:CopyText {text:post.status;muted:true;}
                     HorizontalLayout {
                         if post.answer!="":Tool {label:"复制";muted:true;go=>{Pick.copy-code(post.answer);Notebook.notice="已复制";}}
+                        if root.can-export && post.state=="complete" && post.answer!="" && !post.can-apply:Tool {
+                            label:"导出回答";muted:true;go=>{Notebook.action("export-answer",post.id);}
+                        }
                         if post.state=="failed" || post.state=="interrupted":Tool {label:"填回问题";enabled:Notebook.question=="";go=>{Notebook.question=post.question;Notebook.edited();}}
                         Rectangle {horizontal-stretch:1;}
                         if post.can-apply && root.writeable:Tool {label:"采用这处改写";primary:true;enabled:root.editable && !Notebook.dirty;
@@ -213,11 +218,19 @@ export component MarginPanel inherits Rectangle {
             }
         }
         if root.discussing && Notebook.busy:Tool {label:"停止回复";enabled:root.online && Notebook.running>0;go=>{Notebook.action("stop",Notebook.running);}}
+        if root.learning:HorizontalLayout {
+            spacing:1px;
+            Tool {wide:true;centered:true;label:"释义";go=>{Notebook.learn("term");}}
+            Tool {wide:true;centered:true;label:"推导";go=>{Notebook.learn("step");}}
+            Tool {wide:true;centered:true;label:"背景";go=>{Notebook.learn("background");}}
+            Tool {wide:true;centered:true;label:"短文";go=>{Notebook.learn("article");}}
+            if Notebook.posts.length>0:Tool {wide:true;centered:true;label:"自测";go=>{Notebook.learn("exercise");}}
+        }
         ask-row:=HorizontalLayout {
             visible:root.prompt;height:root.prompt ? ask.height : 0px;spacing:6px;
             ask:=Compose {
                 ink:Ink.text;dim:Ink.dim;rule:Ink.rule;paper:Ink.paper;night:Ink.night;touch:Ink.touch;accent:Ink.accent;size:Ink.size;limit:max(40px,root.height*0.26);
-                draft<=>Notebook.question;hint:root.rewrite ? "希望怎么改？" : "接着问…";writable:root.prompt && !Notebook.waiting;submit-on-enter:!Ink.touch;
+                draft<=>Notebook.question;hint:root.rewrite ? "希望怎么改？" : "直接问，或选上方填入问题";writable:root.prompt && !Notebook.waiting;submit-on-enter:!Ink.touch;
                 edited(s)=>{Notebook.edited();} submit=>{root.send-question();}
             }
             Tool {label:"发送";primary:true;enabled:root.editable && !Notebook.dirty && Notebook.question!="";go=>{root.send-question();}}
