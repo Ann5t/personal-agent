@@ -1,7 +1,7 @@
 //! Logical coordinates in the same space as Chat. The host translates its
 //! gesture recognizer into these operations; selection lives only in Slint.
 use super::surface::PHONE;
-use crate::Pick;
+use crate::{Pick, WindowDesk};
 use slint::{
     ComponentHandle,
     platform::{PointerEventButton, WindowEvent},
@@ -9,10 +9,25 @@ use slint::{
 thread_local! {static GRIP:std::cell::Cell<Option<slint::LogicalPosition>>=const{std::cell::Cell::new(None)};}
 thread_local! {static DOWN:std::cell::Cell<(f32,f32)>=const{std::cell::Cell::new((0.,0.))};}
 pub fn down(x: f32, y: f32) -> u8 {
+    // Some hosts can lose the end of a gesture on rotation or focus loss.
+    if GRIP.get().is_some() {
+        input(10, 0., 0.);
+    }
     DOWN.set((x, y));
     PHONE.with(|cell| {
         let state = cell.borrow();
         let Some(p) = state.as_ref() else { return 0 };
+        if p.ui.invoke_drag_window(x, y) {
+            let position = slint::LogicalPosition::new(x, y);
+            GRIP.set(Some(position));
+            p.win.dispatch_event(WindowEvent::PointerMoved { position });
+            p.win.dispatch_event(WindowEvent::PointerPressed {
+                position,
+                button: PointerEventButton::Left,
+            });
+            p.win.request_redraw();
+            return 1;
+        }
         let pick = p.ui.global::<Pick>();
         if !pick.get_selected() || !p.ui.invoke_in_chat(x, y) || p.ui.invoke_in_tools(x, y) {
             return 0;
@@ -40,13 +55,18 @@ pub fn input(kind: i32, x: f32, y: f32) {
             if kind == 4 || kind == 5 {
                 GRIP.set(Some(position));
                 p.win.dispatch_event(WindowEvent::PointerMoved { position });
-            } else if kind == 6 {
+            } else if matches!(kind, 6 | 10) {
                 GRIP.set(None);
+                // Release Slint's pointer capture on cancel without clicking a live
+                // remote window or committing a half-finished selection.
+                ui.global::<WindowDesk>().set_cancelled(kind == 10);
                 p.win.dispatch_event(WindowEvent::PointerReleased {
                     position: last,
                     button,
                 });
+                ui.global::<WindowDesk>().set_cancelled(false);
             }
+            p.win.request_redraw();
             return;
         }
         match kind {
@@ -104,7 +124,7 @@ pub fn input(kind: i32, x: f32, y: f32) {
                 pick.set_py(y);
                 pick.invoke_mark(x, y, false);
             }
-            6 => pick.set_dragging(false),
+            6 | 10 => pick.set_dragging(false),
 
             _ => (),
         }

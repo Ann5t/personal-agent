@@ -19,7 +19,7 @@ export class Touch {
 
   cancel(): void {
     clearTimeout(this.hold);
-    if (this.mode >= 3) { nativeChat.input(6, 0, 0); }
+    if (this.mode >= 3) { nativeChat.input(10, 0, 0); }
     this.mode = -1;
     this.id = -1;
     this.fling = this.velocity = this.dx = this.dy = 0;
@@ -41,7 +41,7 @@ export class Touch {
   }
 
   event(e: TouchEvent, redraw: () => void, edit: (kind: number) => void): void {
-    if (e.type === TouchType.Cancel) { this.cancel(); redraw(); return; }
+    if (e.type === TouchType.Cancel || (e.type === TouchType.Down && this.id >= 0)) { this.cancel(); redraw(); return; }
     if (e.changedTouches.length === 0) { return; }
     const pt = e.changedTouches[0];
     const now = Date.now();

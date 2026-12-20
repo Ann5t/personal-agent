@@ -79,7 +79,25 @@ export component Compose inherits Rectangle {
     function scroll-to(offset:length) {
         view.content-y = clamp(offset, -overflow-y, 0px);
     }
+    // The IME can resize the editor after the initial cursor callback.
+    // Keep a visible caret in view on shrink, without snapping a reader
+    // back to the end when they scroll an older part of the draft.
+    property<length> caret-y;
+    property<length> visible-editor: view.visible-height;
+    property<length> last-height;
+    changed visible-editor => {
+        if input.has-focus && visible-editor>0px && last-height>visible-editor {
+            root.show-caret();
+        }
+        last-height=visible-editor;
+    }
     changed overflow-y => {scroll-to(view.content-y);}
+    function show-caret() {
+        if root.caret-y + view.content-y < 0px {root.scroll-to(-root.caret-y);}
+        else if root.caret-y + view.content-y + root.line > view.visible-height {
+            root.scroll-to(view.visible-height - root.caret-y - root.line);
+        }
+    }
     view := ScrollView {
         x:12px; y:(parent.height - self.height)/2; width:parent.width - 28px;
         height:root.touch && parent.height - 18px < root.line * 1.5 ? min(parent.height - 18px,root.size * 1.4px) : parent.height - 18px;
@@ -104,10 +122,8 @@ export component Compose inherits Rectangle {
             selection-background-color:root.accent;selection-foreground-color:root.paper;
             page-height:view.visible-height;
             cursor-position-changed(pos)=>{
-                if pos.y + view.content-y < 0px {root.scroll-to(-pos.y);}
-                else if pos.y + view.content-y + root.line > view.visible-height {
-                    root.scroll-to(view.visible-height - pos.y - root.line);
-                }
+                root.caret-y = pos.y;
+                root.show-caret();
             }
         }
     }

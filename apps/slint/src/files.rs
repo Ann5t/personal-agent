@@ -57,6 +57,21 @@ pub(crate) fn begin(ui: &Chat, sending: &Upload, file: std::fs::File, name: Stri
         ui.set_file_notice("请在侧栏「旧助手」中迁入此文件。".into());
         return
     }
+    enqueue(ui, sending, file, name, shared)
+}
+
+// Transfer a confirmed crop from memory. No full screenshot or temp file.
+pub(crate) fn attach_png(ui: &Chat, sending: &Upload, bytes: Vec<u8>) {
+    enqueue(ui, sending, std::io::Cursor::new(bytes), "窗口选区.png".to_owned(), false)
+}
+
+fn enqueue(
+    ui: &Chat,
+    sending: &Upload,
+    file: impl std::io::Read + std::io::Seek + Send + 'static,
+    name: String,
+    shared: bool,
+) {
     let (room, project) = (ui.get_active(), ui.get_project());
     ui.set_ready(false);
     ui.set_status("正在保存原件…".into());
@@ -77,7 +92,7 @@ pub(crate) fn begin(ui: &Chat, sending: &Upload, file: std::fs::File, name: Stri
 }
 
 fn upload(
-    mut file: std::fs::File,
+    mut file: impl std::io::Read + std::io::Seek,
     name: String,
     room: i32,
     project: i32,
@@ -85,8 +100,9 @@ fn upload(
     acks: mpsc::Receiver<u64>,
     write: &impl Fn(Value) -> bool,
 ) -> std::io::Result<()> {
-    use std::io::{Read, Seek, SeekFrom};
-    let size = file.metadata()?.len();
+    use std::io::SeekFrom;
+    let size = file.seek(SeekFrom::End(0))?;
+    file.rewind()?;
     let mut hash = Sha256::new();
     let mut buf = vec![0; 192 * 1024];
     loop {

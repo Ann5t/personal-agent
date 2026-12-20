@@ -10,11 +10,17 @@ pub fn family() -> &'static str {
     return "sans-serif";
 }
 
+// Both layout engines refer to one address across all codegen units.
+// Inlining include_bytes! at each call site duplicates the CJK font in the APK.
+#[cfg(target_os = "android")]
+static ANDROID_FACE: &[u8] = include_bytes!(env!("READING_FONT"));
+
+#[cfg_attr(target_os = "android", inline(never))]
 pub fn data() -> Option<&'static [u8]> {
     #[cfg(target_env = "ohos")]
     return FONT.get().map(Vec::as_slice);
     #[cfg(target_os = "android")]
-    return Some(include_bytes!(env!("READING_FONT")));
+    return Some(ANDROID_FACE);
     #[cfg(not(any(target_env = "ohos", target_os = "android")))]
     None
 }

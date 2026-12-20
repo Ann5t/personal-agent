@@ -16,6 +16,13 @@ export global WindowDesk {
     in-out property<string> mode;
     in-out property<string> frame;
     in-out property<image> picture;
+    in-out property<image> still;
+    in-out property<image> marked;
+    in-out property<string> crop-hint;
+    out property<bool> frozen:still.width>0;
+    out property<bool> preview:marked.width>0;
+    callback crop(int,int,int,int);
+    in-out property<bool> cancelled;
     in-out property<bool> waiting;
     in-out property<bool> installed;
     in-out property<bool> loading;
@@ -36,15 +43,16 @@ component Screen inherits Rectangle {
     in-out property<bool> zoom;
     property<length> offset-x;
     property<length> offset-y;
-    property<length> iw:max(1, WindowDesk.picture.width)*1px;
-    property<length> ih:max(1, WindowDesk.picture.height)*1px;
+    property<image> displayed:WindowDesk.frozen ? WindowDesk.still : WindowDesk.picture;
+    property<length> iw:max(1, root.displayed.width)*1px;
+    property<length> ih:max(1, root.displayed.height)*1px;
     property<float> ratio:min(self.width/self.iw,self.height/self.ih)*(zoom ? 2.5 : 1.0);
     changed zoom=>{offset-x=0px;offset-y=0px;}
     background:Ink.soft;
     clip:true;
     border-radius:6px;
     shot:=Image {
-        source:WindowDesk.picture;image-fit:fill;
+        source:root.displayed;image-fit:fill;
         width:root.ratio*root.iw;height:root.ratio*root.ih;
         x:root.width>=self.width ? (root.width - self.width)/2 :
           clamp((root.width - self.width)/2 + root.offset-x,root.width - self.width,0px);
@@ -52,6 +60,7 @@ component Screen inherits Rectangle {
           clamp((root.height - self.height)/2 + root.offset-y,root.height - self.height,0px);
     }
     TouchArea {
+        enabled:!WindowDesk.frozen;
         property<length> px;
         property<length> py;
         property<length> ox;
@@ -78,10 +87,54 @@ component Screen inherits Rectangle {
             }
         }
         clicked=>{
-            if !self.dragged && self.held!="" && self.held==WindowDesk.frame && root.can-tap
+            if !WindowDesk.cancelled && !self.dragged && self.held!="" && self.held==WindowDesk.frame && root.can-tap
                 && self.mouse-x>=shot.x && self.mouse-y>=shot.y && self.mouse-x<shot.x+shot.width && self.mouse-y<shot.y+shot.height {
                 WindowDesk.action("tap",floor((self.mouse-x - shot.x)/max(0.01,root.ratio)/1px),
                                          floor((self.mouse-y - shot.y)/max(0.01,root.ratio)/1px));
+            }
+        }
+    }
+    if WindowDesk.frozen:selector:=TouchArea {
+        property<length> sx;
+        property<length> sy;
+        property<bool> drawing;
+        property<length> cx:clamp(self.mouse-x,max(shot.x,0px),min(root.width,shot.x+shot.width));
+        property<length> cy:clamp(self.mouse-y,max(shot.y,0px),min(root.height,shot.y+shot.height));
+        property<length> left:min(self.sx,self.cx);
+        property<length> top:min(self.sy,self.cy);
+        property<length> right:max(self.sx,self.cx);
+        property<length> bottom:max(self.sy,self.cy);
+        mouse-cursor:crosshair;
+        pointer-event(e)=>{
+            if e.kind==PointerEventKind.down {
+                self.drawing=self.mouse-x==self.cx && self.mouse-y==self.cy;
+                self.sx=self.cx;self.sy=self.cy;
+            } else if e.kind==PointerEventKind.cancel || WindowDesk.cancelled {
+                self.drawing=false;
+            } else if e.kind==PointerEventKind.up && self.drawing {
+                self.drawing=false;
+                if self.right - self.left>4px && self.bottom - self.top>4px {
+                    WindowDesk.crop(
+                        clamp(round((self.left - shot.x)/root.ratio/1px),0,root.displayed.width),
+                        clamp(round((self.top - shot.y)/root.ratio/1px),0,root.displayed.height),
+                        clamp(round((self.right - shot.x)/root.ratio/1px),0,root.displayed.width),
+                        clamp(round((self.bottom - shot.y)/root.ratio/1px),0,root.displayed.height));
+                } else {
+                    WindowDesk.crop-hint="拖动画面圈选一块区域。";
+                }
+            }
+        }
+        if self.drawing:Rectangle {
+            background:transparent;clip:true;
+            Rectangle {x:0px;y:0px;width:parent.width;height:selector.top;background:#071f305e;}
+            Rectangle {x:0px;y:selector.bottom;width:parent.width;height:parent.height - self.y;background:#071f305e;}
+            Rectangle {x:0px;y:selector.top;width:selector.left;height:selector.bottom - self.y;background:#071f305e;}
+            Rectangle {x:selector.right;y:selector.top;width:parent.width - self.x;height:selector.bottom - self.y;background:#071f305e;}
+            Rectangle {
+                x:selector.left;y:selector.top;width:selector.right - self.x;height:selector.bottom - self.y;
+                border-width:2px;border-color:#009978;
+                Rectangle {x:2px;y:2px;width:max(0px,parent.width - 4px);height:max(0px,parent.height - 4px);
+                    border-width:1px;border-color:#fff;}
             }
         }
     }
@@ -125,12 +178,15 @@ export component WindowPanel inherits Rectangle {
     in property<bool> writable;
     in property<bool> valid-room;
     in property<bool> running;
+    in property<bool> can-attach;
     property<bool> web: WindowDesk.kind=="web";
     property<bool> pad: WindowDesk.kind=="pad";
     property<bool> calc: WindowDesk.kind=="calc";
     property<bool> browser: root.web || WindowDesk.kind=="html";
     property<bool> setup:WindowDesk.tab==0;
     property<bool> show:WindowDesk.tab==1;
+    property<bool> choosing:root.show && WindowDesk.frozen;
+    property<bool> live-screen:root.show && !WindowDesk.frozen;
     property<bool> give:WindowDesk.tab==2;
     property<bool> finish:WindowDesk.tab==3;
     property<bool> mine:WindowDesk.mode=="me";
@@ -145,14 +201,20 @@ export component WindowPanel inherits Rectangle {
     property<string> title:root.pad ? "临时文稿" : root.calc ? "计算器" : root.web ? "独立浏览器" : "离线网页";
     property<string> status: root.mine ? "你在操作" : root.other ? "另一台设备在操作" :
         WindowDesk.mode=="assistant" ? "助手在操作" : WindowDesk.mode=="ready" ? "等你发消息" : "已暂停";
+    public function drag-at(px:float,py:float)->bool {
+        return surface.visible && (root.zoomed || WindowDesk.frozen)
+            && px*1px>=surface.absolute-position.x && py*1px>=surface.absolute-position.y
+            && px*1px<surface.absolute-position.x+surface.width && py*1px<surface.absolute-position.y+surface.height;
+    }
     public function input-at(px:float,py:float)->bool {
-        return (root.show && root.mine && !root.web && enter-box.hit(px,py))
+        return (root.live-screen && root.mine && !root.web && enter-box.hit(px,py))
             || (root.setup && root.setup-form &&
                ((WindowDesk.selected==0 && address.hit(px,py)) || (WindowDesk.selected==1 && markup.hit(px,py))));
     }
     public function open(){root.zoomed=false;WindowDesk.go("open");keys.focus();}
     public function back(){
-        if root.give || root.finish {WindowDesk.tab=1;}
+        if root.choosing {WindowDesk.go(WindowDesk.preview ? "redraw" : "unfreeze");}
+        else if root.give || root.finish {WindowDesk.tab=1;}
         else {WindowDesk.go("close");}
     }
     function type(){
@@ -172,19 +234,25 @@ export component WindowPanel inherits Rectangle {
         HorizontalLayout {
             height:Ink.target;spacing:5px;
             Text {
-                text:root.give ? "交给助手" : root.finish ? "结束窗口" : root.setup ? "独立窗口" : root.title;
+                text:root.choosing ? (WindowDesk.preview ? "核对选区" : "圈选画面") : root.give ? "交给助手" : root.finish ? "结束窗口" : root.setup ? "独立窗口" : root.title;
                 horizontal-stretch:1;min-width:0px;overflow:elide;vertical-alignment:center;
                 font-size:17px;font-weight:600;color:Ink.text;
             }
-            if root.show && !WindowDesk.busy:Text {
+            if root.live-screen && WindowDesk.picture.width>0:Tool {
+                label:"圈选";enabled:root.available;muted:true;go=>{keys.focus();WindowDesk.go("freeze");}
+            }
+            if root.live-screen && !WindowDesk.busy && !root.compact:Text {
                 text:root.status;font-size:13px;font-weight:600;color:Ink.accent;vertical-alignment:center;
             }
-            if root.show && WindowDesk.busy:Text {text:"正在更新";color:Ink.dim;font-size:13px;vertical-alignment:center;}
-            if root.show:Tool {label:"结束";muted:true;enabled:root.connected;go=>{WindowDesk.tab=3;}}
-            Tool {label:root.show ? "收起窗口" : "返回";icon:@image-url("icons/close.svg");compact:true;muted:true;go=>{root.back();}}
+            if root.live-screen && WindowDesk.busy && !root.compact:Text {text:"正在更新";color:Ink.dim;font-size:13px;vertical-alignment:center;}
+            if root.live-screen && root.compact:Text {
+                text:WindowDesk.busy ? "更新中" : root.status;font-size:12px;color:Ink.accent;vertical-alignment:center;
+            }
+            if root.live-screen:Tool {label:"结束";muted:true;enabled:root.connected;go=>{WindowDesk.tab=3;}}
+            Tool {label:root.choosing ? "取消圈选" : root.show ? "收起窗口" : "返回";icon:@image-url("icons/close.svg");compact:true;muted:true;go=>{if root.choosing {WindowDesk.go("unfreeze");}else{root.back();}}}
         }
         Rectangle {height:1px;background:Ink.rule;}
-        if !root.connected || WindowDesk.notice!="":Caption {
+        if !root.connected || (!root.choosing && WindowDesk.notice!=""):Caption {
             color:Ink.warning;text:!root.connected ? "已断开。恢复后先核对画面，操作不会重发。" : WindowDesk.notice;
         }
         setup-content:=ScrollView {
@@ -241,18 +309,20 @@ export component WindowPanel inherits Rectangle {
                 }
             }
         }
-        if root.show && !root.tight && WindowDesk.site!="":Text {
+        if root.live-screen && !root.tight && WindowDesk.site!="":Text {
             text:WindowDesk.site;min-width:0px;overflow:elide;color:Ink.dim;font-size:13px;
         }
-        if root.show:Screen {
-            vertical-stretch:1;min-height:0px;zoom <=> root.zoomed;can-tap:root.control;
+        surface:=Screen {
+            visible:root.show && !WindowDesk.preview;
+            max-height:self.visible ? root.height : 0px;
+            vertical-stretch:self.visible ? 1 : 0;min-height:0px;zoom <=> root.zoomed;can-tap:root.control && !root.choosing;
             if WindowDesk.picture.width==0:Text {
                 text:"正在打开独立窗口…";color:Ink.dim;font-size:14px;horizontal-alignment:center;
             }
         }
-        if root.show && WindowDesk.picture.width>0:HorizontalLayout {
+        if root.live-screen && WindowDesk.picture.width>0:HorizontalLayout {
             spacing:2px;
-            Tool {label:root.zoomed ? "全景" : "放大";wide:true;centered:true;go=>{root.zoomed=!root.zoomed;}}
+            Tool {label:root.zoomed ? "全景" : "放大";wide:root.mine;centered:true;go=>{root.zoomed=!root.zoomed;}}
             if root.browser && root.mine:Tool {
                 label:WindowDesk.mobile ? "电脑宽度" : "手机宽度";enabled:root.control;wide:true;centered:true;
                 go=>{root.zoomed=false;WindowDesk.go("size");}
@@ -271,12 +341,33 @@ export component WindowPanel inherits Rectangle {
             }
             if !root.mine:Text {
                 horizontal-stretch:3;min-width:0px;overflow:elide;color:Ink.dim;font-size:13px;
-                text:root.zoomed ? "拖动画面查看" : root.other ? "暂停后可在这里接管" : root.delegated ? "接管后助手不能继续操作" : "接管后可点按或交给助手";
+                text:root.zoomed ? "拖动画面查看" : root.other ? "暂停后可以接管" : root.delegated ? "接管后助手停止操作" : "接管后可操作或交给助手";
                 vertical-alignment:center;
             }
         }
+        if root.choosing && WindowDesk.preview:Rectangle {
+            vertical-stretch:1;min-height:0px;clip:true;border-radius:7px;background:Ink.soft;
+            Image {
+                width:parent.width;height:parent.height;
+                source:WindowDesk.marked;image-fit:contain;
+            }
+        }
+        if root.choosing:Caption {
+            text:WindowDesk.crop-hint!="" ? WindowDesk.crop-hint :
+                !WindowDesk.preview ? "已定格。拖出要问的范围，松手后预览。圈选不会操作窗口。" :
+                root.running ? "等本轮回复结束后，就能把选区加到对话。" :
+                "只把选区添加到当前对话。写好问题后再发送。";
+            color:WindowDesk.crop-hint!="" ? Ink.warning : Ink.dim;
+        }
+        if root.choosing:HorizontalLayout {
+            height:Ink.target;spacing:6px;
+            Tool {label:"返回现场";muted:true;wide:true;centered:true;go=>{WindowDesk.go("unfreeze");}}
+            if WindowDesk.preview:Tool {label:"重选";centered:true;go=>{WindowDesk.go("redraw");}}
+            if WindowDesk.preview:Tool {label:"添加到对话";primary:true;wide:true;centered:true;
+                enabled:root.connected && root.ready && root.can-attach && !root.running;go=>{WindowDesk.go("attach");}}
+        }
         inputs:=HorizontalLayout {
-            property<bool> show:root.show && root.mine && !root.web && WindowDesk.picture.width>0;
+            property<bool> show:root.live-screen && root.mine && !root.web && WindowDesk.picture.width>0;
             visible:self.show;height:self.show ? Ink.target : 0px;spacing:4px;
             enter-box:=Entry {
                 visible:inputs.show;height:parent.height;value <=> WindowDesk.input;
@@ -303,7 +394,7 @@ export component WindowPanel inherits Rectangle {
             Tool {label:root.finish ? "确认结束" : "交给助手";danger:root.finish;primary:true;enabled:root.available && (root.finish || root.control);
                 centered:true;wide:true;go=>{WindowDesk.go(root.finish ? "end" : "give");}}
         }
-        if root.show && WindowDesk.picture.width>0:HorizontalLayout {
+        if root.live-screen && WindowDesk.picture.width>0:HorizontalLayout {
             spacing:6px;
             if root.mine || root.delegated || root.other:Tool {
                 label:"暂停";wide:true;centered:true;muted:true;enabled:root.available;go=>{WindowDesk.go("pause");}

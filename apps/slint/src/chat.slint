@@ -432,6 +432,9 @@ export component Chat inherits Window {
     root.moving=0;
  }
  private property<bool> history-tools;
+ public function drag-window(x:float,y:float)->bool {
+    return work-pane.visible && work-pane.drag-at(x,y);
+ }
  public function drag-handle(x:float,y:float)->bool {
     if Notebook.opened {return margins.document-at(x,y);}
     return !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && root.sidebar && root.can-sort && x*1px>=tree.absolute-position.x && x*1px<tree.absolute-position.x+tree.width && y*1px>=tree.absolute-position.y && y*1px<tree.absolute-position.y+tree.height;
@@ -1477,6 +1480,7 @@ export component Chat inherits Window {
     safe-left:root.safe-left*1px;safe-right:root.safe-right*1px;
     connected:root.connected;ready:root.ready;running:root.busy;
     valid-room:root.writable && root.active>0 && !root.show-assistant;
+    can-attach:root.writable && root.active>0 && !root.show-assistant && root.supports-files;
     writable:root.writable && root.pending=="" && !root.busy;
  }
  if LabDesk.opened && !root.disabled-device && !root.pairing:Rectangle {

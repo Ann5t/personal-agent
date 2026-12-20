@@ -164,6 +164,7 @@ public class Reader extends Activity {
             removeCallbacks(hold);
             fling.forceFinished(true);
             if(velocity!=null){velocity.recycle();velocity=null;}
+            if(chat() && gesture==4)send(10,0,0);
             gesture=-1;
             bitmap=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
             fresh=true;
@@ -211,6 +212,13 @@ public class Reader extends Activity {
                 velocity=VelocityTracker.obtain();
                 velocity.addMovement(e);
                 return true;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                if(chat()){
+                    removeCallbacks(hold);
+                    if(gesture==3 || gesture==4)send(10,0,0);
+                    gesture=-1;
+                }
+                return true;
             case MotionEvent.ACTION_MOVE:
                 if(velocity==null)return true;
                 velocity.addMovement(e);
@@ -244,7 +252,7 @@ public class Reader extends Activity {
 
                 // fall through
             case MotionEvent.ACTION_CANCEL:
-                if(gesture==3 || (chat() && gesture==4))send(6,0,0);
+                if(gesture==3 || (chat() && gesture==4))send(chat() && e.getActionMasked()==MotionEvent.ACTION_CANCEL?10:6,0,0);
                 gesture=-1;
                 removeCallbacks(hold);
                 if(velocity!=null){velocity.recycle();velocity=null;}

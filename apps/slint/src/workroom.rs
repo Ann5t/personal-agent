@@ -1,4 +1,4 @@
-//! A live frame is never a local file, a message, or an offline replay.
+//! Live frames stay in memory. Only a confirmed crop can become an attachment.
 //! Navigation and pairing changes destroy the input authority immediately.
 use crate::{Chat, WindowDesk, write};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -20,6 +20,7 @@ pub struct State {
     poll: Option<Instant>,
     extract: String,
     sent: Option<String>,
+    frozen: Option<(String, i32, i32)>,
 }
 pub type Panel = Rc<RefCell<State>>;
 
@@ -51,7 +52,63 @@ fn image(data: &str, w: u64, h: u64) -> Option<Image> {
     ))
 }
 
+// Bound every edge to the decoded buffer, including reverse drags and the
+// right/bottom exclusive edges. Encode no surrounding pixels or metadata.
+fn region(src: &Image, edges: [i32; 4]) -> Option<Image> {
+    let [a, b, c, d] = edges;
+    let buffer = src.to_rgba8()?;
+    let width = buffer.width() as usize;
+    let height = buffer.height() as usize;
+    let left = usize::try_from(a.min(c)).ok()?;
+    let top = usize::try_from(b.min(d)).ok()?;
+    let right = usize::try_from(a.max(c)).ok()?;
+    let bottom = usize::try_from(b.max(d)).ok()?;
+    if right > width || bottom > height || right - left < 3 || bottom - top < 3 {
+        return None;
+    }
+    let mut crop =
+        SharedPixelBuffer::<Rgba8Pixel>::new((right - left) as u32, (bottom - top) as u32);
+    let rows = crop.make_mut_slice().chunks_exact_mut(right - left);
+    for (to, y) in rows.zip(top..bottom) {
+        to.copy_from_slice(&buffer.as_slice()[y * width + left..y * width + right]);
+    }
+    Some(Image::from_rgba8(crop))
+}
+
+fn png_bytes(pic: &Image) -> Option<Vec<u8>> {
+    let buf = pic.to_rgba8()?;
+    let mut out = vec![];
+    {
+        let mut enc = png::Encoder::new(&mut out, buf.width(), buf.height());
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(png::Compression::Fast);
+        let mut writer = enc.write_header().ok()?;
+        writer.write_image_data(buf.as_bytes()).ok()?;
+        writer.finish().ok()?;
+    }
+    Some(out)
+}
+
+fn unfreeze(ui: &Chat, state: &mut State) {
+    state.frozen = None;
+    let a = ui.global::<WindowDesk>();
+    a.set_still(Image::default());
+    a.set_marked(Image::default());
+    a.set_crop_hint("".into());
+}
+
+fn same_window(ui: &Chat, state: &State) -> bool {
+    ui.get_connected()
+        && ui.get_active() == state.room
+        && state.room > 0
+        && state.frozen.as_ref().is_some_and(|(id, room, project)| {
+            id == &state.session && *room == state.room && *project == ui.get_project()
+        })
+}
+
 fn clear(ui: &Chat, state: &mut State) {
+    unfreeze(ui, state);
     let a = ui.global::<WindowDesk>();
     a.set_tab(-1);
     a.set_active(false);
@@ -152,8 +209,25 @@ fn ask(ui: &Chat, s: &mut State, what: &str, x: i32, y: i32) {
     s.op = what.to_owned();
 }
 
-pub fn install(ui: &Chat) -> Panel {
+pub fn install(ui: &Chat, uploads: crate::files::Upload) -> Panel {
     let panel = Panel::default();
+    let weak = ui.as_weak();
+    let capture = panel.clone();
+    ui.global::<WindowDesk>()
+        .on_crop(move |x, y, right, bottom| {
+            let Some(ui) = weak.upgrade() else { return };
+            let s = capture.borrow();
+            let a = ui.global::<WindowDesk>();
+            if !same_window(&ui, &s) || a.get_tab() != 1 {
+                return;
+            }
+            if let Some(cropped) = region(&a.get_still(), [x, y, right, bottom]) {
+                a.set_marked(cropped);
+                a.set_crop_hint("".into());
+            } else {
+                a.set_crop_hint("请在画面里拖出稍大一些的范围。".into());
+            }
+        });
     let weak = ui.as_weak();
     let inside = panel.clone();
     ui.global::<WindowDesk>().on_action(move |op, x, y| {
@@ -170,8 +244,49 @@ pub fn install(ui: &Chat) -> Panel {
                     ask(&ui, &mut s, "watch", 0, 0);
                 }
             }
+            "freeze"
+                if a.get_tab() == 1
+                    && !a.get_waiting()
+                    && !s.session.is_empty()
+                    && ui.get_connected()
+                    && s.room == ui.get_active()
+                    && a.get_picture().size().width > 0 =>
+            {
+                s.frozen = Some((s.session.clone(), s.room, ui.get_project()));
+                a.set_still(a.get_picture());
+                a.set_marked(Image::default());
+                a.set_crop_hint("".into());
+            }
+            "redraw" => {
+                a.set_marked(Image::default());
+                a.set_crop_hint("".into());
+            }
+            "unfreeze" => unfreeze(&ui, &mut s),
+            "attach" => {
+                if !same_window(&ui, &s) || a.get_tab() != 1 {
+                    unfreeze(&ui, &mut s);
+                    return;
+                }
+                if !ui.get_ready()
+                    || ui.get_busy()
+                    || !ui.get_writable()
+                    || uploads.borrow().is_some()
+                {
+                    a.set_crop_hint("请等当前任务结束后再添加。".into());
+                    return;
+                }
+                let Some(bytes) = png_bytes(&a.get_marked()) else {
+                    a.set_crop_hint("未能读取选区，请重新圈选。".into());
+                    return;
+                };
+                hide(&ui, &mut s, false);
+                drop(s);
+                ui.invoke_show_alert_page();
+                crate::files::attach_png(&ui, &uploads, bytes);
+            }
             "close" => hide(&ui, &mut s, false),
             "reset" => clear(&ui, &mut s),
+            _ if s.frozen.is_some() => {}
             _ if a.get_opened() && !a.get_waiting() => ask(&ui, &mut s, op.as_str(), x, y),
             _ => {}
         }
@@ -279,6 +394,7 @@ pub fn receive(ui: &Chat, v: &Value, panel: &Panel) {
     }
     let w = &v["window"];
     if !w.is_object() {
+        unfreeze(ui, &mut s);
         s.session.clear();
         a.set_active(false);
         a.set_tab(0);
@@ -287,6 +403,7 @@ pub fn receive(ui: &Chat, v: &Value, panel: &Panel) {
         return;
     }
     if !s.session.is_empty() && w["session"] != s.session {
+        unfreeze(ui, &mut s);
         a.set_input("".into());
         a.set_notice("已换到新窗口，请重新核对。".into());
         a.set_picture(Image::default());
@@ -327,6 +444,7 @@ pub fn receive(ui: &Chat, v: &Value, panel: &Panel) {
         if op == "give" {
             let ready = a.get_mode() == "ready";
             hide(ui, &mut s, true);
+            ui.invoke_show_alert_page();
             a.set_handoff(
                 if ready {
                     "已交给助手。发一条消息说明要做什么。"
@@ -348,4 +466,47 @@ pub fn receive(ui: &Chat, v: &Value, panel: &Panel) {
         a.set_input("".into());
     }
     s.poll = Some(Instant::now() + Duration::from_millis(if busy { 135 } else { 840 }));
+}
+
+#[cfg(test)]
+mod crop_tests {
+    use super::*;
+
+    fn pixels() -> Image {
+        let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(8, 6);
+        for (i, p) in buf.make_mut_slice().iter_mut().enumerate() {
+            *p = Rgba8Pixel::new(i as u8, 7, 11, 255);
+        }
+        Image::from_rgba8(buf)
+    }
+
+    #[test]
+    fn only_the_confirmed_region_is_encoded_in_either_drag_direction() {
+        let image = pixels();
+        let expected = [10, 11, 12, 13, 18, 19, 20, 21, 26, 27, 28, 29];
+        for rect in [[2, 1, 6, 4], [6, 4, 2, 1], [2, 4, 6, 1], [6, 1, 2, 4]] {
+            let selected = region(&image, rect).unwrap();
+            let file = png_bytes(&selected).unwrap();
+            let decoded = image::load_from_memory(&file).unwrap().to_rgba8();
+            assert_eq!(decoded.dimensions(), (4, 3));
+            assert_eq!(decoded.pixels().map(|p| p[0]).collect::<Vec<_>>(), expected);
+        }
+    }
+
+    #[test]
+    fn bad_drags_never_resolve_to_a_full_frame() {
+        let image = pixels();
+        for rect in [
+            [0, 0, 0, 0],
+            [1, 1, 2, 3],
+            [-1, 0, 8, 6],
+            [0, 0, 8, 7],
+            [9, 6, 0, 0],
+            [i32::MIN, 1, i32::MAX, 4],
+        ] {
+            assert!(region(&image, rect).is_none());
+        }
+        let exact = region(&image, [8, 6, 5, 3]).unwrap().to_rgba8().unwrap();
+        assert_eq!(exact.as_slice().last().unwrap().r, 47);
+    }
 }

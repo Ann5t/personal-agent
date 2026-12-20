@@ -2,7 +2,7 @@
 // resized. For flat screenshots only, detect the three finder patterns and
 // sample the centre of each cell. The QR library still decodes and checks all
 // data. Photos take the normal perspective-aware path first.
-function resample(source: ImageData, mode: 'bounds' | 'full' | 'inset') {
+export function resample(source: ImageData, mode: 'bounds' | 'full' | 'inset') {
   const { width, height, data } = source
   if (mode !== 'bounds' && (width > 760 || Math.abs(width - height) > 2)) return
   const xs = new Uint16Array(width),

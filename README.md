@@ -6,6 +6,8 @@ Personal Agent 是运行在自己电脑或服务器上的 AI 助手。电脑交�
 
 **本版**　在电脑上做电路仿真，换手机看结果。[试一次分压](docs/releases/0.17.0-preview.7.md#试一次分压)
 
+**下一版**　[圈选窗口画面，带回对话提问](docs/releases/0.17.0-preview.8.md)已合入，安装包验证中。
+
 ## 试用新版
 
 1. **准备主服务**　[下载 Linux x64 服务端](https://github.com/Ann5t/personal-agent/releases/download/v0.17.0-preview.7/personal-agent-0.17.0-preview.7-server-linux-x64.tar.gz)。需要 Codex CLI 和 Python 3.11+。Windows 可用 WSL。

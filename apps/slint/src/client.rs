@@ -148,7 +148,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     let sending = files::Upload::default();
     let drops = files::Drops::install(ui, sending.clone());
     let transfer = files::install(ui, sending.clone());
-    let window_state=workroom::install(ui);
+    let window_state=workroom::install(ui, sending.clone());
     let lab_state=lab::install(ui);
     let archive_state=archive::install(ui, sending.clone());
     let mut transfer_failed = false;

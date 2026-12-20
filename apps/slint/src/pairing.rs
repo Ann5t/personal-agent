@@ -240,6 +240,78 @@ mod layout_tests {
     }
 
     #[test]
+    fn touch_drag_belongs_to_the_frozen_window_only_inside_its_surface() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(win.clone()))).unwrap();
+        let ui = crate::platform::open().unwrap();
+        ui.set_touch_mode(true);
+        ui.set_pairing(false);
+        ui.set_connected(true);
+        ui.set_ready(true);
+        ui.set_active(4);
+        ui.show().unwrap();
+        win.set_size(slint::PhysicalSize::new(375, 740));
+        let desk = ui.global::<crate::WindowDesk>();
+        desk.set_tab(1);
+        let image = slint::Image::from_rgba8(slint::SharedPixelBuffer::new(900, 600));
+        desk.set_picture(image.clone());
+        let draw = || {
+            let mut buf =
+                vec![slint::platform::software_renderer::Rgb565Pixel::default(); 375 * 740];
+            slint::platform::update_timers_and_animations();
+            win.draw_if_needed(|renderer| {
+                renderer.render(&mut buf, 375);
+            });
+        };
+        draw();
+        assert!(!ui.invoke_drag_window(185., 350.));
+        desk.set_still(image.clone());
+        draw();
+        assert!(ui.invoke_drag_window(185., 350.));
+        assert!(!ui.invoke_drag_window(184., 23.));
+        assert!(!ui.invoke_drag_window(184., 717.));
+        let calls = Rc::new(std::cell::Cell::new(0));
+        let count = calls.clone();
+        desk.on_crop(move |x, y, right, bottom| {
+            assert!(right > x && bottom > y);
+            count.set(count.get() + 1);
+        });
+        for cancel in [true, false] {
+            let button = PointerEventButton::Left;
+            let position = slint::LogicalPosition::new(200., 381.);
+            win.dispatch_event(WindowEvent::PointerPressed { button, position });
+            let position = slint::LogicalPosition::new(95., 328.);
+            win.dispatch_event(WindowEvent::PointerMoved { position });
+            desk.set_cancelled(cancel);
+            win.dispatch_event(WindowEvent::PointerReleased { button, position });
+            desk.set_cancelled(false);
+            assert_eq!(calls.get(), i32::from(!cancel));
+        }
+        let mut wide = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(900, 180);
+        for (i, pixel) in wide.make_mut_slice().iter_mut().enumerate() {
+            let x = i % 900;
+            *pixel = if x < 45 {
+                slint::Rgba8Pixel::new(255, 0, 0, 255)
+            } else if x >= 855 {
+                slint::Rgba8Pixel::new(0, 0, 255, 255)
+            } else {
+                slint::Rgba8Pixel::new(255, 255, 255, 255)
+            };
+        }
+        desk.set_marked(slint::Image::from_rgba8(wide));
+        let mut preview = vec![slint::Rgb8Pixel::default(); 375 * 740];
+        slint::platform::update_timers_and_animations();
+        win.draw_if_needed(|renderer| {
+            renderer.render(&mut preview, 375);
+        });
+        assert!(!ui.invoke_drag_window(185., 350.));
+        // The preview must disclose both edges of what will be uploaded.
+        assert!(preview.iter().any(|p| p.r == 255 && p.b == 0 && p.g == 0));
+        assert!(preview.iter().any(|p| p.b == 255 && p.r == 0 && p.g == 0));
+    }
+
+    #[test]
     fn a_window_receipt_appends_without_intercepting_the_next_tap() {
         let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Headless(win.clone()))).unwrap();

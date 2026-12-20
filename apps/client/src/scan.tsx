@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { BackStep, Problem } from './primitives'
+import { resample } from './invite-image'
 
 // Only decoded invitation text leaves this component. Frames never leave the device.
 export function Scanner({
@@ -73,7 +74,15 @@ export function Scanner({
               if (canvas.width !== n) canvas.width = canvas.height = n
               ctx.drawImage(screen, (w - edge) / 2, (h - edge) / 2, edge, edge, 0, 0, n, n)
               const pixels = ctx.getImageData(0, 0, n, n)
-              const answer = decode(pixels.data, n, n, { inversionAttempts: 'dontInvert' })
+              const read = (image: ImageData) =>
+                decode(image.data, image.width, image.height, { inversionAttempts: 'dontInvert' })
+              let answer = read(pixels)
+              // Dense codes shown on another screen can alias at a fixed distance.
+              // Keep perspective detection first. Limit the flat-grid retry on slower phones.
+              if (!answer && missed % 3 === 1) {
+                const grid = resample(pixels, 'bounds')
+                if (grid) answer = read(grid)
+              }
               if (answer) {
                 if (callbacks.current.onCode(answer.data)) {
                   stop()

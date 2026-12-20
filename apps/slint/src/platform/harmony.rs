@@ -106,7 +106,7 @@ pub extern "C" fn pa_input(kind: i32, x: f32, y: f32) -> i32 {
     }
     catch_unwind(|| match kind {
         -1 => touch::down(x, y) as i32,
-        0..=6 => {
+        0..=6 | 10 => {
             let editor = if kind == 0 { surface::keyboard_at(x, y) } else { 0 };
             touch::input(kind, x, y);
             editor

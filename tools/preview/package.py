@@ -110,6 +110,9 @@ def stage(folder, args):
     with ZipFile(args.apk) as app:
         if app.testzip() or any(app.read("assets/" + name) != content(path) for name, path in notices.items()):
             raise ValueError("Stale Android resources")
+        for arch in ("arm64-v8a", "x86_64"):
+            if app.read(f"lib/{arch}/libreading.so").count(font) != 1:
+                raise ValueError(f"Expected exactly one CJK font in {arch}")
     for path, name in ((args.apk, "android.apk"), (args.dependencies, "client-dependencies.zip")):
         shutil.copyfile(path, release / (stem + name))
 

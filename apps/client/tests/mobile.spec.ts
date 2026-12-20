@@ -264,7 +264,11 @@ test('扫码读取连续视频中的真实配对图，关闭摄像头并等待�
           const tick = window.setInterval(() => {
             ctx.fillStyle = 'white'
             ctx.fillRect(0, 0, 640, 640)
-            ctx.drawImage(photo, 64, 64, 512, 512)
+            // The desktop panel includes margins. A camera preserves its aspect ratio.
+            const scale = 512 / Math.max(photo.width, photo.height)
+            const w = photo.width * scale
+            const h = photo.height * scale
+            ctx.drawImage(photo, (640 - w) / 2, (640 - h) / 2, w, h)
             if (!stream.active) {
               document.body.dataset.camera = 'stopped'
               clearInterval(tick)
