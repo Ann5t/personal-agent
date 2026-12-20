@@ -1,0 +1,318 @@
+import {ScrollView} from "std-widgets.slint";
+import {Ink} from "transcript.slint";
+import {Tool} from "chrome.slint";
+
+export global WindowDesk {
+    in-out property<int> tab:-1;
+    out property<bool> opened: tab>=0;
+    in-out property<int> selected:0;
+    in-out property<string> kind;
+    in-out property<string> url;
+    in-out property<string> html;
+    in-out property<string> site;
+    in-out property<string> notice;
+    in-out property<string> handoff;
+    in-out property<string> input;
+    in-out property<string> mode;
+    in-out property<string> frame;
+    in-out property<image> picture;
+    in-out property<bool> waiting;
+    in-out property<bool> installed;
+    in-out property<bool> loading;
+    in-out property<bool> busy;
+    in-out property<bool> live;
+    in-out property<bool> active;
+    in-out property<bool> mobile;
+    callback action(string,int,int);
+    public function go(op:string){action(op,0,0);}
+}
+
+component Caption inherits Text {
+    font-size:14px;color:Ink.dim;min-width:0px;wrap:word-wrap;
+}
+
+component Screen inherits Rectangle {
+    in property<bool> can-tap;
+    in-out property<bool> zoom;
+    property<length> offset-x;
+    property<length> offset-y;
+    property<length> iw:max(1, WindowDesk.picture.width)*1px;
+    property<length> ih:max(1, WindowDesk.picture.height)*1px;
+    property<float> ratio:min(self.width/self.iw,self.height/self.ih)*(zoom ? 2.5 : 1.0);
+    changed zoom=>{offset-x=0px;offset-y=0px;}
+    background:Ink.soft;
+    clip:true;
+    border-radius:6px;
+    shot:=Image {
+        source:WindowDesk.picture;image-fit:fill;
+        width:root.ratio*root.iw;height:root.ratio*root.ih;
+        x:root.width>=self.width ? (root.width - self.width)/2 :
+          clamp((root.width - self.width)/2 + root.offset-x,root.width - self.width,0px);
+        y:root.height>=self.height ? (root.height - self.height)/2 :
+          clamp((root.height - self.height)/2 + root.offset-y,root.height - self.height,0px);
+    }
+    TouchArea {
+        property<length> px;
+        property<length> py;
+        property<length> ox;
+        property<length> oy;
+        property<bool> dragged;
+        property<string> held;
+        mouse-cursor: root.can-tap ? pointer : default;
+        pointer-event(e)=>{
+            if e.kind==PointerEventKind.down {
+                self.held=root.can-tap ? WindowDesk.frame : "";
+                self.px=self.mouse-x;self.py=self.mouse-y;self.dragged=false;
+                self.ox=shot.x - (root.width - shot.width)/2;
+                self.oy=shot.y - (root.height - shot.height)/2;
+            }
+            if e.kind==PointerEventKind.cancel {self.dragged=true;}
+        }
+        moved=>{
+            if self.pressed && (abs(self.mouse-x - self.px)>5px || abs(self.mouse-y - self.py)>5px || self.dragged) {
+                self.dragged=true;
+                if root.zoom {
+                    root.offset-x=self.ox + self.mouse-x - self.px;
+                    root.offset-y=self.oy + self.mouse-y - self.py;
+                }
+            }
+        }
+        clicked=>{
+            if !self.dragged && self.held!="" && self.held==WindowDesk.frame && root.can-tap
+                && self.mouse-x>=shot.x && self.mouse-y>=shot.y && self.mouse-x<shot.x+shot.width && self.mouse-y<shot.y+shot.height {
+                WindowDesk.action("tap",floor((self.mouse-x - shot.x)/max(0.01,root.ratio)/1px),
+                                         floor((self.mouse-y - shot.y)/max(0.01,root.ratio)/1px));
+            }
+        }
+    }
+}
+
+component Entry inherits Rectangle {
+    in-out property<string> value;
+    in property<string> hint;
+    in property<bool> multi;
+    in property<bool> enabled:true;
+    callback enter();
+    min-width:0px;
+    height:root.multi ? 120px : Ink.target;
+    horizontal-stretch:1;
+    border-radius:9px;border-width:1px;border-color:field.has-focus ? Ink.accent : Ink.rule;
+    clip:true;
+    if root.value=="":Text {
+        x:12px;width:parent.width - 24px;font-size:14px;color:Ink.dim;
+        vertical-alignment:center;overflow:elide;text:root.hint;
+    }
+    field:=TextInput {
+        enabled:root.enabled;
+        x:10px;width:parent.width - 20px;y:4px;height:parent.height - 8px;
+        text <=> root.value;single-line:!root.multi;
+        vertical-alignment:root.multi ? top : center;
+        wrap:root.multi ? word-wrap : no-wrap;
+        font-size:15px;color:Ink.text;
+        accepted=>{root.enter();}
+    }
+    public function hit(px:float,py:float)->bool {
+        return px*1px>=root.absolute-position.x && py*1px>=root.absolute-position.y &&
+            px*1px<root.absolute-position.x+root.width && py*1px<root.absolute-position.y+root.height;
+    }
+}
+
+export component WindowPanel inherits Rectangle {
+    in property<length> safe-left;
+    in property<length> safe-right;
+    in property<bool> ready;
+    in property<bool> connected;
+    in property<bool> writable;
+    in property<bool> valid-room;
+    in property<bool> running;
+    property<bool> web: WindowDesk.kind=="web";
+    property<bool> pad: WindowDesk.kind=="pad";
+    property<bool> calc: WindowDesk.kind=="calc";
+    property<bool> browser: root.web || WindowDesk.kind=="html";
+    property<bool> setup:WindowDesk.tab==0;
+    property<bool> show:WindowDesk.tab==1;
+    property<bool> give:WindowDesk.tab==2;
+    property<bool> finish:WindowDesk.tab==3;
+    property<bool> mine:WindowDesk.mode=="me";
+    property<bool> other:WindowDesk.mode=="other";
+    property<bool> delegated:WindowDesk.mode=="assistant" || WindowDesk.mode=="ready";
+    property<bool> available:root.ready && root.connected && !WindowDesk.waiting;
+    property<bool> control:root.available && !WindowDesk.busy && root.mine;
+    property<bool> zoomed;
+    property<bool> tight:root.height<390px;
+    property<bool> compact:root.width<520px;
+    property<bool> setup-form:root.valid-room && WindowDesk.installed && !WindowDesk.loading;
+    property<string> title:root.pad ? "临时文稿" : root.calc ? "计算器" : root.web ? "独立浏览器" : "离线网页";
+    property<string> status: root.mine ? "你在操作" : root.other ? "另一台设备在操作" :
+        WindowDesk.mode=="assistant" ? "助手在操作" : WindowDesk.mode=="ready" ? "等你发消息" : "已暂停";
+    public function input-at(px:float,py:float)->bool {
+        return (root.show && root.mine && !root.web && enter-box.hit(px,py))
+            || (root.setup && root.setup-form &&
+               ((WindowDesk.selected==0 && address.hit(px,py)) || (WindowDesk.selected==1 && markup.hit(px,py))));
+    }
+    public function open(){root.zoomed=false;WindowDesk.go("open");keys.focus();}
+    public function back(){
+        if root.give || root.finish {WindowDesk.tab=1;}
+        else {WindowDesk.go("close");}
+    }
+    function type(){
+        if root.control && WindowDesk.input!="" {WindowDesk.go("text");}
+    }
+    changed setup=>{root.zoomed=false;}
+    clip:true;background:Ink.paper;border-radius:root.width>520px ? 14px : 0px;
+    TouchArea {}
+    keys:=FocusScope {
+        key-pressed(e)=>{if e.text==Key.Escape {root.back();return accept;}return reject;}
+    }
+    VerticalLayout {
+        padding-left:max(root.safe-left,root.compact ? 12px : 22px);
+        padding-right:max(root.safe-right,root.compact ? 12px : 22px);
+        padding-top:root.tight ? 0px : 6px;padding-bottom:root.tight ? 0px : 9px;
+        spacing:root.tight ? 1px : 6px;
+        HorizontalLayout {
+            height:Ink.target;spacing:5px;
+            Text {
+                text:root.give ? "交给助手" : root.finish ? "结束窗口" : root.setup ? "独立窗口" : root.title;
+                horizontal-stretch:1;min-width:0px;overflow:elide;vertical-alignment:center;
+                font-size:17px;font-weight:600;color:Ink.text;
+            }
+            if root.show && !WindowDesk.busy:Text {
+                text:root.status;font-size:13px;font-weight:600;color:Ink.accent;vertical-alignment:center;
+            }
+            if root.show && WindowDesk.busy:Text {text:"正在更新";color:Ink.dim;font-size:13px;vertical-alignment:center;}
+            if root.show:Tool {label:"结束";muted:true;enabled:root.connected;go=>{WindowDesk.tab=3;}}
+            Tool {label:root.show ? "收起窗口" : "返回";icon:@image-url("icons/close.svg");compact:true;muted:true;go=>{root.back();}}
+        }
+        Rectangle {height:1px;background:Ink.rule;}
+        if !root.connected || WindowDesk.notice!="":Caption {
+            color:Ink.warning;text:!root.connected ? "已断开。恢复后先核对画面，操作不会重发。" : WindowDesk.notice;
+        }
+        setup-content:=ScrollView {
+            visible:root.setup || root.give || root.finish;
+            max-height:self.visible ? root.height : 0px;min-height:0px;
+            vertical-stretch:self.visible ? 1 : 0;horizontal-scrollbar-policy:always-off;
+            content-width:self.visible-width;
+            VerticalLayout {
+                width:parent.content-width;alignment:start;spacing:12px;padding-top:9px;padding-bottom:10px;
+                if root.setup && !root.setup-form:Caption {
+                    text:!root.valid-room ? "请先打开一个对话，或发一条消息开始新对话。" :
+                        WindowDesk.loading ? "正在检查窗口…" : "请将 Linux 主服务更新到同一版，运行 pa window-check 检查独立窗口组件。";
+                }
+                if root.give || root.finish:Caption {
+                    color:Ink.text;font-size:16px;
+                    text:root.finish ? "关闭此窗口并清除临时内容。其他设备也将无法继续操作。" :
+                        root.running ? "仅允许助手在当前这轮回复中查看和操作此窗口。" : "仅允许助手在你接下来从这台设备发出的这一轮对话中查看和操作此窗口。";
+                }
+                if root.give:Caption {text:"画面会发给当前模型。请先移除私人信息。你可以随时接管，助手完成或连接中断时自动暂停。";}
+                if root.finish && root.pad:Caption {text:"需要保存文字时，请先接管，点「带回草稿」。";}
+                if root.setup && root.setup-form:Caption {
+                    text:"在主服务上单独打开。不会移动你电脑上的鼠标，也不使用个人账号。";
+                }
+                if root.setup && root.setup-form:VerticalLayout {
+                    spacing:5px;
+                    for row[j] in [0,1]:HorizontalLayout {
+                        spacing:6px;
+                        for col[i] in [0,1]:Tool {
+                            property<int> index:j*2 + i;
+                            label:self.index==0 ? "公开网页" : self.index==1 ? "离线 HTML" : self.index==2 ? "临时文稿" : "计算器";
+                            selected:WindowDesk.selected==self.index;wide:true;centered:true;enabled:!WindowDesk.waiting;
+                            go=>{WindowDesk.selected=self.index;WindowDesk.notice="";keys.focus();}
+                        }
+                    }
+                }
+                address:=Entry {
+                    visible:root.setup && root.setup-form && WindowDesk.selected==0;
+                    height:self.visible ? Ink.target : 0px;
+                    value <=> WindowDesk.url;hint:"https://";enabled:!WindowDesk.waiting;
+                }
+                markup:=Entry {
+                    visible:root.setup && root.setup-form && WindowDesk.selected==1;
+                    multi:true;height:self.visible ? 118px : 0px;
+                    value <=> WindowDesk.html;hint:"在这里粘贴单页 HTML";enabled:!WindowDesk.waiting;
+                }
+                if root.setup && root.setup-form:Caption {
+                    text:WindowDesk.selected==0 ? "只读浏览同一网站的公开 HTTPS 页面。停用脚本、表单和下载。请勿粘贴带登录信息的链接。" :
+                        WindowDesk.selected==1 ? "脚本只在无网络的临时浏览器内运行。请使用你信任的单页文件内容。" :
+                        WindowDesk.selected==2 ? "在独立桌面里起草文字，完成后可以带回聊天草稿。" :
+                        "在独立桌面里打开 XCalc，可按键或输入算式。";
+                }
+                if root.setup && root.setup-form:Caption {
+                    text:"进入后先旁观。接管后才能操作或交给助手。5 分钟无人查看或操作后，窗口及临时内容将清除。";
+                }
+            }
+        }
+        if root.show && !root.tight && WindowDesk.site!="":Text {
+            text:WindowDesk.site;min-width:0px;overflow:elide;color:Ink.dim;font-size:13px;
+        }
+        if root.show:Screen {
+            vertical-stretch:1;min-height:0px;zoom <=> root.zoomed;can-tap:root.control;
+            if WindowDesk.picture.width==0:Text {
+                text:"正在打开独立窗口…";color:Ink.dim;font-size:14px;horizontal-alignment:center;
+            }
+        }
+        if root.show && WindowDesk.picture.width>0:HorizontalLayout {
+            spacing:2px;
+            Tool {label:root.zoomed ? "全景" : "放大";wide:true;centered:true;go=>{root.zoomed=!root.zoomed;}}
+            if root.browser && root.mine:Tool {
+                label:WindowDesk.mobile ? "电脑宽度" : "手机宽度";enabled:root.control;wide:true;centered:true;
+                go=>{root.zoomed=false;WindowDesk.go("size");}
+            }
+            if root.mine && !root.calc:Tool {
+                label:"向上滚动";icon:@image-url("icons/up.svg");enabled:root.control;compact:true;
+                go=>{WindowDesk.go("up");}
+            }
+            if root.mine && !root.calc:Tool {
+                label:"向下滚动";icon:@image-url("icons/down.svg");enabled:root.control;compact:true;
+                go=>{WindowDesk.go("down");}
+            }
+            if root.pad && root.mine:Tool {
+                label:"带回草稿";muted:true;enabled:root.control && root.writable;
+                go=>{WindowDesk.go("extract");}
+            }
+            if !root.mine:Text {
+                horizontal-stretch:3;min-width:0px;overflow:elide;color:Ink.dim;font-size:13px;
+                text:root.zoomed ? "拖动画面查看" : root.other ? "暂停后可在这里接管" : root.delegated ? "接管后助手不能继续操作" : "接管后可点按或交给助手";
+                vertical-alignment:center;
+            }
+        }
+        inputs:=HorizontalLayout {
+            property<bool> show:root.show && root.mine && !root.web && WindowDesk.picture.width>0;
+            visible:self.show;height:self.show ? Ink.target : 0px;spacing:4px;
+            enter-box:=Entry {
+                visible:inputs.show;height:parent.height;value <=> WindowDesk.input;
+                hint:root.calc ? "例如 2+3=" : "向窗口输入";
+                enabled:root.control;enter=>{root.type();}
+            }
+            if inputs.show:Tool {
+                label:"退格";muted:true;enabled:root.control;go=>{WindowDesk.go("Backspace");}
+            }
+            if inputs.show:Tool {
+                label:WindowDesk.input=="" ? "回车" : "输入";selected:true;enabled:root.control;
+                go=>{if WindowDesk.input=="" {WindowDesk.go("Enter");}else{root.type();}}
+            }
+        }
+        if root.setup && root.setup-form:Tool {
+            wide:true;centered:true;primary:true;
+            label:WindowDesk.waiting ? "正在打开…" : "打开一次";
+            enabled:root.available && (WindowDesk.selected==0 ? WindowDesk.url!="" : WindowDesk.selected==1 ? WindowDesk.html!="" : true);
+            go=>{keys.focus();WindowDesk.go("start");}
+        }
+        if root.finish || root.give:HorizontalLayout {
+            spacing:10px;
+            Tool {label:"返回";centered:true;wide:true;go=>{root.back();}}
+            Tool {label:root.finish ? "确认结束" : "交给助手";danger:root.finish;primary:true;enabled:root.available && (root.finish || root.control);
+                centered:true;wide:true;go=>{WindowDesk.go(root.finish ? "end" : "give");}}
+        }
+        if root.show && WindowDesk.picture.width>0:HorizontalLayout {
+            spacing:6px;
+            if root.mine || root.delegated || root.other:Tool {
+                label:"暂停";wide:true;centered:true;muted:true;enabled:root.available;go=>{WindowDesk.go("pause");}
+            }
+            if !root.other:Tool {
+                label:root.mine ? "交给助手" : "接管";enabled:root.available && (!root.mine || !WindowDesk.busy);
+                wide:true;centered:true;primary:true;
+                go=>{if root.mine {WindowDesk.tab=2;}else{WindowDesk.go("take");}}
+            }
+        }
+    }
+}

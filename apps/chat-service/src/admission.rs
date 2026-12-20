@@ -83,7 +83,7 @@ impl Pending {
     ) -> Result<()> {
         let mut params = json!({"cwd":work,"model":MODEL,"approvalPolicy":"never","sandbox":"read-only",
             "config":{"web_search":"live","features.shell_tool":false},
-            "developerInstructions":format!("{}\n{}\n{}\n{}\n{}\n{}",reader::RULES,REPLY_MATH,recall::RULES,personal::RULES,execution::RULES,execution::lab::RULES)});
+            "developerInstructions":format!("{}\n{}\n{}\n{}\n{}\n{}\n{}",reader::RULES,REPLY_MATH,recall::RULES,personal::RULES,execution::RULES,execution::lab::RULES,crate::workroom::RULES)});
         let method = if resume {
             params["threadId"] = json!(&previous);
             "thread/resume"
@@ -93,7 +93,8 @@ impl Pending {
                 recall::spec(),
                 personal::spec(),
                 execution::spec(),
-                execution::lab::spec()
+                execution::lab::spec(),
+                crate::workroom::spec()
             ]);
             "thread/start"
         };
@@ -163,6 +164,9 @@ impl Pending {
         let room = s.db.active;
         recall::bind(&s.db.db, room, &thread)?;
 
+        if self.queued.is_none() && let Some(client)=self.sender {
+            s.offer_window(room,seq,client,&mut input);
+        }
         self.room = room;
         self.issue(
             s,

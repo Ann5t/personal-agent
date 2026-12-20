@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 from pathlib import Path
 import shutil
@@ -9,10 +10,11 @@ import tarfile
 import tempfile
 from zipfile import ZipFile, ZIP_DEFLATED
 
-from check import ROOT, CLIENT, VERSION, check_versions
+from check import ROOT, CLIENT, VERSION, FONT_HASH, check_versions
 
 TOOLS = ROOT / "tools"
 SERVICE = (
+    "window_job.py", "window_host.py", "window_cdp.py", "window_web.py", "NotoSansSC.ttf", "OFL.txt",
     "pa-server.sh", "pa_maintenance.py", "assistant_archive.py", "task_trace.py", "media_job.py", "project_review.py",
     "memory_discovery.py", "discovery_job.py", "notification_review.py", "history_terms.py",
     "explore.py", "mineru_job.py", "mineru_archive.py", "requirements-mineru.txt", "requirements-media.txt",
@@ -31,6 +33,7 @@ INSTRUCTIONS = {
   sh pa-server.sh install
   export PATH="$HOME/.local/share/personal-agent/bin:$PATH"
   pa login
+可选的独立窗口在 Linux 主服务上运行。执行 pa window-check 检查浏览器、计算器和临时文稿。
 
 手机连接时，把示例地址换成这台主机上手机能访问的局域网或专用网络地址
   PA_LISTEN=192.168.1.20:38126 pa enable
@@ -86,8 +89,16 @@ def stage(folder, args):
         **notices, "install-chat.sh": TOOLS / "install-chat.sh", "app.svg": CLIENT / "src/icons/app.svg",
         "personal-agent-slint": args.linux / "personal-agent-slint",
     })
+    helpers = {name: TOOLS / name for name in SERVICE}
+    helpers["window_cdp.py"] = ROOT / "crates/runner/src/browser.py"
+    with ZipFile(args.dependencies) as source:
+        font = source.read("NotoSansSC.ttf")
+        if hashlib.sha256(font).hexdigest() != FONT_HASH:
+            raise ValueError("Wrong server font")
+        helpers["NotoSansSC.ttf"] = font
+        helpers["OFL.txt"] = TOOLS / "notices/preview/OFL.txt"
     tar(release / (stem + "server-linux-x64.tar.gz"), "server", {
-        **notices, "agent-chat-service": args.linux / "agent-chat-service", **{name: TOOLS / name for name in SERVICE}
+        **notices, "agent-chat-service": args.linux / "agent-chat-service", **helpers
     })
     with ZipFile(release / (stem + "windows-x64.zip"), "x", ZIP_DEFLATED) as bundle:
         for name, source in payload("windows", {

@@ -477,7 +477,7 @@ pub fn install(ui: &Chat) -> Panel {
                 .map(|line| format!("> {line}\n"))
                 .collect::<String>();
             close_inner(&ui, &mut state);
-            ui.invoke_cite_lab(format!("实验记录（仅供参考）\n{quote}\n").into());
+            ui.invoke_append_to_draft(format!("实验记录（仅供参考）\n{quote}\n").into(), true);
             return;
         }
         if op == "copy" {

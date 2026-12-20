@@ -12,6 +12,7 @@ service="$HOME/.config/systemd/user/$unit.service"
 case "${1:-}" in
  upgrade)
     exec python3 -B "$(dirname "$0")/pa_maintenance.py" upgrade "$base" "$(dirname "$0")" ;;
+ window-check) exec /usr/bin/python3 -IB "$base/bin/window_job.py" --check ;;
  history)
     shift
     exec python3 -B "$base/bin/assistant_archive.py" "$@" ;;
@@ -27,7 +28,7 @@ case "${1:-}" in
     mkdir -p "$base/bin" "$db"
     install -m 700 "${2:-$(dirname "$0")/agent-chat-service}" "$base/bin/service.new"
     mv -f "$base/bin/service.new" "$app"
-    for helper in pa_maintenance.py assistant_archive.py task_trace.py media_job.py mineru_job.py mineru_archive.py project_review.py memory_discovery.py discovery_job.py notification_review.py history_terms.py explore.py; do
+    for helper in pa_maintenance.py assistant_archive.py task_trace.py media_job.py mineru_job.py mineru_archive.py project_review.py memory_discovery.py discovery_job.py notification_review.py history_terms.py explore.py window_job.py window_host.py window_cdp.py window_web.py NotoSansSC.ttf OFL.txt; do
         if [ -f "$(dirname "$0")/$helper" ]; then
             install -m 600 "$(dirname "$0")/$helper" "$base/bin/$helper.new"
             mv -f "$base/bin/$helper.new" "$base/bin/$helper"
@@ -91,6 +92,9 @@ EOF
     exec "$app" --executor "$base/executor" ;;
  invite-executor) exec "$app" --invite-executor "$db" "${2:-$addr}" ;;
  start) command -v codex >/dev/null || { echo "Install Codex CLI first" >&2; exit 1; }
+    if [ -f "$base/bin/window_job.py" ]; then
+        export PA_WINDOW_WORKER="$base/bin/window_job.py"
+    fi
     if [ -f "$base/bin/media_job.py" ]; then
         export PA_MEDIA_WORKER="${PA_MEDIA_WORKER:-$base/bin/media_job.py}"
         interpreter="$base/media/bin/python"

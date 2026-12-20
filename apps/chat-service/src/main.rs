@@ -29,6 +29,7 @@ mod store;
 mod terminal_invite;
 mod versions;
 mod workbook;
+mod workroom;
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -92,6 +93,7 @@ struct Session {
     push: Option<push::Channel>,
     runs: execution::Pool,
     lab: execution::lab::Runner,
+    workroom: workroom::Rooms,
     margins: margin::Jobs,
     archive_job: Option<archive::Job>,
     archive_readers: HashMap<usize, archive::Reader>,
@@ -133,6 +135,7 @@ impl Session {
             push: None,
             runs: execution::Pool::default(),
             lab: execution::lab::Runner::default(),
+            workroom: workroom::Rooms::default(),
             margins: margin::Jobs::default(),
             archive_job: None,
             archive_readers: HashMap::new(),
@@ -433,6 +436,7 @@ impl Session {
             self.expire(false)?;
             self.expire_margins(false)?;
             self.archive_poll()?;
+            self.poll_workrooms()?;
             let foreground = self.margins.busy()
                 || !self.jobs.is_empty()
                 || !self.pending.is_empty()
@@ -531,6 +535,7 @@ impl Session {
                 match self.rx.recv_timeout(
                     if self.runs.busy()
                         || self.lab.busy()
+                        || self.workroom.busy()
                         || !self.archive_readers.is_empty()
                         || self.archive_job.is_some()
                     {
@@ -780,6 +785,7 @@ impl Session {
             }
         }
         match op {
+            "workroom" => self.workroom_command(v)?,
             "lab" => {
                 let paired = self.views[&client].paired || self.listener.is_none();
                 let result = execution::lab::command(&self.db.db, self.db.project, paired, v);
@@ -1504,6 +1510,9 @@ impl Session {
                     json!({"id":m["id"],"result":{"success":ok,
                     "contentItems":[{"type":"inputText","text":body}]}}),
                 );
+            }
+            if p["tool"] == "isolated_window" {
+                return self.window_tool(&m);
             }
             if p["tool"] == "experiment" {
                 let answer=p["threadId"].as_str().and_then(|id|self.jobs.get(id))

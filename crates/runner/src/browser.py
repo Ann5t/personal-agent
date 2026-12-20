@@ -34,7 +34,10 @@ HEADERS = {
 
 def launch(binary, profile=None, port=0):
     arguments = [
-        binary, "--headless=new", "--remote-debugging-pipe",
+        # A trusted Linux host may supply a fixed isolation prefix. Never
+        # derive process arguments from a page, tool call or client message.
+        *(binary if isinstance(binary, tuple) else (binary,)),
+        "--headless=new", "--remote-debugging-pipe",
         "--user-data-dir=" + str(profile or Path.cwd() / "profile"),
         "--no-first-run", "--no-default-browser-check", "--no-startup-window",
         "--disable-background-networking", "--disable-sync", "--disable-default-apps",
@@ -162,8 +165,7 @@ class Session:
                     raise IOError(method + " failed")
                 return reply["result"]
 
-    def start(self, page):
-        self.assets = page["assets"]
+    def new_tab(self):
         self.issues = 0
         context = self.call("Target.createBrowserContext", disposeOnDetach=True)["browserContextId"]
         self.call("Browser.grantPermissions", permissions=[], browserContextId=context)
@@ -177,6 +179,10 @@ class Session:
         self.call("Page.setInterceptFileChooserDialog", enabled=True)
         self.call("Fetch.enable", patterns=[dict(urlPattern="*")])
         self.resize(False)
+
+    def start(self, page):
+        self.assets = page["assets"]
+        self.new_tab()
         self.html = page["html"].encode()
         self.loaded = False
         self.first_load = True

@@ -240,6 +240,43 @@ mod layout_tests {
     }
 
     #[test]
+    fn a_window_receipt_appends_without_intercepting_the_next_tap() {
+        let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(win.clone()))).unwrap();
+        let ui = crate::platform::open().unwrap();
+        ui.set_touch_mode(true);
+        ui.set_pairing(false);
+        ui.set_connected(true);
+        ui.set_writable(true);
+        ui.set_ready(true);
+        ui.set_active(4);
+        ui.set_draft("原来的草稿".into());
+        ui.show().unwrap();
+        win.set_size(slint::PhysicalSize::new(375, 740));
+        let mut buf = vec![slint::platform::software_renderer::Rgb565Pixel::default(); 375 * 740];
+        slint::platform::update_timers_and_animations();
+        win.draw_if_needed(|renderer| {
+            renderer.render(&mut buf, 375);
+        });
+        ui.invoke_append_to_draft("来自临时文稿".into(), false);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(ui.get_draft(), "原来的草稿\n\n来自临时文稿");
+        assert_eq!(
+            ui.invoke_keyboard_at(26., 24.),
+            0,
+            "navigation must not open the keyboard"
+        );
+        ui.invoke_append_to_draft("实验".into(), true);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(
+            ui.invoke_keyboard_at(26., 24.),
+            1,
+            "a direct request still focuses the editor"
+        );
+        assert_eq!(ui.invoke_keyboard_at(26., 24.), 0);
+    }
+
+    #[test]
     fn search_accepts_the_first_keystroke_after_the_keyboard_shrinks_a_split_view() {
         use slint::platform::{PointerEventButton, WindowEvent, update_timers_and_animations};
         let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
