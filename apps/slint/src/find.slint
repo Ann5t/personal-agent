@@ -47,19 +47,21 @@ export component Matches inherits Rectangle {
                     }
                     if i==0 || root.entries[i - 1].id!=entry.id || (entry.needle!="" && root.entries[i - 1].needle==""):VerticalLayout {
                         spacing:3px;
-                        Text {text:entry.origin;overflow:elide;color:Ink.dim;font-size:12px;}
-                        Text {text:entry.title;overflow:elide;color:Ink.text;font-weight:600;font-size:14px;}
+                        Text {text:entry.origin+(entry.kind==0 ? " · 对话标题" : "");overflow:elide;color:Ink.dim;font-size:12px;}
+                        if entry.kind==0:FlowText {value:entry.title;highlight:entry.needle!="" ? entry.needle : root.query;size:15;}
+                        if entry.kind!=0 && entry.title!=entry.excerpt:Text {text:entry.title;overflow:elide;color:Ink.text;font-weight:600;font-size:14px;}
                     }
-                    if entry.excerpt!="" && entry.title!=entry.excerpt:HorizontalLayout {
+                    if entry.excerpt!="":HorizontalLayout {
                         spacing:6px;
                         Text {text:entry.kind==1?"你":"回复";width:25px;color:Ink.dim;font-size:12px;vertical-alignment:top;}
-                        FlowText {value:entry.excerpt;horizontal-stretch:1;size:14;}
+                        FlowText {value:entry.excerpt;highlight:entry.needle!="" ? entry.needle : root.query;horizontal-stretch:1;size:14;}
                     }
                 }
                 tap:=TouchArea {
                     enabled:root.available;mouse-cursor:pointer;
                     accessible-role:button;
-                    accessible-label:(entry.needle!="" ? "相近结果 " : "")+entry.origin+" "+entry.title+" "+entry.excerpt;
+                    accessible-label:(entry.needle!="" ? "相近结果 " : "")+entry.origin+" "+
+                        (entry.kind==0 ? "对话标题 "+entry.title : (entry.title!=entry.excerpt ? entry.title+" " : "")+(entry.kind==1 ? "你 " : "回复 ")+entry.excerpt);
                     accessible-action-default=>{if self.enabled {root.open(entry);}}
                     clicked=>{root.open(entry);}
                 }

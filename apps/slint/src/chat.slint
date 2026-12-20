@@ -180,7 +180,7 @@ export component Chat inherits Window {
         if root.pairing && root.manual-pair && address-field.has-focus {return 3;}
         if root.sidebar && root.mode!=0 && (query.has-focus || new-name.has-focus) {return 1;}
         if root.editing-project && rename-box.has-focus {return 1;}
-        if root.has-editor && editor.typing {return 1;}
+        if root.has-editor && editor.writable && editor.typing {return 1;}
     }
     if root.pairing {return root.pair-field(x,y);}
     if root.can-jump && (!root.sidebar || root.split) && !root.blocked && !root.show-assistant
@@ -202,9 +202,14 @@ export component Chat inherits Window {
     if !root.show-assistant && (!root.sidebar || root.split) && materials.link-hit(x,y) {return true;}
     if root.sidebar && root.mode==2 {return y*1px>=new-name.absolute-position.y && y*1px<new-name.absolute-position.y+new-name.height;}
     if root.show-assistant && (!root.sidebar || root.split) && x*1px>=main.absolute-position.x {return false;}
-    if root.on-project && (!root.sidebar || root.split) && x*1px>=main.absolute-position.x {return (x*1px>=editor.absolute-position.x && x*1px<editor.absolute-position.x+editor.width && y*1px>=editor.absolute-position.y && y*1px<editor.absolute-position.y+editor.height) || (root.editing-project && y*1px>=rename-box.absolute-position.y && y*1px<rename-box.absolute-position.y+rename-box.height);}
+    if root.on-project && root.editing-project && (!root.sidebar || root.split) && x*1px>=rename-box.absolute-position.x && x*1px<rename-box.absolute-position.x+rename-box.width && y*1px>=rename-box.absolute-position.y && y*1px<rename-box.absolute-position.y+rename-box.height {return true;}
     if root.sidebar && root.mode!=0 && x*1px>=query.absolute-position.x && x*1px<query.absolute-position.x + query.width && y*1px>=query.absolute-position.y && y*1px<query.absolute-position.y + query.height {return true;}
-    return (!root.sidebar || root.split) && x*1px>=editor.absolute-position.x && x*1px<editor.absolute-position.x+editor.width && y*1px>=editor.absolute-position.y && y*1px<editor.absolute-position.y+editor.height;
+    // On a slow switch the old field is still visible but cannot receive
+    // text. Never show a keyboard until the intended input actually has focus.
+    if !root.has-editor || !editor.writable || root.previewing || (root.sidebar && !root.split) {return false;}
+    if x*1px<editor.absolute-position.x || x*1px>=editor.absolute-position.x+editor.width || y*1px<editor.absolute-position.y || y*1px>=editor.absolute-position.y+editor.height {return false;}
+    if !editor.typing {editor.focus();}
+    return editor.typing;
  }
  public function in-chat(x:float,y:float)->bool {
     return !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && !root.disabled-device && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && !root.show-assistant && !root.pairing && (!root.sidebar || root.split) && !root.library && !root.previewing && x*1px>=view.absolute-position.x && x*1px<=view.absolute-position.x+view.width && y*1px>=view.absolute-position.y && y*1px<view.absolute-position.y+view.height;
@@ -294,7 +299,9 @@ export component Chat inherits Window {
  in property<bool> reconnecting;
  in property<bool> draft-unsaved;
  private property<bool> inline-status:root.touch-mode && root.reconnecting && !root.opening-reply && root.writable && root.draft=="";
- private property<bool> can-guide:root.connected && root.busy && root.draft!="";
+ in property<bool> draft-composing;
+ private property<bool> has-words: root.draft!="" || (root.draft-composing && root.editing-draft);
+ private property<bool> can-guide:root.connected && root.busy && root.has-words;
  in-out property<string> file-notice;
  in-out property<string> duplicate;
  in property <string> status:"正在连接…";
@@ -543,6 +550,24 @@ export component Chat inherits Window {
  callback save-draft(string);
  pure callback byte-count(string)->int;
  public function draft-end(){editor.move-end(root.byte-count(root.draft));}
+ // Restore only on entry. A live tap always wins over the saved offset.
+ private property<int> resume-at:-1;
+ public function resume-draft(offset:int,focus:bool){
+    editor.move-end(offset);
+    root.resume-at=offset<root.byte-count(root.draft) ? offset : -1;
+    if focus && root.draft!="" {root.focus-after-open=true;}
+ }
+ private property<bool> editor-available:root.writable && root.has-editor && root.mode==0 && !root.drawer && !root.show-assistant && !root.pairing && !root.blocked
+        && !root.editing-project && !root.previewing && !prefs.opened && !Notebook.opened && !ArchiveDesk.opened && !WindowDesk.opened && !LabDesk.opened
+        && !queue-dialog.opened && !project-dialog.opened && !computers.opened && !target-dialog.opened && !PageClip.opened;
+ out property<bool> editing-draft:editor.typing && editor.writable && root.has-editor && !root.pairing && !root.blocked && !root.show-assistant && (!root.sidebar || root.split);
+ callback save-caret(int);
+ out property<int> draft-caret:editor.caret;
+ private property<{body:string,at:int}> draft-edit:{body:root.draft,at:root.draft-caret};
+ changed draft-edit=>{
+    if root.resume-at!=root.draft-caret || root.draft=="" {root.resume-at=-1;}
+    if root.draft!="" && root.writable && !root.pairing {root.save-caret(root.draft-caret);}
+ }
  callback remember(int,float,string,float);
  private property <int> scan;
  private property <string> read-anchor;
@@ -578,7 +603,7 @@ export component Chat inherits Window {
  changed ready=>{
    if root.ready && root.focus-after-open {
      root.focus-after-open=false;
-     if root.writable && root.mode==0 && !root.drawer {editor.focus();}
+     if root.editor-available {editor.focus();}
    }
  }
  function open-chat(id:int){
@@ -1067,7 +1092,7 @@ export component Chat inherits Window {
     }
     Rectangle {
      visible:!root.library;width:parent.width;height:parent.height;
-     if root.fresh && root.pane-height>410px && root.draft=="":VerticalLayout {
+     if root.fresh && root.pane-height>410px && !root.has-words:VerticalLayout {
       alignment:root.touch-mode ? center : end;spacing:10px;padding-bottom:12px;
       Rectangle {height:36px;Rectangle {width:36px;height:36px;border-radius:12px;background:Ink.wash;
        Image {source:@image-url("icons/logo.svg");width:26px;height:26px;colorize:Ink.accent;}}
@@ -1340,8 +1365,8 @@ export component Chat inherits Window {
         night:Ink.night; ink:Ink.text; dim:Ink.dim; rule:Ink.rule; accent:Ink.accent; paper:Ink.paper;
         focused=>{Pick.clear-range();}
         size:Reading.size;
-        hint:root.inline-status?root.status:root.touch-mode && !root.connected?"等待连接":!root.connected?"继续写草稿":root.busy ? (root.touch-mode ? "补充要求" : "补充要求，或回车排队") : root.on-project ? "在项目中发起对话" : root.project>0 ? "在项目中提问" : "输入消息";
-        edited(value)=>{root.save-draft(value);}
+        hint:root.draft-composing ? "" : root.connected && !root.ready ? "请稍候…" : root.inline-status?root.status:root.touch-mode && !root.connected?"等待连接":!root.connected?"继续写草稿":root.busy ? (root.touch-mode ? "补充要求" : "补充要求，或回车排队") : root.on-project ? "在项目中发起对话" : root.project>0 ? "在项目中提问" : "输入消息";
+        edited(value)=>{root.resume-at=-1;root.save-draft(value);}
         submit-on-enter:!root.touch-mode;
         paste-page=>{return root.supports-files && !root.touch-mode && !PageClip.opened && PageClip.paste();}
         submit=>{if root.connected && !root.waiting {root.bottom();root.send(root.busy?"queue":"send");}}
@@ -1363,16 +1388,19 @@ export component Chat inherits Window {
       actions:=HorizontalLayout {
        width:self.preferred-width;height:Ink.target;spacing:4px;
        x:parent.width - self.width - 4px;y:parent.height - self.height - (root.short-input ? 0px : 4px);
+        if root.touch-mode && root.resume-at>=0 && root.draft!="" && !root.keyboard-resized && !root.busy && editor.writable:Tool {
+          label:"接着写";muted:true;
+          go=>{root.request-input=true;editor.focus();editor.move-end(root.resume-at);root.resume-at=-1;}}
         if root.touch-mode && root.can-choose && root.compute-target=="":Tool {
           compact:true;icon:@image-url("icons/computer.svg");label:root.compute-label;muted:!root.auto-compute;
           enabled:root.ready || !root.connected;go=>{computers.show();}}
         if root.can-guide && root.compute-target=="":Tool {label:"引导";enabled:root.ready && root.stoppable;go=>{root.send("steer");}}
         Tool {
-         property<bool> stopping:root.connected && root.busy && root.draft=="";
+         property<bool> stopping:root.connected && root.busy && !root.has-words;
          label:self.stopping?"停止":root.can-guide?"排队":"发送";
          icon:self.stopping ? @image-url("icons/stop.svg") : @image-url("icons/up.svg");
          compact:!root.can-guide;filled:true;disc-inset:root.short-input ? 4px : 0px;
-         enabled:root.connected && (self.stopping ? root.stoppable : root.ready && root.writable && !root.waiting && root.draft!="");
+         enabled:root.connected && (self.stopping ? root.stoppable : root.ready && root.writable && !root.waiting && root.has-words);
          go=>{if self.stopping {root.stop();}else{root.bottom();root.send(root.busy?"queue":"send");editor.focus();}}
         }
       }

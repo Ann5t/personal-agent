@@ -18,6 +18,8 @@ mod workroom;
 #[cfg(not(pa_mobile))]
 mod page_clip;
 mod progress;
+mod search;
+mod caret;
 mod receipts;
 mod settings;
 mod attention;
@@ -135,6 +137,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     ui.set_audio_player(!direct_mode() || platform::AUDIO);
     selection::install(ui);
     let margin_mode=margin::install(ui);
+    ui.global::<Pick>().on_search_block(|value,phrase| search::highlighted(&value,&phrase));
     ui.global::<Pick>().on_plain_block(|text,strong| {
         let plain=text.replace(&rich::TOKENS[..], "");
         let mut row=message(false,&plain);
@@ -241,9 +244,13 @@ fn install_chat(ui: &Chat) -> slint::Timer {
             if op=="search" {request["related"]=json!(ui.get_related());}
             if op=="locate" {
                 let seq=text.split_once(':').and_then(|(n,_)|n.parse::<i32>().ok());
-                *needle.borrow_mut()=ui.get_matches().iter()
-                    .find(|hit|hit.id==id && Some(hit.rank)==seq && !hit.needle.is_empty())
-                    .map_or_else(||ui.get_looking_for().to_string(),|hit|hit.needle.to_string());
+                *needle.borrow_mut()=if text.ends_with(":0") {
+                    String::new()
+                } else {
+                    ui.get_matches().iter()
+                        .find(|hit|hit.id==id && Some(hit.rank)==seq && !hit.needle.is_empty())
+                        .map_or_else(||ui.get_looking_for().to_string(),|hit|hit.needle.to_string())
+                };
             }
         }
         if op == "source_link" {
@@ -259,6 +266,12 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     compute::install(ui);
     progress::install(ui);
     receipts::install(ui);
+    let caret_ui = ui.as_weak();
+    ui.on_save_caret(move |at| {
+        if direct_mode() && let Some(ui)=caret_ui.upgrade() && !ui.get_draft_unsaved() {
+            caret::remember(&offline_file(&ui),&ui.get_draft(),at);
+        }
+    });
     let draft_ui = ui.as_weak();
     ui.on_byte_count(|text|text.len() as i32);
     ui.on_save_draft(move |text| {
@@ -717,7 +730,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                                 title:row["title"].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").into(),
                                 origin:row["origin"].as_str().unwrap_or_default().into(),
                                 folder:row["folder"].as_str().unwrap_or_default().into(),
-                                excerpt:row["preview"].as_str().unwrap_or_default().into(),
+                                excerpt:search::excerpt(row["preview"].as_str().unwrap_or_default(),
+                                    row["anchor"].as_str().filter(|a|!a.is_empty()).unwrap_or(text),row["kind"]==2).into(),
                                 needle:row["anchor"].as_str().unwrap_or_default().into(),
                                 ..Default::default()
                             });
@@ -916,7 +930,13 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                             ui.set_compute_target(local.as_ref().map_or("", |(_,id)|id.as_str()).into());
                             compute::describe(&ui);
                             ui.set_draft(local.as_ref().map(|(text,_)|text.as_str()).or_else(|| v["draft"].as_str()).unwrap_or_default().into());
-                            if !ui.get_draft().is_empty(){ui.invoke_draft_end();}
+                            let text=ui.get_draft();
+                            let at=if local.is_some() && !text.is_empty() {
+                                caret::restore(&offline_file(&ui),&text)
+                            } else { text.len() as i32 };
+                            let focus=local.is_some() && !ui.get_ready() && v["jump"].is_null()
+                                && !v["activation"].is_object();
+                            ui.invoke_resume_draft(at,focus);
                         }
                         ui.set_queue_stamp(v["queue_stamp"].as_str().unwrap_or_default().into());
                         ui.set_queue_paused(v["queue_paused"]==true);

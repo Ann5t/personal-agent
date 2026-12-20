@@ -349,6 +349,85 @@ mod layout_tests {
     }
 
     #[test]
+    fn the_mobile_keyboard_opens_only_for_a_writable_editor() {
+        let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(win.clone()))).unwrap();
+        let ui = crate::platform::open().unwrap();
+        ui.set_touch_mode(true);
+        ui.set_pairing(false);
+        ui.set_active(1);
+        ui.set_connected(true);
+        ui.set_writable(true);
+        ui.show().unwrap();
+        win.set_size(slint::PhysicalSize::new(375, 740));
+        let mut pixels = vec![slint::Rgb8Pixel::default(); 375 * 740];
+        let mut refresh = || {
+            slint::platform::update_timers_and_animations();
+            win.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, 375);
+            });
+        };
+        ui.set_ready(false);
+        refresh();
+        assert_eq!(ui.invoke_keyboard_at(144., 707.), 0);
+        ui.set_ready(true);
+        refresh();
+        assert_eq!(ui.invoke_keyboard_at(144., 707.), 1);
+        assert!(ui.get_editing_draft());
+        ui.set_ready(false);
+        refresh();
+        assert_eq!(ui.invoke_keyboard_at(144., 707.), 0);
+        ui.set_connected(false);
+        refresh();
+        assert_eq!(ui.invoke_keyboard_at(144., 707.), 1);
+        assert!(ui.get_editing_draft());
+    }
+
+    #[test]
+    fn restored_cursor_takes_the_first_word_without_saving_candidates() {
+        use crate::caret::compose;
+        use slint::platform::update_timers_and_animations;
+        let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(win.clone()))).unwrap();
+        let ui = crate::platform::open().unwrap();
+        ui.set_touch_mode(true);
+        ui.set_pairing(false);
+        ui.set_connected(true);
+        ui.set_writable(true);
+        ui.set_active(4);
+        ui.on_byte_count(|s| s.len() as i32);
+        ui.show().unwrap();
+        win.set_size(slint::PhysicalSize::new(375, 740));
+        let mut pixels = vec![slint::Rgb8Pixel::default(); 375 * 740];
+        let mut refresh = || {
+            update_timers_and_animations();
+            win.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, 375);
+            });
+        };
+        refresh();
+        ui.set_draft("🌿从出发".into());
+        ui.invoke_resume_draft("🌿从".len() as i32, true);
+        ui.set_ready(true);
+        refresh();
+        assert!(ui.get_editing_draft());
+        assert_eq!(ui.invoke_keyboard_at(26., 24.), 0);
+        assert!(compose(&ui, "nan", false, false));
+        assert!(compose(&ui, "nanmen", false, true));
+        refresh();
+        assert!(ui.get_draft_composing());
+        assert_eq!(ui.get_draft(), "🌿从出发");
+        assert!(compose(&ui, "南门", true, true));
+        assert_eq!(ui.get_draft(), "🌿从南门出发");
+        assert!(!ui.get_draft_composing());
+        assert!(!compose(&ui, "nanmen", true, true));
+        assert!(compose(&ui, "near", false, false));
+        assert!(compose(&ui, "", false, true));
+        assert_eq!(ui.get_draft(), "🌿从南门出发");
+        assert!(!ui.get_draft_composing());
+    }
+
+    #[test]
     fn search_accepts_the_first_keystroke_after_the_keyboard_shrinks_a_split_view() {
         use slint::platform::{PointerEventButton, WindowEvent, update_timers_and_animations};
         let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);

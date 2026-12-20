@@ -96,11 +96,12 @@ fn reconcile_local(root:&std::path::Path, old:&Value, new:&Value) {
         match routes.get(&room) {
             Some(to) if *to!=scope=>{
                 let dest=root.join(format!("draft-{to}-{room}"));
-                if !dest.exists(){let _=std::fs::rename(&file,dest);}
+                if !dest.exists() && std::fs::rename(&file,&dest).is_ok(){caret::moved(&file,&dest);}
             }
             None=>{
                 let _=std::fs::remove_file(&file);
                 let _=std::fs::remove_file(file.with_extension("tmp"));
+                caret::clear(&file);
                 margin::purge(root,room);
                 receipts::clear(root, &json!({"room":room}));
                 for (name,field) in [("pending","room"),("position","id"),("recent","active")] {
@@ -146,7 +147,7 @@ fn acknowledge_draft(root: &std::path::Path, submitted: &Value, project: i32, ro
     let file = root.join(format!("draft-{scope}-{source}"));
     let original=submitted["executor"].as_str().unwrap_or("");
     if read_draft(&file).is_ok_and(|(local,device)| local == sent && device == original) {
-        let _ = std::fs::remove_file(file);
+        if std::fs::remove_file(&file).is_ok(){caret::clear(&file);}
     }
     current && draft == sent && original==target
 }
@@ -156,6 +157,7 @@ fn save_offline(ui: &Chat, text: &str) {
     let failed = std::fs::write(&tmp, encode_draft(text,&ui.get_compute_target()))
         .and_then(|_| std::fs::rename(tmp, path))
         .is_err();
+    if !failed && text.is_empty(){caret::clear(&offline_file(ui));}
     ui.set_draft_unsaved(failed);
 }
 use pairing::input as pairing_input;

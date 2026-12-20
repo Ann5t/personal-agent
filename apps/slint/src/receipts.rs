@@ -98,8 +98,9 @@ fn promote(root: &Path, project: i32, room: i32, text: &str, target: &str) -> io
     let dest = root.join(format!("draft-{project}-{room}"));
     let mut file = tempfile::NamedTempFile::new_in(root)?;
     file.write_all(encode_draft(text, target).as_bytes())?;
-    file.persist_noclobber(dest).map_err(|e| e.error)?;
+    file.persist_noclobber(&dest).map_err(|e| e.error)?;
     if read_draft(&old).is_ok_and(|(body, id)| body == text && id == target) {
+        crate::caret::moved(&old, &dest);
         let _ = fs::remove_file(old);
     }
     Ok(())

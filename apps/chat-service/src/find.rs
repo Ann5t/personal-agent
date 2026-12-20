@@ -46,6 +46,38 @@ fn excerpt(text: &str, terms: &[String]) -> Option<String> {
     ))
 }
 
+// Titles are listed in recency order, but a title isn't evidence that
+// the last message matched. Only offer it when there is no message hit.
+// Use the same visibility rule as the page scan, including retired notices.
+fn has_message(
+    db: &Connection,
+    room: i64,
+    terms: &[String],
+    similar: Option<&similar::Query>,
+    obsolete: &impl Fn() -> bool,
+) -> Result<bool> {
+    let mut stmt = db.prepare_cached(
+        "SELECT t.prompt,t.reply FROM turns t WHERE t.room=?
+         AND NOT EXISTS (SELECT 1 FROM source_news n JOIN discoveries d ON d.room=n.room
+             WHERE n.room=t.room AND n.retired=1 AND d.initial=t.seq)
+         ORDER BY t.seq",
+    )?;
+    let mut rows = stmt.query([room])?;
+    while let Some(row) = rows.next()? {
+        ensure!(!obsolete(), "replaced search");
+        for col in 0..2 {
+            let body = row.get_ref(col)?.as_str()?;
+            let text = body.to_lowercase();
+            if terms.iter().all(|term| text.contains(term))
+                || similar.is_some_and(|query| query.anchor(body).is_some())
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn page(
     db: &Connection,
     phrase: &str,
@@ -104,6 +136,17 @@ fn page(
         let Some((kind, preview, anchor)) = hit else {
             continue;
         };
+        if kind == 0
+            && has_message(
+                db,
+                row.get(1)?,
+                &terms,
+                if related { fuzzy.as_ref() } else { None },
+                &obsolete,
+            )?
+        {
+            continue;
+        }
         if out.len() == PAGE {
             next = out
                 .last()
@@ -232,6 +275,41 @@ mod tests {
             room
         );
         assert!(page(&s.db, query, true, 0, true, || true).is_err());
+        Ok(())
+    }
+    #[test]
+    fn a_matching_title_must_not_point_at_an_unrelated_later_turn() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut s = Store::open(tmp.path())?;
+        let first = s.begin("trip", "周六带相机到哪里集合")?;
+        s.finish(first, "公园南门。", "complete")?;
+        let second = s.begin("trip", "还有别的选择吗")?;
+        s.finish(second, "图书馆可以寄存相机。", "complete")?;
+        let latest = s.begin("trip", "下午吃什么")?;
+        s.finish(latest, "一起去吃面吧。", "complete")?;
+        let hits = page(&s.db, "相机", false, 0, false, || false)?;
+        let ids = |result: &Value| {
+            result["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|h| (h["seq"].as_i64().unwrap(), h["kind"].as_i64().unwrap()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&hits), vec![(second, 2), (first, 1)]);
+        let related = page(
+            &s.db,
+            "之前聊的周六带相机到哪里集合？",
+            false,
+            0,
+            true,
+            || false,
+        )?;
+        assert_eq!(ids(&related), vec![(first, 1)]);
+        s.manage("rename", s.active, "我的游记")?;
+        let only_title = page(&s.db, "游记", false, 0, false, || false)?;
+        assert_eq!(ids(&only_title), vec![(latest, 0)]);
+        assert_eq!(only_title["items"][0]["preview"], "");
         Ok(())
     }
     #[test]

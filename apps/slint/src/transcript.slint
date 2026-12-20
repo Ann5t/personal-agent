@@ -67,6 +67,7 @@ export struct Message {quote:bool,marked:string,equations:[Equation],bullet:bool
 export struct Turn {first:Message, rest:[Message],preview:Message,force:bool,short-task:int}
 export global Pick {
     pure callback plain-block(string,bool)->Message;
+    pure callback search-block(string,string)->Message;
     pure callback scale-picture(image,float,float)->image;
     pure callback layout-text(Message,float,float,float,float,bool)->LayoutResult;
     in-out property <bool> dragging;
@@ -99,7 +100,8 @@ export component FlowText inherits Rectangle {
     in property<bool> strong;
     in property<int> size:Ink.size;
     in property<color> ink:Ink.text;
-    private property<LayoutResult> layout:Pick.layout-text(Pick.plain-block(root.value,root.strong),max(1px,self.width)/1px,root.size,Ink.gap,1px/1phx,true);
+    in property<string> highlight;
+    private property<LayoutResult> layout:Pick.layout-text(root.highlight=="" ? Pick.plain-block(root.value,root.strong) : Pick.search-block(root.value,root.highlight),max(1px,self.width)/1px,root.size,Ink.gap,1px/1phx,true);
     height:layout.extent*1px;
     accessible-role:text;
     accessible-label:root.value;

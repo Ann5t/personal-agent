@@ -78,6 +78,51 @@ extern "system" fn Java_lab_pa_ChatActivity_typeText(env: *mut JNIEnv, _: jobjec
 }
 
 #[unsafe(no_mangle)]
+extern "system" fn Java_lab_pa_ChatActivity_composeDraft(
+    env: *mut JNIEnv,
+    _: jobject,
+    text: jstring,
+    commit: u8,
+    continuing: u8,
+) -> u8 {
+    PHONE.with_borrow(|state| {
+        state.as_ref().is_some_and(|p| {
+            crate::caret::compose(&p.ui, &chars(env, text), commit != 0, continuing != 0)
+        }) as u8
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_lab_pa_ChatActivity_moveCursor(
+    _: *mut JNIEnv,
+    _: jobject,
+    code: i32,
+) -> u8 {
+    use slint::platform::{Key, WindowEvent};
+    // Android KeyEvent constants. Keep navigation outside the draft with the host.
+    let key = match code {
+        19 => Key::UpArrow,
+        20 => Key::DownArrow,
+        21 => Key::LeftArrow,
+        22 => Key::RightArrow,
+        122 => Key::Home,
+        123 => Key::End,
+        _ => return 0,
+    };
+    PHONE.with_borrow(|state| {
+        let Some(p) = state else { return 0 };
+        if !p.ui.get_editing_draft() {
+            return 0;
+        }
+        p.win
+            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        p.win
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        1
+    })
+}
+
+#[unsafe(no_mangle)]
 extern "system" fn Java_lab_pa_ChatActivity_routeChanged(_: *mut JNIEnv, _: jobject) {
     ROUTE.send_replace(());
 }

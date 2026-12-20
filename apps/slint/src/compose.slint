@@ -63,6 +63,7 @@ export component Compose inherits Rectangle {
     callback paste-page() -> bool;
     callback focused();
     forward-focus:input;
+    out property<int> caret:input.cursor-position-byte-offset;
     public function move-end(bytes:int){input.set-selection-offsets(bytes,bytes);}
     horizontal-stretch:1;
     min-width:0px;

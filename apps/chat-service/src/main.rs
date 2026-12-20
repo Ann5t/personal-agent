@@ -994,9 +994,19 @@ impl Session {
                 self.db.navigate(id)?;
                 let view = self.views.get_mut(&client).unwrap();
                 view.search.cancel();
-                view.depth = 30;
-                view.through = Some(self.db.window_after(seq, 14)?);
-                view.jump = Some((seq, kind));
+                if kind == 0 {
+                    // A renamed conversation can match only by its title.
+                    // Open like the sidebar and keep its saved reading position.
+                    if view.active != id {
+                        view.through = None;
+                        view.depth = 30;
+                    }
+                    view.jump = None;
+                } else {
+                    view.depth = 30;
+                    view.through = Some(self.db.window_after(seq, 14)?);
+                    view.jump = Some((seq, kind));
+                }
                 self.save();
                 self.history(true)?;
             }
