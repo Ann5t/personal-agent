@@ -9,7 +9,7 @@ pub const RULES: &str = r#"Use read_history when past decisions, corrections, un
 // A changed tool contract requires a fresh model session. Existing local conversations
 // remain readable and the user can continue without splitting or duplicating them.
 fn tools() -> i64 {
-    8
+    9
 }
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("
@@ -94,6 +94,7 @@ pub fn bridge(db: &Connection, room: i64) -> Result<Option<(i64, Value)>> {
         .query_row(
             "SELECT t.seq,t.prompt,t.reply FROM turns t WHERE t.room=? AND t.state='complete'
              AND t.prompt!='' AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)
+             AND NOT EXISTS(SELECT 1 FROM change_steps WHERE turn=t.seq AND late)
              ORDER BY t.seq DESC LIMIT 1",
             [room],
             |r| {
@@ -129,6 +130,7 @@ pub fn read(db: &Connection, room: i64, current: i64, args: &Value) -> Result<Ve
     let this_room = args["room_only"].as_bool().context("scope")?;
     ensure!(turn >= 0 && cursor >= 0, "invalid history request");
     let tx = db.unchecked_transaction()?;
+    let this_room = this_room || crate::changes::isolated(&tx, current)?;
     let project = tx.query_row(
         "SELECT r.project FROM rooms r JOIN turns t ON r.id=t.room
         WHERE r.id=? AND t.seq=? AND t.state='running' AND r.folder='inbox'",
@@ -192,6 +194,15 @@ pub fn read(db: &Connection, room: i64, current: i64, args: &Value) -> Result<Ve
                 if end < total {
                     next = Some(end as i64);
                 }
+            }
+            crate::changes::annotate(&tx, current, id, this_room, &mut item)?;
+            if tx
+                .prepare_cached("SELECT EXISTS(SELECT 1 FROM change_steps WHERE turn=? AND late)")?
+                .query_row([id], |r| r.get::<_, bool>(0))?
+            {
+                item["warning"] = json!(
+                    "Produced against an earlier revision. The answer is not the current decision."
+                );
             }
             used.push(id);
             items.push(item);

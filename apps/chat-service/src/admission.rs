@@ -83,7 +83,7 @@ impl Pending {
     ) -> Result<()> {
         let mut params = json!({"cwd":work,"model":MODEL,"approvalPolicy":"never","sandbox":"read-only",
             "config":{"web_search":"live","features.shell_tool":false},
-            "developerInstructions":format!("{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",reader::RULES,REPLY_MATH,recall::RULES,personal::RULES,execution::RULES,execution::lab::RULES,crate::workroom::RULES,execution::bench::RULES)});
+            "developerInstructions":format!("{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",reader::RULES,REPLY_MATH,recall::RULES,personal::RULES,execution::RULES,execution::lab::RULES,crate::workroom::RULES,execution::bench::RULES,crate::changes::RULES)});
         let method = if resume {
             params["threadId"] = json!(&previous);
             "thread/resume"
@@ -91,6 +91,7 @@ impl Pending {
             params["dynamicTools"] = json!([
                 reader::spec(),
                 recall::spec(),
+                crate::changes::spec(),
                 personal::spec(),
                 execution::spec(),
                 execution::lab::spec(),
@@ -109,7 +110,16 @@ impl Pending {
         let target = self.target.as_ref();
         let tag = self.tag.as_str();
         let room = self.room;
-        let (visible, mut input) = s.db.queued_catalog(arg, queued)?;
+        let snapshot = rusqlite::Transaction::new_unchecked(
+            &s.db.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let local = if room == 0 {
+            self.command["local_context"] == true
+        } else {
+            crate::changes::local_room(&snapshot, room)?
+        };
+        let (visible, mut input) = s.db.queued_catalog(arg, queued, local)?;
         let parent = if rebuilt {
             recall::bridge(&s.db.db, room)?.map(|(turn, context)| {
                 input.insert(0, context);
@@ -137,7 +147,12 @@ impl Pending {
             input.insert(0,json!({"type":"text","text":"No isolated runtime selected for this turn. Explain this if execution is needed. A user may select an authorized device in the composer."}));
         }
         let started = Instant::now();
-        let seq = s.db.begin_queued(&thread, &visible, queued, target)?;
+        let (actual, seq) =
+            s.db.begin_in(&snapshot, &thread, &visible, queued, target)?;
+        if room == 0 && local {
+            snapshot.execute("INSERT INTO local_context(room) VALUES(?)", [actual])?;
+            snapshot.execute("UPDATE change_steps SET isolated=1 WHERE turn=?", [seq])?;
+        }
         if let Some(source) = parent {
             s.db.db.execute(
                 "INSERT INTO context_links(turn,source) VALUES(?,?)",
@@ -162,8 +177,13 @@ impl Pending {
         if rebuilt {
             progress::record(&s.db.db, seq, started, "rebuilt", None)?;
         }
-        let room = s.db.active;
-        recall::bind(&s.db.db, room, &thread)?;
+        let room = actual;
+        if let Some(context) = crate::changes::prime(&snapshot, room, seq, arg, local)? {
+            input.insert(0, context);
+        }
+        recall::bind(&snapshot, room, &thread)?;
+        snapshot.commit()?;
+        s.db.active = room;
 
         if self.queued.is_none()
             && let Some(client) = self.sender

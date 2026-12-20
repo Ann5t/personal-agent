@@ -112,6 +112,13 @@ fn change(db: &Connection, project: i64, v: &Value, action: &str) -> Result<()> 
             r.get(0)
         })?;
         let plan: Value = serde_json::from_str(&raw)?;
+        let source = db.query_row("SELECT turn FROM experiments WHERE id=?", [exp], |r| {
+            r.get::<_, i64>(0)
+        })?;
+        ensure!(
+            crate::changes::check(db, source, plan["bench"]["tool"] == "serial")?,
+            "changed"
+        );
         if let Some(b) = plan.get("bench") {
             // Older clients cannot approve an engineering action using their
             // generic experiment button. A second tap must carry a new revision.
@@ -372,6 +379,7 @@ pub(crate) fn command(db: &Connection, project: i64, paired: bool, v: &Value) ->
         Err(err) => {
             let reason = match err.to_string().as_str() {
                 "scope" => "当前设备或项目已切换，请重新打开实验。",
+                "changed" => "实验依据有变动。请回原对话核对，再决定是否继续。",
                 "review" => "请更新客户端，核对工具和设备后再批准。",
                 "expired" => "原设备或工具不可用。请核对后重新提出实验。",
                 "spent" => "该串口采集已使用过一次授权。需要再次采集时请重新提出。",

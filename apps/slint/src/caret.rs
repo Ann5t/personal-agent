@@ -82,10 +82,10 @@ mod tests {
         let text = "周六🌿\n图书馆";
         let at = "周六🌿".len() as i32;
         let end = text.len() as i32;
-        fs::write(&file, crate::encode_draft(text, "desk"))?;
+        fs::write(&file, crate::encode_draft(text, "desk",false))?;
         assert_eq!(restore(&file, text), end);
         remember(&file, text, at);
-        assert_eq!(crate::read_draft(&file)?, (text.into(), "desk".into()));
+        assert_eq!(crate::read_draft(&file)?, (text.into(), "desk".into(),false));
         assert_eq!(restore(&file, text), at);
         assert_eq!(restore(&other, text), end);
         assert_eq!(restore(&file, "周日🌿\n图书馆"), end);

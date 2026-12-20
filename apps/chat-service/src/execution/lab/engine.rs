@@ -177,6 +177,10 @@ fn start(
         return Ok(None);
     }
     let plan: Value = serde_json::from_str(&raw)?;
+    if !crate::changes::check(db, turn, plan["bench"]["tool"] == "serial")? {
+        skip(db, experiment, "依据有变动，已暂停。请回原对话查看更正")?;
+        return Ok(None);
+    }
     let inputs = plan::validate(&plan, background)?;
     let instrument = plan.get("bench").cloned();
     if instrument.as_ref().is_some_and(|v| v["tool"] == "serial")
@@ -350,8 +354,15 @@ fn finish(
         [-id],
         |r| r.get::<_, bool>(0),
     )?;
+    let source = tx.query_row("SELECT turn FROM experiments WHERE id=?", [exp], |r| {
+        r.get::<_, i64>(0)
+    })?;
+    let changed = !crate::changes::check(&tx, source, t.plan["bench"]["tool"] == "serial")?;
     let valid = active_run(&tx, id)?;
     let mut reason = t.reason;
+    if changed {
+        reason = Some("changed");
+    }
     if reason.is_none() && !valid {
         reason = Some("stopped")
     }
@@ -395,6 +406,10 @@ fn finish(
             }
             (Some("yield"), false, _) => ("yield", "正在为交办任务让路"),
             (_, true, None) => ("unknown", "任务已发出，结果未确认，请核实后再继续"),
+            (Some("changed"), _, _) => (
+                "stopped",
+                "依据已变动，这轮结果未用于后续实验。请回到原对话核对",
+            ),
             (Some(_), _, _) => ("stopped", "已停止"),
             (_, _, Some((true, _))) => ("invalid", "程序没有按约定返回有效观测值"),
             (_, _, Some((false, _))) if t.plan["bench"]["tool"] == "serial" => {

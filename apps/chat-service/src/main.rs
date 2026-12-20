@@ -3,6 +3,7 @@ mod admission;
 mod archive;
 mod attention;
 mod budget;
+mod changes;
 #[path = "../../diagnostics.rs"]
 mod diagnostics;
 mod discovery;
@@ -93,7 +94,7 @@ struct View {
     through: Option<i64>,
 }
 fn capabilities() -> Value {
-    json!({"finding_results":1,"work":1,"budget":1,"history_graph":1})
+    json!({"finding_results":1,"work":1,"budget":1,"history_graph":1,"changes":1})
 }
 struct Session {
     budget: budget::Monitor,
@@ -334,7 +335,7 @@ impl Session {
         let executors = self.runs.workers.targets(&self.db.db)?;
         let allowance = budget::details(&self.db.db)?;
         let changed_graph = history_graph::invalidations(&self.db.db)?;
-        self.notify(json!({"event":"index","history_changes":changed_graph,"capabilities":capabilities(),"budget":allowance,"executors":executors,"local_compute":execution::available(),"local_tools":execution::bench::labels(&execution::bench::advertised()),"passive":passive,"projects":projects,"follows":follows,"background_errors":errors,"background_retries":retries,"can_follow":std::env::var_os("PA_DISCOVERY_WORKER").is_some(),"news":news,"rooms":rooms,"active":self.db.active,"project":self.db.project}))
+        self.notify(json!({"event":"index","history_changes":changed_graph,"change_status":changes::status(&self.db.db,self.db.active)?,"capabilities":capabilities(),"budget":allowance,"executors":executors,"local_compute":execution::available(),"local_tools":execution::bench::labels(&execution::bench::advertised()),"passive":passive,"projects":projects,"follows":follows,"background_errors":errors,"background_retries":retries,"can_follow":std::env::var_os("PA_DISCOVERY_WORKER").is_some(),"news":news,"rooms":rooms,"active":self.db.active,"project":self.db.project}))
     }
     fn history(&mut self, ready: bool) -> Result<()> {
         self.history_for(ready, None, None)
@@ -459,9 +460,14 @@ impl Session {
         self.conversion = Some(wake);
         let worker = ingest::Worker::start(self.db.db.path().context("database path")?.into())?;
         let mut next_alert = Instant::now();
+        let mut change_revision = -1;
         loop {
             self.expire(false)?;
             self.expire_margins(false)?;
+            for room in changes::refresh(&self.db.db, &mut change_revision)? {
+                self.updated.push(room);
+                self.lab.kick();
+            }
             let busy = self.margins.busy()
                 || !self.jobs.is_empty()
                 || !self.pending.is_empty()
@@ -826,6 +832,14 @@ impl Session {
             }
         }
         match op {
+            "changes" => {
+                let result = changes::command(&self.db.db, self.db.active, self.db.project, v);
+                if result["ok"] == true && matches!(v["action"].as_str(), Some("dismiss" | "noted"))
+                {
+                    self.updated.push(self.db.active);
+                }
+                self.notify(result)?;
+            }
             "history_graph" => {
                 let mut result =
                     history_graph::command(&self.db.db, self.db.project, self.db.active, v);
@@ -1588,6 +1602,21 @@ impl Session {
         }
         if m["method"] == "item/tool/call" {
             let p = &m["params"];
+            if p["tool"] == "check_changes" {
+                let result = p["threadId"]
+                    .as_str()
+                    .and_then(|id| self.jobs.get(id))
+                    .filter(|g| p["turnId"] == g.turn && g.stop.is_none())
+                    .and_then(|g| changes::call(&self.db.db, g.room, g.seq, &p["arguments"]).ok());
+                let ok = result.is_some();
+                let body = result.map(|v| v.to_string()).unwrap_or_else(|| {
+                    "Unavailable. Do not infer the source or resume a blocked step.".into()
+                });
+                return send(
+                    &mut self.model,
+                    json!({"id":m["id"],"result":{"success":ok,"contentItems":[{"type":"inputText","text":body}]}}),
+                );
+            }
             if p["tool"] == "personal_memory" {
                 let result = p["threadId"]
                     .as_str()
@@ -1848,9 +1877,14 @@ impl Session {
                     }
                     progress::record(&tx, g.seq, g.started, reason, None)?;
                 }
+                let valid = changes::check(&tx, g.seq, false)?;
+                if !valid {
+                    tx.execute("UPDATE change_steps SET late=1 WHERE turn=?", [g.seq])?;
+                    tx.execute("DELETE FROM bindings WHERE room=?", [g.room])?;
+                }
                 progress::record(&tx, g.seq, g.started, state, None)?;
                 self.db.finish(g.seq, &g.body, state)?;
-                let changed = state == "complete" && g.personal.changes();
+                let changed = valid && state == "complete" && g.personal.changes();
                 let seq = g.seq;
                 if changed {
                     g.personal.commit(&tx, seq)?;
@@ -1861,7 +1895,7 @@ impl Session {
                     self.memory_changed(room, seq)?;
                 }
                 self.updated.push(room);
-                if self.chain.remove(&seq) && state == "complete" {
+                if self.chain.remove(&seq) && state == "complete" && valid {
                     self.advance.push(room);
                 }
             }

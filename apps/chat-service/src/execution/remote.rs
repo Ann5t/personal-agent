@@ -402,6 +402,13 @@ async fn dispatch(
 ) -> Result<sandbox::Output> {
     let authorized = || -> Result<bool> {
         Ok(!job.cancel.load(Ordering::Acquire)
+            && crate::changes::allowed(
+                db,
+                job.turn,
+                job.instrument
+                    .as_ref()
+                    .is_some_and(|v| v["tool"] == "serial"),
+            )?
             && db.query_row(
                 "SELECT EXISTS(
             SELECT 1 FROM dispatchable WHERE run=? AND device=?)",
@@ -427,6 +434,7 @@ async fn dispatch(
             "executor has not confirmed this adapter"
         );
     }
+    ensure!(authorized()?, "approval changed during handoff");
     send_blob(s, job.code.as_bytes(), job.code.len() as u64).await?;
     for asset in &job.inputs {
         ensure!(authorized()?, "authorization changed");
@@ -437,14 +445,21 @@ async fn dispatch(
     }
     send(s, json!({"event":"end"})).await?;
     ensure!(read(s).await?["prepared"] == nonce, "missing input");
-    ensure!(authorized()?, "inactive");
-    ensure!(
-        db.execute(
-            "INSERT INTO dispatched SELECT run FROM dispatchable WHERE run=? AND device=?",
-            params![job.id, id]
-        )? == 1,
-        "no longer authorized"
-    );
+    {
+        // Pin the scope, destination and last applicable decision in the same
+        // write transaction as the dispatch receipt. Never await under this lock.
+        let tx =
+            rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
+        ensure!(authorized()?, "inactive");
+        ensure!(
+            tx.execute(
+                "INSERT INTO dispatched SELECT run FROM dispatchable WHERE run=? AND device=?",
+                params![job.id, id]
+            )? == 1,
+            "no longer authorized"
+        );
+        tx.commit()?;
+    }
     send(s, json!({"run":nonce})).await?;
     crate::diagnostics::tagged("dispatched", tag.as_deref(), Some(job.turn), None, None);
     loop {

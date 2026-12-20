@@ -129,6 +129,7 @@ impl Store {
             crate::execution::schema(&tx)?;
             crate::budget::schema(&tx)?;
             crate::history_graph::schema(&tx)?;
+            crate::changes::schema(&tx)?;
             tx.pragma_update(None, "user_version", 4)?;
             tx.commit()?;
         }
@@ -154,6 +155,7 @@ impl Store {
     pub fn begin(&mut self, remote: &str, prompt: &str) -> Result<i64> {
         self.begin_queued(remote, prompt, None, None)
     }
+    #[cfg(test)]
     pub fn begin_queued(
         &mut self,
         remote: &str,
@@ -161,8 +163,24 @@ impl Store {
         queued: Option<i64>,
         target: Option<&crate::execution::remote::Target>,
     ) -> Result<i64> {
-        ensure!(!prompt.trim().is_empty(), "empty message");
-        let t = self.db.transaction()?;
+        let tx = self.db.unchecked_transaction()?;
+        let (room, id) = self.begin_in(&tx, remote, prompt, queued, target)?;
+        tx.commit()?;
+        self.active = room;
+        Ok(id)
+    }
+    pub fn begin_in(
+        &self,
+        t: &Connection,
+        remote: &str,
+        prompt: &str,
+        queued: Option<i64>,
+        target: Option<&crate::execution::remote::Target>,
+    ) -> Result<(i64, i64)> {
+        ensure!(
+            !t.is_autocommit() && !prompt.trim().is_empty(),
+            "empty message or no snapshot"
+        );
         let room = if self.active == 0 {
             t.execute(
                 "INSERT INTO rooms(id,remote,title,project,reader) VALUES((SELECT high+1 FROM chat_ids WHERE kind='room'),?1,substr(trim(?2),1,32),?3,1)",
@@ -186,7 +204,7 @@ impl Store {
         )?;
         let id = t.last_insert_rowid();
         if let Some(target) = target {
-            target.attach(&t, id)?;
+            target.attach(t, id)?;
         }
         t.execute(
             "UPDATE rooms SET last_seq=?1 WHERE id=?2",
@@ -211,9 +229,7 @@ impl Store {
             );
         }
         t.execute("UPDATE focus SET id=?1", [room])?;
-        t.commit()?;
-        self.active = room;
-        Ok(id)
+        Ok((room, id))
     }
     pub fn checkpoint(&self, id: i64, text: &str) -> Result<()> {
         ensure!(

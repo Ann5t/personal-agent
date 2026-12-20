@@ -93,13 +93,13 @@ pub fn new_destination(receipt: &Value) -> Option<(i32, i32)> {
 // A first message can be accepted while the user is still typing offline.
 // Never replace a draft already present in the newly created room. Keep
 // the original file until the continuation has been saved successfully.
-fn promote(root: &Path, project: i32, room: i32, text: &str, target: &str) -> io::Result<()> {
+fn promote(root: &Path, project: i32, room: i32, text: &str, target: &str, only_here:bool) -> io::Result<()> {
     let old = root.join(format!("draft-{project}-0"));
     let dest = root.join(format!("draft-{project}-{room}"));
     let mut file = tempfile::NamedTempFile::new_in(root)?;
-    file.write_all(encode_draft(text, target).as_bytes())?;
+    file.write_all(encode_draft(text, target,only_here).as_bytes())?;
     file.persist_noclobber(&dest).map_err(|e| e.error)?;
-    if read_draft(&old).is_ok_and(|(body, id)| body == text && id == target) {
+    if read_draft(&old).is_ok_and(|(body, id,scope)| body == text && id == target && scope==only_here) {
         crate::caret::moved(&old, &dest);
         let _ = fs::remove_file(old);
     }
@@ -123,7 +123,7 @@ pub fn continue_editing(ui: &Chat, receipt: Option<(i32, i32)>, history: &Value)
     if draft.is_empty() && target.is_empty() {
         return false;
     }
-    let result = promote(&profiles::home(), project, room, &draft, &target);
+    let result = promote(&profiles::home(), project, room, &draft, &target,ui.get_only_here());
     if result
         .as_ref()
         .is_err_and(|e| e.kind() == io::ErrorKind::AlreadyExists)
@@ -176,18 +176,18 @@ mod tests {
         let root = tmp.path();
         let new = root.join("draft-2-0");
         let saved = root.join("draft-2-5");
-        fs::write(&new, encode_draft("补充", "desk"))?;
-        promote(root, 2, 5, "补充", "desk")?;
+        fs::write(&new, encode_draft("补充", "desk",false))?;
+        promote(root, 2, 5, "补充", "desk",false)?;
         assert!(!new.exists());
-        assert_eq!(read_draft(&saved)?, ("补充".into(), "desk".into()));
+        assert_eq!(read_draft(&saved)?, ("补充".into(), "desk".into(),false));
         fs::write(&new, "下一份")?;
         assert_eq!(
-            promote(root, 2, 5, "下一份", "").unwrap_err().kind(),
+            promote(root, 2, 5, "下一份", "",false).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists
         );
         assert_eq!(read_draft(&saved)?.0, "补充");
         assert_eq!(read_draft(&new)?.0, "下一份");
-        promote(root, 2, 6, "不同的文字", "")?;
+        promote(root, 2, 6, "不同的文字", "",false)?;
         assert_eq!(read_draft(&new)?.0, "下一份");
         Ok(())
     }

@@ -37,6 +37,11 @@ export component Chat inherits Window {
  in property<[Peer]> peers;
  in property<bool> has-progress;
  in property<bool> can-origins;
+ in property<bool> can-changes;
+ in-out property<bool> only-here;
+ in property<int> change-count;
+ in property<bool> late-reply;
+ callback review-change(string);
  in property<bool> can-budget;
  in-out property<OriginPage> origin-page;
  callback origin-action(string,int);
@@ -1002,6 +1007,10 @@ export component Chat inherits Window {
       }
      }
      if !root.on-project:Text {text:root.library && root.project>0 ? root.active-project.title : root.fresh && root.pane-height>410px && root.draft=="" ? "" : root.project>0 && root.main-width<=590px && root.active==0 ? root.active-project.title : root.title-text;overflow:elide;horizontal-alignment:left;vertical-alignment:center;font-size:15px;font-weight:600;color:Ink.text;horizontal-stretch:1;}
+     if (!root.library || root.on-project) && root.can-changes && root.active==0 && !root.editing-project:Tool {
+        label:root.only-here?"仅用本对话":"只用本对话";selected:root.only-here;muted:!self.selected;
+        enabled:root.ready && root.connected;go=>{root.only-here=!root.only-here;root.save-draft(root.draft);}
+     }
      if !root.library && root.active>0 && root.can-origins && root.current-folder!="trash" && root.main-width >= 330px:Tool {
         compact:root.main-width<560px;muted:true;label:"这次依据";icon:@image-url("icons/history.svg");
         enabled:root.connected && root.ready;go=>{root.see-why(0);}
@@ -1346,6 +1355,15 @@ export component Chat inherits Window {
       Text {text:WindowDesk.handoff;wrap:word-wrap;color:Ink.accent;vertical-alignment:center;horizontal-stretch:1;font-size:14px;}
       Tool {label:"查看窗口";muted:true;go=>{Pick.clear-range();work-pane.open();}}
     }
+    if root.can-changes && root.only-here && root.active==0 && (!root.library || root.on-project):Text {
+      text:"本对话只用这里的消息和附件。仍会核对暂停与设备权限。";font-size:13px;color:Ink.dim;wrap:word-wrap;
+    }
+    if !root.library && root.can-changes && root.change-count>0 && root.active>0:HorizontalLayout {
+      padding-left:root.compose-inner;padding-right:root.compose-inner;spacing:6px;
+      Text {text:root.late-reply?"有答复仍按旧条件生成":root.change-count>1?root.change-count+" 处变动待核对":"这一步的依据有变动";
+         font-size:14px;wrap:word-wrap;color:Ink.warning;vertical-alignment:center;horizontal-stretch:1;}
+      Tool {label:"查看变动";enabled:root.ready && root.connected;go=>{Pick.clear-range();root.review-change("show");}}
+    }
     if root.file-notice!="":HorizontalLayout {
       Text {text:root.file-notice;wrap:word-wrap;color:Ink.warning;vertical-alignment:center;horizontal-stretch:1;}
       Tool {label:"关闭提示";icon:@image-url("icons/close.svg");compact:true;go=>{root.file-notice="";}}
@@ -1443,7 +1461,7 @@ export component Chat inherits Window {
        width:parent.width - actions.width - 16px;spacing:6px;
         if root.supports-files:Tool {icon:@image-url("icons/clip.svg");compact:true;label:"附件";enabled:root.idle && root.writable;go=>{root.file("pick",0);}}
         if self.width>=320px || root.compute-target=="":Text {
-          text:parent.width<214px?"GPT-6.3 Astra":"GPT-6.3 Astra · 轻量";color:Ink.dim;font-size:12px;
+          text:root.only-here?"仅用本对话":parent.width<214px?"GPT-6.3 Astra":"GPT-6.3 Astra · 轻量";color:Ink.dim;font-size:12px;
           horizontal-stretch:1;overflow:elide;vertical-alignment:center;
         }
         if root.can-choose:Tool {icon:@image-url("icons/computer.svg");label:root.compute-label;
@@ -1632,6 +1650,7 @@ export component Chat inherits Window {
     data:root.origin-page;online:root.ready && root.connected;
     width:root.width;height:root.height;cap:root.under-top;foot:root.under-bottom;left:root.safe-left*1px;right:root.safe-right*1px;
     action(cmd,idx)=>{root.origin-action(cmd,idx);}
+    resolve(cmd)=>{root.review-change(cmd);}
     close=>{root.origin-page={};}
  }
  computers:=DeviceChooser {

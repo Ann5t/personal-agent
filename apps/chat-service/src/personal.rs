@@ -161,6 +161,7 @@ impl Episode {
     }
 
     pub fn call(&mut self, db: &Connection, room: i64, turn: i64, args: &Value) -> Result<Value> {
+        ensure!(!crate::changes::isolated(db, turn)?, "current chat only");
         ensure!(
             db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM turns t JOIN rooms r ON r.id=t.room

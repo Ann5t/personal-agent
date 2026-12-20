@@ -91,6 +91,7 @@ impl Session {
             .and_then(|thread| self.jobs.get(thread))
             && p["turnId"] == job.turn
             && job.stop.is_none()
+            && crate::changes::check(&self.db.db, job.seq, true)?
             && let Some(w) = self.workroom.0.get_mut(&job.room)
             && w.dispatch(id.clone(), job.seq, &p["arguments"]).is_ok()
         {

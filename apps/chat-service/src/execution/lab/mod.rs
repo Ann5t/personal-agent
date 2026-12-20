@@ -153,6 +153,7 @@ pub(crate) fn propose(db: &Connection, room: i64, turn: i64, message: &Value) ->
 pub(super) fn review(db: &Connection, room: i64, turn: i64, plan: &Value) -> Result<Value> {
     let files = plan::validate(plan, false)?;
     let tx = db.unchecked_transaction()?;
+    ensure!(crate::changes::check(&tx, turn, false)?, "changed");
     let project: i64 = tx.query_row(
         "SELECT h.project FROM rooms h JOIN turns t ON h.id=t.room
         WHERE h.id=? AND t.seq=? AND h.folder='inbox' AND t.state='running'",
@@ -173,6 +174,7 @@ pub(super) fn review(db: &Connection, room: i64, turn: i64, plan: &Value) -> Res
     if inserted {
         let exp = tx.last_insert_rowid();
         for id in files {
+            crate::changes::check_input(&tx, turn, id)?;
             super::input_len(&tx, room, id)?;
             ensure!(
                 tx.execute(

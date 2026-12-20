@@ -200,6 +200,15 @@ pub(super) fn summary(db: &Connection, turn: i64, at: i64) -> Result<(String, bo
         lines.push(format!("{subject} · {part}"));
     }
     lines.dedup();
+    if db
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM change_steps s JOIN history_events e ON s.turn=e.turn
+           WHERE s.turn=? AND s.late AND e.kind='assistant' AND e.id<=?)",
+        )?
+        .query_row([turn, at], |r| r.get::<_, bool>(0))?
+    {
+        lines.insert(0, "本轮答复基于较早的条件，使用前请核对变动。".into());
+    }
     if lines.is_empty() {
         lines.push("暂时没有可概括的原文。请查看仍可用的记录。".into());
     }

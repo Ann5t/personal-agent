@@ -253,6 +253,14 @@ impl Pool {
             return Ok(Some(response(request, read_output(db, turn, id, part))));
         }
         ensure!(id == 0 && part == 1, "bad new request");
+        if !crate::changes::check(db, turn, false)? {
+            return Ok(Some(response(
+                request,
+                Ok(
+                    json!({"ok":false,"error":"The basis changed. No computation was dispatched. Use check_changes, explain the affected step and do not retry or switch devices."}),
+                ),
+            )));
+        }
         let key = p["callId"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -312,6 +320,7 @@ impl Pool {
         let id = tx.last_insert_rowid();
         let mut bytes = 0u64;
         for a in &inputs {
+            crate::changes::check_input(&tx, turn, *a)?;
             bytes = bytes
                 .checked_add(input_len(&tx, room, *a)?)
                 .context("input total")?;
@@ -431,6 +440,7 @@ impl Pool {
             let Some(p) = self.pending.remove(&done.id) else {
                 continue;
             };
+            let current = crate::changes::check(db, done.turn, false)?;
             let ok = done.result.is_ok();
             let cancelled = p.cancel.load(Ordering::Acquire);
             if !ok || cancelled {
@@ -459,7 +469,11 @@ impl Pool {
                 None,
             );
             for request in p.requests {
-                let result = if !cancelled && ok {
+                let result = if !current {
+                    Ok(
+                        json!({"ok":false,"error":"This run used an earlier revision. Do not adopt its output. Check changes before continuing."}),
+                    )
+                } else if !cancelled && ok {
                     read_output(db, done.turn, done.id, 1)
                 } else {
                     let unknown = db.query_row(
@@ -501,6 +515,16 @@ fn read_output(db: &Connection, turn: i64, id: i64, part: i64) -> Result<Value> 
 
 impl Task {
     fn check(&self, db: &Connection) -> Result<()> {
+        ensure!(
+            crate::changes::allowed(
+                db,
+                self.turn,
+                self.instrument
+                    .as_ref()
+                    .is_some_and(|v| v["tool"] == "serial")
+            )?,
+            "changed inputs"
+        );
         if self.id < 0 {
             ensure!(
                 !self.cancelled.load(Ordering::Acquire),

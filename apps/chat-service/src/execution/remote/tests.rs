@@ -108,6 +108,16 @@ fn interrupted_after_permission_is_not_reported_as_never_started() -> Result<()>
 // Drive both sides with the real framing and the normal compute pool, keeping
 // the connection in memory. A wrong receipt must also fail outside Linux CI.
 async fn exchange(mismatch: bool, automatic: bool) -> Result<()> {
+    exchange_with_update(mismatch, automatic, false).await
+}
+
+// A correctly addressed receipt can still have the wrong assumptions.
+#[tokio::test]
+async fn a_correction_after_dispatch_does_not_publish_or_restart_a_late_output() -> Result<()> {
+    exchange_with_update(true, false, true).await
+}
+
+async fn exchange_with_update(mismatch: bool, automatic: bool, changed: bool) -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut s = Store::open(d.path())?;
     s.project_select(-1, "里程")?;
@@ -156,6 +166,17 @@ async fn exchange(mismatch: bool, automatic: bool) -> Result<()> {
             assert_eq!(read(&mut client).await?["event"], "end");
             send(&mut client, json!({"prepared":nonce})).await?;
             assert_eq!(read(&mut client).await?["run"], nonce);
+            if changed {
+                s.db.execute("INSERT INTO rooms(id,remote,title,project,reader) VALUES(88,'other','新条件',?,1)",[s.project])?;
+                s.db.execute("INSERT INTO turns(seq,room,prompt,state) VALUES(88,88,'里程计算先停','running')",[])?;
+                send(
+                    &mut client,
+                    json!({"event":"output","ok":true,"nonce":nonce}),
+                )
+                .await?;
+                send_blob(&mut client, &b"25"[..], 2).await?;
+                return std::future::pending::<Result<()>>().await;
+            }
             send(
                 &mut client,
                 json!({"event":"output","ok":true,"nonce":"stale"}),
@@ -178,15 +199,26 @@ async fn exchange(mismatch: bool, automatic: bool) -> Result<()> {
         assert_eq!(row["executor"], selected.caption());
         if mismatch {
             assert_eq!(row["unconfirmed"], true);
-            assert!(
-                pool.submit(
-                    &s.db,
-                    s.active,
-                    seq,
-                    &request("retry", &program, vec![data])
-                )
-                .is_err()
+            let again = pool.submit(
+                &s.db,
+                s.active,
+                seq,
+                &request("retry", &program, vec![data]),
             );
+            if changed {
+                assert_eq!(again?.unwrap()["result"]["success"], false);
+                assert!(!crate::changes::allowed(&s.db, seq, false)?);
+                assert_eq!(
+                    s.db.query_row(
+                        "SELECT count(*) FROM calculations WHERE asset IS NOT NULL",
+                        [],
+                        |r| r.get::<_, i64>(0)
+                    )?,
+                    0
+                );
+            } else {
+                assert!(again.is_err());
+            }
         } else {
             assert_eq!(row["computed"], 1);
             let hash=s.db.query_row("SELECT digest FROM uploads WHERE asset=(SELECT asset FROM calculations WHERE turn=?)",[seq],|r|r.get::<_,String>(0))?;

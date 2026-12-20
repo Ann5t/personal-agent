@@ -27,6 +27,45 @@ fn item<'a>(v: &'a Value, seq: i64, kind: &str) -> &'a Value {
 }
 
 #[test]
+fn recalled_old_answer_names_the_current_correction_and_rechecks_access() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    let a = chat(&mut s, "design", "脉图采样方案", "先按两次试验")?;
+    let original = s.active;
+    let b = chat(&mut s, "changed", "以三次采样为准。", "记录条件")?;
+    let changed = s.active;
+    s.navigate(original)?;
+    let old = view(&s, json!({"seq":a}));
+    let node = item(&old, a, "assistant")["node"].clone();
+    view(
+        &s,
+        json!({"action":"correct","seq":a,"source":b,"node":node,"revision":old["revision"]}),
+    );
+    s.manage("open", 0, "")?;
+    let current = s.begin("continue", "沿之前的办法继续")?;
+    let reader = s.active;
+    let read = |s: &Store| {
+        crate::recall::read(
+            &s.db,
+            reader,
+            current,
+            &json!({"turn":a,"query":"","room_only":false,"cursor":0}),
+        )
+    };
+    let page = read(&s)?[0]["text"].as_str().unwrap().to_owned();
+    assert!(page.contains("以三次采样为准。"), "{page}");
+    assert!(page.contains("先按两次试验"));
+    assert!(s.db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM prior_reads WHERE turn=? AND source=?)",
+        [current, b],
+        |r| r.get::<_, bool>(0)
+    )?);
+    s.manage("move", changed, "trash")?;
+    assert!(!json!(read(&s)?).to_string().contains("三次"));
+    Ok(())
+}
+
+#[test]
 fn a_late_explicit_link_has_its_own_lifetime_but_is_not_a_decision() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut s = Store::open(tmp.path())?;

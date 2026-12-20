@@ -1,0 +1,112 @@
+//! Authoritative changes are ordered by when they took effect. Message numbers
+//! are addresses only. A model can flag a conflict but can never clear a hold,
+//! change a decision, approve a purchase or extend a device grant.
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
+
+mod context;
+mod guard;
+mod model;
+mod owner;
+#[cfg(test)]
+mod tests;
+pub use context::prime;
+pub use guard::{allowed, check, refresh};
+pub use model::{RULES, call, spec};
+pub use owner::{command, status};
+
+pub fn local_room(db: &Connection, room: i64) -> Result<bool> {
+    Ok(db
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM local_context WHERE room=?)")?
+        .query_row([room], |r| r.get(0))?)
+}
+
+pub fn schema(db: &Connection) -> Result<()> {
+    db.execute_batch(include_str!("changes/schema.sql"))?;
+    Ok(())
+}
+
+pub fn isolated(db: &Connection, turn: i64) -> Result<bool> {
+    Ok(db
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM change_steps WHERE turn=? AND isolated)")?
+        .query_row([turn], |r| r.get(0))?)
+}
+
+pub fn check_input(db: &Connection, turn: i64, asset: i64) -> Result<()> {
+    // A model may have seen a catalog before it actually named an input.
+    // Check at first use even if the change cursor already passed that event.
+    ensure!(!db.query_row("SELECT EXISTS(SELECT 1 FROM change_steps step JOIN assets original ON original.id=?2
+        JOIN version_groups g ON g.project=original.project AND g.name=original.name
+        JOIN change_stream e ON e.project=g.project AND e.kind='selection' AND e.ref=g.selected
+        WHERE step.turn=?1 AND e.event>step.opened AND original.room IS NULL AND g.selected!=original.id)",
+        [turn,asset],|r|r.get::<_,bool>(0))?,"the selected input changed");
+    ensure!(
+        !isolated(db, turn)?
+            || db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM assets a JOIN turns t ON a.room=t.room
+      WHERE a.id=? AND t.seq=? AND a.turn IS NOT NULL)",
+                [asset, turn],
+                |r| r.get::<_, bool>(0)
+            )?,
+        "current chat only"
+    );
+    db.execute("INSERT INTO change_inputs SELECT ?1,'asset',?2,revision FROM changes_latest WHERE 1 ON CONFLICT DO NOTHING",[turn,asset])?;
+    Ok(())
+}
+
+fn reference(db: &Connection, turn: i64, source: i64) -> Result<()> {
+    ensure!(source != turn, "self reference");
+    db.prepare_cached("INSERT INTO prior_reads(turn,source) VALUES(?,?) ON CONFLICT DO NOTHING")?
+        .execute([turn, source])?;
+    Ok(())
+}
+
+// Keep the literal passages unchanged. A historical read cannot see a newer
+// message through an annotation either. Newer decisions have a separate path.
+pub fn annotate(
+    db: &Connection,
+    turn: i64,
+    source: i64,
+    local: bool,
+    item: &mut Value,
+) -> Result<()> {
+    annotate_at(db, turn, source, local, false, item)
+}
+
+fn annotate_at(
+    db: &Connection,
+    turn: i64,
+    source: i64,
+    local: bool,
+    live: bool,
+    item: &mut Value,
+) -> Result<()> {
+    let mut stmt=db.prepare_cached("SELECT n.kind,n.adopted,n.split,n.correction,n.revision,
+        u.seq,substr(t.prompt,1,360),length(t.prompt)>360
+        FROM history_current n JOIN turns here ON here.seq=?2
+        LEFT JOIN history_nodes u ON u.node=n.correction AND (u.seq<?2 OR ?4) AND u.seq!=?2 AND (?3=0 OR u.room=here.room)
+        LEFT JOIN turns t ON t.seq=u.seq
+        WHERE n.seq=?1 AND (n.adopted OR n.split OR n.correction!=0) ORDER BY n.revision DESC LIMIT 8")?;
+    let mut rows = stmt.query(params![source, turn, local, live])?;
+    let mut reviews = vec![];
+    while let Some(r) = rows.next()? {
+        let mut d = json!({"part":r.get::<_,String>(0)?,"revision":r.get::<_,i64>(4)?});
+        if r.get::<_, bool>(2)? {
+            d["state"] = json!("detached");
+        } else if r.get::<_, i64>(3)? != 0 {
+            d["state"] = json!("superseded");
+            if let Some(replacement) = r.get::<_, Option<i64>>(5)? {
+                reference(db, turn, replacement)?;
+                d["replacement"] = json!({"turn":replacement,"user":r.get::<_,String>(6)?,"partial":r.get::<_,bool>(7)?});
+            }
+        } else {
+            d["state"] = json!("adopted");
+        }
+        reviews.push(d);
+    }
+    if !reviews.is_empty() {
+        item["reviews"] = json!(reviews);
+    }
+    Ok(())
+}

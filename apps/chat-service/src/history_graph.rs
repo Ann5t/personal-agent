@@ -132,6 +132,7 @@ impl Scope {
             r.undoable = true;
             match action {
                 "adopt" => {
+                    ensure!(crate::changes::check(db, seq, false)?, "stale");
                     ensure!(!r.adopted && r.correction == 0, "superseded");
                     r.adopted = true;
                 }

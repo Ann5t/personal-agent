@@ -12,6 +12,8 @@ export struct OriginPage {
     opened:bool,ticket:string,mode:string,room:int,seq:int,focus:int,node:int,
     after:int,previous:int,earliest:int,next:int,revision:int,at:int,invalidations:int,
     historical:bool,writable:bool,summary:string,notice:string,back:bool,items:[OriginEntry],
+    change:int,source:int,source-room:int,task:string,quote:string,stamp:string,
+    dismissible:bool,late:bool,more:bool,skip:int,
 }
 export component OriginPanel inherits Rectangle {
     in property<OriginPage> data;
@@ -21,6 +23,8 @@ export component OriginPanel inherits Rectangle {
     in property<length> left;
     in property<length> right;
     callback action(string,int);
+    callback resolve(string);
+    private property<bool> conflict:root.data.mode=="changes";
     callback close();
     private property<int> editing:-1;
     private property<bool> overview:root.data.mode=="timeline";
@@ -53,7 +57,7 @@ export component OriginPanel inherits Rectangle {
             HorizontalLayout {
                 height:Ink.target;spacing:5px;
                 if root.data.back:Tool {label:"返回";compact:true;muted:true;icon:@image-url("icons/back.svg");go=>{root.back();}}
-                Text {text:root.overview?"对话脉络":root.correcting?"选择更正原话":root.choosing?"接上旧思路":"这次依据";
+                Text {text:root.conflict?"核对变动":root.overview?"对话脉络":root.correcting?"选择更正原话":root.choosing?"接上旧思路":"这次依据";
                     vertical-alignment:center;font-size:18px;font-weight:600;color:Ink.text;horizontal-stretch:1;overflow:elide;}
                 Tool {label:"关闭";compact:true;muted:true;icon:@image-url("icons/close.svg");go=>{root.close();}}
             }
@@ -68,9 +72,29 @@ export component OriginPanel inherits Rectangle {
                         if root.data.notice!="":VerticalLayout {
                             spacing:10px;
                             Text {text:root.data.notice;color:Ink.warning;wrap:word-wrap;font-size:14px;}
-                            Tool {label:"重新查看";wide:true;selected:true;enabled:root.online;go=>{root.action("refresh",0);}}
+                            Tool {label:"重新查看";wide:true;selected:true;enabled:root.online;go=>{if root.conflict {root.resolve("show");}else{root.action("refresh",0);}}}
                         }
-                        if root.data.summary!="":VerticalLayout {
+                        if root.conflict && root.data.summary!="":VerticalLayout {
+                            spacing:10px;
+                            Text {text:root.data.summary;color:Ink.text;font-size:16px;font-weight:600;wrap:word-wrap;}
+                            if root.data.change>0:VerticalLayout {
+                                spacing:8px;
+                                Text {text:"受影响的工作";font-size:13px;color:Ink.dim;}
+                                Text {text:root.data.task;color:Ink.text;wrap:word-wrap;}
+                                Tool {label:"回到这一步";wide:true;muted:true;enabled:root.online;go=>{root.resolve("task");}}
+                                Rectangle {height:1px;background:Ink.rule;}
+                                Text {text:"变动依据";font-size:13px;color:Ink.dim;}
+                                Text {text:root.data.quote;color:Ink.text;wrap:word-wrap;}
+                                if root.data.source-room>0:Tool {label:"查看原话";wide:true;selected:true;enabled:root.online;go=>{root.resolve("original");}}
+                                Text {text:root.data.late?"答复按旧条件生成，已留作对照。请按新条件重新核对。":"相关步骤已暂停。已发出的请求无法收回。";color:Ink.warning;font-size:14px;wrap:word-wrap;}
+                                if root.data.dismissible:Tool {label:"这句只指别处";wide:true;enabled:root.online;go=>{root.resolve("dismiss");}}
+                                if root.data.writable:Tool {label:"知道了，保留暂停";wide:true;muted:true;enabled:root.online;go=>{root.resolve("noted");}}
+                                if root.data.more:Tool {label:"下一处变动";wide:true;muted:true;enabled:root.online;go=>{root.resolve("next");}}
+                                if root.data.after>0:Tool {label:"回到最新一条";wide:true;muted:true;enabled:root.online;go=>{root.resolve("show");}}
+                            }
+                            if root.data.change==0:Tool {label:"返回对话";wide:true;selected:true;go=>{root.close();}}
+                        }
+                        if !root.conflict && root.data.summary!="":VerticalLayout {
                             spacing:7px;
                             if root.data.historical:Text {text:"当时的记录 · 仅供回看";font-size:13px;color:Ink.warning;font-weight:600;}
                             Text {text:root.data.summary;color:Ink.text;font-size:15px;wrap:word-wrap;}

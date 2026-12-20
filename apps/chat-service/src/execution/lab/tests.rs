@@ -32,6 +32,35 @@ fn propose_one(s: &mut Store, p: &Value) -> Result<i64> {
 }
 
 #[test]
+fn changing_a_proposals_actual_input_blocks_even_a_valid_old_start_button() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut s = Store::open(d.path())?;
+    let id = propose_one(&mut s, &sample())?;
+    let original = s.active;
+    s.manage("open", 0, "")?;
+    let correction = s.begin("other", "这次只用低速的结果。")?;
+    s.finish(correction, "收到", "complete")?;
+    s.navigate(original)?;
+    let graph =
+        crate::history_graph::command(&s.db, s.project, original, &json!({"id":original,"seq":1}));
+    let edit = crate::history_graph::command(
+        &s.db,
+        s.project,
+        original,
+        &json!({"id":original,"seq":1,
+        "action":"correct","source":correction,"node":graph["items"][0]["node"],"revision":graph["revision"]}),
+    );
+    assert_eq!(edit["ok"], true, "{edit}");
+    let stale = act(&s, id, 1, "start");
+    assert!(stale["failure"].is_string(), "{stale}");
+    assert_eq!(
+        s.db.query_row("SELECT count(*) FROM trials", [], |r| r.get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
 fn deleting_a_lab_withdraws_only_its_linked_result() -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut s = Store::open(d.path())?;

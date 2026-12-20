@@ -64,6 +64,41 @@ impl Harness {
 }
 
 #[test]
+fn another_rooms_late_directive_reaches_the_right_inflight_request() -> Result<()> {
+    for (task, update, hold) in [
+        ("先实现界面的核对入口", "界面全部停", true),
+        (
+            "先实现界面的核对入口",
+            "以后或许可以试一下另一种界面",
+            false,
+        ),
+        ("先实现界面的核对入口", "进度怎么样了？", false),
+        ("导入课堂材料", "界面全部停", false),
+    ] {
+        let mut h = Harness::new()?;
+        h.attach(1, 0);
+        h.ui(1, json!({"op":"send","id":0,"text":task,"key":"start"}));
+        h.connected(1, "long");
+        h.started(2, "a");
+        h.attach(2, 0);
+        h.ui(2, json!({"op":"send","id":0,"text":update,"key":"late"}));
+        h.connected(3, "other");
+        h.started(4, "b");
+        h.complete("other", "b", "completed");
+        h.complete("long", "a", "completed");
+        let s = h.run()?;
+        let fact = s.db.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM change_alerts a JOIN change_stream e ON e.event=a.event
+           WHERE a.turn=1 AND e.source=2 AND a.level='hold' AND a.dismissed=0)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?;
+        assert_eq!(fact, hold, "{task} / {update}");
+    }
+    Ok(())
+}
+
+#[test]
 fn spoken_control_preserves_interest_and_progress_does_not_call_the_model() -> Result<()> {
     let mut h = Harness::new()?;
     let room = discovery::deliver(&h.service.db.db, 0, "news", "两条线索", "A 和 B")?.unwrap();

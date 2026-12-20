@@ -24,6 +24,31 @@ fn stamp(s: &Store, id: i64) -> i64 {
 }
 
 #[test]
+fn a_new_file_selection_invalidates_old_inputs_even_if_the_first_read_was_late() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    s.project_select(-1, "光路")?;
+    let a = put(&s, "公差.txt", "旧条件", true)?;
+    let b = put(&s, "公差.txt", "新条件", true)?;
+    s.choose_version(a, stamp(&s, a))?;
+    let t = s.begin("measure", "用当前那版")?;
+    s.choose_version(b, stamp(&s, b))?;
+    assert!(crate::changes::check(&s.db, t, false)?);
+    assert!(crate::changes::check_input(&s.db, t, a).is_err());
+    crate::changes::check_input(&s.db, t, b)?;
+    let more = crate::changes::call(
+        &s.db,
+        s.active,
+        t,
+        &json!({"action":"read","cursor":0,"target":0}),
+    )?;
+    assert_eq!(more["items"][0]["asset"], b);
+    s.choose_version(a, stamp(&s, a))?;
+    assert!(!crate::changes::check(&s.db, t, false)?);
+    Ok(())
+}
+
+#[test]
 fn fresh_export_does_not_overwrite_a_restored_table_or_follow_the_chat() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut s = Store::open(tmp.path())?;

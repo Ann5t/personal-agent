@@ -124,6 +124,7 @@ impl Store {
         self.read_for_turn(room, args, None)
     }
     pub fn read_for_turn(&self, room: i64, args: &Value, turn: Option<i64>) -> Result<Vec<Value>> {
+        let local = crate::changes::isolated(&self.db, turn.unwrap_or(0))?;
         let asset = args["asset"].as_i64().context("asset")?;
         let start = args["part"].as_i64().unwrap_or(0);
         let page = args["page"].as_i64().unwrap_or(0);
@@ -137,8 +138,8 @@ impl Store {
         )?;
         if asset > 0 {
             let (kind,pages,archive):(String,i64,bool)=self.db.query_row(
-                "SELECT kind,pages,content='mineru' FROM assets WHERE id=?1 AND project=?2 AND (room IS NULL OR (room=?3 AND turn IS NOT NULL)) AND kind!='loading'",
-                params![asset,project,room],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+                "SELECT kind,pages,content='mineru' FROM assets WHERE id=?1 AND project=?2 AND ((room IS NULL AND ?4=0) OR (room=?3 AND turn IS NOT NULL)) AND kind!='loading'",
+                params![asset,project,room,local],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
             if kind == "indexing" {
                 return Ok(vec![text("Still processing. No content read yet.")]);
             }
@@ -231,7 +232,7 @@ impl Store {
         let mut stmt = self.db.prepare(
             "SELECT a.id,a.name,p.part,p.page,p.line,p.body,a.sections, length(p.folded)>0 AND instr(p.folded,?6)=0
              FROM assets a JOIN passages p ON p.asset=a.id
-             WHERE a.project=?1 AND (a.room IS NULL OR (a.room=?2 AND a.turn IS NOT NULL)) AND a.kind='text'
+             WHERE a.project=?1 AND ((a.room IS NULL AND ?7=0) OR (a.room=?2 AND a.turn IS NOT NULL)) AND a.kind='text'
              AND ((?3=0 AND a.id NOT IN (SELECT asset FROM repeated_material)) OR a.id=?3) AND p.part>=?4 AND (?5=0 OR p.page=?5)
              ORDER BY a.id,p.part",
         )?;
@@ -250,7 +251,7 @@ impl Store {
             .first()
             .map(char::to_string)
             .unwrap_or_default();
-        let mut rows = stmt.query(params![project, room, asset, from, page, initial])?;
+        let mut rows = stmt.query(params![project, room, asset, from, page, initial, local])?;
         let mut out = Vec::new();
         let mut source = None;
         let mut skip = if asset == 0 { start } else { 0 };
@@ -366,20 +367,27 @@ impl Store {
     }
     #[cfg(test)]
     pub fn catalog(&self, prompt: &str) -> Result<(String, Vec<Value>)> {
-        self.queued_catalog(prompt, None)
+        self.queued_catalog(prompt, None, false)
     }
     pub fn queued_catalog(
         &self,
         prompt: &str,
         queued: Option<i64>,
+        local: bool,
     ) -> Result<(String, Vec<Value>)> {
         let mut statement=self.db.prepare("SELECT id,name,kind,sections,pages,room IS NOT NULL AND turn IS NULL,room IS NULL,content='mineru' FROM assets
-      WHERE project=?1 AND (room IS NULL OR room=?2) AND (turn IS NOT NULL OR room IS NULL OR
+      WHERE project=?1 AND ((room IS NULL AND ?5=0) OR room=?2) AND (turn IS NOT NULL OR room IS NULL OR
         (NOT EXISTS(SELECT 1 FROM drafts_owner WHERE asset=assets.id AND device!=?3)
         AND (CASE WHEN ?4 IS NULL THEN NOT EXISTS(SELECT 1 FROM reply_files WHERE asset=assets.id)
              ELSE EXISTS(SELECT 1 FROM reply_files WHERE asset=assets.id AND message=?4) END)))
         AND kind!='loading' AND id NOT IN (SELECT asset FROM repeated_material) ORDER BY id DESC")?;
-        let mut rows = statement.query(params![self.project, self.active, self.device, queued])?;
+        let mut rows = statement.query(params![
+            self.project,
+            self.active,
+            self.device,
+            queued,
+            local
+        ])?;
         let mut visible = prompt.to_owned();
         let mut files = vec![];
         while let Some(row) = rows.next()? {

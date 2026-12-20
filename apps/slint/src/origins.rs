@@ -88,6 +88,11 @@ pub fn expired(ui: &Chat, msg: &str) {
         ui.set_origin_page(OriginPage {
             room: ui.get_active(),
             seq: p.seq,
+            mode: if p.mode == "changes" {
+                p.mode
+            } else {
+                Default::default()
+            },
             opened: true,
             notice: msg.into(),
             ..Default::default()

@@ -21,6 +21,7 @@ mod progress;
 mod follow;
 mod allowance;
 mod origins;
+mod changes;
 mod search;
 mod caret;
 mod receipts;
@@ -151,6 +152,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     follow::install(ui);
     allowance::install(ui);
     origins::install(ui);
+    changes::install(ui);
     if cfg!(feature="surface-lab") {
         #[cfg(feature="surface-lab")]
         surface_fixture::load(ui);
@@ -316,7 +318,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
         if ui.get_pairing() || !ui.get_connected() || !ui.get_ready() || !ui.get_writable() || draft.trim().is_empty(){return}
         let target=ui.get_compute_target();
         if op=="steer" && !target.is_empty() {return}
-        if !write(json!({"op":op.as_str(),"id":ui.get_active(),"project":ui.get_project(),"generation":ui.get_generation(),"text":draft.as_str(),"executor":target.as_str(),"automatic":ui.get_auto_compute() && target.is_empty() && op!="steer"})){
+        if ui.get_only_here() && !ui.get_can_changes(){ui.set_status("主服务暂不支持只用本对话，请更新后重试。".into());return}
+        if !write(json!({"op":op.as_str(),"id":ui.get_active(),"project":ui.get_project(),"local_context":ui.get_only_here(),"generation":ui.get_generation(),"text":draft.as_str(),"executor":target.as_str(),"automatic":ui.get_auto_compute() && target.is_empty() && op!="steer"})){
             failed(&ui,"连接已断开");return;
         }
         ui.set_ready(false);
@@ -428,6 +431,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     Some("feedback_changed") => ui.set_feedback_notice("反馈或跟进范围已变化。请核对后再选。".into()),
                     Some("work_ack")=>follow::receive(&ui,&v),
                     Some("history_graph")=>origins::receive(&ui,&v),
+                    Some("changes")=>changes::receive(&ui,&v),
                     Some("graph_changed")=>origins::expired(&ui,"另一台设备更新了记录，请查看最新依据。"),
                     Some("budget")=>allowance::update(&ui,&v["budget"]),
                     Some("personal_changed") if v["room"]==ui.get_active() && ui.get_previewing() && ui.get_evidence() => {
@@ -577,6 +581,9 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_scopes(Default::default());
                         allowance::update(&ui,&Value::Null);
                         ui.set_can_origins(false);
+                        ui.set_can_changes(false);
+                        ui.set_change_count(0);
+                        ui.set_only_here(false);
                         ui.set_can_budget(false);
                         ui.set_origin_page(Default::default());
                         ui.set_disabled_device(!changed);
@@ -700,7 +707,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         }
                         if direct_mode() && !acknowledge_draft(
                             &profiles::home(), &v["submitted"], ui.get_project(), ui.get_active(),
-                            ui.get_draft().as_str(),ui.get_compute_target().as_str(),
+                            ui.get_draft().as_str(),ui.get_compute_target().as_str(),ui.get_only_here(),
                         ) {
                             continue;
                         }
@@ -774,6 +781,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     Some("executors")=>compute::refresh(&ui,&v),
                     Some("index") => {
                         ui.set_can_origins(v["capabilities"]["history_graph"]==1);
+                        changes::update(&ui,&v);
                         ui.set_can_budget(v["capabilities"]["budget"]==1);
                         let origin=ui.get_origin_page();
                         if origin.opened && (v["active"]!=origin.room||!ui.get_can_origins()){
@@ -988,9 +996,10 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         if !continuing && (entering || (!direct_mode() && v["reattach"] == true)) {
                             ui.set_draft_unsaved(false);
                             let local = direct_mode().then(|| read_draft(&offline_file(&ui)).ok()).flatten();
-                            ui.set_compute_target(local.as_ref().map_or("", |(_,id)|id.as_str()).into());
+                            if active==0 {ui.set_only_here(local.as_ref().is_some_and(|v|v.2));}
+                            ui.set_compute_target(local.as_ref().map_or("", |(_,id,_)|id.as_str()).into());
                             compute::describe(&ui);
-                            ui.set_draft(local.as_ref().map(|(text,_)|text.as_str()).or_else(|| v["draft"].as_str()).unwrap_or_default().into());
+                            ui.set_draft(local.as_ref().map(|(text,_,_)|text.as_str()).or_else(|| v["draft"].as_str()).unwrap_or_default().into());
                             let text=ui.get_draft();
                             let at=if local.is_some() && !text.is_empty() {
                                 caret::restore(&offline_file(&ui),&text)

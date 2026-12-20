@@ -58,7 +58,7 @@ fn write(mut v: Value) -> bool {
     };
     if matches!(v["op"].as_str(), Some("send" | "queue" | "steer")) {
         v["key"] = json!(uuid::Uuid::new_v4().simple().to_string());
-        if persist("pending", &json!({"key":v["key"],"room":v["id"],"project":v["project"],"text":v["text"],"executor":v["executor"]})).is_err() {
+        if persist("pending", &json!({"key":v["key"],"room":v["id"],"project":v["project"],"text":v["text"],"executor":v["executor"],"local_context":v["local_context"]})).is_err() {
             return false;
         }
     }
@@ -120,20 +120,23 @@ fn offline_file(ui: &Chat) -> PathBuf {
 // Keep a routed draft and its target in a single atomic file. Plain drafts
 // retain the original UTF-8 representation, even if their text looks like JSON.
 const ROUTED_DRAFT:&str="\0pa-draft-1\0";
-fn encode_draft(text:&str, target:&str)->String{
+fn encode_draft(text:&str, target:&str,only_here:bool)->String{
+    if only_here{return format!("{ROUTED_DRAFT}{}",json!([text,target,true]))}
     if target.is_empty() && !text.starts_with(ROUTED_DRAFT){return text.to_string()}
     format!("{ROUTED_DRAFT}{}",json!([text,target]))
 }
-fn read_draft(file:&std::path::Path)->io::Result<(String,String)>{
+fn read_draft(file:&std::path::Path)->io::Result<(String,String,bool)>{
     let raw=std::fs::read_to_string(file)?;
     match raw.strip_prefix(ROUTED_DRAFT) {
-        None=>Ok((raw,String::new())),
-        Some(body)=>Ok(serde_json::from_str(body)?),
+        None=>Ok((raw,String::new(),false)),
+        Some(body)=>Ok(serde_json::from_str::<(String,String,bool)>(body).or_else(|_|{
+            serde_json::from_str::<(String,String)>(body).map(|(t,d)|(t,d,false))
+        })?),
     }
 }
 // A receipt belongs to the editor that submitted the message. A later draft
 // can differ from the file on disk if the device ran out of space.
-fn acknowledge_draft(root: &std::path::Path, submitted: &Value, project: i32, room: i32, draft: &str,target:&str) -> bool {
+fn acknowledge_draft(root: &std::path::Path, submitted: &Value, project: i32, room: i32, draft: &str,target:&str, only_here:bool) -> bool {
     let (Some(source), Some(sent)) = (submitted["room"].as_i64(), submitted["text"].as_str()) else {
         return false;
     };
@@ -146,16 +149,17 @@ fn acknowledge_draft(root: &std::path::Path, submitted: &Value, project: i32, ro
     let current = source == i64::from(room) && (source != 0 || scope == i64::from(project));
     let file = root.join(format!("draft-{scope}-{source}"));
     let original=submitted["executor"].as_str().unwrap_or("");
-    if read_draft(&file).is_ok_and(|(local,device)| local == sent && device == original)
+    let scoped=submitted["local_context"]==true;
+    if read_draft(&file).is_ok_and(|(local,device,restricted)| local == sent && device == original && scoped==restricted)
         && std::fs::remove_file(&file).is_ok() {
         caret::clear(&file);
     }
-    current && draft == sent && original==target
+    current && draft == sent && original==target && scoped==only_here
 }
 fn save_offline(ui: &Chat, text: &str) {
     let path = offline_file(ui);
     let tmp = path.with_extension("tmp");
-    let failed = std::fs::write(&tmp, encode_draft(text,&ui.get_compute_target()))
+    let failed = std::fs::write(&tmp, encode_draft(text,&ui.get_compute_target(),ui.get_only_here()))
         .and_then(|_| std::fs::rename(tmp, path))
         .is_err();
     if !failed && text.is_empty(){caret::clear(&offline_file(ui));}
@@ -550,32 +554,45 @@ async fn exchange(
 }
 
 #[test]
+fn changing_draft_scope_survives_a_late_receipt() -> io::Result<()> {
+    let root=tempfile::tempdir()?;
+    let file=root.path().join("draft-3-0");
+    let mut sent=json!({"room":0,"project":3,"text":"续写","executor":"desk"});
+    std::fs::write(&file,encode_draft("续写","desk",true))?;
+    assert!(!acknowledge_draft(root.path(),&sent,3,0,"续写","desk",true));
+    assert_eq!(read_draft(&file)?,("续写".into(),"desk".into(),true));
+    sent["local_context"]=json!(true);
+    assert!(acknowledge_draft(root.path(),&sent,3,0,"续写","desk",true));
+    assert!(!file.exists());
+    Ok(())
+}
+#[test]
 fn late_receipt_only_clears_its_own_unchanged_draft() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let home = dir.path();
     let sent = json!({"room":7,"project":2,"text":"第一条"});
     let file = home.join("draft-2-7");
     std::fs::write(&file, "第二条")?;
-    assert!(!acknowledge_draft(home, &sent, 2, 7, "第二条",""));
+    assert!(!acknowledge_draft(home, &sent, 2, 7, "第二条","",false));
     assert_eq!(std::fs::read_to_string(&file)?, "第二条");
     std::fs::write(&file, "第一条")?;
-    assert!(!acknowledge_draft(home, &sent, 2, 7, "尚未存盘",""));
+    assert!(!acknowledge_draft(home, &sent, 2, 7, "尚未存盘","",false));
     assert!(!file.exists());
-    assert!(!acknowledge_draft(home, &sent, 2, 8, "第一条",""));
+    assert!(!acknowledge_draft(home, &sent, 2, 8, "第一条","",false));
     std::fs::write(&file, "第一条")?;
-    assert!(acknowledge_draft(home, &sent, 2, 7, "第一条",""));
+    assert!(acknowledge_draft(home, &sent, 2, 7, "第一条","",false));
     assert!(!file.exists());
     let new_chat = json!({"room":0,"project":2,"text":"第一条"});
     std::fs::write(home.join("draft-3-0"), "第一条")?;
-    assert!(!acknowledge_draft(home, &new_chat, 3, 0, "第一条",""));
-    assert!(!acknowledge_draft(home, &json!({"room":0,"text":"第一条"}), 3, 0, "第一条",""));
+    assert!(!acknowledge_draft(home, &new_chat, 3, 0, "第一条","",false));
+    assert!(!acknowledge_draft(home, &json!({"room":0,"text":"第一条"}), 3, 0, "第一条","",false));
     assert!(home.join("draft-3-0").exists());
     let file=home.join("draft-2-7");
-    std::fs::write(&file,encode_draft("第一条","desk"))?;
-    assert!(!acknowledge_draft(home, &sent, 2, 7, "第一条","desk"));
-    assert_eq!(read_draft(&file)?,("第一条".into(),"desk".into()));
+    std::fs::write(&file,encode_draft("第一条","desk",false))?;
+    assert!(!acknowledge_draft(home, &sent, 2, 7, "第一条","desk",false));
+    assert_eq!(read_draft(&file)?,("第一条".into(),"desk".into(),false));
     let routed=json!({"room":7,"project":2,"text":"第一条","executor":"desk"});
-    assert!(acknowledge_draft(home,&routed,2,7,"第一条","desk"));
+    assert!(acknowledge_draft(home,&routed,2,7,"第一条","desk",false));
     assert!(!file.exists());
     Ok(())
 }
