@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -25,10 +26,24 @@ SERVICE = ["-p", "agent-chat-service", "--bin", "agent-chat-service"]
 SLINT = ["--manifest-path", str(CLIENT / "Cargo.toml"), "--bin", "personal-agent-slint"]
 
 
+def check_extension(raw, version):
+    info = json.loads(raw)
+    if (info["version"] != version.replace("-preview.", ".")
+            or info["manifest_version"] != 3
+            or sorted(info["permissions"]) != ["activeTab", "scripting"]
+            or info["incognito"] != "not_allowed"
+            or info["action"]["default_popup"] != "review.html"
+            or {"background", "host_permissions", "content_scripts", "externally_connectable",
+                "optional_permissions", "optional_host_permissions", "web_accessible_resources"} & info.keys()
+            or "connect-src 'none'" not in info["content_security_policy"]["extension_pages"].split("; ")):
+        raise ValueError("Check browser excerpt permissions, permissions policy and preview version")
+
+
 def check_versions():
     def read(path):
         return tomllib.loads(path.read_text("utf8"))
 
+    check_extension((ROOT / "apps/browser-clip/manifest.json").read_bytes(), VERSION)
     manifest = ElementTree.parse(CLIENT / "android/AndroidManifest.xml").getroot()
     code = int(manifest.get(NS + "versionCode"))
     if (not re.fullmatch(r"\d+\.\d+\.\d+-preview\.\d+", VERSION)

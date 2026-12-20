@@ -65,6 +65,11 @@ pub(crate) fn attach_png(ui: &Chat, sending: &Upload, bytes: Vec<u8>) {
     enqueue(ui, sending, std::io::Cursor::new(bytes), "窗口选区.png".to_owned(), false)
 }
 
+#[cfg(not(pa_mobile))]
+pub(crate) fn attach_excerpt(ui: &Chat, sending: &Upload, bytes: Vec<u8>) {
+    enqueue(ui, sending, std::io::Cursor::new(bytes), "网页摘录.txt".to_owned(), false)
+}
+
 fn enqueue(
     ui: &Chat,
     sending: &Upload,

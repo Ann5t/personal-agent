@@ -1,17 +1,19 @@
 # Slint 预览版
 
-[安装与首次连接](../../docs/独立服务端与直连.md) · [本版变化](../../docs/releases/0.17.0-preview.8.md) · [已发布版本](https://github.com/Ann5t/personal-agent/releases)
+[安装与首次连接](../../docs/独立服务端与直连.md) · [本版变化](../../docs/releases/0.17.0-preview.9.md) · [已发布版本](https://github.com/Ann5t/personal-agent/releases)
 
 ## 验证下载
 
-用 Node.js 22 在可信的同版源码目录运行。已有完整安装包时，把 11 个文件单独放在 `download` 目录，直接执行第二行。源码压缩包留在目录外。版本发布后可用第一行通过 GitHub CLI 下载。
+用 Node.js 22 在可信的同版源码目录运行。已有完整安装包时，把 12 个文件单独放在 `download` 目录，直接执行第二行。源码压缩包留在目录外。版本发布后可用第一行通过 GitHub CLI 下载。
 
 ```sh
-gh release download v0.17.0-preview.8 --repo Ann5t/personal-agent --dir download
-node tools/preview/verify.mjs download 0.17.0-preview.8
+gh release download v0.17.0-preview.9 --repo Ann5t/personal-agent --dir download
+node tools/preview/verify.mjs download 0.17.0-preview.9
 ```
 
 脚本用[仓库公钥](../release-key.txt)检查清单签名、各文件的 SHA-256 和 Linux 安装包签名。文件缺失、多出或被改动时都会失败。Windows 发布包使用清单验签。Android 还使用 APK 签名。
+
+从 0.17.0-preview.9 起，签名清单包含独立的 `browser-clip.zip`。不装扩展也要保留该文件才能核对全套下载。前 8 个预览版仍按原来的 11 个文件验签。
 
 ## 从源码构建
 
@@ -42,8 +44,10 @@ pwsh -File tools/preview/android.ps1 -Font NotoSansSC.ttf -Notices THIRD-PARTY.t
 
 用 Android SDK 的 `apksigner` 和自己的密钥签名后才能安装。签名不同的包不能覆盖官方预览版。请在独立测试设备或模拟器上试用。
 
+网页摘录扩展直接使用 [apps/browser-clip](../../apps/browser-clip) 里的文件，无需编译。检查脚本核对版本和所需权限，安装验证脚本对照源码逐一检查 ZIP 内容。
+
 ## 源码与许可
 
-[原项目代码和服务端](../../LICENSE)使用 MIT 许可。包含 Slint 的预览客户端按 [GPLv3](../../COPYING) 分发。应用源码、两个 Cargo 锁文件与构建脚本均在本仓库中。同版附件 `personal-agent-0.17.0-preview.8-client-dependencies.zip` 包含客户端锁定的原始 Rust 依赖源码包和字体。第三方许可见附件 `THIRD-PARTY.txt`。
+[原项目代码和服务端](../../LICENSE)使用 MIT 许可。包含 Slint 的预览客户端按 [GPLv3](../../COPYING) 分发。应用源码、两个 Cargo 锁文件与构建脚本均在本仓库中。同版附件 `personal-agent-0.17.0-preview.9-client-dependencies.zip` 包含客户端锁定的原始 Rust 依赖源码包和字体。第三方许可见附件 `THIRD-PARTY.txt`。
 
 打包脚本 [package.py](package.py) 列出各平台所需文件。打包前会运行 `cargo fmt --all -- --check`，构建机需安装 rustfmt。[sign.mjs](sign.mjs) 仅供持有发布密钥的维护者使用。安装验证脚本 [verify_packages.py](verify_packages.py) 会先验签，再在临时目录测试安装、升级、回退和卸载。

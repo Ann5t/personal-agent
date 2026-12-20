@@ -15,6 +15,8 @@ mod margin;
 mod archive;
 mod lab;
 mod workroom;
+#[cfg(not(pa_mobile))]
+mod page_clip;
 mod progress;
 mod receipts;
 mod settings;
@@ -63,7 +65,7 @@ fn user_turn(text: &str, anchor: slint::SharedString) -> Turn {
     first.mine = true;
     transcript::turn(first, parts.collect())
 }
-slint::slint! { #[edition = "1.19"] import {Chat, ScreenEdge, Peer, Message, Room, Asset, Note, Cue, Turn, Equation, Run, CodeBand, LayoutResult, Pick, Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow, WindowDesk} from "src/chat.slint"; export {Chat,ScreenEdge,Peer,Message,Room,Asset,Note,Cue,Turn,Equation,Run,CodeBand, LayoutResult,Pick,Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow, WindowDesk} }
+slint::slint! { #[edition = "1.19"] import {Chat, ScreenEdge, Peer, Message, Room, Asset, Note, Cue, Turn, Equation, Run, CodeBand, LayoutResult, Pick, Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow, WindowDesk, PageClip} from "src/chat.slint"; export {Chat,ScreenEdge,Peer,Message,Room,Asset,Note,Cue,Turn,Equation,Run,CodeBand, LayoutResult,Pick,Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow, WindowDesk, PageClip} }
 include!("direct.rs");
 fn hit_anchor(turns:&[Turn],seq:i64,kind:i64,phrase:&str)->Option<(slint::SharedString,f32)> {
     let prefix=format!("{seq}/");
@@ -149,6 +151,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     let drops = files::Drops::install(ui, sending.clone());
     let transfer = files::install(ui, sending.clone());
     let window_state=workroom::install(ui, sending.clone());
+    #[cfg(not(pa_mobile))]
+    page_clip::install(ui, sending.clone());
     let lab_state=lab::install(ui);
     let archive_state=archive::install(ui, sending.clone());
     let mut transfer_failed = false;

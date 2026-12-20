@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>网页摘录 · 个人助手</title>
+<link rel="stylesheet" href="review.css">
+<script type="module" src="review.js"></script>
+</head>
+<body>
+<header>
+  <svg viewBox="0 0 24 24" aria-hidden="true" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 18V5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v15l-7-4-8 4Z"/><path d="M8 8h7M8 12h4"/></svg>
+  <h1>网页摘录</h1><button id="detach" class="quiet" hidden>移到单独窗口</button>
+</header>
+<p id="site" dir="ltr"></p>
+<div id="intro" hidden>
+  <p>在网页上选中一段文字，再打开扩展。也可以直接预览本页正文。</p>
+  <button id="article" class="main">预览本页正文</button>
+</div>
+<section id="preview" hidden>
+  <label for="excerpt"><strong id="kind">选中文字</strong><span id="length"></span></label>
+  <textarea id="excerpt" dir="auto" spellcheck="false" autocomplete="off" autocorrect="off" maxlength="48000"></textarea>
+  <p id="privacy">请先删去私密内容。复制时会带上域名。</p>
+  <button id="copy" class="main">复制摘录</button>
+</section>
+<p id="notice" role="status" aria-live="polite"></p>
+</body>
+</html>

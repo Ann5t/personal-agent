@@ -13,8 +13,8 @@ import tempfile
 import tomllib
 from zipfile import ZipFile
 
-from check import PACKAGE, FONT_HASH, local_server
-from package import SERVICE
+from check import ROOT, VERSION, PACKAGE, FONT_HASH, check_extension, local_server
+from package import CLIP_FILES, SERVICE
 
 LEGAL = ("LICENSE", "COPYING", "THIRD-PARTY.txt")
 ANDROID_CERT_SHA256 = "14bb66e256103da24ef45329e6502acfa2cabf3857b031703ec8eba2cbe3bacf"
@@ -215,6 +215,17 @@ def main():
         return folder / f"personal-agent-{args.version}-{suffix}"
 
     check_sources(asset("client-dependencies.zip"), args.version)
+    if not re.fullmatch(r"0\.17\.0-preview\.[1-8]", args.version):
+        with ZipFile(asset("browser-clip.zip")) as clip:
+            require(sorted(clip.namelist()) == sorted([*CLIP_FILES, "LICENSE"]), "Browser package file list")
+            require(not clip.testzip() and all(clip.read(name) for name in clip.namelist()), "Browser package contents")
+            check_extension(clip.read("manifest.json"), args.version)
+            if args.version == VERSION:
+                for name in clip.namelist():
+                    path = ROOT / "LICENSE" if name == "LICENSE" else ROOT / "apps/browser-clip" / name
+                    require(clip.read(name).replace(b"\r\n", b"\n") == path.read_bytes().replace(b"\r\n", b"\n"),
+                            f"Browser package differs from this checkout: {name}")
+        print("Browser extension manifest, permissions and contents verified")
     if args.android:
         android(asset("android.apk"), args.version)
     with tempfile.TemporaryDirectory() as tmp:

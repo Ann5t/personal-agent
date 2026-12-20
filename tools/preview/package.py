@@ -14,6 +14,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 from check import ROOT, CLIENT, VERSION, FONT_HASH, check_versions
 
 TOOLS = ROOT / "tools"
+CLIP_FILES = ("manifest.json", "review.css", "review.html", "review.js", "excerpt.js")
 SERVICE = (
     "bench_job.py", "window_job.py", "window_host.py", "window_cdp.py", "window_web.py", "NotoSansSC.ttf", "OFL.txt",
     "pa-server.sh", "pa_maintenance.py", "assistant_archive.py", "task_trace.py", "media_job.py", "project_review.py",
@@ -107,6 +108,10 @@ def stage(folder, args):
             **notices, "install-chat.ps1": TOOLS / "install-chat.ps1", "PersonalAgent.exe": args.windows
         }).items():
             bundle.writestr("windows/" + name, content(source))
+    with ZipFile(release / (stem + "browser-clip.zip"), "x", ZIP_DEFLATED) as bundle:
+        for name in CLIP_FILES:
+            bundle.writestr(name, content(ROOT / "apps/browser-clip" / name))
+        bundle.writestr("LICENSE", content(ROOT / "LICENSE"))
     with ZipFile(args.apk) as app:
         if app.testzip() or any(app.read("assets/" + name) != content(path) for name, path in notices.items()):
             raise ValueError("Stale Android resources")

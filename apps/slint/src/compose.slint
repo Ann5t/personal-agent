@@ -60,6 +60,7 @@ export component Compose inherits Rectangle {
     in property <bool> submit-on-enter:false;
     callback edited(string);
     callback submit();
+    callback paste-page() -> bool;
     callback focused();
     forward-focus:input;
     public function move-end(bytes:int){input.set-selection-offsets(bytes,bytes);}
@@ -111,6 +112,8 @@ export component Compose inherits Rectangle {
             accessible-label:"输入消息";
             edited=>{root.edited(self.text);}
             key-pressed(e)=>{
+                if !root.touch && e.modifiers.control && !e.modifiers.shift && !e.modifiers.alt
+                    && (e.text=="v" || e.text=="V") && root.paste-page() {return accept;}
                 if root.submit-on-enter && e.text==Key.Return && !e.modifiers.shift {
                     root.submit(); return accept;
                 }

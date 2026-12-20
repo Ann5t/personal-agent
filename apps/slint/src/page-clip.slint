@@ -1,0 +1,73 @@
+import {TextEdit} from "std-widgets.slint";
+import {Ink} from "transcript.slint";
+import {Tool} from "chrome.slint";
+
+export global PageClip {
+    in-out property<int> room;
+    in-out property<int> project;
+    in-out property<string> source;
+    in-out property<string> body;
+    in-out property<string> problem;
+    out property<bool> opened:body!="" || problem!="";
+    callback paste() -> bool;
+    callback attach();
+    public function clear() { body="";source="";problem="";room=-1;project=-1; }
+}
+
+export component ClipPanel inherits Rectangle {
+    in property<bool> ready;
+    in property<bool> connected;
+    in property<string> target;
+    callback close();
+    callback add();
+    init=>{keys.focus();}
+    property<string> warning:root.height<258px ? "请拉高窗口以核对摘录。" : PageClip.problem;
+    background:#0005;
+    TouchArea { clicked=>{root.close();} }
+    keys:=FocusScope {
+        key-pressed(e)=>{ if e.text==Key.Escape {root.close();return accept;} return reject; }
+    }
+    Rectangle {
+        width:min(564px,root.width - 16px);
+        height:min(root.warning!="" ? 184px : clamp(208px + measure.preferred-height,292px,488px),root.height - 16px);
+        measure:=Text {
+            visible:false; width:parent.width - 76px;
+            text:PageClip.body;wrap:word-wrap;font-size:15px;
+        }
+        x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;
+        background:Ink.paper;border-radius:14px;clip:true;
+        TouchArea {}
+        VerticalLayout {
+            padding:root.height<360px ? 8px : 18px;
+            spacing:root.height<360px ? 5px : 10px;
+            HorizontalLayout {
+                spacing:10px;
+                Text {text:"网页摘录";color:Ink.text;font-size:17px;font-weight:600;vertical-alignment:center;}
+                Text {text:PageClip.source;min-width:0px;overflow:elide;color:Ink.dim;font-size:13px;horizontal-stretch:1;vertical-alignment:center;}
+            }
+            if root.warning!="":Text {
+                text:root.warning;wrap:word-wrap;font-size:14px;color:Ink.warning;vertical-alignment:center;
+            }
+            if root.warning=="":TextEdit {
+                read-only:true;text:PageClip.body;wrap:word-wrap;min-height:0px;vertical-stretch:1;
+                font-size:15px;accessible-label:"核对网页摘录";
+            }
+            if root.warning=="":Text {
+                text:!root.connected ? "恢复连接后才能添加。" : !root.ready ? "请等当前任务结束后再添加。" :
+                    "确认后上传为本次对话附件，原草稿保留。";
+                color:Ink.dim;wrap:word-wrap;font-size:13px;
+            }
+            if root.warning=="" && root.height>=295px:Text {
+                text:"添加到　"+root.target;color:Ink.text;min-width:0px;overflow:elide;font-size:14px;
+            }
+            HorizontalLayout {
+                height:Ink.target;spacing:10px;
+                Tool {label:root.warning=="" ? "取消" : "知道了";wide:true;centered:true;muted:true;go=>{root.close();}}
+                if root.warning=="":Tool {
+                    label:"添加到对话";primary:true;wide:true;centered:true;enabled:root.connected && root.ready;
+                    go=>{root.add();}
+                }
+            }
+        }
+    }
+}
