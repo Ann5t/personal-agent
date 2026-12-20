@@ -101,6 +101,12 @@ def prepare_copy(db, *, restored=False):
             if "uploads" in tables:
                 # Keep digests for duplicate detection, not device identities.
                 db.execute("update uploads set device=''")
+        if "work_items" in tables:
+            db.execute("update work_items set watching=0,watcher='',revision=revision+1")
+            db.execute("""update work_steps set state='interrupted',reason='副本已暂停，需重新交办',
+                          ended=unixepoch() where ended is null""")
+            db.execute("update work_steps set device=''")
+            db.execute("delete from work_actions")
         if "lab_access" in tables:
             db.execute("update lab_access set allowed=0,revision=revision+1")
         if "experiments" in tables:

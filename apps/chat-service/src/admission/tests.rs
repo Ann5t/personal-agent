@@ -64,6 +64,52 @@ impl Harness {
 }
 
 #[test]
+fn spoken_control_preserves_interest_and_progress_does_not_call_the_model() -> Result<()> {
+    let mut h = Harness::new()?;
+    let room = discovery::deliver(&h.service.db.db, 0, "news", "两条线索", "A 和 B")?.unwrap();
+    discovery::authorize(&h.service.db.db, 0, true)?;
+    h.attach(1, room);
+    h.attach(2, room);
+    let message = |key: &str, text: &str| json!({"op":"send","id":room,"key":key,"text":text});
+    h.ui(1, message("a", "替我跟进，有结果告诉我"));
+    h.ui(1, message("b", "到哪了？"));
+    h.ui(2, message("c", "请只验证 A。"));
+    h.ui(1, message("d", "交回空闲跟进吧"));
+    h.connected(1, "late");
+    h.ui(2, message("c", "请只验证 A。"));
+    let s = h.run()?;
+    let db = &s.db.db;
+    let v = crate::work::status(db, room)?;
+    assert_eq!(v["state"], "queued");
+    assert_eq!(v["mode"], "spare");
+    assert_eq!(v["watch"], true);
+    assert_eq!(v["can_assign"], true);
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM work_steps WHERE issued IS NOT NULL",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        0
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM turns WHERE prompt!=''", [], |r| r
+            .get::<_, i64>(0))?,
+        4
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM work_actions", [], |r| r
+            .get::<_, i64>(0))?,
+        3
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM waiting", [], |r| r.get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
 fn completion_cannot_restart_a_stopped_or_failed_queue() -> Result<()> {
     for status in ["completed", "failed", "interrupted"] {
         let mut h = Harness::new()?;

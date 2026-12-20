@@ -1,0 +1,89 @@
+import { ScrollView } from "std-widgets.slint";
+import { FindingWork } from "project.slint";
+import { Tool } from "chrome.slint";
+import { Ink } from "transcript.slint";
+
+export component FindingPanel inherits Rectangle {
+    in property<FindingWork> item;
+    in property<bool> assigning;
+    in property<bool> connected;
+    in property<string> notice;
+    callback close();
+    callback choose(string,string);
+    callback specify();
+    pure callback too-long(string)->bool;
+    background:#0005;
+    TouchArea {clicked=>{root.close();}}
+    card:=Rectangle {
+        x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;
+        width:min(parent.width - 18px,480px);
+        height:min(root.height - 12px,body.preferred-height + Ink.target + 26px);
+        background:Ink.paper;border-radius:14px;border-width:1px;border-color:Ink.rule;clip:true;
+        TouchArea {}
+        VerticalLayout {
+            x:0px;y:0px;width:parent.width;height:parent.height;
+            padding-top:8px;padding-bottom:8px;padding-left:16px;padding-right:14px;spacing:4px;
+            HorizontalLayout {
+                height:Ink.target;
+                Text {text:root.assigning?"只交办一步":"跟进安排";color:Ink.text;font-size:18px;
+                    font-weight:600;vertical-alignment:center;horizontal-stretch:1;}
+                Tool {label:"关闭";muted:true;go=>{root.close();}}
+            }
+            ScrollView {
+                min-height:0px;vertical-stretch:1;content-width:self.visible-width;
+                horizontal-scrollbar-policy:always-off;
+                body:=VerticalLayout {
+                    alignment:start;spacing:10px;padding-bottom:8px;padding-right:6px;
+                    Text {text:root.item.title;font-size:16px;font-weight:600;color:Ink.text;wrap:word-wrap;}
+                    if root.item.label!="":Text {text:root.item.label;color:Ink.dim;font-size:14px;wrap:word-wrap;}
+                    if !root.connected || root.notice!="":Text {
+                        text:root.notice!=""?root.notice:"设备离线。操作会在重连后核对，主服务确认前原安排有效。";
+                        font-size:14px;color:Ink.warning;wrap:word-wrap;
+                    }
+                    if root.item.waiting:Text {text:"正在等待主服务确认";color:Ink.dim;font-size:14px;}
+                    if !root.item.waiting && !root.assigning:VerticalLayout {
+                        spacing:4px;
+                        if !root.item.watching && !root.item.normal && !root.item.stopping:Tool {
+                            label:"替我跟进，有结果告诉我";wide:true;selected:true;
+                            go=>{root.choose("watch","");}
+                        }
+                        if root.item.can-assign:Tool {wide:true;label:"现在交办";go=>{root.specify();}}
+                        if root.item.normal && !root.item.stopping:Tool {
+                            label:"交回空闲跟进，保留关注";wide:true;selected:true;go=>{root.choose("return","");}
+                        }
+                        if root.item.watching && !root.item.stopping:Tool {
+                            label:"取消跟进";wide:true;go=>{root.choose("unwatch","");}
+                        }
+                        if root.item.normal && root.item.watching:Text {
+                            text:"取消跟进后，这次交办仍会继续。";color:Ink.dim;font-size:13px;wrap:word-wrap;
+                        }
+                        if root.item.active && !root.item.stopping:Tool {
+                            label:"停止任务";wide:true;go=>{root.choose("stop","");}
+                        }
+                        if !root.item.allowed:Text {
+                            text:"跟进范围尚未开放。关注会保留，开放前不会自动调查。";
+                            color:Ink.dim;font-size:13px;wrap:word-wrap;
+                        }
+                    }
+                    if root.assigning && !root.item.waiting && root.item.can-assign:VerticalLayout {
+                        spacing:10px;
+                        Text {text:"核对已有内容，找出依据、反例和缺口。完成后"+(root.item.watching?"仍只用余量跟进。":"就停。");
+                            color:Ink.dim;font-size:14px;wrap:word-wrap;}
+                        Rectangle {
+                            height:max(44px,Ink.target);border-radius:7px;
+                            border-width:1px;border-color:scope.has-focus?Ink.accent:Ink.rule;
+                            Text {visible:scope.text=="";x:10px;width:parent.width - 20px;vertical-alignment:center;
+                                text:"可限定范围，例如只验证方案 A";color:Ink.dim;font-size:14px;overflow:elide;}
+                            scope:=TextInput {x:10px;width:parent.width - 20px;height:parent.height;vertical-alignment:center;
+                                text:root.item.active ? root.item.scope : "";
+                                single-line:true;color:Ink.text;font-size:15px;accessible-label:"这一次要核对的范围";}
+                        }
+                        if root.too-long(scope.text):Text {text:"请把范围缩短到 240 个字以内。";color:Ink.warning;font-size:13px;}
+                        Tool {label:"只核对这一次";primary:true;wide:true;enabled:!root.too-long(scope.text);
+                            go=>{root.choose("assign",scope.text);}}
+                    }
+                }
+            }
+        }
+    }
+}

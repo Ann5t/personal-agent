@@ -129,7 +129,9 @@ def plan(reader, call=ask, known=(), *, feedback=()):
     if not data["catalog"]:
         return dict(decision={"search": False, "reason": "无可读历史"}, read=[], count=0, usage=[])
     while True:
-        answer, actions, cost = call(RECALL + FEEDBACK + PAGING + PLAN, data, False)
+        answer, actions, cost = call(RECALL + FEEDBACK + PAGING + PLAN +
+            "\n已送达的发现到此为止。即使换标题、换检索词，也不要再为同一条线索安排调查或实验。"
+            "可依据其他独立问题或新证据提出不同的发现。", data, False)
         if actions:
             raise ValueError("unexpected external action in planning")
         usage.append(cost)

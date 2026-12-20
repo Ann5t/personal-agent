@@ -319,6 +319,7 @@ fn render_detail(ui: &Chat, state: &State) {
     a.set_fraction((num(&v["completed"]) as f32 / num(&p["rounds"]).max(1) as f32).clamp(0., 1.));
     a.set_can_pause(running);
     a.set_can_take(auto && (running || paused && !busy) && available);
+    a.set_can_return(!auto && (running || paused && !busy) && available && p.get("bench").is_none());
     a.set_can_start(available && v["state"] == "proposal");
     a.set_can_resume(
         available
@@ -601,7 +602,7 @@ pub fn install(ui: &Chat) -> Panel {
             a.set_confirm("".into());
         } else if matches!(
             op.as_str(),
-            "on" | "off" | "delete" | "take" | "start" | "resume"
+            "on" | "off" | "delete" | "take" | "return" | "start" | "resume"
         ) {
             state.poll = None;
             a.set_notice("".into());
@@ -636,7 +637,7 @@ pub fn install(ui: &Chat) -> Panel {
                 op = "detail".into()
             }
             "refresh" => op = if state.id == 0 { "list" } else { "detail" }.into(),
-            "start" | "resume" | "take" | "pause" | "delete" => state.trial = 0,
+            "start" | "resume" | "take" | "return" | "pause" | "delete" => state.trial = 0,
             _ => {}
         }
         request(&ui, &mut state, &op, &direction);

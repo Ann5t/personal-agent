@@ -405,6 +405,8 @@ async fn exchange(
     // Focus may have changed during the TLS connection.
     tx.send(json!({"op":"presence","foreground":attention::front(),"background":attention::enabled()}))?;
     let mut initial = true;
+    let profile=profiles::home();
+    let mut choices=std::collections::HashMap::new();
     let mut dispatch:Option<(String,std::time::Instant)>=None;
     let mut last = tokio::time::Instant::now();
     let mut check = tokio::time::interval(Duration::from_secs(5));
@@ -413,6 +415,7 @@ async fn exchange(
             // The retry loop owns a separate receiver, so this event also skips its wait.
             _=wake.changed()=>break,
             _=check.tick()=>{
+                if choices.values().any(|start:&std::time::Instant|start.elapsed()>check.period()*2){break;}
                 ensure!(last.elapsed()<paused_view::LINK_TIMEOUT,"offline");
                 // A one-way outage may still deliver pings. Reattach with the
                 // original key after one full check interval, never replay it.
@@ -421,6 +424,9 @@ async fn exchange(
                 }
             }
             Some(v)=rx.recv()=>{
+                if v["op"]=="work" && let Some(key)=v["key"].as_str(){
+                    choices.insert(key.to_owned(),std::time::Instant::now());
+                }
                 if let Some(key)=v["key"].as_str() && matches!(v["op"].as_str(),Some("send"|"queue"|"steer")){
                     dispatch=Some((key.to_owned(),std::time::Instant::now()));
                     diagnostics::record("submit",Some(key),None,None,None);
@@ -467,6 +473,10 @@ async fn exchange(
                                 let _=std::fs::remove_file(snapshot("pending"));
                             }
                         }
+                    }
+                    Some("work_ack")=>{
+                        if let Some(key)=v["key"].as_str(){choices.remove(key);}
+                        follow::confirm(&profile,&v);
                     }
                     Some("accepted")=>{
                         let _guard=LINK.lock().unwrap();
@@ -519,6 +529,9 @@ async fn exchange(
                         continue;
                     }
                     Some("ready")=>{
+                        if initial {
+                            for action in follow::requests(&profile) {tx.send(action)?;}
+                        }
                         // The first snapshot follows any matching acceptance.
                         if initial && pending["key"].is_string() &&
                             cached("pending").is_some_and(|p| p["key"]==pending["key"]) {

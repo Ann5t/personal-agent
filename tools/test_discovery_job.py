@@ -10,6 +10,22 @@ def reader(ids, query):
 
 
 class WorkerTest(unittest.TestCase):
+    def test_delivered_evidence_cannot_start_another_public_search_or_experiment(self):
+        ref=dict(id=1,quote="private feedback")
+        call=Mock(side_effect=[
+            (dict(ids=[1]), [], {}),
+            (dict(search=True,queries=["换个名字"],evidence=[ref],next=NEXT,
+                  experiment={"title": "也换一个标题"}), [], {})])
+        seen=Mock(return_value=True)
+        with patch.dict("os.environ", PA_LAB_FORMAT="experiment"):
+            report=run(reader,[],call,already_delivered=seen)
+        self.assertTrue(seen.called)
+        self.assertEqual(call.call_count,2)
+        self.assertFalse(any(c.args[2] for c in call.call_args_list))
+        self.assertEqual(report["items"],[])
+        self.assertNotIn("experiment",report)
+        self.assertIsNone(report["next"])
+
     def test_feedback_changes_private_decision_and_never_goes_to_search(self):
         inbox = [dict(text="过期演出的回放", opened=True, feedback=""),
                  dict(text="私人的研究线索", opened=False, feedback="less"),

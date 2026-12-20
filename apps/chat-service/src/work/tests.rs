@@ -1,0 +1,269 @@
+use super::*;
+fn seeded() -> Result<(tempfile::TempDir, Store, i64)> {
+    let tmp = tempfile::tempdir()?;
+    let s = Store::open(tmp.path())?;
+    s.db.execute_batch("INSERT INTO devices VALUES('phone','mobile',0,0),('desk','desktop',0,0);")?;
+    discovery::authorize(&s.db, 0, true)?;
+    let room = discovery::deliver(&s.db, 0, "topic", "两种选择", "A 与 B 是并行提议")?.unwrap();
+    Ok((tmp, s, room))
+}
+fn act(db: &Connection, c: &Change<'_>) -> Result<bool> {
+    let tx = db.unchecked_transaction()?;
+    let applied = change(&tx, c)?;
+    tx.commit()?;
+    Ok(applied)
+}
+fn first(room: i64) -> Change<'static> {
+    Change {
+        device: "phone",
+        request: "click",
+        room,
+        item: 1,
+        expected: 1,
+        step: 0,
+        action: "watch",
+        scope: "",
+    }
+}
+#[test]
+fn independent_interest_survives_a_single_assignment_and_stale_replay() -> Result<()> {
+    let (tmp, s, room) = seeded()?;
+    let db = &s.db;
+    let watch = first(room);
+    assert!(act(db, &watch)?);
+    assert!(!act(db, &watch)?);
+    assert!(
+        act(
+            db,
+            &Change {
+                action: "assign",
+                ..watch
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(s.index()?[0]["continued"], false);
+    let other = discovery::deliver(db, 0, "B", "另一个问题", "只考虑 B")?.unwrap();
+    act(
+        db,
+        &Change {
+            item: 2,
+            room: other,
+            request: "B",
+            ..watch
+        },
+    )?;
+    let assign = Change {
+        device: "desk",
+        action: "assign",
+        request: "check",
+        expected: 2,
+        scope: "只验证 A",
+        ..watch
+    };
+    act(db, &assign)?;
+    assert_eq!(status(db, room)?["scope"], "只验证 A");
+    let back = Change {
+        action: "return",
+        request: "back",
+        expected: 3,
+        step: 1,
+        ..watch
+    };
+    act(db, &back)?;
+    assert!(!act(db, &assign)?);
+    assert!(
+        act(
+            db,
+            &Change {
+                request: "old",
+                ..assign
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(status(db, other)?["watch"], true);
+    assert_eq!(status(db, other)?["active"], false);
+    drop(s);
+    let s = Store::open(tmp.path())?;
+    let db = &s.db;
+    let v = status(db, room)?;
+    assert_eq!(v["mode"], "spare");
+    assert_eq!(v["watch"], true);
+    assert_eq!(v["state"], "queued");
+    assert_eq!(v["normal"], false);
+    discovery::authorize(db, 0, false)?;
+    assert_eq!(status(db, room)?["active"], false);
+    assert_eq!(status(db, room)?["allowed"], false);
+    assert!(
+        act(
+            db,
+            &Change {
+                request: "restore",
+                expected: 4,
+                ..assign
+            }
+        )
+        .is_err()
+    );
+    act(
+        db,
+        &Change {
+            action: "unwatch",
+            request: "cancel",
+            expected: 4,
+            ..watch
+        },
+    )?;
+    assert_eq!(status(db, room)?["watch"], false);
+    assert_eq!(status(db, other)?["watch"], true);
+    Ok(())
+}
+
+#[test]
+fn stop_targets_the_current_step_while_unwatch_leaves_normal_work_intact() -> Result<()> {
+    let (_tmp, s, room) = seeded()?;
+    let db = &s.db;
+    let base = first(room);
+    act(db, &base)?;
+    act(
+        db,
+        &Change {
+            expected: 2,
+            request: "a",
+            action: "assign",
+            ..base
+        },
+    )?;
+    act(
+        db,
+        &Change {
+            expected: 3,
+            request: "b",
+            action: "unwatch",
+            ..base
+        },
+    )?;
+    assert_eq!(status(db, room)?["normal"], true);
+    act(
+        db,
+        &Change {
+            action: "stop",
+            request: "stop",
+            expected: 3,
+            step: 1,
+            ..base
+        },
+    )?;
+    act(
+        db,
+        &Change {
+            action: "assign",
+            request: "another",
+            expected: 5,
+            ..base
+        },
+    )?;
+    assert!(
+        act(
+            db,
+            &Change {
+                action: "stop",
+                request: "late",
+                expected: 3,
+                step: 1,
+                ..base
+            }
+        )
+        .is_err()
+    );
+    db.execute("UPDATE devices SET revoked=1 WHERE id='phone'", [])?;
+    assert_eq!(status(db, room)?["active"], false);
+    assert!(
+        act(
+            db,
+            &Change {
+                action: "assign",
+                request: "old",
+                expected: 7,
+                ..base
+            }
+        )
+        .is_err()
+    );
+    Ok(())
+}
+#[test]
+fn stopping_before_ack_interrupts_the_real_turn_and_drops_late_output() -> Result<()> {
+    let (tmp, store, room) = seeded()?;
+    act(
+        &store.db,
+        &Change {
+            action: "assign",
+            ..first(room)
+        },
+    )?;
+    let mut s = Session::new(store, mpsc::channel().1);
+    s.online = true;
+    s.next_check(tmp.path())?;
+    s.acknowledge(tmp.path(), json!({"id":1,"result":{"thread":{"id":"a"}}}))?;
+    act(
+        &s.db.db,
+        &Change {
+            action: "stop",
+            step: 1,
+            expected: 2,
+            request: "stop",
+            ..first(room)
+        },
+    )?;
+    s.acknowledge(tmp.path(), json!({"id":2,"result":{"turn":{"id":"task"}}}))?;
+    assert_eq!(s.seq, 4, "interrupt and unsubscribe");
+    assert_eq!(status(&s.db.db, room)?["state"], "cancelled");
+    s.acknowledge(tmp.path(),json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"task","status":"completed"}}}))?;
+    assert_eq!(discovery::results::list(&s.db.db, room)?, json!([]));
+    Ok(())
+}
+
+#[test]
+fn a_midflight_return_does_not_send_twice_or_start_a_chat() -> Result<()> {
+    let (tmp, store, room) = seeded()?;
+    act(
+        &store.db,
+        &Change {
+            action: "assign",
+            ..first(room)
+        },
+    )?;
+    let mut s = Session::new(store, mpsc::channel().1);
+    s.online = true;
+    s.next_check(tmp.path())?;
+    s.acknowledge(tmp.path(), json!({"id":1,"result":{"thread":{"id":"a"}}}))?;
+    s.acknowledge(tmp.path(), json!({"id":2,"result":{"turn":{"id":"task"}}}))?;
+    act(
+        &s.db.db,
+        &Change {
+            action: "return",
+            step: 1,
+            expected: 2,
+            request: "handover",
+            ..first(room)
+        },
+    )?;
+    s.next_check(tmp.path())?;
+    assert_eq!(s.seq, 2);
+    assert_eq!(status(&s.db.db, room)?["state"], "returning");
+    s.acknowledge(tmp.path(),json!({"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"task","delta":"核对结果"}}))?;
+    s.acknowledge(tmp.path(),json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"task","status":"completed"}}}))?;
+    assert_eq!(status(&s.db.db, room)?["watch"], true);
+    assert_eq!(status(&s.db.db, room)?["state"], "done");
+    assert_eq!(s.db.index()?[0]["continued"], false);
+    assert_eq!(
+        discovery::results::list(&s.db.db, room)?
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    Ok(())
+}

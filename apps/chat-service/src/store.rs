@@ -125,6 +125,7 @@ impl Store {
             crate::attention::schema(&tx)?;
             crate::push::schema(&tx)?;
             crate::discovery::results::schema(&tx)?;
+            crate::work::schema(&tx)?;
             tx.pragma_update(None, "user_version", 4)?;
             tx.commit()?;
         }

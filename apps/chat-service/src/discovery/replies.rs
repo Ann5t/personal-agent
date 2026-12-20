@@ -119,6 +119,7 @@ impl Session {
             params![room, v["text"].as_str()],
         )?;
         let message = tx.last_insert_rowid();
+        let plain = target.is_none() && v["op"] == "send";
         if let Some(t) = target {
             t.queue(&tx, message)?;
         }
@@ -146,12 +147,21 @@ impl Session {
             "UPDATE news_state SET opened=coalesce(opened,unixepoch()) WHERE room=?",
             [room],
         )?;
+        let local = plain
+            && crate::work::speech::reply(
+                &tx,
+                room,
+                device,
+                key,
+                v["text"].as_str().context("text")?,
+                message,
+            )?;
         tx.commit()?;
         self.emit(
             self.current,
-            json!({"event":"accepted","key":key,"destination":room,"status":"queued"}),
+            json!({"event":"accepted","key":key,"destination":room,"status":if local{"complete"}else{"queued"}}),
         );
-        if first {
+        if first && !local {
             if let Some(job) = self
                 .jobs
                 .values()

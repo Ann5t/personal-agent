@@ -21,7 +21,8 @@ import {ProjectActions} from "project-actions.slint";
 import {Destination} from "relocate.slint";
 import {Matches} from "find.slint";
 import {AssistantFeed} from "assistant.slint";
-import {ProjectBody, Asset, Note, Room} from "project.slint";
+import {ProjectBody, Asset, Note, Room, FindingWork} from "project.slint";
+import {FindingPanel} from "work.slint";
 import {Tool, NavHit} from "chrome.slint";
 import {Compose, ReadingTrack} from "compose.slint";
 import {TextEdit, Button, ScrollView, ComboBox} from "std-widgets.slint";
@@ -29,7 +30,7 @@ import {Reading} from "reading.slint";
 import {Ink, Action, Piece, ChatTurn, Message, Turn, Equation, Run, CodeBand, LayoutResult, Pick} from "transcript.slint";
 export {Message, Turn, Equation, Run, CodeBand, LayoutResult, Pick, Ink}
 export struct Cue {seconds:int,label:string,body:string}
-export {Note, Asset, Room}
+export {Note, Asset, Room, FindingWork}
 export component Chat inherits Window {
  in property<[Peer]> peers;
  in property<bool> has-progress;
@@ -77,14 +78,14 @@ export component Chat inherits Window {
  in property<string> alert-seq;
  in property<string> alert-label;
  public pure function tail-visible()->bool {
-    return !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && root.viewing-task==0 && !root.disabled-device && !root.pairing && !root.show-assistant && !root.library && !root.previewing
+    return root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && root.viewing-task==0 && !root.disabled-device && !root.pairing && !root.show-assistant && !root.library && !root.previewing
       && !computers.opened && !prefs.opened && !root.options && (!root.sidebar || root.split) && !target-dialog.opened
       && !root.newer && !root.busy && root.writable && root.mode==0 && !root.reflow && view.visible-height>10px
       && view.content-height + view.content-y<=view.visible-height + 5px;
  }
  private property<bool> alert-ready:root.alert-room>0 && root.can-alert();
  public pure function can-alert()->bool {
-    return !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && root.viewing-task==0 && !root.disabled-device && !root.pairing && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && !root.options
+    return root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && root.viewing-task==0 && !root.disabled-device && !root.pairing && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && !root.options
       && !Pick.selected && root.mode==0 && !root.editing-project && root.moving==0
       && (root.sidebar || (!root.short-input && !root.previewing && !root.show-assistant));
  }
@@ -224,7 +225,7 @@ export component Chat inherits Window {
     return editor.typing;
  }
  public function in-chat(x:float,y:float)->bool {
-    return !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && !root.disabled-device && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && !root.show-assistant && !root.pairing && (!root.sidebar || root.split) && !root.library && !root.previewing && x*1px>=view.absolute-position.x && x*1px<=view.absolute-position.x+view.width && y*1px>=view.absolute-position.y && y*1px<view.absolute-position.y+view.height;
+    return root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && !root.disabled-device && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && !root.show-assistant && !root.pairing && (!root.sidebar || root.split) && !root.library && !root.previewing && x*1px>=view.absolute-position.x && x*1px<=view.absolute-position.x+view.width && y*1px>=view.absolute-position.y && y*1px<view.absolute-position.y+view.height;
  }
  title:"Personal Agent · 聊天";
  icon:@image-url("icons/app.svg");
@@ -403,6 +404,19 @@ export component Chat inherits Window {
  }
 
  in property<[Room]> inbox;
+ in property<[Room]> watched-items;
+ in property<FindingWork> current-work;
+ in-out property<FindingWork> work-sheet;
+ in-out property<bool> assigning;
+ in-out property<string> work-notice;
+ pure callback too-long(string)->bool;
+ callback change-work(FindingWork,string,string);
+ function arrange(item:FindingWork,action:string){
+    root.work-notice="";root.feedback-notice="";
+    if action=="watch" {root.change-work(item,"watch","");}
+    else {root.assigning=action=="assign";root.work-sheet=item;assistant-focus.focus();}
+ }
+ function close-work(){root.work-sheet={};root.work-notice="";root.assigning=false;}
  in property<[Room]> scopes;
  in property<bool> configured;
  in property<string> retry-hint;
@@ -411,7 +425,7 @@ export component Chat inherits Window {
  private property<bool> show-assistant;
  in-out property<bool> hover-file;
  public function accepts-drop()->bool {
-    return !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && root.on-project && !root.show-assistant && (!root.drawer || root.split) && root.connected && !root.busy && root.project>0;
+    return root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && root.on-project && !root.show-assistant && (!root.drawer || root.split) && root.connected && !root.busy && root.project>0;
  }
  private property<int> moving;
  private property<string> ghost;
@@ -496,6 +510,7 @@ export component Chat inherits Window {
  }
  private property<bool> fresh:root.active==0 && root.messages.length==0 && !root.library && !root.busy && root.pending=="" && root.connected;
  public function back()->bool {
+    if root.work-sheet.item>0 {root.close-work();return true;}
     if root.result-room>0 {root.dismiss-result();return true;}
     if PageClip.opened {PageClip.clear();editor.focus();return true;}
     if WindowDesk.opened {work-pane.back();return true;}
@@ -651,6 +666,7 @@ export component Chat inherits Window {
     root.clear-form();root.switching=false;root.choosing-server=false;root.pairing=false;
  }
  public function reset-server-view(){
+    root.close-work();
     root.viewing-task=0;
     root.changed-scope();root.clear-nav();root.show-assistant=false;root.editing-project=false;
     root.drawer=false;root.bucket=0;root.history-tools=false;tree.content-y=0px;
@@ -961,6 +977,10 @@ export component Chat inherits Window {
       }
      }
      if !root.on-project:Text {text:root.library && root.project>0 ? root.active-project.title : root.fresh && root.pane-height>410px && root.draft=="" ? "" : root.project>0 && root.main-width<=590px && root.active==0 ? root.active-project.title : root.title-text;overflow:elide;horizontal-alignment:left;vertical-alignment:center;font-size:15px;font-weight:600;color:Ink.text;horizontal-stretch:1;}
+     if !root.library && root.active>0 && root.current-work.item>0 && root.active==root.current-work.room:Tool {
+        label:root.current-work.waiting?"待确认":root.current-work.normal?"已交办":root.current-work.watching?"已关注":"跟进";
+        selected:root.current-work.watching || root.current-work.active;go=>{root.arrange(root.current-work,"panel");}
+     }
      if !Pick.selected && (!root.follow || root.newer) && !root.library:Tool {
         visible:root.newer || view.content-height + view.content-y > view.visible-height + 2px;
         label:root.main-width<480px?"最新":"回到最新";
@@ -1429,6 +1449,8 @@ export component Chat inherits Window {
    Rectangle {
     visible:root.show-assistant;assistant-focus:=FocusScope {}
     assistant:=AssistantFeed {
+        watched:root.watched-items;
+        arrange(item,action)=>{root.arrange(item,action);}
         visible:root.show-assistant;
         entries:root.inbox;scopes:root.scopes;configured:root.configured;subscribed:root.subscribed;
         retry-hint:root.retry-hint;
@@ -1600,6 +1622,14 @@ export component Chat inherits Window {
     allowed:root.ready && root.connected;scopes:root.scopes;
     act(op,id,arg)=>{root.manage(op,id,arg);}
     closed=>{root.options=false;}
+ }
+ if root.work-sheet.item>0 && !root.pairing && !root.disabled-device:FindingPanel {
+    x:0px;y:root.under-top;width:root.width;height:max(0px,root.height - root.under-top - root.under-bottom);
+    item:root.work-sheet;assigning:root.assigning;connected:root.connected;notice:root.work-notice;
+    too-long(text)=>{return root.too-long(text);}
+    specify=>{root.assigning=true;}
+    choose(action,scope)=>{root.change-work(root.work-sheet,action,scope);}
+    close=>{root.close-work();}
  }
  if root.result-room>0 && !root.pairing && !root.disabled-device:Rectangle {
     x:0px;y:0px;width:root.width;height:root.height;

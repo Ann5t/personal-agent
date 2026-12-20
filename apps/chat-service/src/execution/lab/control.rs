@@ -129,6 +129,30 @@ fn change(db: &Connection, project: i64, v: &Value, action: &str) -> Result<()> 
         }
     }
     let runnable = matches!(state.as_str(), "running" | "queued");
+    if action == "return" && !background && (runnable || state == "paused" && !busy) {
+        let (raw, turn): (String, i64) =
+            db.query_row("SELECT plan,turn FROM experiments WHERE id=?", [exp], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        let plan: Value = serde_json::from_str(&raw)?;
+        // Idle checks cannot inherit an approved machine, files or a bench.
+        let eligible = plan::validate(&plan, true).is_ok() && Target::for_turn(db, turn)?.is_none();
+        let (next, reason) = if !eligible {
+            ("paused", "已保存进度。这个计划超出空闲实验权限，需重新交办")
+        } else if !active(db, project) || !source_ok(db, exp)? {
+            (
+                "paused",
+                "已交回并保存进度。请核对跟进范围和主动实验权限后再继续",
+            )
+        } else if state == "running" {
+            ("running", "已交回，等待在途结果")
+        } else {
+            ("queued", "已交回，等待空闲")
+        };
+        db.execute("UPDATE experiments SET control=control+1,rev=rev+1,state=?,background=?,reason=?,touched=unixepoch()
+            WHERE id=?",params![next,eligible,reason,exp])?;
+        return Ok(());
+    }
     let next = match action {
         "delete" if !runnable && !busy => {
             db.execute("DELETE FROM experiments WHERE id=?", [exp])?;
@@ -326,7 +350,7 @@ fn request(db: &Connection, project: i64, paired: bool, v: &Value) -> Result<Val
             list(&tx, project, v)?
         }
         "detail" | "poll" | "artifact" | "program" => detail(&tx, project, v)?,
-        "start" | "resume" | "pause" | "delete" | "take" => {
+        "start" | "resume" | "pause" | "delete" | "take" | "return" => {
             change(&tx, project, v, action)?;
             if action == "delete" {
                 list(&tx, project, v)?

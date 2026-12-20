@@ -13,6 +13,14 @@ pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS discoveries(
         room INTEGER PRIMARY KEY, project INTEGER NOT NULL, fingerprint TEXT UNIQUE, initial INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS exploration(project INTEGER PRIMARY KEY, due INTEGER, stamp TEXT, usage TEXT);
+        CREATE TABLE IF NOT EXISTS delivered_evidence(project INTEGER,turn INTEGER,digest TEXT,
+             PRIMARY KEY(project,turn,digest)) WITHOUT ROWID;
+        CREATE TRIGGER IF NOT EXISTS forget_delivered_evidence AFTER DELETE ON turns BEGIN
+            DELETE FROM delivered_evidence WHERE turn=OLD.seq;
+        END;
+        CREATE TRIGGER IF NOT EXISTS forget_project_evidence AFTER DELETE ON projects BEGIN
+            DELETE FROM delivered_evidence WHERE project=OLD.id;
+        END;
         CREATE TABLE IF NOT EXISTS follows(project INTEGER PRIMARY KEY,allowed INTEGER NOT NULL,revision INTEGER NOT NULL DEFAULT 1);
         CREATE TABLE IF NOT EXISTS discovery_failures(project INTEGER PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS source_news(room INTEGER PRIMARY KEY, asset INTEGER NOT NULL, idx INTEGER NOT NULL, line INTEGER NOT NULL,
@@ -183,10 +191,15 @@ fn publish(db: &mut Connection, project: i64, expected: &str, out: &Value) -> Re
         return Ok(false);
     }
     let mut changed = false;
-    if let Some(plan) = out.get("experiment") {
+    let items = out["items"].as_array().context("items")?;
+    // A proposal is speculative only up to delivery. Do not turn a
+    // delivered suggestion (including a duplicate) into a standing order.
+    if items.is_empty()
+        && let Some(plan) = out.get("experiment")
+    {
         changed |= crate::execution::lab::automatic(&tx, project, plan)?;
     }
-    for item in out["items"].as_array().context("items")? {
+    for item in items {
         let title = item["title"].as_str().context("title")?;
         let text = item["text"].as_str().context("text")?;
         let mut body = text.to_owned();
@@ -197,11 +210,26 @@ fn publish(db: &mut Connection, project: i64, expected: &str, out: &Value) -> Re
         let key = format!("{project}:{:?}", Sha256::digest(text.trim().as_bytes()));
         changed |= deliver(&tx, project, &key, title, &body)?.is_some();
     }
+    if !items.is_empty() {
+        for entry in out["evidence"].as_array().into_iter().flatten() {
+            let turn = entry[0].as_i64().context("source")?;
+            let digest = entry[1]
+                .as_str()
+                .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .context("evidence")?;
+            tx.execute(
+                "INSERT OR IGNORE INTO delivered_evidence(project,turn,digest)
+                SELECT r.project,t.seq,? FROM turns t JOIN rooms r ON r.id=t.room
+                WHERE r.project=? AND t.seq=? AND t.state='complete' AND t.prompt!=''",
+                params![digest, project, turn],
+            )?;
+        }
+    }
     tx.execute(
         "INSERT OR REPLACE INTO exploration VALUES(?,?,?,?)",
         params![
             project,
-            out["next"].as_i64(),
+            out["next"].as_i64().filter(|_| items.is_empty()),
             expected,
             out["usage"].to_string()
         ],
@@ -370,6 +398,28 @@ pub fn start(path: std::path::PathBuf) -> Receiver<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn delivering_a_finding_ends_its_retry_even_after_restart() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut s = Store::open(tmp.path())?;
+        authorize(&s.db, 0, true)?;
+        let key = stamp(&s.db, 0)?;
+        let mut response =
+            json!({"next":1,"items":[{"title":"方案 A","text":"比对两组数据","urls":[]}]});
+        assert!(publish(&mut s.db, 0, &key, &response)?);
+        drop(s);
+        let mut s = Store::open(tmp.path())?;
+        assert!(
+            pending(&s.db)?.is_empty(),
+            "no unsolicited second investigation"
+        );
+        response["items"][0]["title"] = json!("改标题");
+        assert!(!publish(&mut s.db, 0, &key, &response)?);
+        assert!(pending(&s.db)?.is_empty());
+        assert_eq!(s.index()?.len(), 1);
+        assert_eq!(s.index()?[0]["continued"], false);
+        Ok(())
+    }
     #[test]
     fn scope_revocation_and_foreground_work_take_precedence() -> Result<()> {
         let tmp = tempfile::tempdir()?;

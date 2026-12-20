@@ -140,6 +140,23 @@ fn owner_must_review_then_start_an_immutable_scoped_plan() -> Result<()> {
 }
 
 #[test]
+fn handing_an_experiment_back_cannot_reopen_a_grant_or_replay_a_step() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut s = Store::open(d.path())?;
+    let exp = propose_one(&mut s, &sample())?;
+    assert_eq!(act(&s, exp, 1, "start")["page"]["state"], "queued");
+    s.db.execute("UPDATE experiments SET completed=2 WHERE id=?", [exp])?;
+    let r = act(&s, exp, 2, "return");
+    assert_eq!(r["page"]["background"], true);
+    assert_eq!(r["page"]["completed"], 2);
+    assert_eq!(r["page"]["state"], "paused");
+    assert!(!active(&s.db, 0));
+    assert!(act(&s, exp, 2, "take")["failure"].is_string());
+    assert!(act(&s, exp, 3, "resume")["failure"].is_string());
+    Ok(())
+}
+
+#[test]
 fn taking_over_never_reopens_project_access_or_restarts_unconfirmed_jobs() -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut s = Store::open(d.path())?;

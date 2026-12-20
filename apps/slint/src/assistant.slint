@@ -1,11 +1,14 @@
 import {ScrollView} from "std-widgets.slint";
-import {Room} from "project.slint";
+import {Room,FindingWork} from "project.slint";
 import {Tool} from "chrome.slint";
 import {ReadingTrack} from "compose.slint";
 import {Ink, FlowText} from "transcript.slint";
 
 export component AssistantFeed inherits Rectangle {
     in property<[Room]> entries;
+    in property<[Room]> watched;
+    private property<bool> filtering;
+    callback arrange(FindingWork,string);
     in property<[Room]> scopes;
     in property<bool> available;
     in property<bool> configured;
@@ -36,6 +39,7 @@ export component AssistantFeed inherits Rectangle {
         if root.rating!=0 {root.rating=0;return true;}
         if root.expanded!=0 {root.expanded=0;return true;}
         if root.editing { root.editing=false; return true; }
+        if root.filtering {root.filtering=false;feed.content-y=0px;return true;}
         return false;
     }
     TouchArea {}
@@ -60,6 +64,18 @@ export component AssistantFeed inherits Rectangle {
                 VerticalLayout {
                     alignment:start;padding-left:root.side;padding-right:root.side;padding-bottom:20px;
                     if root.notice!="":Text {text:root.notice;wrap:word-wrap;color:Ink.warning;font-size:14px;}
+                    if !root.editing && root.entries.length>0:HorizontalLayout {
+                        height:Ink.target;spacing:5px;
+                        Tool {label:"全部";selected:!root.filtering;muted:root.filtering;
+                            go=>{root.filtering=false;root.expanded=0;root.rating=0;feed.content-y=0px;}}
+                        Tool {label:"我关注的"+(root.watched.length>0?"  "+root.watched.length:"");selected:root.filtering;muted:!root.filtering;
+                            go=>{root.filtering=true;root.expanded=0;root.rating=0;feed.content-y=0px;}}
+                        Rectangle {horizontal-stretch:1;}
+                    }
+                    if !root.editing && root.filtering && root.entries.length>0 && root.watched.length==0:Text {
+                        text:"还没有关注的发现。在「全部」里点「替我跟进」，可以留意后续结果。";
+                        color:Ink.dim;font-size:14px;wrap:word-wrap;
+                    }
                     if root.retry-needed && !root.editing:Tool {
                         label:"部分检查未完成，查看跟进范围";selected:true;icon:@image-url("icons/right.svg");
                         wide:true;wrap-label:true;
@@ -72,7 +88,7 @@ export component AssistantFeed inherits Rectangle {
                     }
                     if !root.editing:VerticalLayout {
                         alignment:start;
-                        for item[i] in root.entries:Rectangle {
+                        for item[i] in (root.filtering ? root.watched : root.entries):Rectangle {
                             height:content.preferred-height;
                             border-radius:12px;background:hit.pressed ? Ink.active-row : hit.has-hover && !Ink.touch ? Ink.soft : transparent;
                             animate background {duration:Ink.speed;}
@@ -104,6 +120,24 @@ export component AssistantFeed inherits Rectangle {
                                             go=>{root.result(item.id,row.location);}
                                         }
                                     }
+                                }
+                                if item.work.item>0 && (item.work.label!="" || item.work.waiting):Text {
+                                    text:item.work.waiting?"待主服务确认 · 仍按原安排执行":item.work.label;
+                                    wrap:word-wrap;color:item.work.waiting?Ink.warning:Ink.dim;font-size:14px;
+                                }
+                                if item.work.item>0:HorizontalLayout {
+                                    height:Ink.target;spacing:4px;
+                                    if !item.work.watching && !item.work.active && !item.work.waiting:Tool {
+                                        label:"替我跟进";selected:true;go=>{root.arrange(item.work,"watch");}
+                                    }
+                                    if item.work.watching || item.work.active || item.work.waiting:Tool {
+                                        label:item.work.waiting?"待确认":"调整安排";selected:true;
+                                        go=>{root.arrange(item.work,"panel");}
+                                    }
+                                    if item.work.can-assign && !item.work.waiting:Tool {
+                                        label:"现在交办";go=>{root.arrange(item.work,"assign");}
+                                    }
+                                    Rectangle {horizontal-stretch:1;}
                                 }
                                 actions:=HorizontalLayout {
                                     height:Ink.target;spacing:3px;

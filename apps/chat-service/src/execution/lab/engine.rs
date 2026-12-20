@@ -464,13 +464,11 @@ impl Runner {
             }
             return Ok(false);
         };
-        if live.background {
-            live.background = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM experiments WHERE id=? AND background=1)",
-                [live.experiment],
-                |r| r.get(0),
-            )?;
-        }
+        live.background = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM experiments WHERE id=? AND background=1)",
+            [live.experiment],
+            |r| r.get(0),
+        )?;
         match live.recv.try_recv() {
             Err(mpsc::TryRecvError::Empty) => {
                 let why=if !active_run(db,live.id)?{Some("stopped")}

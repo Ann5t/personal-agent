@@ -28,6 +28,7 @@ mod recall;
 mod store;
 mod terminal_invite;
 mod versions;
+mod work;
 mod workbook;
 mod workroom;
 use anyhow::{Context, Result, bail, ensure};
@@ -281,6 +282,7 @@ impl Session {
             let id = r["id"].as_i64().unwrap();
             if r["assistant"] == true {
                 r["results"] = discovery::results::list(&self.db.db, id)?;
+                r["work"] = work::status(&self.db.db, id)?;
             }
             r["running"] = json!(self.jobs.values().any(|g| g.room == id));
             let last: Option<i64> = seen.query_row([id], |r| r.get(0))?;
@@ -447,6 +449,7 @@ impl Session {
         loop {
             self.expire(false)?;
             self.expire_margins(false)?;
+            self.next_check(work)?;
             self.archive_poll()?;
             self.poll_workrooms()?;
             let foreground = self.margins.busy()
@@ -830,6 +833,7 @@ impl Session {
                 self.notify(result)?;
             }
             "archive" => self.archive_command(v, worker)?,
+            "work" => self.work_change(id, v)?,
             "margin" => self.margin(v, work)?,
             "presence" => self.views.get_mut(&client).unwrap().presence.update(v),
             "observed" => self.observed(id, v["sequence"].as_i64().unwrap_or_default())?,

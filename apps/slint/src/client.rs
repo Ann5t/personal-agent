@@ -18,6 +18,7 @@ mod workroom;
 #[cfg(not(pa_mobile))]
 mod page_clip;
 mod progress;
+mod follow;
 mod search;
 mod caret;
 mod receipts;
@@ -67,7 +68,7 @@ fn user_turn(text: &str, anchor: slint::SharedString) -> Turn {
     first.mine = true;
     transcript::turn(first, parts.collect())
 }
-slint::slint! { #[edition = "1.19"] import {Chat, ScreenEdge, Peer, Message, Room, Asset, Note, Cue, Turn, Equation, Run, CodeBand, LayoutResult, Pick, Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow, WindowDesk, PageClip} from "src/chat.slint"; export {Chat,ScreenEdge,Peer,Message,Room,Asset,Note,Cue,Turn,Equation,Run,CodeBand, LayoutResult,Pick,Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow, WindowDesk, PageClip} }
+slint::slint! { #[edition = "1.19"] import {Chat, ScreenEdge, Peer, Message, Room,FindingWork, Asset, Note, Cue, Turn, Equation, Run, CodeBand, LayoutResult, Pick, Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow, WindowDesk, PageClip} from "src/chat.slint"; export {Chat,ScreenEdge,Peer,Message,Room,FindingWork,Asset,Note,Cue,Turn,Equation,Run,CodeBand, LayoutResult,Pick,Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow, WindowDesk, PageClip} }
 include!("direct.rs");
 fn hit_anchor(turns:&[Turn],seq:i64,kind:i64,phrase:&str)->Option<(slint::SharedString,f32)> {
     let prefix=format!("{seq}/");
@@ -145,6 +146,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
         row
     });
     flow::install(ui);
+    follow::install(ui);
     if cfg!(feature="surface-lab") {
         #[cfg(feature="surface-lab")]
         surface_fixture::load(ui);
@@ -390,7 +392,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                 let text = v["text"].as_str().unwrap_or_default();
                 let room = v["room"].as_i64().unwrap_or_default() as i32;
                 let event = v["event"].as_str();
-                if room != 0 && room != ui.get_active() && event!=Some("reorganized") {
+                if room != 0 && room != ui.get_active() && !matches!(event,Some("reorganized"|"work_ack")) {
                     continue;
                 }
                 if ui.get_previewing() && preview.as_ref().is_some_and(|p|p.obsolete(&v)) {
@@ -419,6 +421,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_playing(v["text"].as_str().unwrap_or_default().into())
                     }
                     Some("feedback_changed") => ui.set_feedback_notice("反馈或跟进范围已变化。请核对后再选。".into()),
+                    Some("work_ack")=>follow::receive(&ui,&v),
                     Some("personal_changed") if v["room"]==ui.get_active() && ui.get_previewing() && ui.get_evidence() => {
                         ui.invoke_close_reference();
                         ui.set_exchange(Default::default());
@@ -547,6 +550,9 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_cues(Default::default());
                         ui.set_photo(Default::default());
                         ui.set_news_title("".into());
+                        ui.set_watched_items(Default::default());
+                        ui.set_current_work(Default::default());
+                        ui.set_work_sheet(Default::default());
                         ui.set_news_id(0);
                         ui.set_previewing(false);
                         ui.set_preview_text("".into());
@@ -766,6 +772,10 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_active(active);
                         let mut groups = std::collections::HashMap::<i32, Vec<Room>>::new();
                         let mut assistant = Vec::new();
+                        let awaiting=follow::pending();
+                        let selected=ui.get_work_sheet().item;
+                        let mut panel=FindingWork::default();
+                        let mut current_work=FindingWork::default();
                         ui.set_configured(v["can_follow"]==true);
                         ui.set_subscribed(v["follows"].as_array().is_some_and(|items|!items.is_empty()));
                         let (mut paused,mut delayed)=(false,false);
@@ -798,6 +808,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         let mut rooms = Vec::new();
                         for r in v["rooms"].as_array().into_iter().flatten() {
                             let room = Room {
+                                work:follow::from_row(r,&awaiting),
                                 unread:r["results"].as_array().into_iter().flatten().filter(|x|x["unread"]==true).count() as i32,
                                 results:Rc::new(VecModel::from(r["results"].as_array().into_iter().flatten().map(|x|Note{
                                     location:x["seq"].to_string().into(),
@@ -838,10 +849,12 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                                 ..Default::default()
                             };
                             if room.id == active {
+                                current_work=room.work.clone();
                                 ui.set_version(r["seq"].to_string().into());
                                 ui.set_title_text(room.title.clone())
                             }
                             if room.kind == 1 {
+                                if selected>0 && selected==room.work.item {panel=room.work.clone();}
                                 // The feed keeps the original. A reply also makes the thread
                                 // a regular conversation, with only one entry in search/history.
                                 if room.folder == "inbox" && r["retired"] != true {
@@ -865,6 +878,16 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                             ui.set_title_text("新对话".into())
                         }
                         assistant.sort_by_key(|item|std::cmp::Reverse(item.rank));
+                        ui.set_current_work(current_work);
+                        if selected>0 {
+                            if ui.get_assigning() && ui.get_work_sheet().revision!=panel.revision {
+                                ui.set_work_notice("另一台设备已更改安排，请按最新状态重新选择。".into());
+                                ui.set_assigning(false);
+                            }
+                            if !panel.can_assign || panel.item==0 {ui.set_assigning(false);}
+                            ui.set_work_sheet(panel);
+                        }
+                        ui.set_watched_items(Rc::new(VecModel::from(assistant.iter().filter(|i|i.work.watching).cloned().collect::<Vec<_>>())).into());
                         ui.set_inbox(Rc::new(VecModel::from(assistant)).into());
                         for project in v["projects"].as_array().into_iter().flatten() {
                             let id = project["id"].as_i64().unwrap_or_default() as i32;
