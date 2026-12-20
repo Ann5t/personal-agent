@@ -85,6 +85,29 @@ class Recovery(unittest.TestCase):
     def backup(self):
         pa.backup(self.base, self.home, self.snap)
 
+    def test_lab_grants_and_dispatch_are_paused_on_portable_copies(self):
+        original = self.base / "data" / pa.DB
+        with sqlite3.connect(original) as db:
+            db.executescript("""
+                CREATE TABLE lab_access(project,allowed,revision);
+                INSERT INTO lab_access VALUES(0,1,2);
+                CREATE TABLE experiments(state,rev,reason);
+                INSERT INTO experiments VALUES('running',2,''),('queued',2,''),('target',1,'');
+                CREATE TABLE trials(state,artifact);
+                INSERT INTO trials VALUES('running',''),('ok','保留已完成产物');
+            """)
+        self.backup()
+        pa.restore(self.snap, self.target)
+        for where in (self.snap / pa.DB, self.target / "data" / pa.DB):
+            with pa.database(where) as db:
+                self.assertEqual(db.execute("select allowed from lab_access").fetchone(), (0,))
+                self.assertEqual(db.execute("select state from experiments").fetchall(),
+                                 [("paused",), ("paused",), ("target",)])
+                self.assertEqual(db.execute("select * from trials").fetchall(),
+                                 [("unknown", ""), ("ok", "保留已完成产物")])
+        with pa.database(original) as db:
+            self.assertEqual(db.execute("select allowed from lab_access").fetchone(), (1,))
+
     def test_scope_and_restore(self):
         self.backup()
         self.assertEqual(set(pa.verify(self.snap)), {pa.DB, str(self.session)})

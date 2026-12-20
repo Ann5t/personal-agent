@@ -91,6 +91,7 @@ struct Session {
     listener: Option<std::net::SocketAddr>,
     push: Option<push::Channel>,
     runs: execution::Pool,
+    lab: execution::lab::Runner,
     margins: margin::Jobs,
     archive_job: Option<archive::Job>,
     archive_readers: HashMap<usize, archive::Reader>,
@@ -131,6 +132,7 @@ impl Session {
             listener: None,
             push: None,
             runs: execution::Pool::default(),
+            lab: execution::lab::Runner::default(),
             margins: margin::Jobs::default(),
             archive_job: None,
             archive_readers: HashMap::new(),
@@ -431,6 +433,19 @@ impl Session {
             self.expire(false)?;
             self.expire_margins(false)?;
             self.archive_poll()?;
+            let foreground = self.margins.busy()
+                || !self.jobs.is_empty()
+                || !self.pending.is_empty()
+                || self.runs.busy()
+                || self.archive_job.is_some();
+            match self.lab.poll(&self.db.db, &self.runs, foreground) {
+                Ok(true) => self.refresh(0)?,
+                Ok(false) => {}
+                Err(_) => {
+                    self.lab.suspend(&self.db.db);
+                    diagnostics::record("experiment_suspended", None, None, None, None);
+                }
+            }
             if self.runs.workers.dirty() {
                 self.refresh_peers()?;
                 // A heartbeat or a busy indicator does not change reading
@@ -515,6 +530,7 @@ impl Session {
             } else {
                 match self.rx.recv_timeout(
                     if self.runs.busy()
+                        || self.lab.busy()
                         || !self.archive_readers.is_empty()
                         || self.archive_job.is_some()
                     {
@@ -764,6 +780,33 @@ impl Session {
             }
         }
         match op {
+            "lab" => {
+                let paired = self.views[&client].paired || self.listener.is_none();
+                let result = execution::lab::command(&self.db.db, self.db.project, paired, v);
+                if result["failure"].is_null()
+                    && matches!(
+                        v["action"].as_str(),
+                        Some("on" | "off" | "delete" | "start" | "pause" | "resume" | "take")
+                    )
+                {
+                    self.lab.kick();
+                    let deleted = if v["action"] == "delete" {
+                        v["experiment"].clone()
+                    } else {
+                        Value::Null
+                    };
+                    let line=json!({"event":"lab_changed","project":self.db.project,"id":v["experiment"],"deleted":deleted}).to_string();
+                    for (id, view) in &mut self.views {
+                        if *id != client
+                            && view.project == self.db.project
+                            && !view.device.is_empty()
+                        {
+                            view.deliver(line.clone());
+                        }
+                    }
+                }
+                self.notify(result)?;
+            }
             "archive" => self.archive_command(v, worker)?,
             "margin" => self.margin(v, work)?,
             "presence" => self.views.get_mut(&client).unwrap().presence.update(v),
@@ -1460,6 +1503,16 @@ impl Session {
                     &mut self.model,
                     json!({"id":m["id"],"result":{"success":ok,
                     "contentItems":[{"type":"inputText","text":body}]}}),
+                );
+            }
+            if p["tool"] == "experiment" {
+                let answer=p["threadId"].as_str().and_then(|id|self.jobs.get(id))
+                  .filter(|j|p["turnId"]==j.turn && j.stop.is_none())
+                  .and_then(|j|execution::lab::propose(&self.db.db,j.room,j.seq,&m).ok())
+                  .unwrap_or_else(||json!({"ok":false,"error":"No proposal saved. Check the experiment format, input IDs and device choice. For a fixed machine do not use automatic assignment."}));
+                return send(
+                    &mut self.model,
+                    execution::response(m["id"].clone(), Ok(answer)),
                 );
             }
             if p["tool"] == "compute"

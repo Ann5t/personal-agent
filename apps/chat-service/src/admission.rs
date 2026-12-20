@@ -83,7 +83,7 @@ impl Pending {
     ) -> Result<()> {
         let mut params = json!({"cwd":work,"model":MODEL,"approvalPolicy":"never","sandbox":"read-only",
             "config":{"web_search":"live","features.shell_tool":false},
-            "developerInstructions":format!("{}\n{}\n{}\n{}\n{}",reader::RULES,REPLY_MATH,recall::RULES,personal::RULES,execution::RULES)});
+            "developerInstructions":format!("{}\n{}\n{}\n{}\n{}\n{}",reader::RULES,REPLY_MATH,recall::RULES,personal::RULES,execution::RULES,execution::lab::RULES)});
         let method = if resume {
             params["threadId"] = json!(&previous);
             "thread/resume"
@@ -92,7 +92,8 @@ impl Pending {
                 reader::spec(),
                 recall::spec(),
                 personal::spec(),
-                execution::spec()
+                execution::spec(),
+                execution::lab::spec()
             ]);
             "thread/start"
         };

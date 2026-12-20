@@ -1,0 +1,286 @@
+use super::*;
+use crate::{Store, discovery, execution::Pool};
+use std::time::{Duration, Instant};
+
+fn sample() -> Value {
+    json!({"title":"幂级数逼近","question":"能否将误差降到 0.02 以下？","metric":"误差",
+           "direction":"min","rounds":8,"patience":2,"target":0.02,"seconds":12,
+           "inputs":[],"fixed":false,
+           "program":"x=(pa['state'] or 1)*0.1\nprint(json.dumps(dict(score=x,note='一次逼近',state=x,artifact='实测 '+str(x))))"})
+}
+
+fn act(s: &Store, exp: i64, revision: i64, action: &str) -> Value {
+    command(
+        &s.db,
+        s.project,
+        true,
+        &json!({"ticket":"a","project":s.project,"experiment":exp,"control":revision,"action":action}),
+    )
+}
+fn propose_one(s: &mut Store, p: &Value) -> Result<i64> {
+    let t = s.begin("subject", "试算")?;
+    let arg = json!({"params":{"arguments":p}});
+    for _ in 0..2 {
+        assert_eq!(propose(&s.db, s.active, t, &arg)?["ok"], true)
+    }
+    let exp =
+        s.db.query_row("SELECT id FROM experiments WHERE turn=?", [t], |r| r.get(0))?;
+    assert!(act(s, exp, 1, "start")["failure"].is_string());
+    s.finish(t, "请复核", "complete")?;
+    assert!(propose(&s.db, s.active, t, &arg).is_err());
+    Ok(exp)
+}
+
+#[test]
+fn bounded_results_are_distinct_from_achieving_the_target() -> Result<()> {
+    let mut p = sample();
+    let item = |score: i64| json!({"score":score,"note":"数值","state":[score]}).to_string();
+    assert_eq!(plan::assess(&p, 3, Some(2.), 1, &item(4))?.finish, "flat");
+    assert_eq!(plan::assess(&p, 8, Some(2.), 6, &item(1))?.finish, "limit");
+    assert_eq!(plan::assess(&p, 1, None, 0, &item(0))?.finish, "target");
+    assert_eq!(
+        plan::assess(&p, 3, None, 0, r#"{"note":"无结论","stop":true,"score":2}"#)?.finish,
+        "ended"
+    );
+    assert!(plan::assess(&p, 1, None, 0, "{}").is_err());
+    p["direction"] = json!("max");
+    p["target"] = json!(9);
+    assert_eq!(
+        plan::assess(&p, 8, Some(8.), 7, &item(10))?.finish,
+        "target"
+    );
+    for (k, value) in [
+        ("rounds", json!(25)),
+        ("inputs", json!([9])),
+        ("seconds", json!(31)),
+        ("fixed", json!(true)),
+        ("target", Value::Null),
+    ] {
+        let mut invalid = p.clone();
+        invalid[k] = value;
+        assert!(plan::validate(&invalid, true).is_err());
+    }
+    let gib = 1 << 30;
+    assert!(!space::enough(10 * gib, 40 * gib, 0));
+    assert!(space::enough(11 * gib, 40 * gib, 0));
+    assert!(!space::enough(11 * gib, 40 * gib, 2 * gib));
+    Ok(())
+}
+
+#[test]
+fn owner_must_review_then_start_an_immutable_scoped_plan() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut s = Store::open(d.path())?;
+    s.project_select(-1, "研究")?;
+    let exp = propose_one(&mut s, &sample())?;
+    assert_eq!(act(&s, exp, 1, "list")["page"]["count"], 1);
+    assert_eq!(act(&s, exp, 1, "detail")["page"]["state"], "proposal");
+    let v = json!({"project":s.project,"experiment":exp,"action":"start","control":1});
+    assert!(command(&s.db, s.project, false, &v)["failure"].is_string());
+    assert!(command(&s.db, 0, true, &v)["failure"].is_string());
+    assert_eq!(act(&s, exp, 1, "start")["page"]["state"], "queued");
+    assert!(act(&s, exp, 1, "start")["failure"].is_string());
+    assert!(act(&s, exp, 2, "delete")["failure"].is_string());
+    s.db.execute("UPDATE experiments SET rev=rev+4 WHERE id=?", [exp])?;
+    assert_eq!(act(&s, exp, 2, "pause")["page"]["state"], "paused");
+    assert_eq!(act(&s, exp, 3, "resume")["page"]["state"], "queued");
+    s.db.execute("UPDATE rooms SET folder='archive' WHERE id=?", [s.active])?;
+    let page = act(&s, exp, 4, "detail");
+    assert_eq!(page["page"]["state"], "paused");
+    assert_eq!(page["page"]["available"], false);
+    assert!(act(&s, exp, 5, "resume")["failure"].is_string());
+    s.project_select(-1, "其他")?;
+    assert!(act(&s, exp, 5, "detail")["failure"].is_string());
+    Ok(())
+}
+
+#[test]
+fn taking_over_never_reopens_project_access_or_restarts_unconfirmed_jobs() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut s = Store::open(d.path())?;
+    s.project_select(-1, "单独授权")?;
+    let id = s.project;
+    discovery::authorize(&s.db, id, true)?;
+    assert!(!automatic(&s.db, id, &sample())?);
+    s.db.execute("INSERT INTO lab_access VALUES(?,1,1)", [id])?;
+    assert!(automatic(&s.db, id, &sample())?);
+    assert!(!automatic(&s.db, id, &sample())?);
+    let mut p = sample();
+    p["question"] = "另一个问题".into();
+    assert!(!automatic(&s.db, id, &p)?);
+    discovery::authorize(&s.db, id, false)?;
+    assert_eq!(act(&s, 1, 2, "detail")["page"]["state"], "paused");
+    assert!(act(&s, 1, 2, "resume")["failure"].is_string());
+    assert_eq!(act(&s, 1, 2, "take")["page"]["background"], false);
+    assert!(!active(&s.db, id));
+    s.db.execute_batch("UPDATE experiments SET state='running';INSERT INTO trials(experiment,step,state) VALUES(1,1,'running');")?;
+    drop(s);
+    let mut s = Store::open(d.path())?;
+    s.project_select(id, "")?;
+    let page = act(&s, 1, 4, "detail");
+    assert_eq!(page["page"]["state"], "paused");
+    assert_eq!(page["page"]["trial"]["state"], "unknown");
+    assert_eq!(act(&s, 1, 4, "delete")["page"]["count"], 0);
+    assert_eq!(
+        s.db.query_row("SELECT count(*) FROM trials", [], |r| r.get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}
+
+fn wait(s: &Store, r: &mut Runner, pool: &Pool, exp: i64, foreground: bool) -> Result<Value> {
+    let last = Instant::now();
+    while last.elapsed() < Duration::from_secs(15) {
+        r.kick();
+        r.poll(&s.db, pool, foreground)?;
+        let page = act(s, exp, 1, "detail");
+        let state = &page["page"]["state"];
+        if !r.busy() && (state != "queued" || foreground) {
+            return Ok(page["page"].clone());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    anyhow::bail!("timeout {:?}", act(s, exp, 1, "detail")["page"]["reason"])
+}
+
+#[test]
+fn real_offline_trials_checkpoint_reproduce_decline_wrong_files_and_stop() -> Result<()> {
+    if std::env::var_os("PA_TEST_SANDBOX").is_none() {
+        return Ok(());
+    }
+    let d = tempfile::tempdir()?;
+    let mut s = Store::open(d.path())?;
+    s.project_select(-1, "测试")?;
+    let file = s.upload("数值.txt", true)?;
+    s.db.execute(
+        "INSERT INTO uploads VALUES(?,'one',?)",
+        params![file, key("0.1")],
+    )?;
+    s.append(file, b"0.1")?;
+    s.finish_upload(file, 3)?;
+    let mut p = sample();
+    p["inputs"] = json!([file]);
+    p["program"] = json!(
+        p["program"]
+            .as_str()
+            .unwrap()
+            .replace("*0.1", &format!("*float(open('/input/{file}').read())"))
+    );
+    let id = propose_one(&mut s, &p)?;
+    assert_eq!(act(&s, id, 1, "start")["page"]["state"], "queued");
+    let mut runner = Runner::default();
+    let pool = Pool::default();
+    let result = wait(&s, &mut runner, &pool, id, false)?;
+    assert_eq!(result["state"], "target", "{result}");
+    assert_eq!(result["completed"], 2);
+    assert_eq!(result["trial"]["earlier"], true);
+    let program = act(&s, id, 2, "program");
+    assert!(
+        program["page"]["trial"]["source"]
+            .as_str()
+            .unwrap()
+            .contains("0.1")
+    );
+    assert!(
+        act(&s, id, 2, "artifact")["page"]["trial"]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("实测")
+    );
+    assert_eq!(
+        s.db.query_row("SELECT count(*) FROM discoveries", [], |r| r
+            .get::<_, i64>(0))?,
+        1
+    );
+    assert_eq!(act(&s, id, 2, "delete")["page"]["count"], 0);
+    assert_eq!(
+        s.db.query_row(
+            "SELECT count(*) FROM turns WHERE reply LIKE '%幂级数%'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        0
+    );
+    s.db.execute(
+        "UPDATE parts SET data=? WHERE asset=?",
+        params![b"0.9", file],
+    )?;
+    let next = propose_one(&mut s, &p)?;
+    act(&s, next, 1, "start");
+    let failed = wait(&s, &mut runner, &pool, next, false)?;
+    assert_eq!(failed["state"], "paused");
+    assert_eq!(failed["completed"], 0);
+    s.db.execute("DELETE FROM assets WHERE id=?", [file])?;
+    assert!(act(&s, next, 1, "detail")["failure"].is_string());
+    p = sample();
+    p["seconds"] = json!(1);
+    p["program"] = json!("import time\ntime.sleep(6)");
+    let id = propose_one(&mut s, &p)?;
+    act(&s, id, 1, "start");
+    assert_eq!(
+        wait(&s, &mut runner, &pool, id, false)?["trial"]["state"],
+        "timeout"
+    );
+    Ok(())
+}
+
+#[test]
+fn auto_plans_are_never_dispatched_during_owner_work_and_can_be_revoked() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut s = Store::open(d.path())?;
+    s.project_select(-1, "节制")?;
+    let id = s.project;
+    discovery::authorize(&s.db, id, true)?;
+    let old = act(&s, 0, 0, "list")["page"]["access"].clone();
+    s.db.execute("INSERT INTO lab_access VALUES(?,1,1)", [id])?;
+    let plan = sample();
+    assert!(automatic(&s.db, id, &plan)?);
+    let mut r = Runner::default();
+    let pool = Pool::default();
+    assert!(!r.poll(&s.db, &pool, true)?);
+    assert!(!r.busy());
+    assert_eq!(act(&s, 1, 1, "detail")["page"]["state"], "queued");
+    let mut off = json!({"project":id,"action":"off","grant":old["revision"]});
+    assert!(command(&s.db, id, true, &off)["failure"].is_string());
+    off["grant"] = json!(1);
+    let res = command(&s.db, id, true, &off);
+    assert_eq!(res["page"]["access"]["enabled"], false);
+    assert_eq!(res["page"]["items"][0]["state"], "paused");
+    assert!(!automatic(&s.db, id, &plan)?);
+    Ok(())
+}
+
+#[test]
+fn program_for_replay_uses_only_the_state_before_that_round() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut s = Store::open(d.path())?;
+    let exp = propose_one(&mut s, &sample())?;
+    let proposal = act(&s, exp, 1, "program");
+    assert!(
+        proposal["page"]["trial"]["source"]
+            .as_str()
+            .unwrap()
+            .contains("pa=json.loads")
+    );
+    s.db.execute_batch("INSERT INTO trials(experiment,step,state,score,carry,artifact) VALUES
+      (1,1,'ok',5,'[2,10]','earlier'),(1,2,'timeout',NULL,'null',''),(1,2,'ok',3,'[2,4]','best'),(1,3,'ok',4,'[1,8]','later');
+      UPDATE experiments SET best_step=2,best=3,state='limit',completed=3;")?;
+    let page = |action: &str, dir: &str, id: i64| {
+        command(
+            &s.db,
+            0,
+            true,
+            &json!({"project":0,
+        "action":action,"experiment":exp,"trial":id,"direction":dir}),
+        )["page"]["trial"]
+            .clone()
+    };
+    assert_eq!(page("detail", "earlier", 3)["state"], "timeout");
+    assert_eq!(page("detail", "later", 3)["step"], 3);
+    assert_eq!(page("artifact", "best", 4)["content"], "best");
+    let replay = page("program", "", 3);
+    let line = replay["source"].as_str().unwrap().lines().nth(1).unwrap();
+    assert!(line.contains("[2,10]") && !line.contains("[2,4]") && !line.contains("[1,8]"));
+    assert!(page("artifact", "", 5).is_null());
+    Ok(())
+}

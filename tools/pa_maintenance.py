@@ -101,6 +101,13 @@ def prepare_copy(db, *, restored=False):
             if "uploads" in tables:
                 # Keep digests for duplicate detection, not device identities.
                 db.execute("update uploads set device=''")
+        if "lab_access" in tables:
+            db.execute("update lab_access set allowed=0,revision=revision+1")
+        if "experiments" in tables:
+            db.execute("""update experiments set state='paused',rev=rev+1,reason='副本已暂停，请核实设备和进度'
+                          where state in ('queued','running')""")
+        if "trials" in tables:
+            db.execute("update trials set state='unknown' where state='running'")
         if "old_packs" in tables:
             # Only owner-confirmed history belongs in a portable backup.
             db.execute("delete from old_data where pack in (select id from old_packs where phase!='ready')")

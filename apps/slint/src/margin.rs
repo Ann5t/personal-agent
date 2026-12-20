@@ -156,7 +156,8 @@ fn request(ui: &Chat, action: &str, arg: i32, mode: &Rc<std::cell::RefCell<Strin
             if !done {
                 "导出失败，请检查存储空间。"
             } else if ui.get_touch_mode() {
-                "请选择保存位置"
+                // ChatActivity reports completion, cancellation or failure.
+                ""
             } else {
                 "文档已导出"
             }

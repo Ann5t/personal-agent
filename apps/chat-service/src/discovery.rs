@@ -131,7 +131,7 @@ fn stamp(db: &Connection, project: i64) -> Result<String> {
         .unwrap_or_default())
 }
 
-fn deliver(
+pub(crate) fn deliver(
     tx: &Connection,
     project: i64,
     key: &str,
@@ -180,6 +180,9 @@ fn publish(db: &mut Connection, project: i64, expected: &str, out: &Value) -> Re
         return Ok(false);
     }
     let mut changed = false;
+    if let Some(plan) = out.get("experiment") {
+        changed |= crate::execution::lab::automatic(&tx, project, plan)?;
+    }
     for item in out["items"].as_array().context("items")? {
         let title = item["title"].as_str().context("title")?;
         let text = item["text"].as_str().context("text")?;
@@ -229,6 +232,14 @@ fn pass(db: &mut Connection, project: i64, worker: &str, before: &str) -> Result
             .env_remove("CODEX_ACCESS_TOKEN")
             .env_remove("MINERU_TOKEN")
             .env("PA_CHECK_SCOPE", "1")
+            .env(
+                "PA_LAB_FORMAT",
+                if crate::execution::lab::active(db, project) && crate::execution::available() {
+                    crate::execution::lab::FORMAT
+                } else {
+                    ""
+                },
+            )
             .env("PA_SCOPE_REVISION", before)
             .arg("-B")
             .arg(worker)

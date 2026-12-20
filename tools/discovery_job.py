@@ -7,7 +7,7 @@ import sys
 import time
 
 from explore import ask, sourced, public_host
-from memory_discovery import plan, open_reader
+from memory_discovery import plan, open_reader, RECALL
 from notification_review import review
 
 FIND = """按公开检索词自主联网研究，查阅原始来源。这里收集有独立价值的候选，不作个人通知决定。
@@ -16,8 +16,19 @@ FIND = """按公开检索词自主联网研究，查阅原始来源。这里收�
 
 
 def run(reader, delivered, call=ask, *, feedback=()):
-    p = plan(reader, call=call, known=delivered, feedback=feedback)
+    experiment_format = os.environ.get("PA_LAB_FORMAT")
+    def local_decision(prompt, payload, live):
+        if experiment_format and not live and prompt.startswith(RECALL):
+            prompt += ("\n仅在已有明确证据表明一个小实验有助于当前问题时，才可在最后的决定中"
+                       "另附 experiment 对象和逐字 evidence。可只做实验或什么都不做。只用合成数据，"
+                       "不要嵌入私人原文、个人资料、文件或密钥。inputs 为空数组，fixed 为 false，"
+                       "最多 24 轮，每轮最多 30 秒，设置有限的数字目标。程序和实验数据不交给联网环节。"
+                       + experiment_format)
+        return call(prompt, payload, live)
+
+    p = plan(reader, call=local_decision, known=delivered, feedback=feedback)
     decision = p["decision"]
+    experiment = decision.get("experiment") if experiment_format and decision.get("evidence") else None
     costs = list(p["usage"])
     items = []
     if decision["search"]:
@@ -54,7 +65,10 @@ def run(reader, delivered, call=ask, *, feedback=()):
     due = int(datetime.fromisoformat(stamp).timestamp()) if stamp else None
     if p["count"] and (not due or due <= time.time()):
         raise ValueError("invalid schedule")
-    return dict(items=items, next=due, usage=costs)
+    outcome = dict(items=items, next=due, usage=costs)
+    if isinstance(experiment, dict):
+        outcome["experiment"] = experiment
+    return outcome
 
 
 def from_inbox(reader, inbox, call=ask):

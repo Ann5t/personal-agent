@@ -77,6 +77,12 @@ fn measure() -> Option<Capacity> {
     None
 }
 
+pub(in crate::execution) fn idle() -> bool {
+    measure().is_some_and(|c| c.load < 60 && c.idle(0))
+}
+pub(in crate::execution) fn local_description() -> String {
+    measure().map(|c| c.brief()).unwrap_or_default()
+}
 pub(super) fn report() -> Value {
     measure().map_or(
         Value::Null,
@@ -253,7 +259,11 @@ impl Registry {
         local_busy: bool,
     ) -> Result<Destination> {
         let Some(target) = target else {
-            return Ok(Destination::Server);
+            return Ok(if local_busy {
+                Destination::Waiting(bytes)
+            } else {
+                Destination::Server
+            });
         };
         let tickets = match target {
             Target::Pinned {
@@ -267,12 +277,16 @@ impl Registry {
                 } else {
                     "指定设备离线、忙碌或已停用"
                 };
+                let note = self
+                    .sample(device)
+                    .current()
+                    .map_or_else(|| note.to_owned(), |c| format!("{note}\n{}", c.brief()));
                 Decision {
                     device,
                     label,
                     arch,
                     ticket: "",
-                    note,
+                    note: &note,
                 }
                 .save(db, id)?;
                 return Ok(seat.map_or(Destination::Unavailable, Destination::Selected));

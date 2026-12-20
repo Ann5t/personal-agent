@@ -1,7 +1,7 @@
 [package]
 name = "personal-agent-slint"
 edition = "2024"
-version = "0.17.0-preview.4"
+version = "0.17.0-preview.5"
 publish = false
 
 [workspace]

@@ -106,6 +106,9 @@ test('用旧电脑导出笔记和对话，在另一台小屏电脑核对再恢�
   await dialog(page).getByLabel('名称', { exact: true }).fill('周三安排')
   await dialog(page).getByRole('textbox', { name: '内容', exact: true }).fill('先去东门。')
   await button(page, '存入项目').click()
+  // The editor closes only after the note has been persisted. Do not race its
+  // asynchronous close with navigation to the project files panel.
+  await expect(dialog(page)).toHaveCount(0)
   await button(page, '项目资料').click()
   await dialog(page).getByText('周三安排.md', { exact: true }).first().click()
   await button(page, '修改笔记').click()

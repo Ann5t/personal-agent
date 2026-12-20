@@ -6,6 +6,11 @@ use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(crate) struct Jobs(Vec<Job>);
+impl Jobs {
+    pub(crate) fn busy(&self) -> bool {
+        !self.0.is_empty()
+    }
+}
 
 enum Step {
     Account(u64),

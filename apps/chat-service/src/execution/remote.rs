@@ -402,7 +402,7 @@ async fn dispatch(
         Ok(!job.cancel.load(Ordering::Acquire)
             && db.query_row(
                 "SELECT EXISTS(
-            SELECT 1 FROM active_remote_runs WHERE run=? AND device=?)",
+            SELECT 1 FROM dispatchable WHERE run=? AND device=?)",
                 params![job.id, id],
                 |r| r.get::<_, bool>(0),
             )?)
@@ -425,7 +425,7 @@ async fn dispatch(
     ensure!(authorized()?, "inactive");
     ensure!(
         db.execute(
-            "INSERT INTO dispatched SELECT run FROM active_remote_runs WHERE run=? AND device=?",
+            "INSERT INTO dispatched SELECT run FROM dispatchable WHERE run=? AND device=?",
             params![job.id, id]
         )? == 1,
         "no longer authorized"

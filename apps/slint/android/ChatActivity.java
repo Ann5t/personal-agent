@@ -457,7 +457,12 @@ public final class ChatActivity extends Reader {
     @Override protected void onActivityResult(int code,int result,Intent data){
         super.onActivityResult(code,result,data);
         if(code==34){
-            if(result!=RESULT_OK||data==null||data.getData()==null){dropExport();return;}
+            if(result==RESULT_CANCELED){
+                dropExport();
+                android.widget.Toast.makeText(this,"已取消保存",android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if(result!=RESULT_OK||data==null||data.getData()==null){dropExport();exportStatus(false);return;}
             android.net.Uri uri=data.getData();
             if(exportFile==null || !"content".equals(uri.getScheme())){dropExport();exportStatus(false);return;}
             android.os.ParcelFileDescriptor source=exportFile;

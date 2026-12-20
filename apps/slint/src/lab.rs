@@ -1,0 +1,647 @@
+//! The experiments panel is scoped to the current project. Never replay a
+//! mutation after reconnecting or switch rooms behind the user's draft.
+use crate::{Chat, LabDesk, LabRow, Native, Pick, Services, write};
+use serde_json::{Value, json};
+use slint::{ComponentHandle, VecModel};
+use std::{
+    cell::RefCell,
+    io::Write,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+#[derive(Default)]
+pub struct State {
+    scope: i32,
+    page: Value,
+    offset: i32,
+    trial: i64,
+    id: i64,
+    action: String,
+    waiting: Option<Instant>,
+    poll: Option<Instant>,
+    content: String,
+}
+pub type Panel = Rc<RefCell<State>>;
+fn s(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+fn clean(v: &Value) -> String {
+    s(v).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+fn num(v: &Value) -> i64 {
+    v.as_i64().unwrap_or_default()
+}
+fn score(v: &Value) -> String {
+    v.as_f64()
+        .map(|f| f.to_string())
+        .unwrap_or_else(|| "暂无".to_owned())
+}
+fn status(v: &Value) -> &'static str {
+    match s(v) {
+        "proposal" => "待确认",
+        "queued" => "等待运行",
+        "running" => "运行中",
+        "paused" => "已暂停",
+        "target" => "已达目标",
+        "limit" => "已到轮数上限",
+        "flat" => "连续多轮未改善",
+        "ended" => "程序提前结束",
+        "ok" => "已记录",
+        "unknown" => "结果待核实",
+        "timeout" => "超时",
+        "error" => "程序报错",
+        "invalid" => "输出格式有误",
+        "stopped" => "已停止",
+        "failed" => "未取到结果",
+        "yield" => "已为交办任务让路",
+        "unavailable" => "设备不可用",
+        _ => "请刷新",
+    }
+}
+fn conditions(p: &Value) -> String {
+    let marker = if p["direction"] == "min" {
+        "≤"
+    } else {
+        "≥"
+    };
+    let goal = if p["target"].is_number() {
+        format!(
+            "{} {marker} {} 时停止",
+            clean(&p["metric"]),
+            score(&p["target"])
+        )
+    } else {
+        format!(
+            "{}{}，未设目标值",
+            clean(&p["metric"]),
+            if p["direction"] == "min" {
+                "越小越好"
+            } else {
+                "越大越好"
+            }
+        )
+    };
+    format!(
+        "{goal}。最多 {} 轮，连续 {} 轮没有改善就停。每轮限时 {} 秒。",
+        num(&p["rounds"]),
+        num(&p["patience"]),
+        num(&p["seconds"])
+    )
+}
+fn inputs(v: &Value) -> String {
+    let mut out = vec![];
+    for file in v["inputs"].as_array().into_iter().flatten() {
+        out.push(format!(
+            "{} · {} 字节\n/input/{} · SHA-256 {}",
+            clean(&file["title"]),
+            file["bytes"],
+            file["id"],
+            s(&file["digest"])
+        ))
+    }
+    if out.is_empty() {
+        "只运行计划里的程序，不读取附件。".into()
+    } else {
+        out.join("\n\n")
+    }
+}
+fn summary(v: &Value) -> String {
+    let p = &v["plan"];
+    let r = &v["trial"];
+    let mut text = format!(
+        "{}\n{}\n{}\n{} · 完成 {} 轮",
+        clean(&p["title"]),
+        s(&p["question"]),
+        conditions(p),
+        status(&v["state"]),
+        v["completed"]
+    );
+    if v["best"].is_number() {
+        text += &format!(
+            "\n第 {} 轮最佳，{} {}",
+            v["best_step"],
+            clean(&p["metric"]),
+            score(&v["best"])
+        )
+    }
+    if r["id"].is_number() {
+        text += &format!(
+            "\n第 {} 轮 · {} · {} · {} ms\n{} {}\n{}\n{}",
+            r["step"],
+            status(&r["state"]),
+            clean(&r["machine"]),
+            r["elapsed"],
+            clean(&p["metric"]),
+            score(&r["score"]),
+            s(&r["note"]),
+            s(&r["resources"])
+        )
+    }
+    text
+}
+fn render_list(ui: &Chat, state: &mut State) {
+    let a = ui.global::<LabDesk>();
+    let v = &state.page;
+    state.offset = num(&v["offset"]) as i32;
+    let rows = v["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(i, item)| {
+            let extra = if item["best"].is_number() {
+                format!("最佳 {}", score(&item["best"]))
+            } else if item["background"] == true {
+                "主动实验".into()
+            } else {
+                clean(&item["metric"])
+            };
+            LabRow {
+                at: i as i32,
+                title: clean(&item["title"]).into(),
+                status: status(&item["state"]).into(),
+                sub: format!("{} / {} 轮　{}", item["completed"], item["rounds"], extra).into(),
+                pending: item["state"] == "proposal",
+            }
+        })
+        .collect::<Vec<_>>();
+    a.set_previous(state.offset > 0);
+    a.set_more((state.offset as i64 + rows.len() as i64) < num(&v["count"]));
+    a.set_rows(Rc::new(VecModel::from(rows)).into());
+    a.set_enabled_here(v["access"]["enabled"] == true);
+    a.set_eligible(v["access"]["eligible"] == true);
+    a.set_why(s(&v["access"]["why"]).into());
+    a.set_tab(0);
+    a.set_loaded(true);
+}
+fn render_detail(ui: &Chat, state: &State) {
+    let a = ui.global::<LabDesk>();
+    let v = &state.page;
+    let p = &v["plan"];
+    let title = clean(&p["title"]);
+    let running = matches!(s(&v["state"]), "queued" | "running");
+    let paused = v["state"] == "paused";
+    let busy = v["busy"] == true;
+    let active = running || paused && busy;
+    let auto = v["background"] == true;
+    let available = v["available"] == true;
+    let label = if paused && busy {
+        "正在停止"
+    } else if v["state"] == "queued" && num(&v["completed"]) > 0 {
+        "准备下一轮"
+    } else {
+        status(&v["state"])
+    };
+    let kind = if auto {
+        "主动实验 · 空闲时运行"
+    } else if v["origin"] == "auto" {
+        "你已接手"
+    } else {
+        "你交办的实验"
+    };
+    a.set_status(label.into());
+    a.set_title(title.into());
+    a.set_question(s(&p["question"]).trim().into());
+    a.set_settings(conditions(p).into());
+    a.set_inputs(inputs(v).into());
+    a.set_compute(
+        format!(
+            "{} · {}{}",
+            kind,
+            clean(&v["device"]),
+            if p["fixed"] == true {
+                " · 固定设备"
+            } else {
+                ""
+            }
+        )
+        .into(),
+    );
+    a.set_reason(
+        if !available {
+            "原对话未完成或已移出这里，暂时无法启动。"
+        } else if paused && busy {
+            "等待设备确认停止。"
+        } else if !running && !paused && v["state"] != "target" && v["state"] != "proposal" {
+            if p["target"].is_number() {
+                "未达到设定目标。"
+            } else {
+                "未设目标值，请结合每轮结果判断。"
+            }
+        } else {
+            s(&v["reason"])
+        }
+        .into(),
+    );
+    let progress = if v["best"].is_number() {
+        format!(
+            "第 {} 轮最佳，{} {}",
+            v["best_step"],
+            clean(&p["metric"]),
+            score(&v["best"])
+        )
+    } else {
+        "还没有已确认的观测值".into()
+    };
+    let done = if running || paused {
+        format!("{} / {} 轮", v["completed"], p["rounds"])
+    } else {
+        format!("共 {} 轮", v["completed"])
+    };
+    a.set_progress(format!("{done}　{progress}").into());
+    a.set_fraction((num(&v["completed"]) as f32 / num(&p["rounds"]).max(1) as f32).clamp(0., 1.));
+    a.set_can_pause(running);
+    a.set_can_take(auto && (running || paused && !busy) && available);
+    a.set_can_start(available && v["state"] == "proposal");
+    a.set_can_resume(available && paused && !busy && (!auto || v["allowed"] == true));
+    a.set_can_delete(!active);
+    let t = &v["trial"];
+    a.set_has_trial(t["id"].is_number());
+    a.set_trial(format!("第 {} 轮 · {}", t["step"], status(&t["state"])).into());
+    let mut notes = vec![];
+    if t["score"].is_number() {
+        notes.push(format!("{} {}", clean(&p["metric"]), score(&t["score"])))
+    }
+    if !s(&t["note"]).is_empty() && s(&t["note"]) != a.get_reason().as_str() {
+        notes.push(s(&t["note"]).to_owned())
+    }
+    a.set_notes(notes.join("\n").into());
+    let elapsed = if t["state"] == "running" {
+        "".into()
+    } else {
+        format!(" · {} ms", t["elapsed"])
+    };
+    a.set_machine(
+        format!(
+            "{}{}\n{}",
+            clean(&t["machine"]),
+            elapsed,
+            s(&t["resources"])
+        )
+        .trim()
+        .into(),
+    );
+    a.set_earlier(t["earlier"] == true);
+    a.set_later(t["later"] == true);
+    a.set_best(v["best"].is_number() && v["best_step"] != t["step"]);
+    a.set_fixed_trial(state.trial > 0);
+    a.set_artifact(t["artifact"] == true);
+    a.set_preview(s(&t["preview"]).into());
+    a.set_tab(1);
+    a.set_loaded(true);
+}
+fn close_inner(ui: &Chat, state: &mut State) {
+    let a = ui.global::<LabDesk>();
+    a.set_tab(-1);
+    a.set_rows(Default::default());
+    a.set_ticket("".into());
+    a.set_notice("".into());
+    a.set_confirm("".into());
+    a.set_content("".into());
+    a.set_loaded(false);
+    *state = State::default();
+}
+
+pub fn close(ui: &Chat, state: &Panel) {
+    close_inner(ui, &mut state.borrow_mut())
+}
+pub fn offline(ui: &Chat, state: &Panel) {
+    let a = ui.global::<LabDesk>();
+    if a.get_opened() {
+        a.set_ticket("".into());
+        a.set_confirm("".into());
+        a.set_notice("连接已断开。恢复后请刷新，刚才的操作不会重发。".into());
+        let mut state = state.borrow_mut();
+        state.waiting = None;
+        state.poll = None;
+        state.action.clear();
+    }
+}
+
+fn request(ui: &Chat, state: &mut State, action: &str, direction: &str) {
+    let a = ui.global::<LabDesk>();
+    if state.scope != ui.get_project() {
+        return close_inner(ui, state);
+    }
+    if !ui.get_connected() || !ui.get_ready() {
+        a.set_notice("请在连接恢复后刷新。".into());
+        return;
+    }
+    let ticket = uuid::Uuid::new_v4().simple().to_string();
+    let v = &state.page;
+    let trial = if matches!(action, "program" | "artifact") || !direction.is_empty() {
+        num(&v["trial"]["id"])
+    } else {
+        state.trial
+    };
+    let cmd = json!({"op":"lab","action":action,"project":state.scope,"experiment":state.id,
+        "control":v["control"],"trial":trial,"direction":direction,"offset":state.offset,"ticket":ticket,
+        "grant":v["access"]["revision"],"scope_revision":v["access"]["scope_revision"],
+        "busy":v["busy"],"rev":v["rev"]});
+    if action != "poll" {
+        a.set_notice("".into());
+    }
+    state.poll = None;
+    if !write(cmd) {
+        a.set_notice("未发出，请检查连接。".into());
+        return;
+    }
+    a.set_ticket(ticket.into());
+    state.waiting = Some(Instant::now());
+    state.action = action.to_owned();
+    if !direction.is_empty() {
+        state.action = direction.to_owned();
+    }
+}
+pub fn tick(ui: &Chat, state: &Panel) {
+    let a = ui.global::<LabDesk>();
+    if !a.get_opened() {
+        return;
+    }
+    let mut w = state.borrow_mut();
+    if w.scope != ui.get_project() {
+        return close_inner(ui, &mut w);
+    }
+    if w.waiting
+        .is_some_and(|t| t.elapsed() >= Duration::from_secs(20))
+    {
+        a.set_ticket("".into());
+        a.set_notice("未收到确认，请刷新核对最新进度。".into());
+        w.waiting = None;
+    }
+    if a.get_confirm().is_empty()
+        && ui.get_ready()
+        && ui.get_connected()
+        && w.waiting.is_none()
+        && w.poll.is_some_and(|t| t <= Instant::now())
+    {
+        let op = if w.id == 0 { "list" } else { "poll" };
+        request(ui, &mut w, op, "");
+    }
+}
+
+fn schedule(state: &mut State) {
+    let v = &state.page;
+    let running = |r: &Value| matches!(s(&r["state"]), "running" | "queued") || r["busy"] == true;
+    let list = v["items"].as_array().is_some_and(|a| a.iter().any(running));
+    state.poll = if running(v) || list {
+        Some(Instant::now() + Duration::from_millis(if list { 2300 } else { 1200 }))
+    } else {
+        None
+    };
+}
+
+fn show_content(ui: &Chat, state: &mut State) {
+    let a = ui.global::<LabDesk>();
+    // Draw at most one modest piece of a large UTF-8 artifact. Saving and
+    // copying use the whole value, and never interpret it as a link or markup.
+    let mut text = state.content.chars().take(10000).collect::<String>();
+    if text.len() < state.content.len() {
+        text.push_str("\n\n这里只预览开头，可保存完整内容。")
+    }
+    a.set_content(text.into());
+    a.set_tab(if state.action == "program" { 2 } else { 3 });
+    state.poll = None;
+}
+fn save(ui: &Chat, state: &State) -> bool {
+    let name = format!(
+        "experiment-{}-{}-{}.txt",
+        state.id,
+        num(&state.page["trial"]["step"]).max(1),
+        if ui.global::<LabDesk>().get_tab() == 2 {
+            "source"
+        } else {
+            "result"
+        }
+    );
+    let Some((path, mut file)) = Native::destination(ui, &name) else {
+        return false;
+    };
+    file.write_all(state.content.as_bytes()).is_ok()
+        && file.flush().is_ok()
+        && Native::publish(path, file)
+}
+
+fn reset_list(ui: &Chat, w: &mut State) {
+    w.id = 0;
+    w.trial = 0;
+    let a = ui.global::<LabDesk>();
+    a.set_tab(0);
+    a.set_loaded(false);
+    a.set_rows(Default::default());
+    a.set_confirm("".into());
+    request(ui, w, "list", "");
+}
+
+pub fn install(ui: &Chat) -> Panel {
+    let shared = Panel::default();
+    let inner = shared.clone();
+    let weak = ui.as_weak();
+    ui.global::<LabDesk>().on_action(move |action, idx| {
+        let Some(ui) = weak.upgrade() else { return };
+        let a = ui.global::<LabDesk>();
+        let mut state = inner.borrow_mut();
+        let mut op = action.to_string();
+        if op == "close" {
+            return close_inner(&ui, &mut state);
+        }
+        if op == "open" {
+            close_inner(&ui, &mut state);
+            state.scope = ui.get_project();
+            return reset_list(&ui, &mut state);
+        }
+        if op == "back" {
+            a.set_notice("".into());
+            if !a.get_confirm().is_empty() {
+                a.set_confirm("".into());
+                schedule(&mut state);
+                return;
+            }
+            if a.get_tab() >= 2 {
+                a.set_tab(1);
+                a.set_content("".into());
+                state.content.clear();
+                schedule(&mut state);
+                return;
+            }
+            if state.id == 0 {
+                return close_inner(&ui, &mut state);
+            }
+            return reset_list(&ui, &mut state);
+        }
+        if op == "cite" && a.get_tab() == 1 && a.get_has_trial() {
+            let text = summary(&state.page);
+            let quote = text
+                .lines()
+                .map(|line| format!("> {line}\n"))
+                .collect::<String>();
+            close_inner(&ui, &mut state);
+            ui.invoke_cite_lab(format!("实验记录（仅供参考）\n{quote}\n").into());
+            return;
+        }
+        if op == "copy" {
+            let value = if a.get_tab() == 1 {
+                summary(&state.page)
+            } else {
+                state.content.clone()
+            };
+            ui.global::<Pick>().invoke_copy_code(value.into());
+            a.set_notice("已发送到剪贴板。".into());
+            return;
+        }
+        if op == "save" {
+            a.set_notice(
+                if !save(&ui, &state) {
+                    "文件未保存。"
+                } else if ui.get_touch_mode() {
+                    // Android reports the result after the picker and stream close.
+                    ""
+                } else {
+                    "已保存完整文件。"
+                }
+                .into(),
+            );
+            return;
+        }
+        if a.get_waiting() && state.action != "poll" {
+            return;
+        }
+        if op == "confirm" {
+            op = a.get_confirm().to_string();
+            a.set_confirm("".into());
+        } else if matches!(
+            op.as_str(),
+            "on" | "off" | "delete" | "take" | "start" | "resume"
+        ) {
+            state.poll = None;
+            a.set_notice("".into());
+            a.set_confirm(op.into());
+            return;
+        }
+        let mut direction = String::new();
+        match op.as_str() {
+            "select" => {
+                let id = num(&state.page["items"][idx as usize]["id"]);
+                if id <= 0 {
+                    return;
+                }
+                state.id = id;
+                state.trial = 0;
+                op = "detail".into();
+            }
+            "next" | "prev" => {
+                state.offset = if op == "next" {
+                    state.offset + 20
+                } else {
+                    (state.offset - 20).max(0)
+                };
+                return reset_list(&ui, &mut state);
+            }
+            "earlier" | "later" | "best" => {
+                direction = op;
+                op = "detail".into()
+            }
+            "current" => {
+                state.trial = 0;
+                op = "detail".into()
+            }
+            "refresh" => op = if state.id == 0 { "list" } else { "detail" }.into(),
+            "start" | "resume" | "take" | "pause" | "delete" => state.trial = 0,
+            _ => {}
+        }
+        request(&ui, &mut state, &op, &direction);
+    });
+    shared
+}
+
+pub fn receive(ui: &Chat, v: &Value, state: &Panel) {
+    if v["event"] == "lab_changed" {
+        let a = ui.global::<LabDesk>();
+        if a.get_opened() && v["project"] == ui.get_project() {
+            let mut w = state.borrow_mut();
+            if v["deleted"] == w.id && w.id != 0 {
+                w.page = Value::Null;
+                w.content.clear();
+                a.set_content("".into());
+                reset_list(ui, &mut w);
+                a.set_notice("这项实验已在另一台设备删除。".into());
+            } else if a.get_tab() < 2
+                && a.get_confirm().is_empty()
+                && (w.id == 0 || v["id"] == w.id)
+            {
+                w.poll = Some(Instant::now());
+            }
+        }
+        return;
+    }
+    let a = ui.global::<LabDesk>();
+    if !a.get_opened() || !a.get_waiting() || s(&v["ticket"]) != a.get_ticket().as_str() {
+        return;
+    }
+    let mut w = state.borrow_mut();
+    w.waiting = None;
+    a.set_ticket("".into());
+    if w.scope != ui.get_project() {
+        return close_inner(ui, &mut w);
+    }
+    if let Some(note) = v["failure"].as_str() {
+        if w.action == "select" {
+            w.id = 0;
+        }
+        a.set_notice(note.into());
+        return;
+    }
+    let page = &v["page"];
+    if page["project"] != w.scope {
+        return;
+    }
+    if page["unchanged"] == true {
+        schedule(&mut w);
+        return;
+    }
+    if page["items"].is_array() {
+        w.id = 0;
+        w.page = page.clone();
+        render_list(ui, &mut w);
+        if w.action == "delete" {
+            a.set_notice("已删除实验、每轮记录和产物。".into());
+        }
+    } else if page["id"] == w.id {
+        if matches!(w.action.as_str(), "artifact" | "program") {
+            let field = if w.action == "artifact" {
+                "content"
+            } else {
+                "source"
+            };
+            w.content = s(&page["trial"][field]).into();
+            if !w.content.is_empty() {
+                w.page = page.clone();
+                render_detail(ui, &w);
+                show_content(ui, &mut w);
+            } else {
+                a.set_notice("未取到内容，请刷新后重试。".into());
+            }
+            return;
+        }
+        if matches!(w.action.as_str(), "earlier" | "later" | "best") {
+            w.trial = num(&page["trial"]["id"]);
+        }
+        w.page = page.clone();
+        render_detail(ui, &w);
+    }
+    schedule(&mut w);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn distinguishes_ending_from_success_and_preserves_precision() {
+        let v = json!({"state":"limit","completed":8,"best_step":5,"best":0.000000018,
+            "plan":{"metric":"误差","direction":"min","target":0.00000001,"rounds":8,"patience":3,"seconds":5}});
+        let text = summary(&v);
+        assert!(text.contains("已到轮数上限") && !text.contains("已达目标"));
+        assert!(text.contains("0.000000018") && text.contains("≤ 0.00000001"));
+    }
+}

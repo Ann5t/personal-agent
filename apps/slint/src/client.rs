@@ -13,6 +13,7 @@ mod files;
 mod compute;
 mod margin;
 mod archive;
+mod lab;
 mod progress;
 mod receipts;
 mod settings;
@@ -61,7 +62,7 @@ fn user_turn(text: &str, anchor: slint::SharedString) -> Turn {
     first.mine = true;
     transcript::turn(first, parts.collect())
 }
-slint::slint! { #[edition = "1.19"] import {Chat, ScreenEdge, Peer, Message, Room, Asset, Note, Cue, Turn, Equation, Run, CodeBand, LayoutResult, Pick, Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow} from "src/chat.slint"; export {Chat,ScreenEdge,Peer,Message,Room,Asset,Note,Cue,Turn,Equation,Run,CodeBand, LayoutResult,Pick,Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow} }
+slint::slint! { #[edition = "1.19"] import {Chat, ScreenEdge, Peer, Message, Room, Asset, Note, Cue, Turn, Equation, Run, CodeBand, LayoutResult, Pick, Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow} from "src/chat.slint"; export {Chat,ScreenEdge,Peer,Message,Room,Asset,Note,Cue,Turn,Equation,Run,CodeBand, LayoutResult,Pick,Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow} }
 include!("direct.rs");
 fn hit_anchor(turns:&[Turn],seq:i64,kind:i64,phrase:&str)->Option<(slint::SharedString,f32)> {
     let prefix=format!("{seq}/");
@@ -146,6 +147,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     let sending = files::Upload::default();
     let drops = files::Drops::install(ui, sending.clone());
     let transfer = files::install(ui, sending.clone());
+    let lab_state=lab::install(ui);
     let archive_state=archive::install(ui, sending.clone());
     let mut transfer_failed = false;
     let mut upload_interrupted = false;
@@ -347,6 +349,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
         move || {
             let Some(ui) = weak.upgrade() else { return };
             Native::audio_tick(&ui);
+            lab::tick(&ui,&lab_state);
             ui.invoke_flush_scroll();
             if let Some((mut y, old_size)) = restore.take() {
                 if old_size > 0. && y >= 0. {
@@ -369,6 +372,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     preview=None;
                 }
                 match event {
+                    Some("lab"|"lab_changed")=>lab::receive(&ui,&v,&lab_state),
                     Some("archive"|"archive_done"|"archive_removed")=>archive::receive(&ui,&v,&archive_state),
                     Some("margin")=>margin::receive(&ui,&v,&margin_mode.borrow()),
                     Some("margins")=>margin::update(&ui,&v["items"],v["changed"].as_i64().unwrap_or_default() as i32),
@@ -487,6 +491,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     Some("attention")=>inbox.offer(&ui,&v),
                     Some("revoked" | "client_profile_changed") => {
                         margin::reset(&ui);
+                        lab::close(&ui,&lab_state);
                         archive::close(&ui,&archive_state);
                         let changed = event == Some("client_profile_changed");
                         first_receipt = None;
@@ -604,6 +609,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     }
                     Some("offline") => {
                         margin::offline(&ui);
+                        lab::offline(&ui,&lab_state);
                         archive::offline(&ui);
                         ui.set_connected(false);
                         ui.set_ready(true);

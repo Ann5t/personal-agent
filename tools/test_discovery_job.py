@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from discovery_job import from_inbox, run
 
 NEXT = "2099-01-01T00:00:00+00:00"
@@ -39,6 +39,27 @@ class WorkerTest(unittest.TestCase):
             return dict(search=True, next=NEXT, queries=["公开展览"], evidence=[reference]), [], {}
         self.assertEqual(from_inbox(reader, inbox, inspect)["items"], [])
         self.assertEqual(stages, ["plan", "search", "review"])
+
+    def test_experiment_only_from_granted_offline_planning_with_reviewed_evidence(self):
+        def explore(granted, evidenced=True):
+            private = []
+            def call(prompt, data, live):
+                if live:
+                    self.assertNotIn("experiment", str(data))
+                    self.assertNotIn("sample-form", prompt)
+                    return dict(items=[], experiment=dict(title="untrusted")), [], {}
+                self.assertEqual("sample-form" in prompt, granted)
+                if not private:
+                    private.append(True)
+                    return dict(ids=[1]), [], {}
+                return dict(search=evidenced, next=NEXT, queries=["公开词"],
+                            evidence=[dict(id=1, quote="private feedback")] if evidenced else [],
+                            experiment=dict(title="限定实验")), [], {}
+            with patch.dict("os.environ", PA_LAB_FORMAT="sample-form" if granted else ""):
+                return run(reader, [], call)
+        self.assertNotIn("experiment", explore(False))
+        self.assertNotIn("experiment", explore(True, False))
+        self.assertEqual(explore(True)["experiment"], dict(title="限定实验"))
 
     def test_external_action_in_private_planning_aborts_the_pass(self):
         with self.assertRaises(ValueError):

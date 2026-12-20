@@ -160,8 +160,11 @@ pub(super) fn free_bytes() -> Result<u64> {
     Ok(free)
 }
 pub(super) fn free_disk() -> Result<u64> {
+    space(&std::env::temp_dir()).map(|(free, _)| free)
+}
+pub(super) fn space(dir: &Path) -> Result<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(std::env::temp_dir().as_os_str().as_bytes())?;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes())?;
     let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     // SAFETY: the kernel fills the structure on success. No pointers escape.
     ensure!(
@@ -169,7 +172,10 @@ pub(super) fn free_disk() -> Result<u64> {
         "statvfs"
     );
     let info = unsafe { stat.assume_init() };
-    Ok(info.f_bavail.saturating_mul(info.f_frsize))
+    Ok((
+        info.f_bavail.saturating_mul(info.f_frsize),
+        info.f_blocks.saturating_mul(info.f_frsize),
+    ))
 }
 
 // Create the session *before* bwrap forks. This retains terminal isolation

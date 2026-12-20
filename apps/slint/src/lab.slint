@@ -1,0 +1,230 @@
+import {ScrollView} from "std-widgets.slint";
+import {Ink} from "transcript.slint";
+import {Tool} from "chrome.slint";
+export struct LabRow {at:int,title:string,status:string,sub:string,pending:bool}
+export global LabDesk {
+    in-out property<int> tab:-1;
+    out property<bool> opened:tab>=0;
+    out property<bool> waiting:ticket!="";
+    in-out property<[LabRow]> rows;
+    in-out property<string> notice;
+    in-out property<string> ticket;
+    in-out property<string> confirm;
+    in-out property<string> why;
+    in-out property<string> status;
+    in-out property<string> title;
+    in-out property<string> question;
+    in-out property<string> settings;
+    in-out property<string> inputs;
+    in-out property<string> compute;
+    in-out property<string> reason;
+    in-out property<string> progress;
+    in-out property<string> trial;
+    in-out property<string> notes;
+    in-out property<string> machine;
+    in-out property<string> preview;
+    in-out property<string> content;
+    in-out property<bool> loaded;
+    in-out property<bool> previous;
+    in-out property<bool> more;
+    in-out property<bool> enabled-here;
+    in-out property<bool> eligible;
+    in-out property<bool> can-pause;
+    in-out property<bool> can-take;
+    in-out property<bool> can-start;
+    in-out property<bool> can-resume;
+    in-out property<bool> can-delete;
+    in-out property<bool> has-trial;
+    in-out property<bool> earlier;
+    in-out property<bool> later;
+    in-out property<bool> best;
+    in-out property<bool> fixed-trial;
+    in-out property<bool> artifact;
+    in-out property<float> fraction;
+    callback action(string,int);
+}
+
+component Line inherits Text {
+    in property<bool> muted;
+    color:muted ? Ink.dim : Ink.text;font-size:muted ? 13px : Ink.size*1px;
+    min-width:0px;wrap:word-wrap;vertical-alignment:top;
+}
+component Rule inherits Rectangle {height:1px;background:Ink.rule;}
+component Experiment inherits Rectangle {
+    in property<LabRow> item;
+    accessible-role:button;
+    accessible-label:root.item.title+"，"+root.item.status+"，"+root.item.sub;
+    accessible-action-default=>{LabDesk.action("select",root.item.at);}
+    height:83px;border-radius:8px;
+    background:hit.has-hover || focus.has-focus ? Ink.soft : transparent;
+    VerticalLayout {
+        padding-left:9px;padding-right:26px;alignment:center;spacing:9px;
+        Text {text:root.item.title;min-width:0px;overflow:elide;font-size:16px;font-weight:600;color:Ink.text;}
+        HorizontalLayout {
+            spacing:10px;
+            Text {text:root.item.status;font-size:13px;font-weight:600;color:root.item.pending ? Ink.accent : Ink.text;}
+            Text {text:root.item.sub;horizontal-stretch:1;min-width:0px;overflow:elide;font-size:13px;color:Ink.dim;}
+        }
+    }
+    Rule {y:parent.height - 1px;}
+    Image {source:@image-url("icons/right.svg");x:parent.width - 22px;y:(parent.height - self.height)/2;width:14px;height:14px;colorize:Ink.dim;}
+    focus:=FocusScope {key-pressed(e)=>{if e.text==Key.Return || e.text==" " {LabDesk.action("select",root.item.at);return accept;}return reject;}}
+    hit:=TouchArea {clicked=>{LabDesk.action("select",root.item.at);}}
+}
+
+export component LabPanel inherits Rectangle {
+    in property<bool> connected;
+    in property<bool> ready;
+    in property<bool> files;
+    in property<bool> writable;
+    in property<length> safe-left;
+    in property<length> safe-right;
+    in property<string> scope;
+    property<bool> active:root.connected && root.ready && !LabDesk.waiting;
+    property<bool> narrow:root.width<540px;
+    property<bool> tight:root.height<380px;
+    property<bool> ask:LabDesk.confirm!="";
+    property<int> section:LabDesk.tab;
+    property<bool> list:section==0 && !root.ask;
+    property<bool> detail:section==1 && !root.ask;
+    property<bool> content:section>=2 && !root.ask;
+    property<bool> granting:LabDesk.confirm=="on" || LabDesk.confirm=="off";
+    property<bool> deleting:LabDesk.confirm=="delete";
+    property<string> doing:root.deleting ? "删除实验" : LabDesk.confirm=="on" ? "允许主动实验" :
+        LabDesk.confirm=="off" ? "关闭主动实验" : LabDesk.confirm=="take" ? "接手实验" :
+        LabDesk.confirm=="resume" ? "继续实验" : "开始实验";
+    changed section=>{body.content-y=0px;}
+    changed ask=>{body.content-y=0px;}
+    public function back(){LabDesk.action("back",0);}
+    public function open(){LabDesk.action("open",0);keys.focus();}
+    background:Ink.paper;clip:true;
+    TouchArea {clicked=>{}}
+    keys:=FocusScope {key-pressed(e)=>{if e.text==Key.Escape {root.back();return accept;}return reject;}}
+    VerticalLayout {
+        padding-left:root.safe-left + (root.narrow ? 12px : 26px);
+        padding-right:root.safe-right + (root.narrow ? 12px : 26px);
+        padding-top:root.tight ? 0px : 8px;padding-bottom:root.tight ? 0px : 10px;spacing:root.tight ? 2px : 6px;
+        HorizontalLayout {
+            height:Ink.target;spacing:3px;
+            if !root.list:Tool {compact:true;label:"返回";icon:@image-url("icons/back.svg");go=>{root.back();}}
+            Text {text:root.ask ? root.doing : root.list ? root.scope+" · 实验" : root.detail ? "实验记录" :
+                       root.section==2 ? "本轮程序" : "本轮产物";
+                font-size:17px;font-weight:600;color:Ink.text;horizontal-stretch:1;min-width:0px;overflow:elide;vertical-alignment:center;}
+            if root.list || root.detail:Tool {muted:true;label:"刷新";enabled:root.active;go=>{LabDesk.action("refresh",0);}}
+            Tool {compact:true;muted:true;icon:@image-url("icons/close.svg");label:"关闭实验";go=>{LabDesk.action("close",0);}}
+        }
+        Rule {}
+        if !root.connected || LabDesk.notice!="":Line {
+           text:!root.connected ? "连接已断开，恢复后请刷新。" : LabDesk.notice;color:Ink.accent;font-size:13px;
+        }
+        body:=ScrollView {
+            vertical-stretch:1;min-height:0px;horizontal-scrollbar-policy:always-off;content-width:self.visible-width;
+            VerticalLayout {
+                width:parent.content-width;alignment:start;spacing:9px;padding-left:4px;padding-right:4px;padding-top:6px;padding-bottom:14px;
+                if root.ask:VerticalLayout {
+                    spacing:14px;
+                    Line {text:root.granting ? root.scope : LabDesk.title;font-size:19px;font-weight:600;}
+                    if !root.granting && !root.deleting:Line {text:LabDesk.settings;}
+                    if !root.granting && !root.deleting:Line {text:LabDesk.compute;font-weight:600;}
+                    if !root.granting && !root.deleting:Line {text:LabDesk.inputs;muted:true;}
+                    Line {text:root.deleting ? "将永久删除程序、进度、每轮记录和产物，并清除结果通知里的内容。原对话和原始附件会保留。" :
+                        LabDesk.confirm=="on" ? "助手可以根据你已允许回看的对话，自行设计实验。只在主服务空闲时运行离线程序，每次最多 24 轮，每轮最多 30 秒。实验不读取附件，不改动项目。关闭后会暂停未接手的主动实验。" :
+                        LabDesk.confirm=="off" ? "未接手的主动实验会暂停，新实验不再自动启动。已接手和你交办的实验不受影响。" :
+                        LabDesk.confirm=="take" ? "实验会按你交办的任务继续运行，不再只用空闲时间。接手不会重新开放主动实验权限。" :
+                        LabDesk.confirm=="resume" ? "从最后一次确认的结果继续。上次未确认的那一轮会再运行一次。" :
+                        "确认后，所选设备会收到程序和列出的输入副本，在隔离环境中运行。结果保存在主服务。"; }
+                }
+                if root.list && !LabDesk.loaded && LabDesk.waiting:Line {text:"正在读取实验…";muted:true;}
+                if root.list && LabDesk.loaded:VerticalLayout {
+                    spacing:4px;
+                    if LabDesk.rows.length==0:VerticalLayout {
+                        spacing:12px;padding-top:22px;padding-bottom:20px;
+                        Line {text:"把要验证的问题发给助手";font-weight:600;font-size:18px;}
+                        Line {text:"例如「请做个实验，用二分法估算 √2，看看几轮能把平方误差降到 0.01 以内。」";}
+                        Line {text:"助手提出计划后，在这里检查程序和停止条件。你确认后才开始。";muted:true;}
+                    }
+                    for row in LabDesk.rows:Experiment {item:row;}
+                    if LabDesk.more || LabDesk.previous:HorizontalLayout {
+                        Tool {wide:true;centered:true;label:"上一页";enabled:root.active && LabDesk.previous;go=>{LabDesk.action("prev",0);body.content-y=0px;}}
+                        Tool {wide:true;centered:true;label:"下一页";enabled:root.active && LabDesk.more;go=>{LabDesk.action("next",0);body.content-y=0px;}}
+                    }
+                    if LabDesk.rows.length==0:Rule {}
+                    HorizontalLayout {
+                        height:Ink.target;
+                        Text {text:"主动实验";font-size:15px;font-weight:600;color:Ink.text;vertical-alignment:center;horizontal-stretch:1;}
+                        if LabDesk.enabled-here || LabDesk.eligible:Tool {
+                            label:LabDesk.enabled-here ? "已开启 · 关闭" : "了解并开启";selected:LabDesk.enabled-here;enabled:root.active;
+                            go=>{LabDesk.action(LabDesk.enabled-here ? "off" : "on",0);}
+                        }
+                    }
+                    Line {text:LabDesk.why!="" ? LabDesk.why+"。" : "只在主服务空闲时尝试你关注的问题。达到目标后，助手会把结果发给你。";muted:true;}
+                }
+                if root.detail && LabDesk.loaded:VerticalLayout {
+                    spacing:10px;
+                    Line {text:LabDesk.status;color:Ink.accent;font-size:14px;font-weight:600;}
+                    Line {text:LabDesk.title;font-size:20px;font-weight:600;}
+                    Line {text:LabDesk.question;}
+                    if LabDesk.reason!="":Line {text:LabDesk.reason;color:Ink.warning;font-size:14px;}
+                    if LabDesk.has-trial || LabDesk.can-pause:Line {text:LabDesk.progress;font-size:14px;font-weight:600;}
+                    if LabDesk.can-pause || LabDesk.can-resume:Rectangle {
+                        height:4px;border-radius:2px;background:Ink.rule;
+                        Rectangle {x:0px;width:parent.width*LabDesk.fraction;height:4px;border-radius:2px;background:Ink.accent;}
+                    }
+                    if LabDesk.has-trial:VerticalLayout {
+                        spacing:6px;
+                        HorizontalLayout {
+                            height:Ink.target;spacing:2px;
+                            Text {text:LabDesk.trial;min-width:0px;overflow:elide;color:Ink.text;vertical-alignment:center;font-size:15px;font-weight:600;horizontal-stretch:1;}
+                            if LabDesk.earlier:Tool {label:"上一条";enabled:root.active;go=>{LabDesk.action("earlier",0);}}
+                            if LabDesk.later:Tool {label:"下一条";enabled:root.active;go=>{LabDesk.action("later",0);}}
+                        }
+                        if LabDesk.notes!="":Line {text:LabDesk.notes;}
+                        Line {text:LabDesk.machine;muted:true;}
+                        if LabDesk.artifact:Line {text:LabDesk.preview;muted:true;}
+                        if LabDesk.artifact || LabDesk.best || LabDesk.fixed-trial:HorizontalLayout {
+                            height:Ink.target;
+                            if LabDesk.artifact:Tool {label:"查看产物";selected:true;enabled:root.active;go=>{LabDesk.action("artifact",0);}}
+                            if LabDesk.best:Tool {label:"看最佳";enabled:root.active;go=>{LabDesk.action("best",0);}}
+                            if LabDesk.fixed-trial:Tool {label:"看最新";enabled:root.active;go=>{LabDesk.action("current",0);}}
+                            Rectangle {horizontal-stretch:1;}
+                        }
+                        Rule {}
+                    }
+                    Line {text:LabDesk.compute;font-size:14px;font-weight:600;}
+                    Line {text:LabDesk.settings;}
+                    Line {text:LabDesk.inputs;muted:true;}
+                    HorizontalLayout {
+                        height:Ink.target;
+                        Tool {label:"查看程序";enabled:root.active;go=>{LabDesk.action("program",0);}}
+                        if LabDesk.can-delete:Tool {label:"删除实验";muted:true;enabled:root.active;go=>{LabDesk.action("delete",0);}}
+                        Rectangle {horizontal-stretch:1;}
+                    }
+                }
+                if root.content:Line {text:LabDesk.content;font-size:14px;wrap:char-wrap;}
+            }
+        }
+        if root.ask:HorizontalLayout {
+            height:Ink.target;spacing:6px;
+            Tool {label:"取消";go=>{root.back();}}
+            Tool {wide:true;primary:true;danger:root.deleting;label:root.doing;enabled:root.active;go=>{LabDesk.action("confirm",0);}}
+        }
+        if root.content:HorizontalLayout {
+            height:Ink.target;spacing:6px;
+            Tool {label:"复制全部";wide:true;centered:true;go=>{LabDesk.action("copy",0);}}
+            if root.files:Tool {label:"保存为文本";wide:true;primary:true;go=>{LabDesk.action("save",0);}}
+        }
+        if root.detail && LabDesk.loaded:HorizontalLayout {
+            height:Ink.target;spacing:4px;
+            if LabDesk.can-take:Tool {label:"接手";enabled:root.active;go=>{LabDesk.action("take",0);}}
+            if root.writable && LabDesk.has-trial && !LabDesk.can-pause && !LabDesk.can-resume && !LabDesk.can-take:Tool {
+                label:"引用到草稿";wide:true;primary:true;enabled:root.active;go=>{LabDesk.action("cite",0);}
+            }
+            if LabDesk.has-trial:Tool {label:"复制结果";wide:true;centered:true;go=>{LabDesk.action("copy",0);}}
+            if LabDesk.can-start || LabDesk.can-pause || LabDesk.can-resume:Tool {
+                label:LabDesk.can-start ? "确认计划" : LabDesk.can-pause ? "暂停" : "继续";
+                wide:true;primary:true;enabled:root.active;
+                go=>{LabDesk.action(LabDesk.can-start ? "start" : LabDesk.can-pause ? "pause" : "resume",0);}
+            }
+        }
+    }
+}

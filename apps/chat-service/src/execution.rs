@@ -1,5 +1,6 @@
 //! Server-side computation is a dynamic tool of a live, owner-initiated turn.
 //! The model never receives a shell, a host path, or a network-capable runtime.
+pub(crate) mod lab;
 pub mod remote;
 #[cfg(all(
     target_os = "linux",
@@ -72,6 +73,7 @@ pub fn schema(db: &Connection) -> Result<()> {
      END;
      DELETE FROM calculation_output WHERE run IN (SELECT id FROM calculations WHERE state='running');")?;
     remote::schema(db)?;
+    lab::schema(db)?;
     db.execute_batch(
         "UPDATE calculations SET state=CASE WHEN id IN (SELECT run FROM dispatched)
             THEN 'unknown' ELSE 'interrupted' END WHERE state='running';",
@@ -309,7 +311,7 @@ impl Pool {
                 .context("input total")?;
             tx.execute("INSERT INTO calculation_inputs VALUES(?,?)", [id, *a])?;
         }
-        let local_busy = self.pending.values().any(|p| p.local);
+        let local_busy = self.pending.values().any(|p| p.local) || lab::local_busy(&tx)?;
         let destination = self
             .workers
             .schedule(&tx, id, target.as_ref(), bytes, local_busy)?;
@@ -386,18 +388,18 @@ impl Pool {
             };
             let assign = || -> Result<Destination> {
                 job.check(db)?;
-                let current = remote::Target::for_turn(db, job.turn)?.context("missing scope")?;
+                let current = remote::Target::for_turn(db, job.turn)?;
                 ensure!(
-                    matches!(current, remote::Target::Auto(_)),
-                    "no automatic scope"
+                    !matches!(current, Some(remote::Target::Pinned { .. })),
+                    "unexpected pinned scope"
                 );
                 ensure!(!db.query_row("SELECT EXISTS(SELECT 1 FROM calculations WHERE turn=? AND state='unknown')",[job.turn],|r|r.get::<_,bool>(0))?,"unconfirmed");
                 self.workers.schedule(
                     db,
                     job.id,
-                    Some(&current),
+                    current.as_ref(),
                     bytes,
-                    self.pending.values().any(|p| p.local),
+                    self.pending.values().any(|p| p.local) || lab::local_busy(db)?,
                 )
             };
             job.destination = assign().unwrap_or(Destination::Unavailable);
@@ -492,6 +494,13 @@ fn read_output(db: &Connection, turn: i64, id: i64, part: i64) -> Result<Value> 
 
 impl Task {
     fn check(&self, db: &Connection) -> Result<()> {
+        if self.id < 0 {
+            ensure!(
+                !self.cancelled.load(Ordering::Acquire),
+                "experiment cancelled"
+            );
+            return lab::check(db, self.id);
+        }
         ensure!(!self.cancelled.load(Ordering::Acquire) && db.query_row(
             "SELECT EXISTS(SELECT 1 FROM calculations c JOIN turns t ON t.seq=c.turn JOIN rooms r ON r.id=t.room
              WHERE c.id=? AND c.turn=? AND t.room=? AND c.state='running' AND t.state='running' AND r.folder='inbox'
