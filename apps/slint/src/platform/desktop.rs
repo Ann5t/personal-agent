@@ -118,9 +118,7 @@ impl Services for Native {
         crate::files::begin(ui, sending, file, name, shared);
     }
     fn destination(ui: &Chat, name: &str) -> Option<Target> {
-        let Some(path) = rfd::FileDialog::new().set_file_name(name).save_file() else {
-            return None;
-        };
+        let path = rfd::FileDialog::new().set_file_name(name).save_file()?;
 
         let Some(file) = path
             .parent()

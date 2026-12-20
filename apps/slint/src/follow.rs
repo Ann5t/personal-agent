@@ -62,8 +62,8 @@ pub fn from_row(r: &Value, waiting: &BTreeSet<i64>) -> FindingWork {
     FindingWork {
         room: room as i32,
         item: n("item"),
-        source:n("source"),
-        manual:work["manual"]==true,
+        source: n("source"),
+        manual: work["manual"] == true,
         revision: n("revision"),
         step: n("step"),
         title: r["title"]
@@ -75,7 +75,7 @@ pub fn from_row(r: &Value, waiting: &BTreeSet<i64>) -> FindingWork {
         scope: work["scope"].as_str().unwrap_or_default().into(),
         watching: work["watch"] == true,
         active: work["active"] == true,
-        can_assign: work["can_assign"]==true,
+        can_assign: work["can_assign"] == true,
         normal: work["normal"] == true,
         stopping: work["state"] == "stopping",
         allowed: work["allowed"] == true,

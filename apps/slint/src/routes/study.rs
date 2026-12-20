@@ -160,7 +160,6 @@ pub(super) fn card(v: &Value) -> RouteCard {
                 "第一次翻到哪页？",
                 "填写本册页脚的页码。第一处翻错也按实记录。",
             ));
-            lines.push(action("page-entry", "", 0));
             lines.push(action("page", "这次没找到", 0));
         } else {
             for (i, q) in s["options"].as_array().into_iter().flatten().enumerate() {
@@ -196,6 +195,7 @@ pub(super) fn card(v: &Value) -> RouteCard {
         version: n(&v["revision"]),
         study: true,
         exercise: active || phase == "ready",
+        enter_page: phase == "page",
         limit: n(&s["pages"]),
         header: format!("开卷复习 {} · {}", v["id"], t(&v["recorded"])).into(),
         title: title.into(),
@@ -258,7 +258,7 @@ mod tests {
         assert_eq!(q.limit, 113);
         assert_eq!(q.version, 6);
         assert!(q.title.contains("导读版"));
-        assert!(q.lines.iter().any(|l| l.cmd == "page-entry"));
+        assert!(q.enter_page);
         assert!(!q.lines.iter().any(|l| l.choice > 0));
     }
 }

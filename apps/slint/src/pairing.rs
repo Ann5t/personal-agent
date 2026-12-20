@@ -427,6 +427,99 @@ mod layout_tests {
         assert!(!ui.get_draft_composing());
     }
 
+    fn check_overlay_keyboard(page: bool) {
+        use slint::platform::{PointerEventButton, WindowEvent, update_timers_and_animations};
+
+        let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(win.clone()))).unwrap();
+        let ui = crate::platform::open().unwrap();
+        ui.set_pairing(false);
+        ui.set_touch_mode(true);
+        ui.set_connected(true);
+        ui.set_ready(true);
+        ui.set_writable(true);
+        ui.set_active(5);
+        ui.set_draft("不应写到这里".into());
+        let submitted = Rc::new(std::cell::Cell::new(false));
+        let called = submitted.clone();
+        ui.on_change_work(move |_, _, _| called.set(true));
+        if page {
+            ui.set_route_page(crate::RoutePage {
+                opened: true,
+                focus: 1,
+                selected: crate::RouteCard {
+                    order: 1,
+                    exercise: true,
+                    study: true,
+                    enter_page: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        } else {
+            ui.set_work_sheet(crate::FindingWork {
+                item: 1,
+                manual: true,
+                can_assign: true,
+                title: "示例".into(),
+                ..Default::default()
+            });
+            ui.set_assigning(true);
+        }
+        ui.show().unwrap();
+        let render = |w: u32, h: u32| {
+            win.set_size(slint::PhysicalSize::new(w, h));
+            let mut pixels = vec![slint::Rgb8Pixel::default(); (w * h) as usize];
+            for _ in 0..3 {
+                update_timers_and_animations();
+                win.draw_if_needed(|renderer| {
+                    renderer.render(&mut pixels, w as usize);
+                });
+            }
+        };
+        let keyboard = if page { 4 } else { 1 };
+        for (w, h) in [(680, 330), (680, 186), (360, 555)] {
+            render(w, h);
+            let x = w as f32 * 0.39;
+            let ys = (0..h)
+                .filter(|y| ui.invoke_keyboard_at(x, *y as f32) == keyboard)
+                .collect::<Vec<_>>();
+            assert!(
+                ys.len() >= 28,
+                "missing keyboard {keyboard} in {w}x{h}: {ys:?}"
+            );
+            for edge in [ys[ys.len() / 2], ys[ys.len() - 3]] {
+                let y = edge as f32;
+                let position = slint::LogicalPosition::new(x, y);
+                let button = PointerEventButton::Left;
+                win.dispatch_event(WindowEvent::PointerMoved { position });
+                win.dispatch_event(WindowEvent::PointerPressed { position, button });
+                win.dispatch_event(WindowEvent::PointerReleased { position, button });
+                assert!(
+                    !submitted.get(),
+                    "editing the scope submitted it at {x},{y}"
+                );
+                assert_eq!(ui.invoke_keyboard_at(x, y), keyboard);
+                assert!(!ui.get_editing_draft());
+            }
+            let text = if page { "8" } else { "光学" };
+            win.dispatch_event(WindowEvent::KeyPressed { text: text.into() });
+            win.dispatch_event(WindowEvent::KeyReleased { text: text.into() });
+            assert_eq!(ui.get_draft(), "不应写到这里");
+            assert_eq!(ui.invoke_keyboard_at(5., 5.), 0);
+        }
+    }
+
+    #[test]
+    fn mobile_scope_keyboard_is_not_the_hidden_chat_editor() {
+        check_overlay_keyboard(false);
+    }
+
+    #[test]
+    fn mobile_study_keyboard_stays_numeric_in_landscape() {
+        check_overlay_keyboard(true);
+    }
+
     #[test]
     fn search_accepts_the_first_keystroke_after_the_keyboard_shrinks_a_split_view() {
         use slint::platform::{PointerEventButton, WindowEvent, update_timers_and_animations};

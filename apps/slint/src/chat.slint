@@ -214,6 +214,9 @@ export component Chat inherits Window {
  }
  public function keyboard-at(x:float,y:float)->int {
     if root.blocked || project-dialog.opened || root.storage-error!="" {return 0;}
+    if root.work-sheet.item>0 {return finding-pane.input-at(x,y) ? 1 : 0;}
+    if root.route-page.opened {return route-pane.input-at(x,y) ? 4 : 0;}
+    if root.origin-page.opened || root.result-room>0 || root.viewing-task>0 {return 0;}
     if WindowDesk.opened {return work-pane.input-at(x,y) ? 1 : 0;}
     if LabDesk.opened {return 0;}
     if ArchiveDesk.opened {return archive-pane.input-at(x,y) ? 1 : 0;}
@@ -234,11 +237,6 @@ export component Chat inherits Window {
     return root.hits-editor(x,y) ? 1 : 0;
  }
  function hits-editor(x:float,y:float)->bool {
-    if root.blocked || project-dialog.opened || root.storage-error!="" {return false;}
-    if WindowDesk.opened {return work-pane.input-at(x,y);}
-    if LabDesk.opened {return false;}
-    if ArchiveDesk.opened {return archive-pane.input-at(x,y);}
-    if Notebook.opened {return margins.input-at(x,y);}
     if computers.opened {return false;}
     if prefs.opened {return prefs.input-at(y);}
     if queue-dialog.opened {return queue-dialog.hit(x,y);}
@@ -632,7 +630,7 @@ export component Chat inherits Window {
     root.resume-at=offset<root.byte-count(root.draft) ? offset : -1;
     if focus && root.draft!="" {root.focus-after-open=true;}
  }
- private property<bool> editor-available:!root.origin-page.opened && root.writable && root.has-editor && root.mode==0 && !root.drawer && !root.show-assistant && !root.pairing && !root.blocked
+ private property<bool> editor-available:root.work-sheet.item==0 && !root.route-page.opened && !root.origin-page.opened && root.writable && root.has-editor && root.mode==0 && !root.drawer && !root.show-assistant && !root.pairing && !root.blocked
         && !root.editing-project && !root.previewing && !prefs.opened && !Notebook.opened && !ArchiveDesk.opened && !WindowDesk.opened && !LabDesk.opened
         && !queue-dialog.opened && !project-dialog.opened && !computers.opened && !target-dialog.opened && !PageClip.opened;
  out property<bool> editing-draft:editor.typing && editor.writable && root.has-editor && !root.pairing && !root.blocked && !root.show-assistant && (!root.sidebar || root.split);
@@ -1748,8 +1746,9 @@ export component Chat inherits Window {
     act(op,id,arg)=>{root.manage(op,id,arg);}
     closed=>{root.options=false;}
  }
- if root.work-sheet.item>0 && !root.pairing && !root.disabled-device:FindingPanel {
-    x:0px;y:root.under-top;width:root.width;height:max(0px,root.height - root.under-top - root.under-bottom);
+ finding-pane:=FindingPanel {
+    visible:root.work-sheet.item>0 && !root.pairing && !root.disabled-device;
+    x:root.safe-left*1px;y:root.under-top;width:root.usable;height:max(0px,root.height - root.under-top - root.under-bottom);
     item:root.work-sheet;assigning:root.assigning;connected:root.connected;notice:root.work-notice;
     too-long(text)=>{return root.too-long(text);}
     specify=>{root.assigning=true;}

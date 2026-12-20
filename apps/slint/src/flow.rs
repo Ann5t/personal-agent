@@ -309,7 +309,7 @@ fn layout(
             let s = text.get(line.text_range()).unwrap_or_default().trim();
             !s.is_empty()
                 && s.chars().count() <= 3
-                && s.chars().any(|c| !c.is_ascii())
+                && !s.is_ascii()
                 && !line
                     .items()
                     .any(|item| matches!(item, PositionedLayoutItem::InlineBox(_)))

@@ -5,7 +5,7 @@ import {ReadingTrack} from "compose.slint";
 
 export struct RouteLine { title:string, body:string, copy:string, action:string, cmd:string, choice:int, selected:bool }
 export struct RouteCard {
-    id:int, order:int, header:string, title:string, summary:string, pending:bool, open-label:string, study:bool, method:bool, exercise:bool, limit:int,
+    id:int, order:int, header:string, title:string, summary:string, pending:bool, open-label:string, study:bool, method:bool, exercise:bool, enter-page:bool, limit:int,
     token:string, address:string, version:int, lines:[RouteLine],
 }
 export struct RoutePage { opened:bool, room:int, project:int, key:string, notice:string, download:string,
@@ -29,13 +29,26 @@ export component RoutePanel inherits Rectangle {
     private property<int> page:root.data.cursor;
     private property<string> copied;
     private property<int> response:root.data.selected.exercise ? root.data.selected.version : -1;
-    changed response=>{list.content-y=0px;}
+    changed response=>{list.content-y=0px;answer.text="";}
+    private property<bool> enter-page:root.visible && root.writable && root.position>0 && root.data.selected.enter-page;
+    changed enter-page=>{answer.text="";}
+    function submit-page(){
+        if root.enter-page && root.free && answer.text!="" {
+            root.action("study-page/"+answer.text,root.data.selected.order,0);
+        }
+    }
+    public function input-at(x:float,y:float)->bool {
+        if !answer.enabled || x*1px<field.absolute-position.x || x*1px>=field.absolute-position.x+field.width
+            || y*1px<field.absolute-position.y || y*1px>=field.absolute-position.y+field.height {return false;}
+        if !answer.has-focus {answer.focus();}
+        return answer.has-focus;
+    }
     private property<bool> free:root.online && root.data.key=="";
     public function back(){
         if root.position>0 {root.action("expand",0,0);}
         else {root.close();}
     }
-    changed position=>{list.content-y=0px;root.copied="";}
+    changed position=>{list.content-y=0px;root.copied="";answer.text="";}
     changed page=>{list.content-y=0px;}
     changed visible=>{if self.visible {keys.focus();list.content-y=0px;}root.copied="";}
     background:#0005;
@@ -95,23 +108,10 @@ export component RoutePanel inherits Rectangle {
                                             go=>{Pick.copy-code(line.copy);root.copied=line.copy;}}
                                         Rectangle {horizontal-stretch:1;}
                                     }
-                                    if line.cmd!="" && line.cmd!="page-entry" && root.writable:HorizontalLayout {
+                                    if line.cmd!="" && root.writable:HorizontalLayout {
                                         Tool {label:line.action;enabled:root.free;selected:line.selected;
                                             go=>{root.action((item.method?"method-":"study-")+line.cmd,item.order,line.choice);}}
                                         Rectangle {horizontal-stretch:1;}
-                                    }
-                                    if line.cmd=="page-entry" && root.writable:HorizontalLayout {
-                                        spacing:6px;
-                                        Rectangle {
-                                            min-width:64px;height:Ink.target;horizontal-stretch:1;
-                                            border-width:1px;border-color:answer.has-focus?Ink.accent:Ink.rule;border-radius:8px;
-                                            answer:=TextInput {x:10px;width:parent.width - 20px;single-line:true;input-type:number;
-                                                color:Ink.text;vertical-alignment:center;font-size:16px;enabled:root.free;
-                                                accessible-label:"本册页码";
-                                                accepted=>{if root.free && self.text!="" {root.action("study-page/"+self.text,item.order,0);}}}
-                                        }
-                                        Tool {label:"记下页码";enabled:root.free && answer.text!="";primary:true;
-                                            go=>{root.action("study-page/"+answer.text,item.order,0);}}
                                     }
                                     if line.choice>0 && line.cmd=="" && root.writable:HorizontalLayout {
                                         Tool {label:line.action!=""?(line.selected?"撤回标记":line.action):line.selected?"撤销倾向":"倾向这个方案";selected:line.selected;enabled:root.free;
@@ -135,6 +135,25 @@ export component RoutePanel inherits Rectangle {
                 }
                 ReadingTrack {transient:Ink.touch;dim:Ink.dim;viewport:list.visible-height;extent:list.content-height;offset:list.content-y;
                     x:parent.width - self.width + 5px;scroll-to(y)=>{list.content-y=clamp(y,min(0px,list.visible-height - list.content-height),0px);}}
+            }
+            entry:=HorizontalLayout {
+                visible:root.enter-page;
+                spacing:6px;height:root.enter-page ? Ink.target : 0px;
+                field:=Rectangle {
+                    min-width:64px;horizontal-stretch:1;
+                    border-width:1px;border-color:answer.has-focus?Ink.accent:Ink.rule;border-radius:8px;
+                    Text {visible:answer.text=="";x:10px;width:parent.width - 20px;vertical-alignment:center;
+                        text:"本册页码";color:Ink.dim;font-size:14px;overflow:elide;}
+                    answer:=TextInput {
+                        x:10px;width:parent.width - 20px;height:parent.height;single-line:true;input-type:number;
+                        color:Ink.text;vertical-alignment:center;font-size:16px;enabled:root.enter-page && root.free;
+                        accessible-label:"本册页码";
+                        key-pressed(e)=>{if e.text==Key.Escape {root.back();return accept;}return reject;}
+                        accepted=>{root.submit-page();}
+                    }
+                }
+                Tool {label:"记下页码";enabled:answer.enabled && answer.text!="";primary:true;
+                    go=>{root.submit-page();}}
             }
         }
     }

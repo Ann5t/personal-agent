@@ -12,12 +12,25 @@ export component FindingPanel inherits Rectangle {
     callback choose(string,string);
     callback specify();
     pure callback too-long(string)->bool;
+    private property<bool> entry:root.visible && root.assigning && !root.item.waiting && root.item.can-assign;
+    private property<int> selected-item:root.item.item;
+    function reset-scope(){scope.text=root.item.active ? root.item.scope : "";}
+    changed selected-item=>{root.reset-scope();}
+    changed entry=>{root.reset-scope();}
+    public function input-at(x:float,y:float)->bool {
+        if !root.entry || x*1px<field.absolute-position.x || x*1px>=field.absolute-position.x+field.width
+            || y*1px<field.absolute-position.y || y*1px>=field.absolute-position.y+field.height {return false;}
+        if !scope.has-focus {scope.focus();}
+        return scope.has-focus;
+    }
+    changed visible=>{if self.visible {keys.focus();}}
+    keys:=FocusScope {key-pressed(e)=>{if e.text==Key.Escape {root.close();return accept;}return reject;}}
     background:#0005;
     TouchArea {clicked=>{root.close();}}
     card:=Rectangle {
         x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;
         width:min(parent.width - 18px,480px);
-        height:min(root.height - 12px,body.preferred-height + Ink.target + 26px);
+        height:max(0px,min(root.height - 12px,body.preferred-height + Ink.target + 30px + controls.height));
         background:Ink.paper;border-radius:14px;border-width:1px;border-color:Ink.rule;clip:true;
         TouchArea {}
         VerticalLayout {
@@ -65,23 +78,37 @@ export component FindingPanel inherits Rectangle {
                             color:Ink.dim;font-size:13px;wrap:word-wrap;
                         }
                     }
-                    if root.assigning && !root.item.waiting && root.item.can-assign:VerticalLayout {
+                    if root.entry:VerticalLayout {
                         spacing:10px;
                         Text {text:root.item.manual?"只查最近一轮已完成的问答，结果放回这里。使用正常额度，不开启后台跟进。":"核对已有内容，找出依据、反例和缺口。完成后"+(root.item.watching?"仍只用余量跟进。":"就停。");
                             color:Ink.dim;font-size:14px;wrap:word-wrap;}
-                        Rectangle {
-                            height:max(44px,Ink.target);border-radius:7px;
-                            border-width:1px;border-color:scope.has-focus?Ink.accent:Ink.rule;
-                            Text {visible:scope.text=="";x:10px;width:parent.width - 20px;vertical-alignment:center;
-                                text:"可限定范围，例如只验证方案 A";color:Ink.dim;font-size:14px;overflow:elide;}
-                            scope:=TextInput {x:10px;width:parent.width - 20px;height:parent.height;vertical-alignment:center;
-                                text:root.item.active ? root.item.scope : "";
-                                single-line:true;color:Ink.text;font-size:15px;accessible-label:"这一次要核对的范围";}
-                        }
                         if root.too-long(scope.text):Text {text:"请把范围缩短到 240 个字以内。";color:Ink.warning;font-size:13px;}
-                        Tool {label:"只核对这一次";primary:true;wide:true;enabled:!root.too-long(scope.text);
-                            go=>{root.choose("assign",scope.text);}}
                     }
+                }
+            }
+            controls:=Rectangle {
+                visible:root.entry;
+                property<bool> side:root.height<270px && self.width>=290px;
+                property<length> row-height:max(44px,Ink.target);
+                height:!root.entry ? 0px : self.side ? self.row-height : self.row-height*2+8px;
+                field:=Rectangle {
+                    x:0px;y:0px;
+                    width:parent.width - (controls.side ? 136px : 0px);
+                    height:controls.row-height;border-radius:7px;
+                    border-width:1px;border-color:scope.has-focus?Ink.accent:Ink.rule;
+                    Text {visible:scope.text=="";x:10px;width:parent.width - 20px;vertical-alignment:center;
+                        text:controls.side?"限定核对范围（可选）":"可限定范围，例如只验证方案 A";
+                        color:Ink.dim;font-size:14px;overflow:elide;}
+                    scope:=TextInput {x:10px;width:parent.width - 20px;height:parent.height;vertical-alignment:center;
+                        enabled:root.entry;single-line:true;color:Ink.text;font-size:15px;accessible-label:"这一次要核对的范围";
+                        key-pressed(e)=>{if e.text==Key.Escape {root.close();return accept;}return reject;}
+                    }
+                }
+                Tool {
+                    width:controls.side ? 128px : parent.width;height:controls.row-height;
+                    x:parent.width - self.width;y:parent.height - self.height;
+                    label:"只核对这一次";primary:true;wide:true;enabled:root.entry && !root.too-long(scope.text);
+                    go=>{root.choose("assign",scope.text);}
                 }
             }
         }

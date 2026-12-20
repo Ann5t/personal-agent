@@ -37,7 +37,7 @@ pub fn receive(ui: &Chat, v: &Value) {
 }
 fn valid(b: &[u8]) -> bool {
     b.len() > 44
-        && b.len() % 2 == 0
+        && b.len().is_multiple_of(2)
         && u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize == b.len() - 8
         && &b[..4] == b"RIFF"
         && &b[8..16] == b"WAVEfmt "

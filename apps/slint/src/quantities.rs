@@ -138,7 +138,7 @@ fn unit(s: &str) -> Option<String> {
         if !symbol(name) {
             return None;
         }
-        out.push_str(&match name {
+        out.push_str(match name {
             "μm" => r"\mu m",
             "Ω" => r"\Omega",
             _ => name,
