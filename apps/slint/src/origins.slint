@@ -1,0 +1,141 @@
+import {ScrollView} from "std-widgets.slint";
+import {Ink} from "transcript.slint";
+import {Tool} from "chrome.slint";
+import {ReadingTrack} from "compose.slint";
+
+export struct OriginEntry {
+    node:int,seq:int,room:int,kind:string,label:string,relation:string,stamp:string,
+    status:string,excerpt:string,editable:bool,adopted:bool,detached:bool,changed:bool,
+    restore:bool,linked:bool,asset:int,experiment:int,
+}
+export struct OriginPage {
+    opened:bool,ticket:string,mode:string,room:int,seq:int,focus:int,node:int,
+    after:int,previous:int,earliest:int,next:int,revision:int,at:int,invalidations:int,
+    historical:bool,writable:bool,summary:string,notice:string,back:bool,items:[OriginEntry],
+}
+export component OriginPanel inherits Rectangle {
+    in property<OriginPage> data;
+    in property<bool> online;
+    in property<length> cap;
+    in property<length> foot;
+    in property<length> left;
+    in property<length> right;
+    callback action(string,int);
+    callback close();
+    private property<int> editing:-1;
+    private property<bool> overview:root.data.mode=="timeline";
+    private property<bool> correcting:root.data.mode=="correct";
+    private property<bool> choosing:root.correcting || root.data.mode=="link";
+    private property<bool> live:!root.data.historical && root.data.writable;
+    private property<string> request:root.data.ticket;
+    changed request=>{root.editing=-1;list.content-y=0px;if root.visible {keys.focus();}}
+    changed visible=>{if self.visible {keys.focus();}}
+    public function back(){
+        if root.editing>=0 {root.editing=-1;}
+        else if root.data.back && root.request=="" {root.action("back",0);}
+        else {root.close();}
+    }
+    background:#0005;
+    TouchArea {clicked=>{root.close();}}
+    keys:=FocusScope {key-pressed(e)=>{if e.text==Key.Escape {root.back();return accept;}return reject;}}
+    card:=Rectangle {
+        private property<length> space:max(0px,root.height - root.cap - root.foot);
+        private property<bool> narrow:root.width - root.left - root.right<460px;
+        width:min(610px,root.width - root.left - root.right - (self.narrow?0px:32px));
+        height:min(810px,self.space - (self.narrow || self.space<480px?0px:36px));
+        x:root.left+(root.width - root.left - root.right - self.width)/2;
+        y:root.cap+(self.space - self.height)/2;
+        border-radius:self.narrow?0px:16px;background:Ink.paper;clip:true;
+        TouchArea {}
+        VerticalLayout {
+            padding-top:7px;padding-left:card.narrow?14px:22px;padding-right:card.narrow?12px:18px;
+            padding-bottom:8px;spacing:6px;
+            HorizontalLayout {
+                height:Ink.target;spacing:5px;
+                if root.data.back:Tool {label:"返回";compact:true;muted:true;icon:@image-url("icons/back.svg");go=>{root.back();}}
+                Text {text:root.overview?"对话脉络":root.correcting?"选择更正原话":root.choosing?"接上旧思路":"这次依据";
+                    vertical-alignment:center;font-size:18px;font-weight:600;color:Ink.text;horizontal-stretch:1;overflow:elide;}
+                Tool {label:"关闭";compact:true;muted:true;icon:@image-url("icons/close.svg");go=>{root.close();}}
+            }
+            Rectangle {height:1px;background:Ink.rule;}
+            Rectangle {
+                min-height:0px;vertical-stretch:1;clip:true;
+                list:=ScrollView {
+                    vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;content-width:self.visible-width;
+                    VerticalLayout {
+                        padding-top:8px;padding-bottom:16px;padding-right:7px;spacing:10px;alignment:start;
+                        if root.request!="":Text {text:"正在核对原始记录…";font-size:14px;color:Ink.dim;}
+                        if root.data.notice!="":VerticalLayout {
+                            spacing:10px;
+                            Text {text:root.data.notice;color:Ink.warning;wrap:word-wrap;font-size:14px;}
+                            Tool {label:"重新查看";wide:true;selected:true;enabled:root.online;go=>{root.action("refresh",0);}}
+                        }
+                        if root.data.summary!="":VerticalLayout {
+                            spacing:7px;
+                            if root.data.historical:Text {text:"当时的记录 · 仅供回看";font-size:13px;color:Ink.warning;font-weight:600;}
+                            Text {text:root.data.summary;color:Ink.text;font-size:15px;wrap:word-wrap;}
+                            if root.choosing:Text {
+                                text:root.correcting?"选择原话后，用它更正刚才那条记录。旧内容仍可回看。":"选择当时的原话，把这一轮接到那条思路上。关联不会采纳方案或派发工作。";
+                                color:Ink.dim;font-size:14px;wrap:word-wrap;
+                            }
+                            if !root.overview && !root.choosing:HorizontalLayout {
+                                height:Ink.target;alignment:start;spacing:4px;
+                                if root.data.previous>0:Tool {label:list.visible-width<285px?"上一版":"之前一版";enabled:root.online;go=>{root.action("previous",0);}}
+                                if root.data.historical:Tool {label:"回到现在";selected:true;enabled:root.online;go=>{root.action("latest",0);}}
+                                if !root.data.historical:Tool {label:list.visible-width<285px?"脉络":"对话脉络";muted:true;enabled:root.online;go=>{root.action("timeline",0);}}
+                                if root.live:Tool {label:list.visible-width<285px?"关联":"接上旧思路";muted:true;enabled:root.online;go=>{root.action("link",0);}}
+                            }
+                            if root.data.items.length==0:Text {text:"没有其他可用来源。";color:Ink.dim;font-size:14px;}
+                        }
+                        for entry[i] in root.data.items:VerticalLayout {
+                            spacing:5px;
+                            Rectangle {height:1px;background:Ink.rule;}
+                            Rectangle {height:4px;}
+                            HorizontalLayout {
+                                height:22px;spacing:8px;
+                                Rectangle {width:9px;Rectangle {width:8px;height:8px;border-radius:4px;
+                                    background:entry.adopted || entry.kind=="user" ? Ink.accent : Ink.dim;}}
+                                Text {text:entry.label;font-weight:600;font-size:14px;color:Ink.text;vertical-alignment:center;}
+                                Text {text:entry.relation;font-size:13px;color:Ink.dim;horizontal-stretch:1;overflow:elide;vertical-alignment:center;}
+                                if entry.status!="":Text {text:entry.status;font-size:12px;color:entry.changed?Ink.warning:Ink.accent;vertical-alignment:center;}
+                            }
+                            Text {text:entry.excerpt;wrap:word-wrap;font-size:15px;color:Ink.text;}
+                            Text {text:entry.stamp;wrap:word-wrap;font-size:12px;color:Ink.dim;}
+                            HorizontalLayout {
+                                height:Ink.target;alignment:start;spacing:4px;
+                                if root.choosing:Tool {label:root.correcting?"用这句更正":"关联这一轮";selected:true;
+                                    enabled:root.online && (root.correcting ? entry.node!=root.data.node : entry.seq!=root.data.focus);
+                                    go=>{root.action("apply",i);}}
+                                if !root.choosing && (root.overview || entry.seq!=root.data.focus || entry.asset>0):Tool {
+                                    label:root.overview?"看依据":list.visible-width<285px?"展开":entry.asset>0?"相关记录":"沿此展开";selected:true;
+                                    enabled:root.online;go=>{root.action("expand",i);}
+                                }
+                                Tool {label:entry.experiment>0?"查看实验":entry.asset>0 && entry.room==root.data.room?"打开原件":"查看原文";
+                                    muted:true;enabled:root.online;go=>{root.action("original",i);}}
+                                if !root.choosing && !root.overview && !root.data.historical && (entry.editable || entry.linked || entry.restore):Tool {
+                                    label:root.editing==i?"收起":"调整";muted:root.editing!=i;enabled:root.online;
+                                    go=>{root.editing=root.editing==i ? -1 : i;}
+                                }
+                            }
+                            if root.editing==i:VerticalLayout {
+                                spacing:3px;
+                                Text {text:"采纳后可作为后续工作的依据。这里的操作不会批准执行。";color:Ink.dim;font-size:13px;wrap:word-wrap;}
+                                if entry.editable && !entry.detached:HorizontalLayout {
+                                    height:Ink.target;alignment:start;spacing:3px;
+                                    if !entry.adopted && !entry.changed:Tool {label:list.visible-width<285px?"采纳":"采纳这条";selected:true;enabled:root.online;go=>{root.action("adopt",i);}}
+                                    Tool {label:list.visible-width<285px?"更正":"用原话更正";enabled:root.online;go=>{root.action("correct",i);}}
+                                    Tool {label:"拆开";enabled:root.online;go=>{root.action("split",i);}}
+                                }
+                                if entry.restore:Tool {label:"撤销上次调整";wide:true;enabled:root.online;go=>{root.action("restore",i);}}
+                                if entry.linked && root.live:Tool {label:"解除这两轮的关联";wide:true;enabled:root.online;go=>{root.action("unlink",i);}}
+                            }
+                        }
+                        if root.data.next>0:Tool {label:"接着看";wide:true;selected:true;enabled:root.online;go=>{root.action("next",0);}}
+                    }
+                }
+                ReadingTrack {transient:Ink.touch;dim:Ink.dim;viewport:list.visible-height;extent:list.content-height;offset:list.content-y;
+                    x:parent.width - self.width + 5px;scroll-to(y)=>{list.content-y=clamp(y,min(0px,list.visible-height - list.content-height),0px);}}
+            }
+        }
+    }
+}

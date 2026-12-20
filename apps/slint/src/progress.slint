@@ -21,6 +21,8 @@ export component TaskHistory inherits Rectangle {
     in property<length> left;
     in property<length> right;
     callback dismiss();
+    in property<bool> can-origins;
+    callback origins();
     callback page(bool);
     public function reset(){root.details=false;list.content-y=0px;keys.focus();}
     background:Ink.night ? #0007 : #18243136;
@@ -43,6 +45,7 @@ export component TaskHistory inherits Rectangle {
             HorizontalLayout {
                 height:Ink.target;padding-left:4px;
                 Text {text:"任务经过";font-size:17px;font-weight:600;color:Ink.text;vertical-alignment:center;horizontal-stretch:1;}
+                if root.can-origins:Tool {label:"这次依据";muted:true;enabled:root.online;go=>{root.origins();}}
                 Tool {label:"关闭";compact:true;muted:true;icon:@image-url("icons/close.svg");go=>{root.dismiss();}}
             }
             HorizontalLayout {

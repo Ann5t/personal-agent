@@ -536,6 +536,15 @@ pub fn install(ui: &Chat) -> Panel {
         if op == "close" {
             return close_inner(&ui, &mut state);
         }
+        if op=="from-source" && idx>0{
+            close_inner(&ui,&mut state);
+            state.scope=ui.get_project();
+            state.id=i64::from(idx);
+            state.trial=0;
+            a.set_tab(1);
+            a.set_loaded(false);
+            return request(&ui,&mut state,"detail","");
+        }
         if op == "open" {
             close_inner(&ui, &mut state);
             state.scope = ui.get_project();

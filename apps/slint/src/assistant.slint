@@ -11,6 +11,7 @@ export component AssistantFeed inherits Rectangle {
     callback arrange(FindingWork,string);
     in property<[Room]> scopes;
     in property<int> quota-floor;
+    in property<bool> can-budget;
     in property<string> quota-label;
     in property<string> quota-detail;
     in property<bool> quota-known;
@@ -39,7 +40,7 @@ export component AssistantFeed inherits Rectangle {
     retry-guard:=Timer {running:false;interval:550ms;triggered=>{self.stop();}}
     background:Ink.paper;
     private property<bool> editing;
-    changed editing=>{root.showing-budget=false;if root.editing && root.available {root.quota-change(-1);}}
+    changed editing=>{root.showing-budget=false;if root.editing && root.available && root.can-budget {root.quota-change(-1);}}
     private property<length> side:max(8px,(self.width - root.inset-left - root.inset-right - 680px)/2);
     changed visible=>{if !self.visible {self.editing=false;self.rating=0;self.notice="";}}
     public function back()->bool{
@@ -182,11 +183,12 @@ export component AssistantFeed inherits Rectangle {
                     }
                     if root.editing:VerticalLayout {
                         padding-top:14px;alignment:start;
-                        Text {text:"日常工作优先";color:Ink.text;font-weight:600;font-size:16px;}
+                        if root.can-budget:Text {text:"日常工作优先";color:Ink.text;font-weight:600;font-size:16px;}
+                        if !root.can-budget:Text {text:"请先更新主服务，以便逐次核对余量。";color:Ink.warning;font-size:14px;wrap:word-wrap;}
                         Rectangle {height:8px;}
-                        Text {text:root.quota-label+"。你交办的事照常处理。";color:Ink.dim;wrap:word-wrap;font-size:14px;}
-                        Text {text:"在原对话点「核对」能只查一次，结果会回到那里。";color:Ink.dim;wrap:word-wrap;font-size:14px;}
-                        HorizontalLayout {
+                        if root.can-budget:Text {text:root.quota-label+"。你交办的事照常处理。";color:Ink.dim;wrap:word-wrap;font-size:14px;}
+                        if root.can-budget:Text {text:"在原对话点「核对」能只查一次，结果会回到那里。";color:Ink.dim;wrap:word-wrap;font-size:14px;}
+                        if root.can-budget:HorizontalLayout {
                             height:Ink.target;spacing:6px;
                             Tool {label:root.showing-budget?"收起详情":"余量与预留";selected:root.showing-budget;
                                 go=>{root.showing-budget=!root.showing-budget;}}
@@ -244,7 +246,7 @@ export component AssistantFeed inherits Rectangle {
                                 }
                             }
                             press:=TouchArea {
-                                enabled:root.available && root.configured;mouse-cursor:pointer;
+                                enabled:root.available && root.configured && (root.can-budget || s.followed);mouse-cursor:pointer;
                                 accessible-role:checkbox;accessible-label:s.title+"，"+(s.excerpt!="" ? s.excerpt : s.needle);accessible-checked:s.followed;
                                 accessible-action-default=>{if self.enabled {root.choose(s.id,!s.followed);}}
                                 clicked=>{

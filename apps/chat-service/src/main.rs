@@ -8,6 +8,7 @@ mod diagnostics;
 mod discovery;
 mod execution;
 mod find;
+mod history_graph;
 mod ingest;
 mod lifecycle;
 mod margin;
@@ -90,6 +91,9 @@ struct View {
     jump: Option<(i64, i64)>,
     result: Option<(i64, i64)>,
     through: Option<i64>,
+}
+fn capabilities() -> Value {
+    json!({"finding_results":1,"work":1,"budget":1,"history_graph":1})
 }
 struct Session {
     budget: budget::Monitor,
@@ -329,7 +333,8 @@ impl Session {
         };
         let executors = self.runs.workers.targets(&self.db.db)?;
         let allowance = budget::details(&self.db.db)?;
-        self.notify(json!({"event":"index","budget":allowance,"executors":executors,"local_compute":execution::available(),"local_tools":execution::bench::labels(&execution::bench::advertised()),"passive":passive,"projects":projects,"follows":follows,"background_errors":errors,"background_retries":retries,"can_follow":std::env::var_os("PA_DISCOVERY_WORKER").is_some(),"news":news,"rooms":rooms,"active":self.db.active,"project":self.db.project}))
+        let changed_graph = history_graph::invalidations(&self.db.db)?;
+        self.notify(json!({"event":"index","history_changes":changed_graph,"capabilities":capabilities(),"budget":allowance,"executors":executors,"local_compute":execution::available(),"local_tools":execution::bench::labels(&execution::bench::advertised()),"passive":passive,"projects":projects,"follows":follows,"background_errors":errors,"background_retries":retries,"can_follow":std::env::var_os("PA_DISCOVERY_WORKER").is_some(),"news":news,"rooms":rooms,"active":self.db.active,"project":self.db.project}))
     }
     fn history(&mut self, ready: bool) -> Result<()> {
         self.history_for(ready, None, None)
@@ -397,7 +402,7 @@ impl Session {
             .flatten();
         let detail = discovery::results::detail(&self.db.db, view.result)?;
         let starting = self.advance.contains(&active) || (job.is_none() && self.reserved(active));
-        self.notify(json!({"event":"history","result_detail":detail,"margins":margin::list(&self.db.db,active)?,"stage":stage,"activation":activation,"folder":folder,"project":self.db.project,"stopping":job.is_some_and(|g|g.stop.is_some()),"turns":turns,"jump":jump,
+        self.notify(json!({"event":"history","history_graph":1,"result_detail":detail,"margins":margin::list(&self.db.db,active)?,"stage":stage,"activation":activation,"folder":folder,"project":self.db.project,"stopping":job.is_some_and(|g|g.stop.is_some()),"turns":turns,"jump":jump,
       "active":active,"more":more,"newer":through>0,"writable":folder=="inbox","bookmark":offset,"anchor":anchor,"ratio":ratio,"depth":depth,"queued":queued,"queue_stamp":queue::stamp(&self.db.db,active)?,"queue_paused":queued>0 && !starting && job.is_none_or(|g|!self.chain.contains(&g.seq)),
       "generation":job.map(|g|g.seq),"refresh":!ready}))?;
         if self.views.contains_key(&self.current) {
@@ -405,7 +410,7 @@ impl Session {
         }
         self.notify(self.db.library()?)?;
         if ready {
-            self.notify(json!({"event":"ready","model":MODEL,"online":self.online,"modelClosed":self.model_closed,
+            self.notify(json!({"event":"ready","capabilities":capabilities(),"model":MODEL,"online":self.online,"modelClosed":self.model_closed,
                 "push":self.push.is_some() && self.views.get(&self.current).is_some_and(|v|v.paired && v.presence.mobile)}))?;
         }
         Ok(())
@@ -473,6 +478,7 @@ impl Session {
                 || !self.pending.is_empty()
                 || self.runs.busy()
                 || self.archive_job.is_some();
+            history_graph::tick(&self.db.db)?;
             match self.lab.poll(&self.db.db, &self.runs, foreground) {
                 Ok(true) => self.refresh(0)?,
                 Ok(false) => {}
@@ -820,6 +826,30 @@ impl Session {
             }
         }
         match op {
+            "history_graph" => {
+                let mut result =
+                    history_graph::command(&self.db.db, self.db.project, self.db.active, v);
+                result["key"] = json!(v["key"].as_str().filter(|s| s.len() <= 80));
+                let changed = result["ok"] == true
+                    && matches!(
+                        v["action"].as_str(),
+                        Some("adopt" | "correct" | "restore" | "split" | "link" | "unlink")
+                    );
+                self.notify(result)?;
+                if changed {
+                    let notice =
+                        json!({"event":"graph_changed","project":self.db.project}).to_string();
+                    for (id, view) in &mut self.views {
+                        if *id != client
+                            && view.project == self.db.project
+                            && !view.device.is_empty()
+                        {
+                            view.deliver(notice.clone())
+                        }
+                    }
+                    self.updated.push(0);
+                }
+            }
             "workroom" => self.workroom_command(v)?,
             "lab" => {
                 let paired = self.views[&client].paired || self.listener.is_none();

@@ -20,6 +20,7 @@ mod page_clip;
 mod progress;
 mod follow;
 mod allowance;
+mod origins;
 mod search;
 mod caret;
 mod receipts;
@@ -69,7 +70,7 @@ fn user_turn(text: &str, anchor: slint::SharedString) -> Turn {
     first.mine = true;
     transcript::turn(first, parts.collect())
 }
-slint::slint! { #[edition = "1.19"] import {Chat, ScreenEdge, Peer, Message, Room,FindingWork, Asset, Note, Cue, Turn, Equation, Run, CodeBand, LayoutResult, Pick, Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow, WindowDesk, PageClip} from "src/chat.slint"; export {Chat,ScreenEdge,Peer,Message,Room,FindingWork,Asset,Note,Cue,Turn,Equation,Run,CodeBand, LayoutResult,Pick,Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow, WindowDesk, PageClip} }
+slint::slint! { #[edition = "1.19"] import {OriginEntry,OriginPage,Chat, ScreenEdge, Peer, Message, Room,FindingWork, Asset, Note, Cue, Turn, Equation, Run, CodeBand, LayoutResult, Pick, Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow, WindowDesk, PageClip} from "src/chat.slint"; export {OriginEntry,OriginPage,Chat,ScreenEdge,Peer,Message,Room,FindingWork,Asset,Note,Cue,Turn,Equation,Run,CodeBand, LayoutResult,Pick,Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow, WindowDesk, PageClip} }
 include!("direct.rs");
 fn hit_anchor(turns:&[Turn],seq:i64,kind:i64,phrase:&str)->Option<(slint::SharedString,f32)> {
     let prefix=format!("{seq}/");
@@ -77,7 +78,7 @@ fn hit_anchor(turns:&[Turn],seq:i64,kind:i64,phrase:&str)->Option<(slint::Shared
     let mut most=0;
     for item in turns.iter().filter(|item|item.first.anchor.starts_with(&prefix)){
         let msg=&item.first;
-        if matches!(msg.kind.as_str(),"trace"|"calculation"|"export"|"progress") || kind==2 && msg.mine || kind==1 && !msg.mine {continue;}
+        if matches!(msg.kind.as_str(),"origin"|"trace"|"calculation"|"export"|"progress") || kind==2 && msg.mine || kind==1 && !msg.mine {continue;}
         let text=std::iter::once(msg.body.to_string()).chain(item.rest.iter().map(|r|r.body.to_string()))
             .collect::<Vec<_>>().join("\n").to_lowercase();
         let positions=phrase.split_whitespace().filter_map(|term|text.find(&term.to_lowercase())).collect::<Vec<_>>();
@@ -149,6 +150,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     flow::install(ui);
     follow::install(ui);
     allowance::install(ui);
+    origins::install(ui);
     if cfg!(feature="surface-lab") {
         #[cfg(feature="surface-lab")]
         surface_fixture::load(ui);
@@ -182,7 +184,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     });
     ui.on_manage(move |op, id, text| {
         let Some(ui) = weak.upgrade() else { return };
-        let (op,text)=if op=="jump" {
+        let original=op=="original";
+        let (op,text)=if original{("locate".into(),text)}else if op=="jump" {
             let n=text.trim().parse::<i64>().ok().filter(|n| *n>0);
             if n.is_none() || (ui.get_paged() && n.unwrap_or_default()>i64::from(ui.get_last_part())) {
                 let msg=if ui.get_paged() {format!("请输入 1 到 {} 的页码。",ui.get_last_part())} else {"行号从 1 开始，请输入整数。".to_owned()};
@@ -250,11 +253,11 @@ fn install_chat(ui: &Chat) -> slint::Timer {
             ui.set_finding(false);
         }
         if op=="search" || op=="locate" {
-            request["trash"]=json!(ui.get_search_trash());
+            request["trash"]=json!(!original&&ui.get_search_trash());
             if op=="search" {request["related"]=json!(ui.get_related());}
             if op=="locate" {
                 let seq=text.split_once(':').and_then(|(n,_)|n.parse::<i32>().ok());
-                *needle.borrow_mut()=if text.ends_with(":0") {
+                *needle.borrow_mut()=if original||text.ends_with(":0") {
                     String::new()
                 } else {
                     ui.get_matches().iter()
@@ -424,6 +427,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     }
                     Some("feedback_changed") => ui.set_feedback_notice("反馈或跟进范围已变化。请核对后再选。".into()),
                     Some("work_ack")=>follow::receive(&ui,&v),
+                    Some("history_graph")=>origins::receive(&ui,&v),
+                    Some("graph_changed")=>origins::expired(&ui,"另一台设备更新了记录，请查看最新依据。"),
                     Some("budget")=>allowance::update(&ui,&v["budget"]),
                     Some("personal_changed") if v["room"]==ui.get_active() && ui.get_previewing() && ui.get_evidence() => {
                         ui.invoke_close_reference();
@@ -571,6 +576,9 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_result_body("".into());
                         ui.set_scopes(Default::default());
                         allowance::update(&ui,&Value::Null);
+                        ui.set_can_origins(false);
+                        ui.set_can_budget(false);
+                        ui.set_origin_page(Default::default());
                         ui.set_disabled_device(!changed);
                         ui.set_pair_issue(false);
                         ui.invoke_clear_settings();
@@ -765,6 +773,14 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     Some("progress")=>progress::receive(&ui,&v),
                     Some("executors")=>compute::refresh(&ui,&v),
                     Some("index") => {
+                        ui.set_can_origins(v["capabilities"]["history_graph"]==1);
+                        ui.set_can_budget(v["capabilities"]["budget"]==1);
+                        let origin=ui.get_origin_page();
+                        if origin.opened && (v["active"]!=origin.room||!ui.get_can_origins()){
+                            ui.set_origin_page(Default::default());
+                        }else if origin.opened && origin.ticket.is_empty() && v["history_changes"]!=origin.invalidations{
+                            origins::expired(&ui,"可用来源已变化，请重新查看。");
+                        }
                         compute::refresh(&ui,&v);
                         inbox.index(&ui,&v);
                         ui.set_unread_elsewhere(v["rooms"].as_array().is_some_and(|rows|rows.iter().any(|r|
@@ -920,7 +936,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                             _ => "",
                         }.into());
                         ui.set_scopes(Rc::new(VecModel::from(scopes)).into());
-                        allowance::update(&ui,&v["budget"]);
+                        if ui.get_can_budget(){allowance::update(&ui,&v["budget"]);}
                         rooms.push(Room { kind: 4, ..Default::default() });
                         rooms.extend(groups.remove(&0).unwrap_or_default());
                         let mut ranks = std::collections::HashMap::new();
@@ -989,7 +1005,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_generation(v["generation"].as_i64().unwrap_or_default() as i32);
                         let folder=v["folder"].as_str().unwrap_or(if v["writable"]==true {"inbox"} else {"archive"});
                         ui.invoke_display_folder(folder.into(),entering || v["reattach"]==true);
-                        if switched || folder=="trash" {ui.set_viewing_task(0);} else {progress::refresh(&ui);}
+                        if switched || folder=="trash" {ui.set_viewing_task(0);ui.set_origin_page(Default::default());} else {progress::refresh(&ui);}
                         ui.set_writable(v["writable"] == true);
                         margin::update(&ui,&v["margins"],0);
                         ui.set_more(v["more"] == true);
@@ -1040,6 +1056,14 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                                 }
                                 activity.anchor=format!("{seq}/progress").into();
                                 history.push(response(activity));
+                            }
+                            if folder!="trash" && !row["progress"].is_object() && row["state"]=="complete"
+                                && (row["prompt"]==""||!row["trace"].is_string()) && v["history_graph"]==1 {
+                                let mut entry=message(false,"这次依据");
+                                entry.kind="origin".into();
+                                entry.asset=seq as i32;
+                                entry.anchor=format!("{seq}/origin").into();
+                                history.push(response(entry));
                             }
                             if row["memory_conflict"]==true {
                                 history.push(response(message(false,"记忆已有更新，这次没有覆盖。如需再改，请说明现在以哪条为准。")));

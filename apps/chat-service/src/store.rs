@@ -128,6 +128,7 @@ impl Store {
             crate::work::schema(&tx)?;
             crate::execution::schema(&tx)?;
             crate::budget::schema(&tx)?;
+            crate::history_graph::schema(&tx)?;
             tx.pragma_update(None, "user_version", 4)?;
             tx.commit()?;
         }
