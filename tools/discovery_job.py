@@ -7,7 +7,7 @@ import sys
 import time
 
 from explore import ask, sourced, public_host
-from memory_discovery import plan, open_reader, RECALL
+from memory_discovery import plan, open_reader, RECALL, NoProgress
 from notification_review import review
 
 FIND = """按公开检索词自主联网研究，查阅原始来源。这里收集有独立价值的候选，不作个人通知决定。
@@ -88,6 +88,9 @@ if __name__ == "__main__":
     from pathlib import Path
     with open_reader(binary, db, int(project)) as reader, sqlite3.connect(
             Path(db).resolve().as_uri()+"?mode=ro", uri=True) as connection:
+        # Retain usage on an interrupted lookup without publishing drafts.
+        calls = []
+
         def authorized_call(prompt, payload, live):
             grant = connection.execute("SELECT revision FROM follows WHERE project=? AND allowed=1",
                                        (int(project),)).fetchone()
@@ -95,6 +98,12 @@ if __name__ == "__main__":
                     or connection.execute("SELECT 1 FROM turns WHERE state='running' LIMIT 1").fetchone()):
                 # The owner polls again when the foreground task yields.
                 raise SystemExit(75)
-            return ask(prompt, payload, live)
+            result = ask(prompt, payload, live)
+            calls.append(result[2])
+            return result
 
-        print(json.dumps(from_inbox(reader, json.load(sys.stdin), authorized_call)))
+        try:
+            outcome = from_inbox(reader, json.load(sys.stdin), authorized_call)
+        except NoProgress:
+            outcome = dict(paused="history", usage=calls)
+        print(json.dumps(outcome))

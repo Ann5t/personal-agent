@@ -576,7 +576,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_more(false);
                         ui.set_newer(false);
                         ui.set_configured(false);
-                        ui.set_retry_needed(false);
+                        ui.set_retry_hint(Default::default());
                         ui.set_unread_elsewhere(false);
                         ui.set_subscribed(false);
                         ui.set_long_answer(false);
@@ -745,7 +745,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         let mut assistant = Vec::new();
                         ui.set_configured(v["can_follow"]==true);
                         ui.set_subscribed(v["follows"].as_array().is_some_and(|items|!items.is_empty()));
-                        let scope = |id:i32,title:&str| {
+                        let (mut paused,mut delayed)=(false,false);
+                        let mut scope = |id:i32,title:&str| {
                             let mut row=Room {
                                 id, title:title.into(),
                                 followed:v["follows"].as_array().is_some_and(|items|items.iter().any(|x|x==id)),
@@ -754,12 +755,17 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                             if row.followed && v["can_follow"]==true {
                                 if let Some(delay)=v["background_retries"].as_array().and_then(|items|items.iter().find(|x|x["project"]==id)){
                                     row.retry_ticket=delay["ticket"].as_str().unwrap_or_default().into();
-                                    row.excerpt=if row.retry_ticket.is_empty() {
+                                    paused |= delay["paused"]==true;
+                                    delayed |= delay["paused"]!=true;
+                                    row.excerpt=if delay["paused"]==true {
+                                        "重复阅读，已暂停".into()
+                                    } else if row.retry_ticket.is_empty() {
                                         "已安排重试".into()
                                     } else {
                                         format!("检查失败 {} 次",delay["attempts"].as_u64().unwrap_or(1)).into()
                                     };
                                 }else if v["background_errors"].as_array().is_some_and(|items|items.iter().any(|x|x==id)){
+                                    delayed=true;
                                     row.excerpt="检查失败，将自动重试".into();
                                 }
                             }
@@ -852,7 +858,12 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                             });
                             if folder=="inbox" {rooms.extend(children);}
                         }
-                        ui.set_retry_needed(scopes.iter().any(|s|!s.excerpt.is_empty()));
+                        ui.set_retry_hint(match (paused,delayed) {
+                            (true,true) => "失败的检查会自动重试。暂停的检查会等到有新内容，你也可以立即重试。",
+                            (true,false) => "助手反复读到了相同内容。有新内容时会继续，你也可以立即重试。",
+                            (false,true) => "检查失败后，助手会在空闲时自动重试。",
+                            _ => "",
+                        }.into());
                         ui.set_scopes(Rc::new(VecModel::from(scopes)).into());
                         rooms.push(Room { kind: 4, ..Default::default() });
                         rooms.extend(groups.remove(&0).unwrap_or_default());

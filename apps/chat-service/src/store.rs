@@ -92,6 +92,14 @@ impl Store {
         CREATE TABLE IF NOT EXISTS seen(device TEXT,room INTEGER,seq INTEGER,PRIMARY KEY(device,room));
         CREATE INDEX IF NOT EXISTS seen_by_room ON seen(room,seq);")?;
         crate::discovery::schema(&db)?;
+        // Older stores kept failed reviews after the owner stopped following
+        // a project. Do not offer a retry the server would have to refuse.
+        db.execute(
+            "UPDATE source_tasks SET state='indexed' WHERE state IN ('unreviewed','stalled')
+            AND NOT EXISTS(SELECT 1 FROM assets a JOIN follows f ON f.project=a.project
+            WHERE a.id=source_tasks.asset AND a.room IS NULL AND f.allowed=1)",
+            [],
+        )?;
         crate::recall::schema(&db)?;
         crate::progress::schema(&db)?;
         crate::queue::schema(&db)?;

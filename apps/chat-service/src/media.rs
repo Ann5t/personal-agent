@@ -1,6 +1,6 @@
 //! Project audio and explicitly submitted public URLs. Keep inferred notes out of source text.
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     fs,
     io::{Read, Write},
@@ -13,6 +13,12 @@ use std::{
 
 pub fn init(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS source_tasks(asset INTEGER PRIMARY KEY,source TEXT NOT NULL,state TEXT NOT NULL,notes TEXT NOT NULL DEFAULT '[]');
+ CREATE TABLE IF NOT EXISTS review_pages(asset INTEGER PRIMARY KEY, started INTEGER NOT NULL, checked TEXT NOT NULL);
+ CREATE TRIGGER IF NOT EXISTS clear_review AFTER UPDATE OF state ON source_tasks
+ WHEN NEW.state NOT IN ('review','stalled') BEGIN DELETE FROM review_pages WHERE asset=OLD.asset; END;
+ CREATE TRIGGER IF NOT EXISTS drop_review AFTER DELETE ON source_tasks BEGIN
+   DELETE FROM review_pages WHERE asset=OLD.asset;
+ END;
  CREATE TABLE IF NOT EXISTS seen_notes(asset INTEGER,idx INTEGER,PRIMARY KEY(asset,idx));
  CREATE TRIGGER IF NOT EXISTS drop_seen AFTER DELETE ON assets BEGIN DELETE FROM seen_notes WHERE asset=old.id; END;
  CREATE TABLE IF NOT EXISTS recordings(asset INTEGER,idx INTEGER,data BLOB NOT NULL,PRIMARY KEY(asset,idx));
@@ -69,6 +75,17 @@ pub fn start(path: PathBuf, done: mpsc::Sender<()>) -> Result<mpsc::Sender<()>> 
     thread::spawn(move || {
         while rx.recv().is_ok() {
             while let Ok((id, source, state)) = next_task(&db) {
+                // A chat turn can start during a multi-page review. Leave
+                // extraction available and do not start another model request.
+                if state == "review" && foreground(&db).unwrap_or(true) {
+                    if matches!(
+                        rx.recv_timeout(Duration::from_secs(2)),
+                        Err(mpsc::RecvTimeoutError::Disconnected)
+                    ) {
+                        return;
+                    }
+                    continue;
+                }
                 if process(&db, id, &source, &state).is_err()
                     && mark_failure(&db, id, &state).is_err()
                 {
@@ -82,6 +99,14 @@ pub fn start(path: PathBuf, done: mpsc::Sender<()>) -> Result<mpsc::Sender<()>> 
     });
     Ok(tx)
 }
+fn foreground(db: &Connection) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM turns WHERE state='running')",
+        [],
+        |r| r.get(0),
+    )
+}
+
 fn next_task(db: &Connection) -> rusqlite::Result<(i64, String, String)> {
     db.query_row(
         "SELECT asset,source,state FROM source_tasks WHERE state IN ('extract','review')
@@ -190,18 +215,15 @@ fn process(db: &Connection, id: i64, source: &str, state: &str) -> Result<()> {
             [id],
             |row| row.get(0),
         )?;
-        if !crate::discovery::allowed(db, project) {
+        let Some((version, checked)) = begin_review(db, id, project)? else {
             db.execute(
-                "UPDATE source_tasks SET state='indexed' WHERE asset=? AND state='review'",
-                [id],
+                "UPDATE source_tasks SET state='indexed' WHERE asset=? AND state='review'
+                 AND NOT EXISTS(SELECT 1 FROM follows WHERE project=? AND allowed=1)",
+                params![id, project],
             )?;
             return Ok(());
-        }
-        let version: i64 = db.query_row(
-            "SELECT revision FROM follows WHERE project=? AND allowed=1",
-            [project],
-            |r| r.get(0),
-        )?;
+        };
+        fs::write(temp.path().join("checkpoint.json"), checked)?;
         command
             .env("PA_SCOPE_REVISION", version.to_string())
             .env("PA_CHECK_SCOPE", "1")
@@ -228,6 +250,9 @@ fn process(db: &Connection, id: i64, source: &str, state: &str) -> Result<()> {
         ensure!(output.status.success(), "review failed");
         let reply: serde_json::Value = serde_json::from_slice(&output.stdout)?;
         crate::discovery::record_usage("material_usage", &reply["usage"]);
+        if let Some(cause) = reply["paused"].as_str() {
+            return pause_review(db, id, project, version, cause, &reply["progress"]);
+        }
         let notes = reply["notes"].as_array().context("missing notes")?;
         db.execute(
             "UPDATE source_tasks SET state='done',notes=? WHERE asset=? AND state='review'
@@ -238,8 +263,58 @@ fn process(db: &Connection, id: i64, source: &str, state: &str) -> Result<()> {
     Ok(())
 }
 
+// A worker may only update the row opened under its grant. Withdrawal
+// deletes it. A new grant cannot recreate the old worker's starting stamp.
+fn begin_review(db: &Connection, id: i64, project: i64) -> Result<Option<(i64, String)>> {
+    Ok(db
+        .query_row(
+            "INSERT INTO review_pages(asset,started,checked)
+         SELECT a.id,f.revision,'{}' FROM follows f JOIN assets a ON a.project=f.project
+         JOIN source_tasks s ON s.asset=a.id WHERE a.id=? AND a.room IS NULL
+         AND f.project=? AND f.allowed=1 AND s.state='review'
+         ON CONFLICT(asset) DO UPDATE SET started=excluded.started RETURNING started,checked",
+            params![id, project],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
+// Retain only verified, document-only pages across new chat turns. Never
+// cache user history or a proposed reminder. A stall applies only to the
+// conversation revision on which the model actually got stuck.
+fn pause_review(
+    db: &Connection,
+    id: i64,
+    project: i64,
+    version: i64,
+    cause: &str,
+    progress: &serde_json::Value,
+) -> Result<()> {
+    ensure!(
+        matches!(cause, "history" | "foreground") && progress.is_object(),
+        "review pause"
+    );
+    let tx = db.unchecked_transaction()?;
+    let saved = tx.execute(
+        "UPDATE review_pages SET checked=? WHERE asset=? AND started=?
+        AND EXISTS(SELECT 1 FROM follows f JOIN assets a ON a.project=f.project
+        JOIN source_tasks s ON s.asset=a.id WHERE a.id=review_pages.asset AND a.room IS NULL
+        AND f.project=? AND f.allowed=1 AND s.state='review')",
+        params![serde_json::to_string(progress)?, id, version, project],
+    )?;
+    if saved == 1 && cause == "history" {
+        tx.execute(
+            "UPDATE source_tasks SET state='stalled' WHERE asset=?
+            AND EXISTS(SELECT 1 FROM follows WHERE project=? AND revision=?)",
+            params![id, project, version],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 pub fn playable(db: &Connection, id: i64) -> Result<bool> {
-    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM source_tasks WHERE asset=?1 AND state IN ('review','done','unreviewed') AND (source='audio' OR EXISTS(SELECT 1 FROM recordings WHERE asset=?1)))",[id],|r|r.get(0))?)
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM source_tasks WHERE asset=?1 AND state IN ('indexed','review','done','unreviewed','stalled') AND (source='audio' OR EXISTS(SELECT 1 FROM recordings WHERE asset=?1)))",[id],|r|r.get(0))?)
 }
 
 pub fn clip(path: PathBuf, id: i64, seconds: u32) -> Result<Vec<u8>> {
@@ -261,6 +336,66 @@ pub fn clip(path: PathBuf, id: i64, seconds: u32) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn checkpoints_cannot_outlive_their_source_or_grant() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = crate::store::Store::open(dir.path())?;
+        s.project_select(-1, "出行")?;
+        let project = s.project;
+        let id = s.upload("时间表.txt", true)?;
+        let text = "午后去码头";
+        s.append(id, text.as_bytes())?;
+        s.finish_upload(id, text.len() as i64)?;
+        crate::ingest::build(&s.db, id)?;
+        let db = &s.db;
+        let count = || {
+            db.query_row("SELECT count(*) FROM review_pages", [], |r| {
+                r.get::<_, i64>(0)
+            })
+        };
+        let version = || {
+            db.query_row(
+                "SELECT revision FROM follows WHERE project=?",
+                [project],
+                |r| r.get::<_, i64>(0),
+            )
+        };
+        let progress = serde_json::json!({"part":[{"line":1,"quote":"码头","text":"码头"}]});
+        crate::discovery::authorize(db, project, true)?;
+        let initial = version()?;
+        assert_eq!(begin_review(db, id, project)?, Some((initial, "{}".into())));
+        db.execute(
+            "UPDATE follows SET revision=revision+1 WHERE project=?",
+            [project],
+        )?;
+        pause_review(db, id, project, initial, "foreground", &progress)?;
+        assert_eq!(count()?, 1);
+        pause_review(db, id, project, initial, "history", &progress)?;
+        assert_eq!(next_task(db)?.0, id);
+        let (now, checked) = begin_review(db, id, project)?.unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&checked)?,
+            progress
+        );
+        pause_review(db, id, project, now, "history", &progress)?;
+        assert!(next_task(db).is_err());
+        crate::discovery::authorize(db, project, false)?;
+        assert_eq!(count()?, 0);
+        crate::discovery::authorize(db, project, true)?;
+        pause_review(db, id, project, initial, "history", &progress)?;
+        assert_eq!(count()?, 0);
+        assert_eq!(next_task(db)?.0, id);
+        let (current, empty) = begin_review(db, id, project)?.unwrap();
+        assert_eq!(empty, "{}");
+        pause_review(db, id, project, now, "history", &progress)?;
+        assert_eq!(begin_review(db, id, project)?.unwrap().1, "{}");
+        assert_eq!(next_task(db)?.0, id);
+        pause_review(db, id, project, current, "history", &progress)?;
+        assert_eq!(count()?, 1);
+        db.execute("DELETE FROM assets WHERE id=?", [id])?;
+        assert_eq!(count()?, 0);
+        Ok(())
+    }
     #[test]
     fn review_preserves_line_numbers_after_unindexed_blank_blocks() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -303,6 +438,7 @@ mod tests {
                 .contains("[00:12] Exam")
         );
         assert_eq!(s.bytes(id)?, b"audio");
+        crate::discovery::authorize(&s.db, s.project, true)?;
         mark_failure(&s.db, id, "review")?;
         assert!(
             s.preview(id, "1")?["text"]
@@ -311,6 +447,32 @@ mod tests {
                 .contains("Intro")
         );
         assert!(playable(&s.db, id)?);
+        crate::discovery::authorize(&s.db, s.project, false)?;
+        assert_eq!(
+            s.db.query_row("SELECT state FROM source_tasks WHERE asset=?", [id], |r| {
+                r.get::<_, String>(0)
+            })?,
+            "indexed"
+        );
+        assert_eq!(s.preview(id, "1")?["audio"], true);
+        assert!(next_task(&s.db).is_err());
+        s.db.execute(
+            "UPDATE source_tasks SET state='unreviewed' WHERE asset=?",
+            [id],
+        )?;
+        let project = s.project;
+        drop(s);
+        let mut s = crate::store::Store::open(home.path())?;
+        s.project_select(project, "")?;
+        assert_eq!(
+            s.db.query_row("SELECT state FROM source_tasks WHERE asset=?", [id], |r| {
+                r.get::<_, String>(0)
+            })?,
+            "indexed"
+        );
+        assert_eq!(s.preview(id, "1")?["audio"], true);
+        crate::discovery::authorize(&s.db, s.project, true)?;
+        assert_eq!(next_task(&s.db)?.2, "review");
         s.db.execute("INSERT INTO recordings VALUES(?,1,x'00')", [id])?;
         s.db.execute("INSERT INTO seen_notes VALUES(?,0)", [id])?;
         s.discard(id)?;

@@ -252,6 +252,7 @@ pub fn library(ui: &Chat, v: &Value) {
             Some("done") => "",
             Some("unreadable") => "读取失败 · 已保留原件",
             Some("unreviewed") => "可阅读 · 整理失败",
+            Some("stalled") => "可阅读 · 重复核对已暂停",
             Some("text") => "",
             Some("indexing") => "正在解析",
             Some("original") if f["pages"].as_i64().unwrap_or_default() > 0 => {
@@ -307,7 +308,7 @@ pub fn library(ui: &Chat, v: &Value) {
             source: f["source"].as_str().unwrap_or_default().into(),
             copies: f["copies"].as_i64().unwrap_or(1) as i32,
             shared: f["shared"] == true,
-            retry: matches!(f["state"].as_str(), Some("unreadable" | "unreviewed")),
+            retry: matches!(f["state"].as_str(), Some("unreadable" | "unreviewed" | "stalled")),
             notes: Rc::new(VecModel::from(notes)).into(),
             id: f["id"].as_i64().unwrap_or_default() as i32,
             parsing: f["parsing"] == true,

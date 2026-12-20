@@ -350,22 +350,37 @@ if __name__=="__main__":
             sys.stdout.buffer.write(clip(Recording(db, int(sys.argv[3])), int(sys.argv[4])))
     elif sys.argv[1]=="project":
         from project_review import project_review
-        from memory_discovery import open_reader
+        from memory_discovery import open_reader, NoProgress
         with open_reader(os.environ["PA_MEMORY_READER"], sys.argv[2], int(sys.argv[3])) as reader, \
                 sqlite3.connect(Path(sys.argv[2]).resolve().as_uri()+"?mode=ro", uri=True) as db:
             project, asset = int(sys.argv[3]), int(sys.argv[4])
             usage = []
 
             revision = int(os.environ["PA_SCOPE_REVISION"])
+            cache = Path("checkpoint.json")
+            checkpoint = json.loads(cache.read_text(encoding="utf8")) if cache.exists() else {}
+
+            class YieldReview(Exception):
+                pass
 
             def checked_ask(prompt, data):
                 if not review_is_current(db, project, asset, revision):
-                    raise ValueError("review scope changed")
+                    raise YieldReview
+                if db.execute("SELECT 1 FROM turns WHERE state='running' LIMIT 1").fetchone():
+                    raise YieldReview
                 return ask(prompt, data, usage)
 
-            result = project_review(db, project, asset, Path("text").read_bytes().decode("utf8"),
-                                    checked_ask, reader)
-            print(json.dumps(dict(notes=result, usage=usage), ensure_ascii=False))
+            try:
+                result = project_review(db, project, asset, Path("text").read_bytes().decode("utf8"),
+                                        checked_ask, reader, checkpoint)
+                if not review_is_current(db, project, asset, revision):
+                    raise YieldReview
+                outcome = dict(notes=result, usage=usage)
+            except NoProgress:
+                outcome = dict(paused="history", usage=usage, progress=checkpoint)
+            except YieldReview:
+                outcome = dict(paused="foreground", usage=usage, progress=checkpoint)
+            print(json.dumps(outcome, ensure_ascii=False))
     elif sys.argv[1]=="review":
         print(json.dumps(review(Path("text").read_text(encoding="utf8")), ensure_ascii=False))
     else:

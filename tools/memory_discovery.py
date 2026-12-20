@@ -33,6 +33,10 @@ PAGING = """
 目录按新到旧排列，仅是预览。若有 catalog_next 或 result_next，将其对象原样作为下一次请求（可另加 carry）可继续浏览，直到该字段消失。也可重新搜索、按编号回读或按 position 从某条发言中的字符位置跳读。只能引用实际读到的 text，不能引用目录或猜测未读部分。"""
 
 
+class NoProgress(ValueError):
+    """The history reader is revisiting old evidence without advancing."""
+
+
 class HistoryWindow:
     """Only the current page is sent to the model. All original text stays reachable."""
     page_size = 12000
@@ -40,9 +44,27 @@ class HistoryWindow:
     def __init__(self, reader, data):
         self.reader = reader
         self.read = {}
+        self.previews = set()
+        self.repeats = 0
         self.fill(data, {}, "catalog")
 
+    def _passage(self, key, start, end):
+        # Keep the union of what the model actually saw. A skipped interval
+        # must stay a gap, even if the model jumps backwards to an earlier page.
+        spans = self.read.setdefault(key, [])
+        if start >= end or any(a <= start and b >= end for a, b in spans):
+            return False
+        merged = []
+        for left, right in sorted([*spans, (start, end)]):
+            if merged and merged[-1][1] >= left:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], right))
+            else:
+                merged.append((left, right))
+        spans[:] = merged
+        return True
+
     def fill(self, data, request, field="result"):
+        advanced = False
         ids, query = request.get("ids", []), request.get("query", "")
         index, pos = request.get("index", 0), request.get("position", 0)
         if (not isinstance(ids, list) or not all(type(i) is int and i > 0 for i in ids)
@@ -65,14 +87,18 @@ class HistoryWindow:
                     raise ValueError("invalid history position")
                 if pos or end < len(text):
                     row.update(position=pos, length=len(text), text=text[pos:end])
-                self.read.setdefault(row["id"], []).append((pos, end))
+                advanced |= self._passage(row["id"], pos, end)
                 remaining -= end - pos
                 if end < len(text):
                     page.append(row)
                     pos = end
                     break
             else:
-                remaining -= len(row.get("preview", ""))
+                preview = (row["id"], row.get("preview", ""))
+                if preview not in self.previews:
+                    self.previews.add(preview)
+                    advanced = True
+                remaining -= len(preview[1])
             page.append(row)
             remaining -= 48
             pos = 0
@@ -82,6 +108,15 @@ class HistoryWindow:
             data[field + "_next"] = dict(ids=ids, query=query, index=index, position=pos)
         if field != "catalog":
             data["carry"] = request.get("carry", "")
+            # Re-reading is useful for comparison. Never count changing the
+            # query, cursor or scratch notes as evidence by itself.
+            self.repeats = 0 if advanced else self.repeats + 1
+            if self.repeats >= 3:
+                raise NoProgress("no new history")
+            if self.repeats:
+                data["progress_warning"] = "没有读到新内容。请改查其他原文、按下一页继续，或根据已有依据结束。"
+            else:
+                data.pop("progress_warning", None)
 
 
 FEEDBACK = """feedback 中的 message 是本范围已有消息数组的下标，从 0 开始。useful 表示用户认为这条有用，less 表示希望减少类似打扰。少推不等于停用整个项目，也不排除已有计划发生实质改变时的必要提醒。只打开或未反馈不能推断偏好。不要把私人原话或反馈传给网络搜索。"""
@@ -118,6 +153,8 @@ def assert_source(reader, read, ref):
         raise ValueError("missing or changed evidence")
     if isinstance(read, dict):
         spans = sorted(read[ref["id"]])
+        if not spans:
+            raise ValueError("unread evidence")
         left, right = spans[0]
         for start, end in spans[1:]:
             if start > right:

@@ -110,7 +110,7 @@ pub(super) fn set_grant(tx: &Connection, project: i64, value: bool) -> Result<()
             )?;
         } else if !value {
             tx.execute(
-                "UPDATE source_tasks SET state='indexed' WHERE state='review'
+                "UPDATE source_tasks SET state='indexed' WHERE state IN ('review','stalled','unreviewed')
                 AND asset IN (SELECT id FROM assets WHERE project=? AND room IS NULL)",
                 [project],
             )?;
@@ -208,7 +208,13 @@ fn publish(db: &mut Connection, project: i64, expected: &str, out: &Value) -> Re
     Ok(changed)
 }
 
-fn pass(db: &mut Connection, project: i64, worker: &str, before: &str) -> Result<bool> {
+enum Pass {
+    Quiet,
+    Updated,
+    Paused,
+}
+
+fn pass(db: &mut Connection, project: i64, worker: &str, before: &str) -> Result<Pass> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
     let state = db
         .query_row(
@@ -222,7 +228,7 @@ fn pass(db: &mut Connection, project: i64, worker: &str, before: &str) -> Result
             .as_ref()
             .is_some_and(|(due, old)| old == before && due.is_none_or(|at| at > now))
     {
-        return Ok(false);
+        return Ok(Pass::Quiet);
     }
     let history = feedback::inbox(db, project)?;
     let mut child =
@@ -253,12 +259,23 @@ fn pass(db: &mut Connection, project: i64, worker: &str, before: &str) -> Result
     serde_json::to_writer(child.stdin.take().context("input")?, &history)?;
     let output = child.wait_with_output()?;
     if output.status.code() == Some(75) || stamp(db, project)? != before {
-        return Ok(false);
+        return Ok(Pass::Quiet);
     }
     ensure!(output.status.success(), "discovery failed");
     let report: Value = serde_json::from_slice(&output.stdout)?;
     record_usage("discovery_usage", &report["usage"]);
-    publish(db, project, before, &report)
+    if report["paused"] == "history" {
+        return Ok(if retry::paused(db, project, before)? {
+            Pass::Paused
+        } else {
+            Pass::Quiet
+        });
+    }
+    Ok(if publish(db, project, before, &report)? {
+        Pass::Updated
+    } else {
+        Pass::Quiet
+    })
 }
 
 pub fn record_usage(event: &'static str, usage: &Value) {
@@ -276,7 +293,8 @@ fn pending(db: &Connection) -> Result<Vec<i64>> {
     let mut q=db.prepare("SELECT f.project FROM follows f LEFT JOIN exploration e ON e.project=f.project
         WHERE f.allowed=1 AND (e.project IS NULL OR e.stamp!=CAST(f.revision AS TEXT) OR e.due<=unixepoch())
           AND NOT EXISTS(SELECT 1 FROM turns WHERE state='running')
-          AND NOT EXISTS(SELECT 1 FROM discovery_failures d WHERE d.project=f.project AND d.retry_at>unixepoch())
+          AND NOT EXISTS(SELECT 1 FROM discovery_failures d WHERE d.project=f.project
+            AND (d.retry_at>unixepoch() OR d.stalled_at=f.revision))
         ORDER BY coalesce(e.due,0),f.project")?;
     Ok(q.query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?)
@@ -300,19 +318,19 @@ pub fn start(path: std::path::PathBuf) -> Receiver<()> {
                         continue;
                     };
                     match pass(&mut db, project, &worker, &before) {
-                        Ok(changed) => {
+                        Ok(outcome) => {
                             diagnostics::record(
-                                if changed {
-                                    "discovery_published"
-                                } else {
-                                    "discovery_quiet"
+                                match outcome {
+                                    Pass::Paused => "discovery_paused",
+                                    Pass::Updated => "discovery_updated",
+                                    Pass::Quiet => "discovery_quiet",
                                 },
                                 None,
                                 None,
                                 Some(start.elapsed().as_millis() as u64),
                                 None,
                             );
-                            if changed && tx.send(()).is_err() {
+                            if !matches!(outcome, Pass::Quiet) && tx.send(()).is_err() {
                                 return;
                             }
                         }

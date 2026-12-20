@@ -386,7 +386,7 @@ export component Chat inherits Window {
  in property<[Room]> inbox;
  in property<[Room]> scopes;
  in property<bool> configured;
- in property<bool> retry-needed;
+ in property<string> retry-hint;
  in property<bool> subscribed;
  in-out property<string> feedback-notice;
  private property<bool> show-assistant;
@@ -1390,7 +1390,7 @@ export component Chat inherits Window {
     assistant:=AssistantFeed {
         visible:root.show-assistant;
         entries:root.inbox;scopes:root.scopes;configured:root.configured;subscribed:root.subscribed;
-        retry-needed:root.retry-needed;
+        retry-hint:root.retry-hint;
         retry(id,ticket)=>{root.manage("retry_discovery",id,ticket);}
         notice <=> root.feedback-notice;
         react(id,revision,value)=>{root.feedback-notice="";root.manage("feedback",id,revision+":"+value);}

@@ -18,7 +18,8 @@ export component AssistantFeed inherits Rectangle {
     callback read(int);
     callback choose(int,bool);
     callback retry(int,string);
-    in property<bool> retry-needed;
+    in property<string> retry-hint;
+    private property<bool> retry-needed:root.retry-hint!="";
     callback react(int,int,string);
     in-out property<string> notice;
     private property<int> rating;
@@ -121,8 +122,9 @@ export component AssistantFeed inherits Rectangle {
                         padding-top:14px;alignment:start;
                         Text {text:root.configured ? "所选对话和资料会交给当前模型。助手按需使用公开关键词联网，发现值得留意的事才会提醒你。" : "当前服务端没有安装后台探索组件。";
                             wrap:word-wrap;color:Ink.dim;font-size:14px;}
+                        if root.retry-needed:Rectangle {height:8px;}
                         if root.retry-needed:Text {
-                            text:"检查失败后，助手会在空闲时自动重试。";
+                            text:root.retry-hint;
                             color:Ink.warning;wrap:word-wrap;font-size:14px;
                         }
                         Rectangle {height:14px;}

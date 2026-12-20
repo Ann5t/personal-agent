@@ -1259,7 +1259,9 @@ impl Session {
             "retry_source" => {
                 let tx = self.db.db.unchecked_transaction()?;
                 ensure!(tx.execute("UPDATE source_tasks SET state=CASE state WHEN 'unreadable' THEN 'extract' ELSE 'review' END
-                    WHERE asset=?1 AND state IN ('unreadable','unreviewed') AND EXISTS(SELECT 1 FROM assets WHERE id=?1 AND room IS NULL AND project=?2)",
+                    WHERE asset=?1 AND state IN ('unreadable','unreviewed','stalled')
+                    AND (state='unreadable' OR EXISTS(SELECT 1 FROM follows WHERE project=?2 AND allowed=1))
+                    AND EXISTS(SELECT 1 FROM assets WHERE id=?1 AND room IS NULL AND project=?2)",
                     rusqlite::params![id,self.db.project])?==1,"no failed source");
                 tx.execute(
                     "UPDATE assets SET kind='processing' WHERE id=? AND kind='original'",

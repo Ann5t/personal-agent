@@ -6,6 +6,29 @@ from project_review import decide, extract_facts, project_review
 
 
 class ProjectReviewTests(unittest.TestCase):
+    def test_resume_reuses_only_checked_facts_for_unchanged_batches(self):
+        from project_review import extract_facts
+        text = "甲" * 24000 + "\n最后一页"
+        pages, calls = {}, []
+
+        def ask(prompt, rows):
+            calls.append(list(rows))
+            line, value = next(iter(rows.items()))
+            return [dict(line=int(line), text="线索", quote=value[:2], extra="丢弃"),
+                    dict(line=1, text="摘要", quote="不在原文里")]
+
+        first = extract_facts(text, ask, pages)
+        self.assertEqual(2, len(first))
+        self.assertNotIn("丢弃", str(pages))
+        self.assertNotIn("不在原文里", str(pages))
+        self.assertEqual(extract_facts(text, ask, pages), first)
+        self.assertEqual(calls, [["1"], ["2"]])
+        extract_facts(text.replace("最后", "补充"), ask, pages)
+        self.assertEqual(calls, [["1"], ["2"], ["2"]])
+        # A stale or malformed local entry cannot authorize a new quote.
+        next(iter(pages.values()))[0]["quote"] = "没有这句话"
+        self.assertEqual(len(extract_facts(text, ask, pages)), 1)
+
     def test_new_evidence_ids_survive_filtering_and_uncertainty_never_retires(self):
         facts = [dict(line=2, quote="北门"), dict(line=6, quote="西门")]
         guesses = [
