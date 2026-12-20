@@ -8,7 +8,7 @@ pub(super) fn enough(free: u64, total: u64, extra: u64) -> bool {
         .saturating_add(8 * MIB)
         .saturating_add(extra)
 }
-pub(super) fn ready(db: &str, bytes: u64) -> bool {
+pub(in crate::execution) fn ready(db: &str, bytes: u64) -> bool {
     let Some(parent) = Path::new(db).parent() else {
         return false;
     };

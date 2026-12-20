@@ -1,4 +1,56 @@
 use super::*;
+#[test]
+fn one_manual_inspection_needs_neither_a_discovery_nor_a_follow_grant() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut store = Store::open(temp.path())?;
+    store
+        .db
+        .execute("INSERT INTO devices VALUES('desk','desktop',0,0)", [])?;
+    store.device = "desk".into();
+    let seq = store.begin("source", "我的方案有没有遗漏？")?;
+    let room = store.active;
+    store.finish(seq, "提议 A", "complete")?;
+    let v = json!({"id":room,"action":"assign","source":seq,"manual":true,"revision":0,
+        "key":"once","scope":"看看遗漏的假设"});
+    let first = inspection(&store.db, room)?;
+    assert_eq!(first["source"], seq);
+    assert!(first["can_assign"] == true);
+    let mut s = Session::new(store, mpsc::channel().1);
+    s.online = true;
+    manual(&s.db, room, &v)?;
+    manual(&s.db, room, &v)?;
+    let mut stale = v.clone();
+    stale["key"] = json!("other");
+    assert!(manual(&s.db, room, &stale).is_err());
+    s.next_check(temp.path())?;
+    s.acknowledge(temp.path(), json!({"id":1,"result":{"thread":{"id":"a"}}}))?;
+    s.acknowledge(temp.path(), json!({"id":2,"result":{"turn":{"id":"task"}}}))?;
+    s.acknowledge(temp.path(),json!({"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"task","delta":"缺少边界情况"}}))?;
+    s.acknowledge(temp.path(),json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"task","status":"completed"}}}))?;
+    assert_eq!(inspection(&s.db.db, room)?["state"], "done");
+    assert_eq!(
+        s.db.db.query_row(
+            "SELECT count(*) FROM turns WHERE room=? AND prompt='' AND reply LIKE '%缺少边界情况%'",
+            [room],
+            |r| r.get::<_, i64>(0)
+        )?,
+        1
+    );
+    assert_eq!(
+        s.db.db.query_row(
+            "SELECT (SELECT count(*) FROM discoveries)+(SELECT count(*) FROM follows)",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        0
+    );
+    let next = s.db.begin("source", "下一个问题")?;
+    s.db.finish(next, "提议 B", "complete")?;
+    stale["revision"] = inspection(&s.db.db, room)?["revision"].clone();
+    assert!(manual(&s.db, room, &stale).is_err());
+    assert_eq!(inspection(&s.db.db, room)?["source"], next);
+    Ok(())
+}
 fn seeded() -> Result<(tempfile::TempDir, Store, i64)> {
     let tmp = tempfile::tempdir()?;
     let s = Store::open(tmp.path())?;

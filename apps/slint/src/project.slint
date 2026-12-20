@@ -10,6 +10,7 @@ export struct Asset {
     edition:int,stamp:int,current:bool,previous:bool,shareable:bool,
 }
 export struct FindingWork {
+    manual:bool,source:int,
     item:int,room:int,revision:int,step:int,title:string,label:string,scope:string,
     watching:bool,active:bool,normal:bool,stopping:bool,allowed:bool,waiting:bool,can-assign:bool,
 }

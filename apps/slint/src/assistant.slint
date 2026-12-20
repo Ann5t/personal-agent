@@ -10,6 +10,12 @@ export component AssistantFeed inherits Rectangle {
     private property<bool> filtering;
     callback arrange(FindingWork,string);
     in property<[Room]> scopes;
+    in property<int> quota-floor;
+    in property<string> quota-label;
+    in property<string> quota-detail;
+    in property<bool> quota-known;
+    private property<bool> showing-budget;
+    callback quota-change(int);
     in property<bool> available;
     in property<bool> configured;
     in property<bool> subscribed;
@@ -33,6 +39,7 @@ export component AssistantFeed inherits Rectangle {
     retry-guard:=Timer {running:false;interval:550ms;triggered=>{self.stop();}}
     background:Ink.paper;
     private property<bool> editing;
+    changed editing=>{root.showing-budget=false;if root.editing && root.available {root.quota-change(-1);}}
     private property<length> side:max(8px,(self.width - root.inset-left - root.inset-right - 680px)/2);
     changed visible=>{if !self.visible {self.editing=false;self.rating=0;self.notice="";}}
     public function back()->bool{
@@ -175,6 +182,36 @@ export component AssistantFeed inherits Rectangle {
                     }
                     if root.editing:VerticalLayout {
                         padding-top:14px;alignment:start;
+                        Text {text:"日常工作优先";color:Ink.text;font-weight:600;font-size:16px;}
+                        Rectangle {height:8px;}
+                        Text {text:root.quota-label+"。你交办的事照常处理。";color:Ink.dim;wrap:word-wrap;font-size:14px;}
+                        Text {text:"在原对话点「核对」能只查一次，结果会回到那里。";color:Ink.dim;wrap:word-wrap;font-size:14px;}
+                        HorizontalLayout {
+                            height:Ink.target;spacing:6px;
+                            Tool {label:root.showing-budget?"收起详情":"余量与预留";selected:root.showing-budget;
+                                go=>{root.showing-budget=!root.showing-budget;}}
+                            Tool {label:"刷新";muted:true;enabled:root.available;go=>{root.quota-change(-1);}}
+                            Rectangle {horizontal-stretch:1;}
+                        }
+                        if root.showing-budget:VerticalLayout {
+                            spacing:8px;padding-top:8px;padding-bottom:12px;
+                            Text {text:"为日常工作至少留 "+root.quota-floor+"%";font-weight:600;color:Ink.text;font-size:15px;}
+                            HorizontalLayout {
+                                spacing:3px;alignment:start;height:Ink.target;
+                                for n in [25,50,75,100]:Tool {
+                                    label:n+"%";selected:root.quota-floor==n;enabled:root.available && root.quota-known;
+                                    go=>{root.quota-change(n);}
+                                }
+                            }
+                            Text {text:root.quota-detail!=""?root.quota-detail:"暂时没有可核对的套餐窗口。";
+                                wrap:word-wrap;color:Ink.text;font-size:14px;}
+                            Text {text:"来源为主服务登录的 Codex 账号，按主服务时间显示。各项都按该窗口总量计算。预留也会参考待办和近 30 天的正常用量。一次核对按同类最大消耗再加 2 个百分点估计，联网或较长输入还需另查。其他客户端仍可同时使用这个账号。";
+                                wrap:word-wrap;color:Ink.dim;font-size:13px;}
+                        }
+                        Rectangle {height:1px;background:Ink.rule;}
+                        Rectangle {height:14px;}
+                        Text {text:"允许留意的内容";color:Ink.text;font-weight:600;font-size:16px;}
+                        Rectangle {height:8px;}
                         Text {text:root.configured ? "所选对话和资料会交给当前模型。助手按需使用公开关键词联网，发现值得留意的事才会提醒你。" : "当前服务端没有安装后台探索组件。";
                             wrap:word-wrap;color:Ink.dim;font-size:14px;}
                         if root.retry-needed:Rectangle {height:8px;}
@@ -184,7 +221,7 @@ export component AssistantFeed inherits Rectangle {
                         }
                         Rectangle {height:14px;}
                         for s[i] in root.scopes:Rectangle {
-                            height:Ink.target + (s.excerpt!="" ? 26px : 12px);
+                            height:Ink.target + (s.excerpt!="" || s.needle!="" ? 26px : 12px);
                             background:press.pressed ? Ink.active-row : !Ink.touch && press.has-hover ? Ink.soft : transparent;
                             border-radius:9px;
                             animate background {duration:Ink.speed;}
@@ -195,6 +232,7 @@ export component AssistantFeed inherits Rectangle {
                                 VerticalLayout {horizontal-stretch:1;alignment:center;spacing:3px;
                                     Text {text:s.title;color:Ink.text;font-size:15px;overflow:elide;}
                                     if s.excerpt!="":Text {text:s.excerpt;color:Ink.warning;font-size:12px;overflow:elide;}
+                                    if s.excerpt=="" && s.needle!="":Text {text:s.needle;color:Ink.dim;font-size:12px;overflow:elide;}
                                 }
                                 if s.retry-ticket!="":Rectangle {width:78px;}
                                 Rectangle {width:20px;
@@ -207,7 +245,7 @@ export component AssistantFeed inherits Rectangle {
                             }
                             press:=TouchArea {
                                 enabled:root.available && root.configured;mouse-cursor:pointer;
-                                accessible-role:checkbox;accessible-label:s.title+(s.excerpt!="" ? "，"+s.excerpt : "");accessible-checked:s.followed;
+                                accessible-role:checkbox;accessible-label:s.title+"，"+(s.excerpt!="" ? s.excerpt : s.needle);accessible-checked:s.followed;
                                 accessible-action-default=>{if self.enabled {root.choose(s.id,!s.followed);}}
                                 clicked=>{
                                     let gap=self.width - self.mouse-x;

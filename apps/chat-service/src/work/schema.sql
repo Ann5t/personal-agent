@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS work_steps(
  scope TEXT NOT NULL, source_revision INTEGER NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('normal','spare')),
  state TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 0, issued INTEGER, ended INTEGER,
  created INTEGER NOT NULL DEFAULT(unixepoch()), output INTEGER, reason TEXT NOT NULL DEFAULT '',
- until_event TEXT NOT NULL DEFAULT 'one_check', charge TEXT);
+ until_event TEXT NOT NULL DEFAULT 'one_check', charge TEXT, basis INTEGER);
 CREATE UNIQUE INDEX IF NOT EXISTS work_one_active ON work_steps(item) WHERE ended IS NULL;
 CREATE INDEX IF NOT EXISTS work_by_item ON work_steps(item,id);
 CREATE INDEX IF NOT EXISTS work_waiting ON work_steps(mode,state,id) WHERE ended IS NULL;
@@ -28,11 +28,14 @@ CREATE INDEX IF NOT EXISTS work_action_subject ON work_actions(item);
 CREATE VIEW IF NOT EXISTS work_visible AS
  SELECT w.* FROM work_items w JOIN rooms r ON r.id=w.room JOIN turns t ON t.seq=w.source AND t.room=w.room
  WHERE r.folder='inbox' AND NOT EXISTS(SELECT 1 FROM project_state p WHERE p.project=w.project AND p.folder!='inbox')
+ AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=w.source)
  AND NOT EXISTS(SELECT 1 FROM source_news n WHERE n.room=w.room AND n.retired=1);
 CREATE VIEW IF NOT EXISTS work_allowed AS
- SELECT s.id,s.item,s.attempt,s.mode,w.project,w.room,w.source,s.device,s.scope,s.state
+ SELECT s.id,s.item,s.attempt,s.mode,w.project,w.room,w.source,s.device,s.scope,s.state,s.basis
  FROM work_steps s JOIN work_visible w ON w.id=s.item JOIN devices d ON d.id=s.device AND d.revoked=0
  WHERE s.ended IS NULL AND s.state IN ('queued','running','returning') AND
+ (s.basis IS NULL OR EXISTS(SELECT 1 FROM turns t WHERE t.room=w.room AND t.seq=s.basis AND t.state='complete'
+   AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=s.basis))) AND
  (s.mode='normal' OR (w.watching AND EXISTS(SELECT 1 FROM follows f WHERE f.project=w.project AND f.allowed=1)));
 
 -- Scope changes never turn a stale request back into permission to run.
@@ -54,6 +57,11 @@ CREATE TRIGGER IF NOT EXISTS work_move AFTER UPDATE OF folder,project ON rooms
  UPDATE work_steps SET state='interrupted',reason='对话位置已变，需重新确认',ended=unixepoch()
  WHERE ended IS NULL AND item IN (SELECT id FROM work_items WHERE room=OLD.id);
  UPDATE work_items SET revision=revision+1,watching=0,watcher='' WHERE room=OLD.id;
+ UPDATE work_items SET project=NEW.project WHERE room=OLD.id AND NOT EXISTS(SELECT 1 FROM discoveries WHERE room=OLD.id);
+END;
+CREATE TRIGGER IF NOT EXISTS work_lost_reference AFTER INSERT ON stale_personal BEGIN
+ UPDATE work_steps SET state='interrupted',reason='原依据已撤回',ended=unixepoch()
+ WHERE ended IS NULL AND (basis=NEW.turn OR item IN (SELECT id FROM work_items WHERE source=NEW.turn));
 END;
 CREATE TRIGGER IF NOT EXISTS work_close_project AFTER UPDATE OF folder ON project_state
  WHEN NEW.folder!='inbox' BEGIN

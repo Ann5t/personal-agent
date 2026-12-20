@@ -125,7 +125,8 @@ def prepare_copy(db, *, restored=False):
             row[1] for row in db.execute("pragma table_info(attention)")
         }:
             db.execute("update attention set destination=null, delivered=coalesce(delivered,unixepoch())")
-        for table in ("discovery_receipts", "push_dispatch", "drafts_owner", "automatic_workers", "enrolled", "executors", "devices", "seen"):
+        for table in ("discovery_receipts", "push_dispatch", "drafts_owner", "automatic_workers", "enrolled", "executors", "devices", "seen",
+                      "quota_runtime", "quota_policy", "quota_workers", "quota_holds", "quota_calls", "quota_samples", "quota_deferred"):
             if table in tables:
                 db.execute(f"delete from {table}")
         if restored:

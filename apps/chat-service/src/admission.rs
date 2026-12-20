@@ -171,6 +171,7 @@ impl Pending {
             s.offer_window(room, seq, client, &mut input);
         }
         self.room = room;
+        let _ = crate::budget::observe_turn(&s.db.db, seq, serde_json::to_vec(&input)?.len());
         self.issue(
             s,
             "turn/start",
@@ -410,6 +411,9 @@ impl Session {
     }
 
     pub(super) fn acknowledge(&mut self, work: &Path, m: Value) -> Result<()> {
+        if self.budget_event(&m)? {
+            return Ok(());
+        }
         if self.margin_model(work, &m)? {
             return Ok(());
         }

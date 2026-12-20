@@ -8,7 +8,7 @@ import sys
 import time
 
 from explore import ask, sourced, public_host
-from memory_discovery import plan, open_reader, RECALL, NoProgress
+from memory_discovery import plan, open_reader, RECALL, NoProgress, metered, NoAllowance
 from notification_review import review
 
 FIND = """按公开检索词自主联网研究，查阅原始来源。这里收集有独立价值的候选，不作个人通知决定。
@@ -107,7 +107,7 @@ if __name__ == "__main__":
                     or connection.execute("SELECT 1 FROM turns WHERE state='running' LIMIT 1").fetchone()):
                 # The owner polls again when the foreground task yields.
                 raise SystemExit(75)
-            result = ask(prompt, payload, live)
+            result = metered(reader.quota, ask, prompt, payload, live)
             calls.append(result[2])
             return result
 
@@ -119,4 +119,6 @@ if __name__ == "__main__":
             outcome = from_inbox(reader, json.load(sys.stdin), authorized_call, already_delivered=delivered)
         except NoProgress:
             outcome = dict(paused="history", usage=calls)
+        except NoAllowance:
+            outcome = dict(paused="quota", usage=calls)
         print(json.dumps(outcome))

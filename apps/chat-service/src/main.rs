@@ -2,6 +2,7 @@
 mod admission;
 mod archive;
 mod attention;
+mod budget;
 #[path = "../../diagnostics.rs"]
 mod diagnostics;
 mod discovery;
@@ -91,6 +92,8 @@ struct View {
     through: Option<i64>,
 }
 struct Session {
+    budget: budget::Monitor,
+    next_idle_check: Instant,
     listener: Option<std::net::SocketAddr>,
     push: Option<push::Channel>,
     runs: execution::Pool,
@@ -133,6 +136,8 @@ impl View {
 impl Session {
     fn new(db: Store, rx: Receiver<Event>) -> Self {
         Self {
+            budget: budget::Monitor::default(),
+            next_idle_check: Instant::now(),
             listener: None,
             push: None,
             runs: execution::Pool::default(),
@@ -283,6 +288,8 @@ impl Session {
             if r["assistant"] == true {
                 r["results"] = discovery::results::list(&self.db.db, id)?;
                 r["work"] = work::status(&self.db.db, id)?;
+            } else if id == self.db.active {
+                r["work"] = work::inspection(&self.db.db, id)?;
             }
             r["running"] = json!(self.jobs.values().any(|g| g.room == id));
             let last: Option<i64> = seen.query_row([id], |r| r.get(0))?;
@@ -321,7 +328,8 @@ impl Session {
             None
         };
         let executors = self.runs.workers.targets(&self.db.db)?;
-        self.notify(json!({"event":"index","executors":executors,"local_compute":execution::available(),"local_tools":execution::bench::labels(&execution::bench::advertised()),"passive":passive,"projects":projects,"follows":follows,"background_errors":errors,"background_retries":retries,"can_follow":std::env::var_os("PA_DISCOVERY_WORKER").is_some(),"news":news,"rooms":rooms,"active":self.db.active,"project":self.db.project}))
+        let allowance = budget::details(&self.db.db)?;
+        self.notify(json!({"event":"index","budget":allowance,"executors":executors,"local_compute":execution::available(),"local_tools":execution::bench::labels(&execution::bench::advertised()),"passive":passive,"projects":projects,"follows":follows,"background_errors":errors,"background_retries":retries,"can_follow":std::env::var_os("PA_DISCOVERY_WORKER").is_some(),"news":news,"rooms":rooms,"active":self.db.active,"project":self.db.project}))
     }
     fn history(&mut self, ready: bool) -> Result<()> {
         self.history_for(ready, None, None)
@@ -449,6 +457,14 @@ impl Session {
         loop {
             self.expire(false)?;
             self.expire_margins(false)?;
+            let busy = self.margins.busy()
+                || !self.jobs.is_empty()
+                || !self.pending.is_empty()
+                || self.runs.busy()
+                || self.archive_job.is_some()
+                || self.lab.busy()
+                || self.workroom.busy();
+            self.budget_tick(busy)?;
             self.next_check(work)?;
             self.archive_poll()?;
             self.poll_workrooms()?;
@@ -873,6 +889,7 @@ impl Session {
                 }
                 self.history(true)?;
             }
+            "quota_refresh" | "quota_policy" => self.budget_request(v)?,
             "follow" => {
                 ensure!(
                     std::env::var_os("PA_DISCOVERY_WORKER").is_some()
@@ -1731,6 +1748,10 @@ impl Session {
                 self.stage(seq, "retry", None)?;
             }
             Some("item/started") if p["turnId"] == g.turn && p["item"]["type"] == "webSearch" => {
+                let _ = self.db.db.execute(
+                    "UPDATE quota_calls SET category='search' WHERE ticket=?",
+                    [format!("turn/{seq}")],
+                );
                 self.stage(seq, "web", None)?;
                 diagnostics::record("web_started", None, Some(seq), None, None);
             }

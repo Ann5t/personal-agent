@@ -406,6 +406,12 @@ export component Chat inherits Window {
  in property<[Room]> inbox;
  in property<[Room]> watched-items;
  in property<FindingWork> current-work;
+ in property<int> quota-floor;
+ in property<int> quota-revision;
+ in property<string> quota-label;
+ in property<string> quota-detail;
+ in property<string> quota-scope;
+ callback quota-change(int);
  in-out property<FindingWork> work-sheet;
  in-out property<bool> assigning;
  in-out property<string> work-notice;
@@ -978,8 +984,9 @@ export component Chat inherits Window {
      }
      if !root.on-project:Text {text:root.library && root.project>0 ? root.active-project.title : root.fresh && root.pane-height>410px && root.draft=="" ? "" : root.project>0 && root.main-width<=590px && root.active==0 ? root.active-project.title : root.title-text;overflow:elide;horizontal-alignment:left;vertical-alignment:center;font-size:15px;font-weight:600;color:Ink.text;horizontal-stretch:1;}
      if !root.library && root.active>0 && root.current-work.item>0 && root.active==root.current-work.room:Tool {
-        label:root.current-work.waiting?"待确认":root.current-work.normal?"已交办":root.current-work.watching?"已关注":"跟进";
-        selected:root.current-work.watching || root.current-work.active;go=>{root.arrange(root.current-work,"panel");}
+        label:root.current-work.waiting?"待确认":root.current-work.normal?"已交办":root.current-work.manual?"核对":root.current-work.watching?"已关注":"跟进";
+        selected:root.current-work.watching || root.current-work.active;
+        go=>{root.arrange(root.current-work,root.current-work.manual && !root.current-work.active?"assign":"panel");}
      }
      if !Pick.selected && (!root.follow || root.newer) && !root.library:Tool {
         visible:root.newer || view.content-height + view.content-y > view.visible-height + 2px;
@@ -1449,6 +1456,8 @@ export component Chat inherits Window {
    Rectangle {
     visible:root.show-assistant;assistant-focus:=FocusScope {}
     assistant:=AssistantFeed {
+        quota-floor:root.quota-floor;quota-label:root.quota-label;quota-detail:root.quota-detail;
+        quota-known:root.quota-scope!="";quota-change(value)=>{root.quota-change(value);}
         watched:root.watched-items;
         arrange(item,action)=>{root.arrange(item,action);}
         visible:root.show-assistant;

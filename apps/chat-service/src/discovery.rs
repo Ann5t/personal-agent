@@ -262,39 +262,45 @@ fn pass(db: &mut Connection, project: i64, worker: &str, before: &str) -> Result
         return Ok(Pass::Quiet);
     }
     let history = feedback::inbox(db, project)?;
-    let mut child =
-        Command::new(std::env::var_os("PA_DISCOVERY_PYTHON").unwrap_or_else(|| "python".into()))
-            .env_remove("OPENAI_API_KEY")
-            .env_remove("CODEX_API_KEY")
-            .env_remove("CODEX_ACCESS_TOKEN")
-            .env_remove("MINERU_TOKEN")
-            .env("PA_CHECK_SCOPE", "1")
-            .env(
-                "PA_LAB_FORMAT",
-                if crate::execution::lab::active(db, project) && crate::execution::available() {
-                    crate::execution::lab::FORMAT
-                } else {
-                    ""
-                },
-            )
-            .env("PA_SCOPE_REVISION", before)
-            .arg("-B")
-            .arg(worker)
-            .arg(std::env::current_exe()?)
-            .arg(db.path().context("path")?)
-            .arg(project.to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
+    let mut command =
+        Command::new(std::env::var_os("PA_DISCOVERY_PYTHON").unwrap_or_else(|| "python".into()));
+    let guard = budget::Review::open(db, project, before.parse()?, 0, &mut command)?;
+    let mut child = command
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("CODEX_API_KEY")
+        .env_remove("CODEX_ACCESS_TOKEN")
+        .env_remove("MINERU_TOKEN")
+        .env("PA_CHECK_SCOPE", "1")
+        .env(
+            "PA_LAB_FORMAT",
+            if crate::execution::lab::active(db, project) && crate::execution::available() {
+                crate::execution::lab::FORMAT
+            } else {
+                ""
+            },
+        )
+        .env("PA_SCOPE_REVISION", before)
+        .arg("-B")
+        .arg(worker)
+        .arg(std::env::current_exe()?)
+        .arg(db.path().context("path")?)
+        .arg(project.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
     serde_json::to_writer(child.stdin.take().context("input")?, &history)?;
     let output = child.wait_with_output()?;
+    drop(guard);
     if output.status.code() == Some(75) || stamp(db, project)? != before {
         return Ok(Pass::Quiet);
     }
     ensure!(output.status.success(), "discovery failed");
     let report: Value = serde_json::from_slice(&output.stdout)?;
     record_usage("discovery_usage", &report["usage"]);
+    if report["paused"] == "quota" {
+        return Ok(Pass::Quiet);
+    }
     if report["paused"] == "history" {
         return Ok(if retry::paused(db, project, before)? {
             Pass::Paused
@@ -341,7 +347,9 @@ pub fn start(path: std::path::PathBuf) -> Receiver<()> {
             let _ = db.busy_timeout(Duration::from_secs(5));
             loop {
                 for project in pending(&db).unwrap_or_default() {
-                    if !pending(&db).unwrap_or_default().contains(&project) {
+                    if !pending(&db).unwrap_or_default().contains(&project)
+                        || !budget::worker_ready(&db, project, 0).unwrap_or(false)
+                    {
                         continue;
                     }
                     let start = Instant::now();

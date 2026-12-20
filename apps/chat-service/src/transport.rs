@@ -202,6 +202,7 @@ fn serve(dir: &Path, address: Option<&str>) -> Result<()> {
         let input = c.stdout.take().context("model stdout")?;
         thread::spawn(move || pump(input, tx, Event::Model, Event::ModelClosed));
         session.online = session.login().is_ok();
+        session.budget = crate::budget::Monitor::connected();
     }
     crate::diagnostics::record(
         if session.online {

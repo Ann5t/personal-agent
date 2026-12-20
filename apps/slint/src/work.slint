@@ -25,7 +25,7 @@ export component FindingPanel inherits Rectangle {
             padding-top:8px;padding-bottom:8px;padding-left:16px;padding-right:14px;spacing:4px;
             HorizontalLayout {
                 height:Ink.target;
-                Text {text:root.assigning?"只交办一步":"跟进安排";color:Ink.text;font-size:18px;
+                Text {text:root.item.manual?"核对这轮问答":root.assigning?"只交办一步":"跟进安排";color:Ink.text;font-size:18px;
                     font-weight:600;vertical-alignment:center;horizontal-stretch:1;}
                 Tool {label:"关闭";muted:true;go=>{root.close();}}
             }
@@ -43,12 +43,12 @@ export component FindingPanel inherits Rectangle {
                     if root.item.waiting:Text {text:"正在等待主服务确认";color:Ink.dim;font-size:14px;}
                     if !root.item.waiting && !root.assigning:VerticalLayout {
                         spacing:4px;
-                        if !root.item.watching && !root.item.normal && !root.item.stopping:Tool {
+                        if !root.item.manual && !root.item.watching && !root.item.normal && !root.item.stopping:Tool {
                             label:"替我跟进，有结果告诉我";wide:true;selected:true;
                             go=>{root.choose("watch","");}
                         }
                         if root.item.can-assign:Tool {wide:true;label:"现在交办";go=>{root.specify();}}
-                        if root.item.normal && !root.item.stopping:Tool {
+                        if !root.item.manual && root.item.normal && !root.item.stopping:Tool {
                             label:"交回空闲跟进，保留关注";wide:true;selected:true;go=>{root.choose("return","");}
                         }
                         if root.item.watching && !root.item.stopping:Tool {
@@ -60,14 +60,14 @@ export component FindingPanel inherits Rectangle {
                         if root.item.active && !root.item.stopping:Tool {
                             label:"停止任务";wide:true;go=>{root.choose("stop","");}
                         }
-                        if !root.item.allowed:Text {
+                        if !root.item.manual && !root.item.allowed:Text {
                             text:"跟进范围尚未开放。关注会保留，开放前不会自动调查。";
                             color:Ink.dim;font-size:13px;wrap:word-wrap;
                         }
                     }
                     if root.assigning && !root.item.waiting && root.item.can-assign:VerticalLayout {
                         spacing:10px;
-                        Text {text:"核对已有内容，找出依据、反例和缺口。完成后"+(root.item.watching?"仍只用余量跟进。":"就停。");
+                        Text {text:root.item.manual?"只查最近一轮已完成的问答，结果放回这里。使用正常额度，不开启后台跟进。":"核对已有内容，找出依据、反例和缺口。完成后"+(root.item.watching?"仍只用余量跟进。":"就停。");
                             color:Ink.dim;font-size:14px;wrap:word-wrap;}
                         Rectangle {
                             height:max(44px,Ink.target);border-radius:7px;

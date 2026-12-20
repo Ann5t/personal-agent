@@ -1,0 +1,285 @@
+use super::*;
+fn seeded() -> Result<(tempfile::TempDir, Store)> {
+    let tmp = tempfile::tempdir()?;
+    let s = Store::open(tmp.path())?;
+    discovery::authorize(&s.db, 0, true)?;
+    Ok((tmp, s))
+}
+fn limits(now: i64, short: f64, long: f64) -> Book {
+    let mut b = Book::default();
+    b.begin(1, now);
+    b.full(
+        &json!({"ordinaryUsageAllowed":true,"accountId":"account-a",
+        "rateLimits":{"limitId":"codex","spendControlReached":false,
+        "primary":{"usedPercent":short,"resetsAt":now+6000,"windowDurationMins":120},
+        "secondary":{"usedPercent":long,"resetsAt":now+80000,"windowDurationMins":1440}}}),
+        1,
+        now,
+    );
+    b
+}
+fn evidence(db: &Connection, b: &Book) -> Result<()> {
+    for i in 1..=3 {
+        for w in &b.windows {
+            db.execute("INSERT INTO quota_samples(ticket,account,bucket,label,length,category,bytes,points,observed,ordinary)
+                VALUES(?,?,?,?,?,'review',8192,1,?,1)",params![i,b.account,w.limit,w.label,w.minutes,b.observed])?;
+        }
+    }
+    Ok(())
+}
+fn enable(db: &Connection, b: &Book, now: i64) -> Result<()> {
+    db.execute(
+        "UPDATE quota_runtime SET book=?,beat=?,busy=0,resource_ok=1,blocked=0",
+        params![b.snapshot().to_string(), now],
+    )?;
+    Ok(())
+}
+#[test]
+fn every_window_needs_headroom_and_normal_requests_bypass_uncertain_estimates() -> Result<()> {
+    let (_tmp, s) = seeded()?;
+    let db = &s.db;
+    let at = now();
+    let b = limits(at, 4., 90.);
+    enable(db, &b, at)?;
+    assert!(!assess(db, "review", 130, at)?.allowed);
+    observe_turn(db, 17, 130)?;
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM quota_calls WHERE mode='ordinary'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        1
+    );
+    db.execute("DELETE FROM quota_calls", [])?;
+    db.execute("DELETE FROM quota_holds", [])?;
+    evidence(db, &b)?;
+    let short = assess(db, "review", 130, at)?;
+    assert!(!short.allowed);
+    assert_eq!(short.rows.len(), 2);
+    let b = limits(at, 2., 2.);
+    enable(db, &b, at)?;
+    assert!(assess(db, "review", 130, at)?.allowed);
+    assert!(!assess(db, "search", 130, at)?.allowed);
+    assert!(!assess(db, "review", 130, at + 6001)?.allowed);
+    Ok(())
+}
+#[test]
+fn only_one_worker_can_take_the_last_share_and_expiry_is_not_a_refund() -> Result<()> {
+    let (tmp, s) = seeded()?;
+    let db = &s.db;
+    let at = now();
+    let b = limits(at, 41., 41.);
+    enable(db, &b, at)?;
+    evidence(db, &b)?;
+    let mut handles = vec![];
+    for id in 1..=2 {
+        let path = tmp.path().join("chat.sqlite3");
+        handles.push(std::thread::spawn(move || -> Result<bool> {
+            let db = Connection::open(path)?;
+            let tx = immediate(&db)?;
+            let started = reserve(&tx, &format!("t{id}"), "review", 130, "", at)?.is_some();
+            tx.commit()?;
+            Ok(started)
+        }));
+    }
+    let mut started = 0;
+    for h in handles {
+        started += usize::from(h.join().unwrap()?);
+    }
+    assert_eq!(started, 1);
+    let next = limits(at + 5, 1., 1.);
+    assert_eq!(in_flight(db, &next, &next.windows[0])?, 100.);
+    db.execute("UPDATE quota_calls SET state='unknown',closed=?", [at])?;
+    assert!(!assess(db, "review", 130, at + 1)?.allowed);
+    assert!(!assess(db, "review", 130, at + 5000)?.allowed);
+    let mut fresh = b.clone();
+    fresh.observed = at + 65;
+    for w in &mut fresh.windows {
+        w.observed = fresh.observed
+    }
+    reconcile(db, &fresh, at + 65)?;
+    enable(db, &fresh, at + 65)?;
+    assert!(assess(db, "review", 130, at + 65)?.allowed);
+    Ok(())
+}
+#[test]
+fn user_work_and_spending_elsewhere_interrupt_idle_admission() -> Result<()> {
+    let (_tmp, mut s) = seeded()?;
+    let at = now();
+    let b = limits(at, 1., 2.);
+    enable(&s.db, &b, at)?;
+    evidence(&s.db, &b)?;
+    let seq = s.begin("urgent", "我现在要做的事")?;
+    assert!(!assess(&s.db, "review", 120, at)?.allowed);
+    s.finish(seq, "好的", "complete")?;
+    let newer = limits(at, 11., 12.);
+    publish_book(&s.db, &b, &newer, at, true)?;
+    assert!(!assess(&s.db, "review", 120, at)?.allowed);
+    Ok(())
+}
+
+#[test]
+fn credential_only_works_for_the_current_scope_and_exit_keeps_unconfirmed_charges() -> Result<()> {
+    let (_tmp, s) = seeded()?;
+    let at = now();
+    let db = &s.db;
+    let b = limits(at, 10., 10.);
+    enable(db, &b, at)?;
+    evidence(db, &b)?;
+    let mut command = std::process::Command::new("not-executed");
+    let guard = Review::open(db, 0, 1, 0, &mut command)?;
+    let key = command
+        .get_envs()
+        .find(|e| e.0 == "PA_REVIEW_TICKET")
+        .unwrap()
+        .1
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let req = json!({"quota":"claim","size":200,"kind":"review"});
+    assert!(worker::claim(db, "foreign", 0, &req, |_| true).is_err());
+    assert!(worker::claim(db, &key, 3, &req, |_| true).is_err());
+    assert!(worker::claim(db, &key, 0, &req, |_| false)?["lease"].is_null());
+    let first = worker::claim(db, &key, 0, &req, |_| true)?["lease"].clone();
+    assert!(first.is_string());
+    assert!(worker::claim(db, &key, 0, &req, |_| true)?["lease"].is_null());
+    let receipt = json!({"quota":"finish","lease":first,"state":"spent","usage":{"output_tokens":7,"text":"private"}});
+    assert_eq!(worker::claim(db, &key, 0, &receipt, |_| true)?["ok"], true);
+    assert_eq!(worker::claim(db, &key, 0, &receipt, |_| true)?["ok"], false);
+    assert!(worker::claim(db, &key, 0, &req, |_| true)?["lease"].is_string());
+    drop(guard);
+    assert!(worker::claim(db, &key, 0, &req, |_| true).is_err());
+    assert_eq!(in_flight(db, &b, &b.windows[0])?, 6.);
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM quota_calls WHERE state='unknown'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        1
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT usage FROM quota_calls WHERE state='spent'",
+            [],
+            |r| r.get::<_, String>(0)
+        )?,
+        r#"{"output_tokens":7}"#
+    );
+    let _guard = Review::open(db, 0, 1, 0, &mut command)?;
+    let key = command
+        .get_envs()
+        .next()
+        .unwrap()
+        .1
+        .unwrap()
+        .to_str()
+        .unwrap();
+    discovery::authorize(db, 0, false)?;
+    discovery::authorize(db, 0, true)?;
+    assert!(worker::claim(db, key, 0, &req, |_| true)?["lease"].is_null());
+    Ok(())
+}
+#[test]
+fn no_new_permission_or_private_id_from_stale_settings_and_no_phantom_first_check() -> Result<()> {
+    let (_tmp, s) = seeded()?;
+    let db = &s.db;
+    let v = details(db)?;
+    assert_eq!(v["projects"]["0"], "还没查，余量待确认");
+    let at = now();
+    let b = limits(at, 4., 26.);
+    publish_book(db, &Book::default(), &b, at, true)?;
+    enable(db, &b, at)?;
+    let v = details(db)?;
+    assert!(!v.to_string().contains("account-a"));
+    assert!(!v.to_string().contains(&b.account));
+    let change = json!({"floor":90,"revision":0,"scope":v["scope"]});
+    assert!(preference(db, &change)?);
+    assert!(!preference(db, &change)?);
+    assert_eq!(details(db)?["floor"], 90);
+    let mut newer = b.clone();
+    newer.account = "f".repeat(64);
+    publish_book(db, &b, &newer, at, true)?;
+    assert!(!preference(db, &change)?);
+    assert_eq!(details(db)?["floor"], FLOOR);
+    db.execute("INSERT INTO exploration VALUES(0,NULL,'1','[]')", [])?;
+    assert_eq!(details(db)?["projects"]["0"], "已查过，暂无新发现");
+    Ok(())
+}
+
+#[test]
+fn monitor_rejects_a_late_account_reply_and_never_confuses_turns_with_snapshots() -> Result<()> {
+    let (_tmp, store) = seeded()?;
+    let mut s = Session::new(store, std::sync::mpsc::channel().1);
+    s.online = true;
+    s.budget = Monitor::connected();
+    s.budget_tick(false)?;
+    assert_eq!(s.seq, 1);
+    let at = now();
+    let raw = json!({"accountId":"one","ordinaryUsageAllowed":true,"rateLimitsByLimitId":{
+        "codex":{"limitId":"codex","primary":{"windowDurationMins":180,"usedPercent":21,"resetsAt":at+500},
+        "secondary":null,"spendControlReached":false}}});
+    assert!(!s.budget_event(&json!({"id":2,"result":{"turn":{"id":"t"}}}))?);
+    assert!(s.budget_event(&json!({"id":1,"result":raw}))?);
+    let b = current(&s.db.db)?;
+    assert!(b.eligible(now(), AGE).is_ok());
+    s.budget_event(
+        &json!({"method":"account/rateLimits/updated","params":{"rateLimits":{
+        "limitId":"codex","primary":{"usedPercent":35}}}}),
+    )?;
+    assert_eq!(current(&s.db.db)?.windows[0].used, 35.);
+    s.budget_event(&json!({"method":"account/updated","params":{}}))?;
+    assert!(!s.budget_event(&json!({"id":1,"result":raw}))?);
+    assert!(current(&s.db.db)?.eligible(now(), AGE).is_err());
+    Ok(())
+}
+
+#[test]
+fn observed_cost_requires_a_later_confirmation_for_each_separate_ordinary_call() -> Result<()> {
+    let (_tmp, mut s) = seeded()?;
+    let at = now() - 180;
+    let mut b = limits(at, 1., 1.);
+    for i in 1..=3 {
+        let t = at + i * 50;
+        let seq = s.begin("ordinary-thread", "做一次有明确范围的核对")?;
+        let ticket = format!("turn/{seq}");
+        record(
+            &s.db,
+            &b,
+            Call {
+                ticket: &ticket,
+                owner: "",
+                category: "chat",
+                bytes: 512,
+                at: t,
+            },
+            None,
+        )?;
+        s.finish(seq, "已核对", "complete")?;
+        s.db.execute(
+            "UPDATE quota_calls SET closed=? WHERE ticket=?",
+            params![t + 1, ticket],
+        )?;
+        let old = b.clone();
+        b.observed = t + 35;
+        for w in &mut b.windows {
+            w.observed = b.observed;
+            w.used += 1.
+        }
+        reconcile(&s.db, &old, t + 34)?;
+        assert_eq!(in_flight(&s.db, &old, &old.windows[0])?, 100.);
+        publish_book(&s.db, &old, &b, t + 35, true)?;
+        assert_eq!(in_flight(&s.db, &b, &b.windows[0])?, 0.);
+        assert_eq!(
+            estimate(&s.db, &b, &b.windows[0], "review", 128, t + 35)?.0,
+            i
+        );
+    }
+    enable(&s.db, &b, b.observed)?;
+    assert!(assess(&s.db, "review", 128, b.observed)?.allowed);
+    assert!(!assess(&s.db, "review", 12000, b.observed)?.allowed);
+    assert!(!assess(&s.db, "search", 128, b.observed)?.allowed);
+    Ok(())
+}

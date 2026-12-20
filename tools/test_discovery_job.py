@@ -10,6 +10,21 @@ def reader(ids, query):
 
 
 class WorkerTest(unittest.TestCase):
+    def test_each_call_needs_its_own_permit_and_failure_is_not_a_refund(self):
+        from memory_discovery import metered, NoAllowance
+        broker=Mock(side_effect=[{"lease":"a"}, {"ok":True}, {"lease":"b"},
+                                 {"ok":True}, {"reason":"another task started"}])
+        model=Mock(side_effect=[({"ok":True}, [], {"input_tokens":12}), RuntimeError("lost")])
+        self.assertTrue(metered(broker,model,"a","b",False)[0]["ok"])
+        with self.assertRaises(RuntimeError):
+            metered(broker,model,"a","b",True)
+        with self.assertRaises(NoAllowance):
+            metered(broker,model,"a","b",False)
+        self.assertEqual(model.call_count,2)
+        self.assertEqual(broker.call_args_list[1].args[0]["state"],"spent")
+        self.assertEqual(broker.call_args_list[3].args[0]["state"],"unknown")
+        self.assertEqual(broker.call_args_list[2].args[0]["kind"],"search")
+
     def test_delivered_evidence_cannot_start_another_public_search_or_experiment(self):
         ref=dict(id=1,quote="private feedback")
         call=Mock(side_effect=[

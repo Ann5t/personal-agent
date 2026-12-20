@@ -363,12 +363,20 @@ if __name__=="__main__":
             class YieldReview(Exception):
                 pass
 
+            from memory_discovery import metered, NoAllowance
+
+            def local_model(prompt, data, live):
+                if live:
+                    raise ValueError("private material cannot be searched online")
+                value = ask(prompt, data, usage)
+                return value, [], usage[-1] if usage else {}
+
             def checked_ask(prompt, data):
                 if not review_is_current(db, project, asset, revision):
                     raise YieldReview
                 if db.execute("SELECT 1 FROM turns WHERE state='running' LIMIT 1").fetchone():
                     raise YieldReview
-                return ask(prompt, data, usage)
+                return metered(reader.quota, local_model, prompt, data, False)[0]
 
             try:
                 result = project_review(db, project, asset, Path("text").read_bytes().decode("utf8"),
@@ -380,6 +388,8 @@ if __name__=="__main__":
                 outcome = dict(paused="history", usage=usage, progress=checkpoint)
             except YieldReview:
                 outcome = dict(paused="foreground", usage=usage, progress=checkpoint)
+            except NoAllowance:
+                outcome = dict(paused="quota", usage=usage, progress=checkpoint)
             print(json.dumps(outcome, ensure_ascii=False))
     elif sys.argv[1]=="review":
         print(json.dumps(review(Path("text").read_text(encoding="utf8")), ensure_ascii=False))

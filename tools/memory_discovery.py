@@ -168,13 +168,41 @@ def assert_source(reader, read, ref):
             raise ValueError("quote outside read passages")
 
 
+class NoAllowance(Exception):
+    """Foreground work, scope, resources or account headroom preclude this call."""
+
+
+def metered(broker, call, prompt, data, live):
+    # Ask the owning service for one call, never for an entire research run.
+    # Only the class and size go to the accountant, never the private prompt.
+    size = len(prompt.encode()) + len(json.dumps(data, ensure_ascii=False).encode())
+    lease = broker(dict(quota="claim", kind="search" if live else "review", size=size)).get("lease")
+    if not lease:
+        raise NoAllowance
+    try:
+        result = call(prompt, data, live)
+    except BaseException:
+        broker(dict(quota="finish", lease=lease, state="unknown"))
+        raise
+    usage = result[2] if len(result) > 2 and isinstance(result[2], dict) else {}
+    tokens = {k: usage[k] for k in ("input_tokens", "output_tokens", "cached_input_tokens")
+              if type(usage.get(k)) is int and usage[k] >= 0}
+    broker(dict(quota="finish", lease=lease, state="spent", usage=tokens))
+    return result
+
+
 @contextmanager
 def open_reader(binary, database, project):
     with subprocess.Popen([binary, "--memory-read", database, str(project)], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True, encoding="utf8") as proc:
-        def reader(ids, query):
-            print(json.dumps(dict(ids=ids, query=query)), file=proc.stdin, flush=True)
+        def request(body):
+            print(json.dumps(body), file=proc.stdin, flush=True)
             return json.loads(proc.stdout.readline())
+
+        def reader(ids, query):
+            return request(dict(ids=ids, query=query))
+
+        reader.quota = request
         yield reader
 
 

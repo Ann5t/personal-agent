@@ -5,7 +5,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 mod model;
 pub(crate) use model::Check;
+mod manual;
 pub(crate) mod speech;
+pub use manual::inspection;
+use manual::manual;
 #[cfg(test)]
 mod tests;
 
@@ -19,9 +22,9 @@ pub fn status(db: &Connection, room: i64) -> Result<Value> {
     let mut q=db.prepare_cached("SELECT w.id,w.revision,w.watching,w.project,w.source,
       s.id,s.state,s.mode,substr(s.scope,1,160),s.ended,s.reason,
       EXISTS(SELECT 1 FROM follows f WHERE f.project=w.project AND f.allowed=1)
-      FROM work_visible w JOIN discoveries d ON w.source=d.initial
+      FROM work_visible w
       LEFT JOIN work_steps s ON s.id=(SELECT id FROM work_steps WHERE item=w.id ORDER BY id DESC LIMIT 1)
-      WHERE w.room=?")?;
+      WHERE w.room=? ORDER BY (s.id IS NOT NULL AND s.ended IS NULL) DESC,w.source DESC LIMIT 1")?;
     let Some(mut v)=q.query_row([room],|r|{
         Ok(json!({"item":r.get::<_,i64>(0)?,"revision":r.get::<_,i64>(1)?,"watch":r.get::<_,bool>(2)?,
          "project":r.get::<_,i64>(3)?,"source":r.get::<_,i64>(4)?,
@@ -41,6 +44,7 @@ pub fn status(db: &Connection, room: i64) -> Result<Value> {
         "running" if normal => format!("正在交办 · {scope}"),
         "queued" if normal => format!("已交办，待处理 · {scope}"),
         "running" => "正在用余量跟进".into(),
+        "done" => v["reason"].as_str().unwrap_or_default().to_owned(),
         "interrupted" | "failed" => v["reason"].as_str().unwrap_or_default().to_string(),
         _ => String::new(),
     };
@@ -186,8 +190,16 @@ fn change(tx: &Connection, c: &Change<'_>) -> Result<bool> {
     tx.execute(
         "UPDATE work_items SET watching=?1,revision=revision+1,touched=unixepoch(),
         watcher=CASE WHEN NOT ?1 THEN '' WHEN ?2 OR watcher='' THEN ?3 ELSE watcher END,
-        checked=CASE WHEN ?1 AND NOT watching THEN NULL ELSE checked END WHERE id=?4",
-        params![watch, action == "return", device, item],
+        checked=CASE WHEN ?5 THEN coalesce((SELECT basis FROM work_steps WHERE id=?6),source)
+                     WHEN ?1 AND NOT watching THEN NULL ELSE checked END WHERE id=?4",
+        params![
+            watch,
+            action == "return",
+            device,
+            item,
+            action == "stop",
+            step
+        ],
     )?;
     tx.execute("INSERT INTO work_actions(device,request,item,action,step,expected,accepted,signature) VALUES(?,?,?,?,?,?,?,?)",
         params![device,request,item,action,current,expected,rev+1,signature])?;
@@ -209,6 +221,15 @@ fn stop(tx: &Connection, id: i64, sent: bool) -> Result<()> {
 
 impl Session {
     pub(super) fn work_change(&mut self, room: i64, v: &Value) -> Result<()> {
+        if v["manual"] == true {
+            let ok = manual(&self.db, room, v).is_ok();
+            let latest = inspection(&self.db.db, room)?;
+            self.notify(
+                json!({"event":"work_ack","room":room,"key":v["key"],"ok":ok,"work":latest}),
+            )?;
+            self.updated.push(room);
+            return Ok(());
+        }
         let c = Change {
             device: &self.db.device,
             request: v["key"].as_str().context("missing key")?,
@@ -220,7 +241,12 @@ impl Session {
             scope: v["scope"].as_str().unwrap_or_default(),
         };
         let tx = self.db.db.unchecked_transaction()?;
-        let ok = change(&tx, &c).is_ok();
+        let finding: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM discoveries WHERE room=?)",
+            [room],
+            |r| r.get(0),
+        )?;
+        let ok = finding && change(&tx, &c).is_ok();
         if ok {
             tx.commit()?
         } else {

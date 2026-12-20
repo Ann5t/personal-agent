@@ -3,7 +3,7 @@
 mod control;
 mod engine;
 mod plan;
-mod space;
+pub(super) mod space;
 #[cfg(test)]
 mod tests;
 use super::remote::Target;

@@ -126,10 +126,11 @@ impl Store {
             crate::push::schema(&tx)?;
             crate::discovery::results::schema(&tx)?;
             crate::work::schema(&tx)?;
+            crate::execution::schema(&tx)?;
+            crate::budget::schema(&tx)?;
             tx.pragma_update(None, "user_version", 4)?;
             tx.commit()?;
         }
-        crate::execution::schema(&db)?;
         let project = db.query_row("SELECT project FROM focus", [], |r| r.get(0))?;
         let active = db.query_row("SELECT id FROM focus", [], |r| r.get(0))?;
         Ok(Self {

@@ -62,6 +62,8 @@ pub fn from_row(r: &Value, waiting: &BTreeSet<i64>) -> FindingWork {
     FindingWork {
         room: room as i32,
         item: n("item"),
+        source:n("source"),
+        manual:work["manual"]==true,
         revision: n("revision"),
         step: n("step"),
         title: r["title"]
@@ -93,13 +95,14 @@ pub fn install(ui: &Chat) {
             return;
         }
         let v = json!({"op":"work","id":item.room,"item":item.item,"revision":item.revision,
+            "manual":item.manual,"source":item.source,
             "step":item.step,"key":uuid::Uuid::new_v4().simple().to_string(),
             "action":action.as_str(),"scope":scope.as_str()});
         let queued = direct_mode();
         if queued {
             let name = filename(item.room.into());
             if cached(&name).is_some() {
-                alert(&ui, "这条发现上次的更改还在等主服务确认。");
+                alert(&ui, "上次的更改还在等主服务确认。");
                 return;
             }
             if persist(&name, &v).is_err() {
@@ -127,7 +130,7 @@ pub fn receive(ui: &Chat, v: &Value) {
         }
         alert(ui, "");
     } else {
-        alert(ui, "这条发现的安排已变，未执行上次操作。请核对最新状态。");
+        alert(ui, "原文或安排已变，未执行上次操作。请核对最新状态。");
     }
 }
 #[cfg(test)]

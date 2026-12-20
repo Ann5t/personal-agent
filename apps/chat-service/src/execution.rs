@@ -45,6 +45,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) fn spare_ready(db: &Connection) -> bool {
+    remote::routing::idle() && db.path().is_some_and(|path| lab::space::ready(path, 0))
+}
+
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("
      CREATE TABLE IF NOT EXISTS calculations(

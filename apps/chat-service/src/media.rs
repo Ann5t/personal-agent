@@ -77,7 +77,10 @@ pub fn start(path: PathBuf, done: mpsc::Sender<()>) -> Result<mpsc::Sender<()>> 
             while let Ok((id, source, state)) = next_task(&db) {
                 // A chat turn can start during a multi-page review. Leave
                 // extraction available and do not start another model request.
-                if state == "review" && foreground(&db).unwrap_or(true) {
+                if state == "review"
+                    && (foreground(&db).unwrap_or(true)
+                        || !crate::budget::material_ready(&db, id).unwrap_or(false))
+                {
                     if matches!(
                         rx.recv_timeout(Duration::from_secs(2)),
                         Err(mpsc::RecvTimeoutError::Disconnected)
@@ -109,8 +112,9 @@ fn foreground(db: &Connection) -> rusqlite::Result<bool> {
 
 fn next_task(db: &Connection) -> rusqlite::Result<(i64, String, String)> {
     db.query_row(
-        "SELECT asset,source,state FROM source_tasks WHERE state IN ('extract','review')
-         ORDER BY state,asset LIMIT 1",
+        "SELECT s.asset,s.source,s.state FROM source_tasks s LEFT JOIN quota_deferred d ON d.asset=s.asset
+         WHERE s.state IN ('extract','review')
+         ORDER BY s.state,coalesce(d.checked,0),s.asset LIMIT 1",
         [],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )
@@ -232,7 +236,9 @@ fn process(db: &Connection, id: i64, source: &str, state: &str) -> Result<()> {
             .arg(db.path().context("db path")?)
             .arg(project.to_string())
             .arg(id.to_string());
+        let guard = crate::budget::Review::open(db, project, version, id, &mut command)?;
         let output = command.output()?;
+        drop(guard);
         // A changed scope invalidates any evidence already read by the worker.
         // Keep a still-authorized task queued for a fresh review. Revocation
         // or deletion has already removed it from the queue.
@@ -291,7 +297,7 @@ fn pause_review(
     progress: &serde_json::Value,
 ) -> Result<()> {
     ensure!(
-        matches!(cause, "history" | "foreground") && progress.is_object(),
+        matches!(cause, "history" | "foreground" | "quota") && progress.is_object(),
         "review pause"
     );
     let tx = db.unchecked_transaction()?;

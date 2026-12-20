@@ -19,6 +19,7 @@ mod workroom;
 mod page_clip;
 mod progress;
 mod follow;
+mod allowance;
 mod search;
 mod caret;
 mod receipts;
@@ -147,6 +148,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     });
     flow::install(ui);
     follow::install(ui);
+    allowance::install(ui);
     if cfg!(feature="surface-lab") {
         #[cfg(feature="surface-lab")]
         surface_fixture::load(ui);
@@ -422,6 +424,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     }
                     Some("feedback_changed") => ui.set_feedback_notice("反馈或跟进范围已变化。请核对后再选。".into()),
                     Some("work_ack")=>follow::receive(&ui,&v),
+                    Some("budget")=>allowance::update(&ui,&v["budget"]),
                     Some("personal_changed") if v["room"]==ui.get_active() && ui.get_previewing() && ui.get_evidence() => {
                         ui.invoke_close_reference();
                         ui.set_exchange(Default::default());
@@ -567,6 +570,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_result_room(0);
                         ui.set_result_body("".into());
                         ui.set_scopes(Default::default());
+                        allowance::update(&ui,&Value::Null);
                         ui.set_disabled_device(!changed);
                         ui.set_pair_issue(false);
                         ui.invoke_clear_settings();
@@ -853,8 +857,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                                 ui.set_version(r["seq"].to_string().into());
                                 ui.set_title_text(room.title.clone())
                             }
+                            if selected>0 && selected==room.work.item && ui.get_work_sheet().room==room.id {panel=room.work.clone();}
                             if room.kind == 1 {
-                                if selected>0 && selected==room.work.item {panel=room.work.clone();}
                                 // The feed keeps the original. A reply also makes the thread
                                 // a regular conversation, with only one entry in search/history.
                                 if room.folder == "inbox" && r["retired"] != true {
@@ -916,6 +920,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                             _ => "",
                         }.into());
                         ui.set_scopes(Rc::new(VecModel::from(scopes)).into());
+                        allowance::update(&ui,&v["budget"]);
                         rooms.push(Room { kind: 4, ..Default::default() });
                         rooms.extend(groups.remove(&0).unwrap_or_default());
                         let mut ranks = std::collections::HashMap::new();

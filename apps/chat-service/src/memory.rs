@@ -122,6 +122,12 @@ pub fn serve(path: &Path, project: i64) -> Result<()> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     for line in io::stdin().lock().lines() {
         let request: Value = serde_json::from_str(&line?)?;
+        if request.get("quota").is_some() {
+            let reply = crate::budget::worker_op(path, project, &request)
+                .unwrap_or_else(|_| serde_json::json!({}));
+            crate::send(&mut io::stdout().lock(), reply)?;
+            continue;
+        }
         if std::env::var_os("PA_CHECK_SCOPE").is_some() {
             ensure!(crate::discovery::allowed(&db, project), "scope withdrawn");
         }
