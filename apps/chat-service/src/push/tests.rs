@@ -56,6 +56,53 @@ fn collect(s: &mut Session) -> Result<()> {
 }
 
 #[test]
+fn earlier_result_ticket_survives_another_result_and_an_out_of_order_read() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (tx, rx) = mpsc::channel();
+    let mut s = setup(tmp.path(), move |alert| {
+        tx.send(alert.ticket.clone()).unwrap();
+        Outcome::Accepted
+    })?;
+    let room = crate::discovery::deliver(&s.db.db, 0, "demo", "结论", "发现")?.unwrap();
+    s.db.db.execute("UPDATE news_state SET opened=1", [])?;
+    let mut delivered = Vec::new();
+    for value in ["甲", "乙"] {
+        assert!(crate::discovery::results::publish(
+            &s.db.db, room, value, value
+        )?);
+        assert!(!crate::discovery::results::publish(
+            &s.db.db, room, value, value
+        )?);
+        let seq =
+            s.db.db
+                .query_row("SELECT max(seq) FROM turns", [], |r| r.get::<_, i64>(0))?;
+        s.db.db.execute("UPDATE attention SET due=0", [])?;
+        s.distribute()?;
+        collect(&mut s)?;
+        delivered.push((seq, rx.try_recv()?));
+    }
+    assert_ne!(s.db.index()?[0]["continued"], true);
+    let [(a, first), (b, second)]: [_; 2] = delivered.try_into().unwrap();
+    assert_eq!(s.pushed_route(&first)?, Some((room, a)));
+    s.select(3);
+    assert_eq!(s.pushed_route(&first)?, None);
+    s.select(1);
+    s.activate_alert(&json!({"ticket":second}), None)?;
+    s.views
+        .get_mut(&1)
+        .unwrap()
+        .presence
+        .update(&json!({"foreground":true}));
+    s.observed(room, b)?;
+    assert_eq!(s.pushed_route(&second)?, None);
+    assert_eq!(s.pushed_route(&first)?, Some((room, a)));
+    s.activate_alert(&json!({"ticket":first}), None)?;
+    s.observed(room, a)?;
+    assert_eq!(s.pushed_route(&first)?, None);
+    Ok(())
+}
+
+#[test]
 fn offline_push_remains_unread_is_device_bound_and_disappears_after_reading() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let (tx, rx) = mpsc::channel();

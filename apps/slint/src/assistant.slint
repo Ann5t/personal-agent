@@ -16,6 +16,8 @@ export component AssistantFeed inherits Rectangle {
     callback navigate();
     callback close();
     callback read(int);
+    callback result(int,string);
+    private property<int> expanded;
     callback choose(int,bool);
     callback retry(int,string);
     in property<string> retry-hint;
@@ -32,6 +34,7 @@ export component AssistantFeed inherits Rectangle {
     changed visible=>{if !self.visible {self.editing=false;self.rating=0;self.notice="";}}
     public function back()->bool{
         if root.rating!=0 {root.rating=0;return true;}
+        if root.expanded!=0 {root.expanded=0;return true;}
         if root.editing { root.editing=false; return true; }
         return false;
     }
@@ -84,6 +87,24 @@ export component AssistantFeed inherits Rectangle {
                                 }
                                 FlowText {value:item.title;size:Ink.size + 2;strong:true;}
                                 if item.excerpt!="":FlowText {value:item.excerpt;}
+                                result-list:=VerticalLayout {
+                                    alignment:start;spacing:4px;
+                                    if item.results.length>0:Tool {
+                                        label:item.results.length>1 && root.expanded==item.id ? "收起结果" :
+                                            (item.results.length==1?"查看结果":"查看 "+item.results.length+" 条结果")+
+                                            (item.unread>0?" · "+item.unread+" 条未读":"");
+                                        wide:true;selected:item.unread>0;enabled:root.available;
+                                        go=>{if item.results.length==1 {root.result(item.id,item.results[0].location);}
+                                            else {root.expanded=root.expanded==item.id ? 0 : item.id;}}
+                                    }
+                                    if item.results.length>1 && root.expanded==item.id:VerticalLayout {
+                                        spacing:3px;
+                                        for row in item.results:Tool {
+                                            label:row.text;wide:true;wrap-label:true;enabled:root.available;
+                                            go=>{root.result(item.id,row.location);}
+                                        }
+                                    }
+                                }
                                 actions:=HorizontalLayout {
                                     height:Ink.target;spacing:3px;
                                     if root.rating!=item.id:Tool {
@@ -110,7 +131,7 @@ export component AssistantFeed inherits Rectangle {
                                 }
                             }
                             hit:=TouchArea {
-                                x:0px;y:0px;height:parent.height - 16px - actions.height;
+                                x:0px;y:0px;height:result-list.y;
                                 enabled:root.available;mouse-cursor:pointer;
                                 accessible-role:button;accessible-label:item.title+"，"+(item.continued?"继续对话":"回复");
                                 accessible-action-default=>{if root.available {root.read(item.id);}}

@@ -38,6 +38,9 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         machine TEXT NOT NULL DEFAULT '',resources TEXT NOT NULL DEFAULT '');
      CREATE INDEX IF NOT EXISTS lab_live ON trials(state) WHERE state='running';
      CREATE INDEX IF NOT EXISTS lab_step ON trials(experiment,step,id);
+     CREATE TRIGGER IF NOT EXISTS forget_linked_lab_result AFTER DELETE ON experiments BEGIN
+        DELETE FROM turns WHERE seq IN (SELECT seq FROM discovery_results WHERE origin='lab/' || old.id);
+     END;
      CREATE TRIGGER IF NOT EXISTS forget_lab AFTER DELETE ON experiments BEGIN
         UPDATE turns SET reply='这份实验记录已删除。'
          WHERE seq IN (SELECT initial FROM discoveries WHERE fingerprint='lab/' || old.id);

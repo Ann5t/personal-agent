@@ -175,7 +175,7 @@ impl Channel {
         let tx = db.unchecked_transaction()?;
         let Some((seq,kind,device,token,old_ticket))=tx.query_row(
             "SELECT a.seq,a.kind,d.id,t.token,CASE WHEN p.device=d.id THEN p.ticket END FROM attention a
-             JOIN rooms r ON r.id=a.room AND r.last_seq=a.seq AND r.folder='inbox'
+             JOIN rooms r ON r.id=a.room AND r.folder='inbox'
              JOIN private_push.registrations t
              JOIN devices d ON d.id=t.device AND d.kind='harmonyos' AND d.revoked=0
              JOIN enrolled e ON e.id=d.id AND e.platform='HarmonyOS'
@@ -183,7 +183,8 @@ impl Channel {
              WHERE a.delivered IS NULL AND a.due<=unixepoch()
              AND ((p.seq IS NULL AND (NOT ?1 OR a.destination IS NOT NULL)) OR p.status='direct' OR (p.status='retry' AND p.updated<=unixepoch()-30)
                   OR (p.status='sending' AND p.updated<=unixepoch()-30))
-             AND NOT EXISTS(SELECT 1 FROM seen s WHERE s.room=a.room AND s.seq>=a.seq)
+             AND ((a.kind='result' AND a.seq IN (SELECT seq FROM readable_results))
+                 OR (a.kind!='result' AND a.seq=r.last_seq AND NOT EXISTS(SELECT 1 FROM seen s WHERE s.room=a.room AND s.seq>=a.seq)))
              AND NOT EXISTS(SELECT 1 FROM source_news n WHERE n.room=a.room AND n.retired=1 AND a.kind='discovery')
              ORDER BY a.due,a.seq,(p.device=d.id) DESC,d.last_attach DESC,t.updated DESC,d.id LIMIT 1",[has_live_client],
              |r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?))).optional()? else{return Ok(false)};
@@ -197,6 +198,7 @@ impl Channel {
         )?;
         tx.commit()?;
         let label = match kind.as_str() {
+            "result" => "跟进有新结果",
             "discovery" => "有一条新消息",
             "failed" => "任务需要查看",
             _ => "回复已完成",

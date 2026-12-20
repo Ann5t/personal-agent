@@ -5,10 +5,28 @@ use super::*;
 use rusqlite::Connection;
 
 pub fn schema(db: &Connection) -> Result<()> {
+    // The caller also recreates the dispatch triggers in this transaction.
+    let old: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('attention')
+        WHERE name='room' AND pk=1)",
+        [],
+        |r| r.get(0),
+    )?;
+    if old {
+        db.execute_batch(
+            "CREATE TEMP TABLE old_attention AS SELECT * FROM attention;
+            DROP TRIGGER IF EXISTS attention_done;
+            DROP TRIGGER IF EXISTS attention_discovered;
+            DROP TRIGGER IF EXISTS attention_forward;
+            DROP TABLE attention;",
+        )?;
+    }
     db.execute_batch("
     CREATE TABLE IF NOT EXISTS attention(
-        room INTEGER PRIMARY KEY, seq INTEGER NOT NULL UNIQUE, kind TEXT NOT NULL,
+        room INTEGER NOT NULL, seq INTEGER PRIMARY KEY, kind TEXT NOT NULL,
         due INTEGER NOT NULL DEFAULT (unixepoch()+2), destination TEXT, delivered INTEGER);
+    CREATE UNIQUE INDEX IF NOT EXISTS latest_answer ON attention(room) WHERE kind!='result';
+    CREATE INDEX IF NOT EXISTS room_alerts ON attention(room,seq);
     CREATE INDEX IF NOT EXISTS waiting_attention ON attention(due) WHERE delivered IS NULL;
     CREATE TRIGGER IF NOT EXISTS attention_done AFTER UPDATE OF state ON turns
       WHEN OLD.state='running' AND NEW.state IN ('complete','failed') BEGIN
@@ -18,7 +36,7 @@ pub fn schema(db: &Connection) -> Result<()> {
         INSERT OR REPLACE INTO attention(room,seq,kind) VALUES(NEW.room,NEW.initial,'discovery');
       END;
     CREATE TRIGGER IF NOT EXISTS attention_forward AFTER UPDATE OF last_seq ON rooms BEGIN
-        DELETE FROM attention WHERE room=NEW.id AND seq<NEW.last_seq;
+        DELETE FROM attention WHERE room=NEW.id AND seq<NEW.last_seq AND kind!='result';
       END;
     CREATE TRIGGER IF NOT EXISTS attention_archive AFTER UPDATE OF folder ON rooms WHEN NEW.folder!='inbox' BEGIN
         DELETE FROM attention WHERE room=NEW.id;
@@ -28,7 +46,15 @@ pub fn schema(db: &Connection) -> Result<()> {
       END;
     CREATE TRIGGER IF NOT EXISTS attention_withdraw AFTER UPDATE OF opened ON news_state WHEN NEW.opened IS NOT NULL BEGIN
         DELETE FROM attention WHERE room=NEW.room AND kind='discovery';
+      END;
+    CREATE TRIGGER IF NOT EXISTS retire_result_alert AFTER UPDATE OF retired ON source_news WHEN NEW.retired=1 BEGIN
+        DELETE FROM attention WHERE room=NEW.room AND kind IN ('discovery','result');
       END;")?;
+    if old {
+        db.execute_batch(
+            "INSERT INTO attention SELECT * FROM old_attention; DROP TABLE old_attention;",
+        )?;
+    }
     Ok(())
 }
 
@@ -70,14 +96,20 @@ impl Session {
             let seq = route["sequence"].as_i64().unwrap_or_default();
             (room, seq, json!({"id":room, "sequence":seq}))
         };
-        let valid: bool = self.db.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM rooms r JOIN attention a ON a.room=r.id AND a.seq=r.last_seq
+        let kind: Option<String> = self.db.db.query_row(
+            "SELECT a.kind FROM rooms r JOIN attention a ON a.room=r.id
              WHERE r.id=? AND r.folder='inbox' AND a.seq=?
-             AND NOT EXISTS(SELECT 1 FROM source_news n WHERE n.room=r.id AND n.retired=1 AND a.kind='discovery'))",
-            params![room,seq], |r|r.get(0))?;
-        if valid {
+             AND ((a.kind='result' AND a.destination=? AND EXISTS(SELECT 1 FROM readable_results x WHERE x.seq=a.seq))
+               OR (a.kind!='result' AND a.seq=r.last_seq))
+             AND NOT EXISTS(SELECT 1 FROM source_news n WHERE n.room=r.id AND n.retired=1 AND a.kind='discovery')",
+            params![room,seq,self.db.device], |r|r.get(0)).optional()?;
+        let valid = kind.is_some();
+        if kind.as_deref() == Some("result") {
+            self.views.get_mut(&self.current).unwrap().result = Some((room, seq));
+        } else if valid {
             self.db.navigate(room)?;
             let view = self.views.get_mut(&self.current).unwrap();
+            view.result = None;
             view.through = Some(0);
             view.depth = 30;
             view.jump = Some((0, 3));
@@ -94,6 +126,16 @@ impl Session {
 
     pub(super) fn observed(&mut self, room: i64, seq: i64) -> Result<()> {
         let view = &self.views[&self.current];
+        if let Some(open) = view.result {
+            if open == (room, seq) && view.presence.foreground.is_some() {
+                let n=self.db.db.execute("UPDATE discovery_results SET read_at=unixepoch()
+                    WHERE room=? AND seq=? AND read_at IS NULL AND seq IN (SELECT seq FROM readable_results)",[room,seq])?;
+                if n > 0 {
+                    self.updated.push(0);
+                }
+            }
+            return Ok(());
+        }
         if room <= 0
             || seq <= 0
             || room != view.active
@@ -118,7 +160,7 @@ impl Session {
                 [room],
             )?;
             tx.execute(
-                "DELETE FROM attention WHERE room=? AND seq<=?",
+                "DELETE FROM attention WHERE room=? AND seq<=? AND kind!='result'",
                 params![room, seq],
             )?;
             self.updated.push(0);
@@ -171,11 +213,12 @@ impl Session {
     pub(super) fn next_alert(&self, device: &str) -> Result<Option<Value>> {
         let tx = self.db.db.unchecked_transaction()?;
         let row=tx.query_row(
-            "SELECT a.seq,a.room,a.kind FROM attention a JOIN rooms r ON a.room=r.id AND a.seq=r.last_seq
+            "SELECT a.seq,a.room,a.kind FROM attention a JOIN rooms r ON a.room=r.id
              WHERE a.delivered IS NULL AND a.due<=unixepoch() AND r.folder='inbox'
                AND NOT EXISTS(SELECT 1 FROM push_dispatch p WHERE p.seq=a.seq AND
                     (p.status='accepted' OR (p.status='sending' AND p.updated>unixepoch()-30)))
-               AND NOT EXISTS(SELECT 1 FROM seen s WHERE s.room=a.room AND s.seq>=a.seq)
+               AND ((a.kind='result' AND a.seq IN (SELECT seq FROM readable_results))
+                 OR (a.kind!='result' AND a.seq=r.last_seq AND NOT EXISTS(SELECT 1 FROM seen s WHERE s.room=a.room AND s.seq>=a.seq)))
                AND NOT EXISTS(SELECT 1 FROM source_news s WHERE s.room=a.room AND s.retired=1 AND a.kind='discovery')
              ORDER BY a.due,a.seq LIMIT 1",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?))).optional()?;
         let Some((seq, target, kind)) = row else {
@@ -251,6 +294,45 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn earlier_room_alert_survives_migration_and_two_new_results() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let room = crate::discovery::deliver(&store.db, 0, "abc", "早先记录", "新思路")?.unwrap();
+        store.db.execute_batch("DROP TRIGGER forget_discovery_result;
+           CREATE TEMP TABLE keep AS SELECT * FROM attention;
+           DROP TABLE attention; CREATE TABLE attention(room INTEGER PRIMARY KEY,seq INTEGER NOT NULL UNIQUE,
+            kind TEXT NOT NULL,due INTEGER NOT NULL DEFAULT(unixepoch()+2),destination TEXT,delivered INTEGER);
+           INSERT INTO attention SELECT * FROM keep; PRAGMA user_version=3;")?;
+        drop(store);
+        let s = Store::open(dir.path())?;
+        for key in ["1", "2"] {
+            assert!(crate::discovery::results::publish(
+                &s.db, room, key, "后续"
+            )?);
+        }
+        // A database with existing calculation cleanup must install both triggers.
+        assert!(crate::discovery::results::publish(
+            &s.db,
+            room,
+            "retracted",
+            "撤回"
+        )?);
+        s.db.execute("DELETE FROM turns WHERE seq=(SELECT seq FROM discovery_results WHERE origin='retracted')", [])?;
+        assert_eq!(
+            s.db.query_row("SELECT count(*) FROM discovery_results", [], |r| r
+                .get::<_, i64>(0))?,
+            2
+        );
+        drop(s);
+        let s = Store::open(dir.path())?;
+        assert_eq!(
+            s.db.query_row("SELECT count(*) FROM attention WHERE room=?", [room], |r| r
+                .get::<_, i64>(0))?,
+            3
+        );
+        Ok(())
+    }
     #[test]
     fn lease_fails_over_once_read_cancels_and_archive_cancels() -> Result<()> {
         let dir = tempfile::tempdir()?;

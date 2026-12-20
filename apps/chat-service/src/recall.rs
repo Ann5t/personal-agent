@@ -144,7 +144,7 @@ pub fn read(db: &Connection, room: i64, current: i64, args: &Value) -> Result<Ve
          WHERE r.project=?1 AND r.folder IN ('inbox','archive') AND t.state='complete' AND t.seq<?2
           AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)
           AND (?3=0 OR t.room=?3) AND (?4=0 OR t.seq=?4) AND (?4>0 OR ?5=0 OR t.seq<?5)
-          AND NOT EXISTS(SELECT 1 FROM discoveries d WHERE d.room=r.id AND d.initial=t.seq AND
+          AND NOT EXISTS(SELECT 1 FROM discoveries d WHERE d.room=r.id AND (d.initial=t.seq OR t.seq IN (SELECT seq FROM discovery_results)) AND
              (d.project<>?1 OR EXISTS(SELECT 1 FROM source_news n WHERE n.room=r.id AND n.retired=1)))
          ORDER BY t.seq DESC")?;
         let mut rows = stmt.query(params![

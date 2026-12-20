@@ -364,10 +364,22 @@ impl Store {
         }
         Ok(out)
     }
+    #[cfg(test)]
     pub fn catalog(&self, prompt: &str) -> Result<(String, Vec<Value>)> {
+        self.queued_catalog(prompt, None)
+    }
+    pub fn queued_catalog(
+        &self,
+        prompt: &str,
+        queued: Option<i64>,
+    ) -> Result<(String, Vec<Value>)> {
         let mut statement=self.db.prepare("SELECT id,name,kind,sections,pages,room IS NOT NULL AND turn IS NULL,room IS NULL,content='mineru' FROM assets
-      WHERE project=?1 AND (room IS NULL OR room=?2) AND (turn IS NOT NULL OR NOT EXISTS(SELECT 1 FROM drafts_owner WHERE asset=assets.id AND device!=?3)) AND kind!='loading' AND id NOT IN (SELECT asset FROM repeated_material) ORDER BY id DESC")?;
-        let mut rows = statement.query(params![self.project, self.active, self.device])?;
+      WHERE project=?1 AND (room IS NULL OR room=?2) AND (turn IS NOT NULL OR room IS NULL OR
+        (NOT EXISTS(SELECT 1 FROM drafts_owner WHERE asset=assets.id AND device!=?3)
+        AND (CASE WHEN ?4 IS NULL THEN NOT EXISTS(SELECT 1 FROM reply_files WHERE asset=assets.id)
+             ELSE EXISTS(SELECT 1 FROM reply_files WHERE asset=assets.id AND message=?4) END)))
+        AND kind!='loading' AND id NOT IN (SELECT asset FROM repeated_material) ORDER BY id DESC")?;
+        let mut rows = statement.query(params![self.project, self.active, self.device, queued])?;
         let mut visible = prompt.to_owned();
         let mut files = vec![];
         while let Some(row) = rows.next()? {

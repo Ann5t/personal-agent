@@ -204,7 +204,7 @@ impl Store {
         idle(&tx, room)?;
         ensure!(crate::projects::active(&tx, from)?, "project inactive");
         ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM rooms r WHERE r.id=? AND r.project=? AND r.folder='inbox'
-            AND NOT EXISTS(SELECT 1 FROM discoveries d WHERE d.room=r.id AND d.initial=r.last_seq))",
+            AND NOT EXISTS(SELECT 1 FROM discoveries d WHERE d.room=r.id AND d.room NOT IN (SELECT room FROM discovery_dialog)))",
             [room,from],|r|r.get::<_,bool>(0))?,"scope changed");
         let to = if let Some(name) = target.strip_prefix("new:") {
             crate::projects::create(&tx, name)?

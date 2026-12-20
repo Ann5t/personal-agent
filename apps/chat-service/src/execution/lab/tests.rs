@@ -18,7 +18,7 @@ fn act(s: &Store, exp: i64, revision: i64, action: &str) -> Value {
     )
 }
 fn propose_one(s: &mut Store, p: &Value) -> Result<i64> {
-    let t = s.begin("subject", "试算")?;
+    let t = s.begin(s.thread()?.as_deref().unwrap_or("subject"), "试算")?;
     let arg = json!({"params":{"arguments":p}});
     for _ in 0..2 {
         assert_eq!(propose(&s.db, s.active, t, &arg)?["ok"], true)
@@ -29,6 +29,51 @@ fn propose_one(s: &mut Store, p: &Value) -> Result<i64> {
     s.finish(t, "请复核", "complete")?;
     assert!(propose(&s.db, s.active, t, &arg).is_err());
     Ok(exp)
+}
+
+#[test]
+fn deleting_a_lab_withdraws_only_its_linked_result() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut s = Store::open(d.path())?;
+    let room = discovery::deliver(&s.db, 0, "sample", "计算", "验证近似")?.unwrap();
+    s.navigate(room)?;
+    let exp = propose_one(&mut s, &sample())?;
+    s.db.execute(
+        "UPDATE experiments SET best=0.01,best_step=2,completed=2,state='target' WHERE id=?",
+        [exp],
+    )?;
+    assert!(control::completed(&s.db, 0, exp, false, "target")?);
+    assert!(!control::completed(&s.db, 0, exp, false, "target")?);
+    let seq = discovery::results::list(&s.db, room)?[0]["seq"]
+        .as_i64()
+        .unwrap();
+    assert!(discovery::results::publish(
+        &s.db,
+        room,
+        "independent",
+        "另一条进展"
+    )?);
+    assert_eq!(
+        discovery::results::list(&s.db, room)?
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(act(&s, exp, 1, "delete")["failure"].is_null());
+    assert!(discovery::results::detail(&s.db, Some((room, seq)))?.is_none());
+    assert_eq!(
+        s.db.query_row("SELECT count(*) FROM attention WHERE seq=?", [seq], |r| r
+            .get::<_, i64>(
+            0
+        ))?,
+        0
+    );
+    assert_eq!(
+        discovery::results::list(&s.db, room)?[0]["excerpt"],
+        "另一条进展"
+    );
+    Ok(())
 }
 
 #[test]

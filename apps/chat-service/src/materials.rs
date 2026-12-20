@@ -97,6 +97,7 @@ impl Store {
              LEFT JOIN numbered ON numbered.seq=a.turn AND a.room=?2
              WHERE a.project=?1 AND (a.room IS NULL OR a.room=?2)
                AND (a.turn IS NOT NULL OR NOT EXISTS(SELECT 1 FROM drafts_owner WHERE asset=a.id AND device!=?3))
+               AND NOT EXISTS(SELECT 1 FROM reply_files WHERE asset=a.id)
                AND a.kind!='loading' AND a.id NOT IN (SELECT asset FROM repeated_material)
              ORDER BY a.id DESC",
         )?;

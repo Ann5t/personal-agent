@@ -146,8 +146,9 @@ fn acknowledge_draft(root: &std::path::Path, submitted: &Value, project: i32, ro
     let current = source == i64::from(room) && (source != 0 || scope == i64::from(project));
     let file = root.join(format!("draft-{scope}-{source}"));
     let original=submitted["executor"].as_str().unwrap_or("");
-    if read_draft(&file).is_ok_and(|(local,device)| local == sent && device == original) {
-        if std::fs::remove_file(&file).is_ok(){caret::clear(&file);}
+    if read_draft(&file).is_ok_and(|(local,device)| local == sent && device == original)
+        && std::fs::remove_file(&file).is_ok() {
+        caret::clear(&file);
     }
     current && draft == sent && original==target
 }
@@ -504,7 +505,7 @@ async fn exchange(
                                   &json!({"rooms":[{"id":v["active"],"project":v["project"]}]}));
                         }
                         let mut cached_history=v.clone();
-                        if let Some(history)=cached_history.as_object_mut(){history.remove("jump");history.remove("activation");}
+                        if let Some(history)=cached_history.as_object_mut(){history.remove("jump");history.remove("activation");history.remove("result_detail");}
                         store_snapshot("recent",&cached_history);
                     }
                     Some("index")=>{

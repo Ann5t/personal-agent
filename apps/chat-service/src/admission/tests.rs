@@ -120,6 +120,58 @@ fn successful_completion_runs_each_queued_item_once() -> Result<()> {
 }
 
 #[test]
+fn two_devices_reply_before_the_first_thread_is_ready() -> Result<()> {
+    let mut h = Harness::new()?;
+    let room = discovery::deliver(&h.service.db.db, 0, "news", "路口", "南门施工")?.unwrap();
+    h.attach(1, room);
+    h.attach(2, room);
+    for (client, text) in [
+        (1, "第一问"),
+        (2, "另一台的补充"),
+        (1, "第一问"),
+        (2, "冲突"),
+    ] {
+        h.ui(
+            client,
+            json!({"op":"send","id":room,"text":text,"key":"shared"}),
+        );
+    }
+    h.connected(1, "news-thread");
+    h.started(2, "a");
+    h.complete("news-thread", "a", "completed");
+    h.started(3, "b");
+    h.complete("news-thread", "b", "completed");
+    let mut output = std::mem::take(&mut h.output);
+    let s = h.run()?;
+    let messages = s.db.db.query_row(
+        "SELECT group_concat(prompt, ',') FROM
+        (SELECT prompt FROM turns WHERE room=? AND prompt!='' ORDER BY seq)",
+        [room],
+        |r| r.get::<_, String>(0),
+    )?;
+    assert_eq!(messages, "第一问,另一台的补充");
+    for (i, rx) in output.drain(..).enumerate() {
+        let events = rx
+            .try_iter()
+            .map(|line| serde_json::from_str::<Value>(&line).unwrap())
+            .collect::<Vec<_>>();
+        let first = events
+            .iter()
+            .position(|v| v["event"] == "accepted")
+            .unwrap();
+        assert!(events[..first].iter().all(|v| v["running"] != true));
+        assert_eq!(
+            events.iter().filter(|v| v["event"] == "accepted").count(),
+            2 - i
+        );
+        if i == 1 {
+            assert!(events.iter().any(|v| v["event"]=="notice" && v["text"].as_str().unwrap().contains("冲突")));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_delayed_new_thread_does_not_block_interrupt_or_another_send() -> Result<()> {
     let mut h = Harness::new()?;
     h.queue();
@@ -147,5 +199,106 @@ fn a_delayed_new_thread_does_not_block_interrupt_or_another_send() -> Result<()>
         3
     );
     assert!(s.jobs.is_empty());
+    Ok(())
+}
+
+#[test]
+fn receipt_survives_restart_and_pins_draft_attachments_until_explicit_resume() -> Result<()> {
+    let mut h = Harness::new()?;
+    let room = discovery::deliver(&h.service.db.db, 0, "doors", "两处入口", "东门和西门")?.unwrap();
+    let db = &h.service.db.db;
+    for (asset, device) in [(1, "1"), (2, "2")] {
+        db.execute(
+            "INSERT INTO assets(id,room,project,name,kind) VALUES(?,?,0,?,'original')",
+            params![asset, room, format!("附件{device}")],
+        )?;
+        db.execute(
+            "INSERT INTO drafts_owner VALUES(?,?)",
+            params![asset, device],
+        )?;
+    }
+    h.attach(1, room);
+    h.attach(2, room);
+    let message = json!({"op":"send","id":room,"text":"只看提交时的附件","key":"r"});
+    h.ui(1, message.clone());
+    h.ui(2, json!({"op":"send","id":room,"text":"补充","key":"r"}));
+    drop(h.input);
+    h.service.serve(h.temporary.path())?;
+    assert_eq!(h.service.pending.len(), 1);
+    assert!(h.service.db.index()?[0]["continued"] == true);
+    for rx in &h.output {
+        assert!(rx.try_iter().any(|s| s.contains("\"accepted\"")));
+    }
+    drop(h.service);
+    let store = Store::open(h.temporary.path())?;
+    store.db.execute(
+        "INSERT INTO assets(id,room,project,name,kind) VALUES(3,?,0,'新草稿','original')",
+        [room],
+    )?;
+    store
+        .db
+        .execute("INSERT INTO drafts_owner VALUES(3,'1')", [])?;
+    let (tx, rx) = mpsc::channel();
+    h.service = Session::new(store, rx);
+    h.service.online = true;
+    h.input = tx;
+    h.output.clear();
+    h.attach(1, room);
+    h.ui(1, message);
+    let token = queue::stamp(&h.service.db.db, room)?;
+    h.ui(1, json!({"op":"continue_queue","id":room,"text":token}));
+    h.connected(1, "one");
+    h.started(2, "1");
+    h.complete("one", "1", "completed");
+    h.started(3, "2");
+    h.complete("one", "2", "completed");
+    let s = h.run()?;
+    assert_eq!(
+        s.db.db
+            .query_row("SELECT count(*) FROM turns", [], |r| r.get::<_, i64>(0))?,
+        3
+    );
+    for id in [1, 2, 3] {
+        assert_eq!(
+            s.db.db
+                .query_row("SELECT turn FROM assets WHERE id=?", [id], |r| r
+                    .get::<_, Option<i64>>(0))?,
+            (id < 3).then_some(id + 1)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn restart_after_dispatch_does_not_run_the_same_question_twice() -> Result<()> {
+    let mut h = Harness::new()?;
+    let room = discovery::deliver(&h.service.db.db, 0, "roads", "路线", "出发")?.unwrap();
+    h.attach(1, room);
+    let command = json!({"op":"send","id":room,"text":"何时出发","key":"k"});
+    h.ui(1, command.clone());
+    h.connected(1, "thread");
+    drop(h.input);
+    h.service.serve(h.temporary.path())?;
+    drop(h.service);
+    let (tx, rx) = mpsc::channel();
+    h.service = Session::new(Store::open(h.temporary.path())?, rx);
+    h.service.online = true;
+    h.input = tx;
+    h.output.clear();
+    h.attach(1, room);
+    h.ui(1, command);
+    let output = h.output.pop().unwrap();
+    let s = h.run()?;
+    assert!(
+        output
+            .try_iter()
+            .any(|s| s.contains("\"status\":\"interrupted\""))
+    );
+    assert_eq!(
+        s.db.db
+            .query_row("SELECT count(*) FROM turns WHERE prompt!=''", [], |r| r
+                .get::<_, i64>(0))?,
+        1
+    );
     Ok(())
 }

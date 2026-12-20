@@ -6,9 +6,13 @@ pub(super) fn retired(index: &Value, sequence: i64) -> bool {
     sequence > 0
         && index["rooms"].as_array().is_some_and(|rows| {
             !rows.iter().any(|r| {
-                r["seq"] == sequence
-                    && r["new"] == true
-                    && r["folder"] == "inbox"
+                r["folder"] == "inbox"
+                    && ((r["seq"] == sequence
+                        && r.get("answer_unread").unwrap_or(&r["new"]) == true)
+                        || r["results"].as_array().is_some_and(|rows| {
+                            rows.iter()
+                                .any(|row| row["seq"] == sequence && row["unread"] == true)
+                        }))
                     && (r["retired"] != true || r["continued"] == true)
             })
         })
@@ -20,6 +24,7 @@ pub(super) fn routing_only(event: &Value) -> Option<(i64, Value)> {
     let room = event["target"].as_i64().filter(|n| *n > 0)?;
     let kind = match event["kind"].as_str() {
         Some("discovery") => "discovery",
+        Some("result") => "result",
         Some("failed") => "failed",
         Some("complete") => "complete",
         _ => "update",
@@ -52,6 +57,12 @@ mod tests {
         assert!(retired(&index, 4));
         assert!(retired(&json!({"rooms":[]}), 4));
         assert!(!retired(&index, 0));
+        let mut feed = json!({"rooms":[{"seq":9,"new":true,"folder":"inbox","results":[
+            {"seq":4,"unread":true},{"seq":7,"unread":false}]}]});
+        assert!(!retired(&feed, 4));
+        assert!(retired(&feed, 7));
+        feed["rooms"][0]["folder"] = json!("trash");
+        assert!(retired(&feed, 4));
     }
 
     #[test]

@@ -40,7 +40,7 @@ def database(path, immutable=False):
     uri = path.absolute().as_uri() + "?mode=ro" + ("&immutable=1" if immutable else "")
     with contextlib.closing(sqlite3.connect(uri, uri=True)) as db:
         db.execute("pragma trusted_schema=off")
-        require(db.execute("pragma user_version").fetchone() == (3,), "unsupported schema")
+        require(db.execute("pragma user_version").fetchone()[0] in (3, 4), "unsupported schema")
         require(db.execute("pragma integrity_check").fetchall() == [("ok",)], "database damaged")
         for table in ("rooms", "turns", "assets", "parts", "projects", "devices"):
             db.execute(f"select 1 from {table} limit 1")
@@ -115,7 +115,11 @@ def prepare_copy(db, *, restored=False):
             db.execute("delete from old_packs where phase!='ready'")
             db.execute("delete from old_bytes where not exists(select 1 from old_data where digest=old_bytes.digest)")
             db.execute("update old_packs set device='backup-' || id")
-        for table in ("push_dispatch", "drafts_owner", "automatic_workers", "enrolled", "executors", "devices", "seen"):
+        if "attention" in tables and {"destination", "delivered"} <= {
+            row[1] for row in db.execute("pragma table_info(attention)")
+        }:
+            db.execute("update attention set destination=null, delivered=coalesce(delivered,unixepoch())")
+        for table in ("discovery_receipts", "push_dispatch", "drafts_owner", "automatic_workers", "enrolled", "executors", "devices", "seen"):
             if table in tables:
                 db.execute(f"delete from {table}")
         if restored:

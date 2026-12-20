@@ -100,6 +100,7 @@ public final class Alerts extends JobService {
             long room=v.getLong("target"),seq=v.getLong("sequence");
             if(seq==prefs(c).getLong("seq",0))return seq;
             String label="discovery".equals(v.optString("kind"))?"助手有新消息":
+                "result".equals(v.optString("kind"))?"跟进有新结果":
                 "failed".equals(v.optString("kind"))?"回复未完成":"回复已完成";
             String nonce=UUID.randomUUID().toString();
             Intent intent=new Intent(c,ChatActivity.class)

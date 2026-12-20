@@ -152,7 +152,7 @@ impl Store {
                 crate::discovery::set_grant(&tx, id, false)?;
                 tx.execute("INSERT OR IGNORE INTO project_folders(room,project,folder)
                     SELECT id,?1,folder FROM rooms WHERE project=?1 OR id IN (
-                     SELECT d.room FROM discoveries d WHERE d.project=?1 AND d.initial=rooms.last_seq)",[id])?;
+                     SELECT d.room FROM discoveries d WHERE d.project=?1 AND d.room NOT IN (SELECT room FROM discovery_dialog))",[id])?;
                 tx.execute(
                     "UPDATE rooms SET folder=?1 WHERE id IN
                     (SELECT room FROM project_folders WHERE project=?2)
@@ -232,6 +232,10 @@ fn purge(tx: &Connection, id: i64) -> Result<Vec<i64>> {
         .query_map([id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (room, first, last) in findings {
+        tx.execute(
+            "DELETE FROM turns WHERE seq IN (SELECT seq FROM discovery_results WHERE room=?)",
+            [room],
+        )?;
         tx.execute("DELETE FROM turns WHERE seq=?", [first])?;
         if first == last {
             ensure!(

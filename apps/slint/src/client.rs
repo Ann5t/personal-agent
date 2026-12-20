@@ -196,6 +196,12 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                 return;
             }
         }
+        if matches!(op.as_str(),"read_result"|"close_result"){
+            if !write(json!({"op":op.as_str(),"id":id,"text":text.as_str()})){
+                ui.set_status("连接已断开，请重连后再查看。".into());
+            }
+            return;
+        }
         if op == "listen" || op == "stop_audio" {
             ui.set_playing(
                 if op == "listen" {
@@ -510,6 +516,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     }
                     Some("library") => files::library(&ui, &v),
                     Some("attention")=>inbox.offer(&ui,&v),
+                    Some("result_detail")=>inbox.show_result(&ui,&v["detail"]),
                     Some("revoked" | "client_profile_changed") => {
                         margin::reset(&ui);
                         workroom::reset(&ui,&window_state);
@@ -551,6 +558,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_matches(Default::default());
                         ui.set_rooms(Default::default());
                         ui.set_inbox(Default::default());
+                        ui.set_result_room(0);
+                        ui.set_result_body("".into());
                         ui.set_scopes(Default::default());
                         ui.set_disabled_device(!changed);
                         ui.set_pair_issue(false);
@@ -789,6 +798,11 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         let mut rooms = Vec::new();
                         for r in v["rooms"].as_array().into_iter().flatten() {
                             let room = Room {
+                                unread:r["results"].as_array().into_iter().flatten().filter(|x|x["unread"]==true).count() as i32,
+                                results:Rc::new(VecModel::from(r["results"].as_array().into_iter().flatten().map(|x|Note{
+                                    location:x["seq"].to_string().into(),
+                                    text:format!("{}{}  {}",if x["unread"]==true{"●  "}else{""},x["date"].as_str().unwrap_or_default(),x["excerpt"].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ")).into(),
+                                }).collect::<Vec<_>>())).into(),
                                 project: r["project"].as_i64().or(v["project"].as_i64()).unwrap_or_default() as i32,
                                 continued: r["continued"] == true,
                                 needle:Default::default(),
@@ -833,7 +847,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                                 if room.folder == "inbox" && r["retired"] != true {
                                     let mut item=room.clone();
                                     item.title=item.title.trim_start_matches("助手 · ").into();
-                                    if r["opened"]==true{item.mark="".into();}
+                                    if r["opened"]==true && item.unread==0{item.mark="".into();}
                                     assistant.push(item);
                                 }
                                 if r["continued"] == true {
@@ -901,6 +915,9 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                             .map(compute::progress).unwrap_or_else(||if v["stage"].is_object(){progress::status(&v["stage"])}else{"正在回复…".into()});
                         ui.set_has_progress(v["stage"].is_object());
                         inbox.loaded(&v);
+                        if v["result_detail"].is_object() && v["activation"].is_object() {
+                            inbox.show_result(&ui,&v["result_detail"]);
+                        }
                         if v["activation"].is_object() && v["jump"][1]==3 {
                             playback::stop(&ui);
                             ui.invoke_show_alert_page();

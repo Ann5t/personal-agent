@@ -86,6 +86,7 @@ struct View {
     presence: attention::Presence,
     watch: bool,
     jump: Option<(i64, i64)>,
+    result: Option<(i64, i64)>,
     through: Option<i64>,
 }
 struct Session {
@@ -278,12 +279,21 @@ impl Session {
             .prepare_cached("SELECT MAX(seq) FROM seen WHERE room=?1")?;
         for r in &mut rooms {
             let id = r["id"].as_i64().unwrap();
+            if r["assistant"] == true {
+                r["results"] = discovery::results::list(&self.db.db, id)?;
+            }
             r["running"] = json!(self.jobs.values().any(|g| g.room == id));
             let last: Option<i64> = seen.query_row([id], |r| r.get(0))?;
-            r["new"] = json!(
+            r["answer_unread"] = json!(
                 r["running"] != true
                     && last.unwrap_or(0) < r["seq"].as_i64().unwrap_or_default()
                     && (r["assistant"] != true || r["continued"] == true || r["opened"] != true)
+            );
+            r["new"] = json!(
+                r["answer_unread"] == true
+                    || r["results"]
+                        .as_array()
+                        .is_some_and(|rows| rows.iter().any(|x| x["unread"] == true))
             );
         }
         drop(seen);
@@ -348,8 +358,8 @@ impl Session {
         let jump = view.jump.take();
         let mut turns = self.db.read_window(depth + 1, through)?;
         let job = self.jobs.values().find(|g| g.room == active);
-        if through == 0
-            && let (Some(g), Some(row)) = (job, turns.last_mut())
+        if let Some(g) = job
+            && let Some(row) = turns.iter_mut().find(|row| row["seq"] == g.seq)
         {
             row["reply"] = json!(g.body);
         }
@@ -375,8 +385,10 @@ impl Session {
             .map(|g| progress::summary(&self.db.db, g.seq, "running"))
             .transpose()?
             .flatten();
-        self.notify(json!({"event":"history","margins":margin::list(&self.db.db,active)?,"stage":stage,"activation":activation,"folder":folder,"project":self.db.project,"stopping":job.is_some_and(|g|g.stop.is_some()),"turns":turns,"jump":jump,
-      "active":active,"more":more,"newer":through>0,"writable":folder=="inbox","bookmark":offset,"anchor":anchor,"ratio":ratio,"depth":depth,"queued":queued,"queue_stamp":queue::stamp(&self.db.db,active)?,"queue_paused":queued>0 && job.is_none_or(|g|!self.chain.contains(&g.seq)),
+        let detail = discovery::results::detail(&self.db.db, view.result)?;
+        let starting = self.advance.contains(&active) || (job.is_none() && self.reserved(active));
+        self.notify(json!({"event":"history","result_detail":detail,"margins":margin::list(&self.db.db,active)?,"stage":stage,"activation":activation,"folder":folder,"project":self.db.project,"stopping":job.is_some_and(|g|g.stop.is_some()),"turns":turns,"jump":jump,
+      "active":active,"more":more,"newer":through>0,"writable":folder=="inbox","bookmark":offset,"anchor":anchor,"ratio":ratio,"depth":depth,"queued":queued,"queue_stamp":queue::stamp(&self.db.db,active)?,"queue_paused":queued>0 && !starting && job.is_none_or(|g|!self.chain.contains(&g.seq)),
       "generation":job.map(|g|g.seq),"refresh":!ready}))?;
         if self.views.contains_key(&self.current) {
             self.index()?;
@@ -566,6 +578,7 @@ impl Session {
                             watch: false,
                             presence: attention::Presence::default(),
                             jump: None,
+                            result: None,
                             through: None,
                         },
                     );
@@ -659,8 +672,17 @@ impl Session {
                 "model unavailable" | "login unavailable"
             );
             let rejected = matches!(v["op"].as_str(), Some("send" | "queue"))
-                && (problem.to_string() == "target unavailable" || unavailable);
+                && (matches!(
+                    problem.to_string().as_str(),
+                    "target unavailable" | "reply conflict"
+                ) || unavailable);
             let text = match v["op"].as_str() {
+                _ if problem.to_string() == "reply conflict" => {
+                    "请求编号冲突。原消息已保存，这次修改未发送，请核对草稿。"
+                }
+                _ if problem.to_string() == "reply access changed" => {
+                    "发送设备或资料范围已变，消息仍在队列里。请核对后重新发送。"
+                }
                 _ if problem.to_string() == "duplicate project" => {
                     "已有同名项目。请换个名字，或在归档和回收站查找。"
                 }
@@ -731,13 +753,7 @@ impl Session {
                 .get("resume")
                 .filter(|p| p["id"] == id && id == self.db.active && id > 0);
             if let Some(key) = v["pending"].as_str()
-                && let Some(room) = self
-                    .db
-                    .db
-                    .query_row("SELECT room FROM actions WHERE key=?1", [key], |r| {
-                        r.get::<_, i64>(0)
-                    })
-                    .optional()?
+                && let Some(room) = discovery::replies::receipt(&self.db.db, device, key)?
             {
                 if id == 0 && room > 0 {
                     let _ = self.db.navigate(room);
@@ -823,6 +839,14 @@ impl Session {
                 self.notify(json!({"event":"push_registration","ok":ok}))?;
             }
             "activate" => self.activate_alert(v, None)?,
+            "read_result" => {
+                let open = (id, arg.parse()?);
+                let detail = discovery::results::detail(&self.db.db, Some(open))?
+                    .context("result removed")?;
+                self.views.get_mut(&client).unwrap().result = Some(open);
+                self.notify(json!({"event":"result_detail","detail":detail}))?;
+            }
+            "close_result" => self.views.get_mut(&client).unwrap().result = None,
             "peers" => {
                 if self.peer_change(v).is_err() {
                     self.notify(json!({"event":"peer_error"}))?;
@@ -1016,6 +1040,19 @@ impl Session {
                     "wrong view"
                 );
                 let key = v["key"].as_str().context("missing request id")?;
+                let signature = if op != "steer"
+                    && self.db.db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM discoveries WHERE room=?)",
+                        [id],
+                        |r| r.get::<_, bool>(0),
+                    )? {
+                    let Some(sig) = self.reply_signature(v)? else {
+                        return Ok(());
+                    };
+                    Some(sig)
+                } else {
+                    None
+                };
                 ensure!(
                     !self.inflight(key)
                         && !self.db.db.query_row(
@@ -1045,6 +1082,12 @@ impl Session {
                     ),
                     _ => bail!("target unavailable"),
                 };
+                if let Some(sig) = signature {
+                    if op == "queue" {
+                        self.running(id, v)?;
+                    }
+                    return self.receive_reply(v, &sig, target);
+                }
                 if op != "queue" {
                     return self.admit(work, v, target, None, Some(client));
                 }
@@ -1164,7 +1207,7 @@ impl Session {
             [room],
             |r| r.get(0),
         )?;
-        self.db.device = "".into();
+        self.db.device = discovery::replies::owner(&self.db.db, id, self.db.project)?;
         let target = execution::remote::Target::queued(&self.db.db, id)?;
         let tag = self
             .db

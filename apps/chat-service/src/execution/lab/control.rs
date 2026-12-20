@@ -417,5 +417,16 @@ pub(super) fn completed(
         )
     };
     let key = format!("lab/{exp}");
+    if let Some(room) = db
+        .query_row(
+            "SELECT d.room FROM experiments e JOIN turns t ON t.seq=e.turn
+         JOIN discoveries d ON d.room=t.room WHERE e.id=?",
+            [exp],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+    {
+        return discovery::results::publish(db, room, &key, &body);
+    }
     Ok(discovery::deliver(db, project, &key, "实验结果", &body)?.is_some())
 }

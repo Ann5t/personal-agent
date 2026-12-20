@@ -1,6 +1,8 @@
 //! One scheduler per server. Read grants belong to the user, not to a particular client.
 pub mod feedback;
 pub mod notes;
+pub mod replies;
+pub mod results;
 pub mod retry;
 use crate::*;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -40,6 +42,7 @@ pub fn schema(db: &Connection) -> Result<()> {
         CREATE TRIGGER IF NOT EXISTS deleted_history AFTER DELETE ON rooms BEGIN
           UPDATE follows SET revision=revision+1 WHERE project=old.project;
         END;")?;
+    replies::schema(db)?;
     feedback::schema(db)?;
     retry::schema(db)?;
     // Honor explicit operator grants on first use. An in-app withdrawal wins

@@ -89,6 +89,18 @@ export component Chat inherits Window {
       && (root.sidebar || (!root.short-input && !root.previewing && !root.show-assistant));
  }
  in property<bool> opening-reply;
+ in-out property<int> result-room;
+ in property<string> result-id;
+ in property<string> result-title;
+ in property<string> result-body;
+ function dismiss-result(){
+    root.manage("close_result",root.result-room,root.result-id);
+    root.result-room=0;
+ }
+ public pure function result-visible()->bool {
+    return root.result-room>0 && root.result-body!="" && root.height>root.under-top + root.under-bottom + 100px
+        && !root.pairing && !root.disabled-device && !root.opening-reply;
+ }
  public function accept-alert(room:int,seq:string){
     root.manage("activate",room,seq);
  }
@@ -484,6 +496,7 @@ export component Chat inherits Window {
  }
  private property<bool> fresh:root.active==0 && root.messages.length==0 && !root.library && !root.busy && root.pending=="" && root.connected;
  public function back()->bool {
+    if root.result-room>0 {root.dismiss-result();return true;}
     if PageClip.opened {PageClip.clear();editor.focus();return true;}
     if WindowDesk.opened {work-pane.back();return true;}
     if LabDesk.opened {lab-pane.back();return true;}
@@ -1294,10 +1307,10 @@ export component Chat inherits Window {
       padding-left:max(0px,root.dock-edge - root.edge - root.left-reserve);
       padding-right:max(0px,root.dock-edge - root.edge - root.right-reserve);
       spacing:4px;
-      Text {text:root.queued+" 条"+(root.queue-paused?"已暂停":"排队中");color:Ink.dim;font-size:13px;overflow:elide;vertical-alignment:center;horizontal-stretch:1;}
+      Text {text:root.queued+" 条"+(root.queue-paused?"已暂停":"已收到，待处理");color:Ink.dim;font-size:13px;overflow:elide;vertical-alignment:center;horizontal-stretch:1;}
       Tool {label:root.queue-paused?"查看队列":"暂停并查看";enabled:root.ready && root.connected;
        go=>{root.inspect-queue("queue_view",0,0,"","");}}
-      if !root.busy:Tool {label:"继续队列";enabled:root.idle && root.queue-stamp!="";go=>{root.manage("continue_queue",root.active,root.queue-stamp);}}
+      if !root.busy && root.queue-paused:Tool {label:"继续队列";enabled:root.idle && root.queue-stamp!="";go=>{root.manage("continue_queue",root.active,root.queue-stamp);}}
     }
     if root.connected && root.ready && (root.unconfirmed || root.receipt-note!=""):HorizontalLayout {
       padding-left:max(0px,root.dock-edge - root.edge - root.left-reserve);
@@ -1428,6 +1441,7 @@ export component Chat inherits Window {
         navigate=>{if root.split {root.collapsed=false;}else{root.drawer=true;}}
         close=>{root.show-assistant=false;}
         read(id)=>{root.open-chat(id);}
+        result(id,seq)=>{root.manage("read_result",id,seq);}
         choose(id,enabled)=>{root.manage("follow",id,enabled?"allow":"deny");}
     }
    }
@@ -1586,6 +1600,33 @@ export component Chat inherits Window {
     allowed:root.ready && root.connected;scopes:root.scopes;
     act(op,id,arg)=>{root.manage(op,id,arg);}
     closed=>{root.options=false;}
+ }
+ if root.result-room>0 && !root.pairing && !root.disabled-device:Rectangle {
+    x:0px;y:0px;width:root.width;height:root.height;
+    background:Ink.paper;
+    TouchArea {}
+    VerticalLayout {
+       x:0px;y:0px;width:parent.width;height:parent.height;
+       padding-left:max(14px + root.safe-left*1px,(root.width - 680px)/2);
+       padding-right:max(14px + root.safe-right*1px,(root.width - 680px)/2);
+       padding-top:root.under-top + 6px;padding-bottom:root.under-bottom + 8px;
+       spacing:10px;
+       HorizontalLayout {
+           height:Ink.target;spacing:5px;
+           Tool {label:"返回";go=>{root.dismiss-result();}}
+           Text {text:"跟进结果";font-size:16px;font-weight:600;color:Ink.text;horizontal-alignment:center;vertical-alignment:center;horizontal-stretch:1;}
+           Tool {label:"原对话";enabled:root.connected && root.ready;
+               go=>{let room=root.result-room;root.dismiss-result();root.show-alert-page();root.open-chat(room);}}
+       }
+       result-scroll:=ScrollView {
+           horizontal-scrollbar-policy:always-off;content-width:self.visible-width;
+           VerticalLayout {
+              alignment:start;spacing:14px;padding-right:6px;
+              Text {text:root.result-title;font-size:18px;font-weight:600;color:Ink.text;wrap:word-wrap;}
+              Text {text:root.result-body;font-size:Ink.size * 1px;color:Ink.text;wrap:word-wrap;}
+           }
+       }
+    }
  }
  if root.opening-reply && (root.connected || root.status=="") && !root.pairing && !root.disabled-device:Rectangle {
     background:Ink.paper;

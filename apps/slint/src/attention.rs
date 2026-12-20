@@ -95,6 +95,7 @@ pub struct Inbox {
     tail_tag: Option<String>,
     visible_since: Option<Instant>,
     sent: Option<Instant>,
+    result_unread: bool,
     offered: Option<(i32, i64)>,
     hide: Option<Instant>,
     last_hint: i64,
@@ -104,6 +105,20 @@ pub struct Inbox {
 }
 
 impl Inbox {
+    pub fn show_result(&mut self, ui: &Chat, v: &Value) {
+        if let (Some(room), Some(seq), Some(text)) =
+            (v["room"].as_i64(), v["seq"].as_i64(), v["text"].as_str())
+        {
+            self.clear(ui);
+            self.visible_since = None;
+            self.sent = None;
+            self.result_unread = v["unread"] == true;
+            ui.set_result_title(v["title"].as_str().unwrap_or("跟进结果").into());
+            ui.set_result_body(text.into());
+            ui.set_result_id(seq.to_string().into());
+            ui.set_result_room(room as i32);
+        }
+    }
     pub fn disconnected(&mut self) {
         self.activating = None;
     }
@@ -135,12 +150,37 @@ impl Inbox {
         };
     }
     pub fn index(&mut self, ui: &Chat, v: &Value) {
-        let current = |room: i32, seq: i64| {
+        let result = |room: i32, seq: i64, unread_only: bool| {
             v["rooms"].as_array().is_some_and(|items| {
                 items.iter().any(|r| {
-                    r["id"] == room && r["seq"] == seq && r["folder"] == "inbox" && r["new"] == true
+                    r["id"] == room
+                        && r["results"].as_array().is_some_and(|rows| {
+                            rows.iter()
+                                .any(|x| x["seq"] == seq && (!unread_only || x["unread"] == true))
+                        })
                 })
             })
+        };
+        if ui.get_result_room() > 0
+            && let Ok(seq) = ui.get_result_id().parse::<i64>()
+        {
+            if !result(ui.get_result_room(), seq, false) {
+                ui.set_result_room(0);
+                ui.set_result_body("".into());
+            } else if !result(ui.get_result_room(), seq, true) {
+                self.result_unread = false;
+            }
+        }
+        let current = |room: i32, seq: i64| {
+            result(room, seq, true)
+                || v["rooms"].as_array().is_some_and(|items| {
+                    items.iter().any(|r| {
+                        r["id"] == room
+                            && r["seq"] == seq
+                            && r["folder"] == "inbox"
+                            && r.get("answer_unread").unwrap_or(&r["new"]) == true
+                    })
+                })
         };
         if self.offered.is_some_and(|(r, s)| !current(r, s)) {
             self.clear(ui);
@@ -179,6 +219,7 @@ impl Inbox {
         }
         let title = match v["kind"].as_str() {
             Some("discovery") => "助手有新消息",
+            Some("result") => "跟进有新结果",
             Some("failed") => "回复未完成",
             _ => "回复已完成",
         };
@@ -234,6 +275,27 @@ impl Inbox {
                 self.hide = Some(Instant::now() + Duration::from_secs(8));
                 Native::taskbar(ui, false);
             }
+        }
+        if ui.get_result_room() > 0 {
+            if self.result_unread && stable && ui.invoke_result_visible() {
+                if self
+                    .visible_since
+                    .get_or_insert_with(Instant::now)
+                    .elapsed()
+                    >= Duration::from_millis(420)
+                    && self
+                        .sent
+                        .is_none_or(|s| s.elapsed() >= Duration::from_secs(4))
+                    && let Ok(seq) = ui.get_result_id().parse::<i64>()
+                    && write(json!({"op":"presence","foreground":true,"background":enabled()}))
+                    && write(json!({"op":"observed","id":ui.get_result_room(),"sequence":seq}))
+                {
+                    self.sent = Some(Instant::now());
+                }
+            } else {
+                self.visible_since = None;
+            }
+            return;
         }
         if let Some((room, seq)) = self.tail
             && room == ui.get_active()

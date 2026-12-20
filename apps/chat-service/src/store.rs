@@ -32,7 +32,7 @@ impl Store {
         let guard = StoreLock(guard);
         let mut db = Connection::open(dir.join("chat.sqlite3"))?;
         ensure!(
-            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? <= 3,
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? <= 4,
             "unsupported newer database"
         );
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
@@ -62,6 +62,16 @@ impl Store {
  CREATE INDEX assets_by_owner ON assets(project,room,turn);
  PRAGMA user_version=2;")?;
             tx.commit()?;
+        }
+        // Repair legacy dependency edges before asset cleanup can fire any
+        // source-retirement trigger that cascades into turns.
+        if db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='stale_personal')
+            AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='context_links')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            crate::personal::schema(&db)?;
         }
         db.execute_batch("CREATE TABLE IF NOT EXISTS uploads(asset INTEGER PRIMARY KEY, device TEXT NOT NULL, digest TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS uploads_digest ON uploads(digest,asset);
@@ -110,8 +120,14 @@ impl Store {
         crate::lifecycle::schema(&db)?;
         crate::projects::schema(&db)?;
         crate::peers::schema(&db)?;
-        crate::attention::schema(&db)?;
-        crate::push::schema(&db)?;
+        {
+            let tx = db.transaction()?;
+            crate::attention::schema(&tx)?;
+            crate::push::schema(&tx)?;
+            crate::discovery::results::schema(&tx)?;
+            tx.pragma_update(None, "user_version", 4)?;
+            tx.commit()?;
+        }
         crate::execution::schema(&db)?;
         let project = db.query_row("SELECT project FROM focus", [], |r| r.get(0))?;
         let active = db.query_row("SELECT id FROM focus", [], |r| r.get(0))?;
@@ -173,12 +189,20 @@ impl Store {
             "UPDATE rooms SET last_seq=?1 WHERE id=?2",
             params![id, room],
         )?;
-        t.execute("UPDATE assets SET room=?1,turn=?2 WHERE project=?3 AND room=?4 AND turn IS NULL AND kind!='loading' AND NOT EXISTS(SELECT 1 FROM drafts_owner WHERE asset=assets.id AND device!=?5)",params![room,id,self.project,self.active,self.device])?;
-        if let Some(id) = queued {
+        t.execute("UPDATE assets SET room=?1,turn=?2 WHERE project=?3 AND room=?4 AND turn IS NULL AND kind!='loading'
+          AND NOT EXISTS(SELECT 1 FROM drafts_owner WHERE asset=assets.id AND device!=?5)
+          AND (CASE WHEN ?6 IS NULL THEN NOT EXISTS(SELECT 1 FROM reply_files WHERE asset=assets.id)
+               ELSE EXISTS(SELECT 1 FROM reply_files WHERE asset=assets.id AND message=?6) END)",
+          params![room,id,self.project,self.active,self.device,queued])?;
+        if let Some(message) = queued {
+            t.execute(
+                "UPDATE discovery_receipts SET turn=? WHERE message=?",
+                params![id, message],
+            )?;
             ensure!(
                 t.execute(
                     "DELETE FROM waiting WHERE id=?1 AND room=?2",
-                    params![id, room]
+                    params![message, room]
                 )? == 1,
                 "queue changed"
             );
@@ -265,7 +289,7 @@ impl Store {
              folder,last_seq,project,(SELECT t.reply FROM discoveries d
                 JOIN turns t ON t.seq=d.initial WHERE d.room=rooms.id
                   AND NOT EXISTS(SELECT 1 FROM source_news WHERE room=d.room AND retired=1)),
-             EXISTS(SELECT 1 FROM discoveries d WHERE d.room=rooms.id AND rooms.last_seq>d.initial),
+             EXISTS(SELECT 1 FROM discovery_dialog d WHERE d.room=rooms.id),
              EXISTS(SELECT 1 FROM news_state n WHERE n.room=rooms.id AND n.opened IS NOT NULL),
              (SELECT COALESCE(p.name,'独立对话') FROM discoveries d LEFT JOIN projects p ON p.id=d.project WHERE d.room=rooms.id),
              (SELECT strftime('%m-%d',n.created,'unixepoch','localtime') FROM news_state n WHERE n.room=rooms.id AND n.created>0),
@@ -308,7 +332,7 @@ impl Store {
         } else {
             "SELECT id FROM rooms WHERE folder='inbox'
              AND project=(SELECT project FROM rooms WHERE id=?1)
-             AND NOT EXISTS(SELECT 1 FROM discoveries WHERE room=rooms.id AND initial=rooms.last_seq)
+             AND NOT EXISTS(SELECT 1 FROM discoveries WHERE room=rooms.id AND room NOT IN (SELECT room FROM discovery_dialog))
              ORDER BY (SELECT position FROM nav_order WHERE item=rooms.id),last_seq DESC,id DESC"
         };
         let mut keys = tx
