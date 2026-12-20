@@ -3,6 +3,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
 mod source;
+pub(crate) use source::bind;
 pub(super) use source::receipts;
 
 const SHARED: &[&str] = &[

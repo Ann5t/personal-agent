@@ -131,6 +131,7 @@ impl Store {
             crate::history_graph::schema(&tx)?;
             crate::changes::schema(&tx)?;
             crate::routes::schema(&tx)?;
+            crate::methods::schema(&tx)?;
             tx.pragma_update(None, "user_version", 4)?;
             tx.commit()?;
         }

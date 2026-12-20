@@ -103,7 +103,8 @@ pub(super) fn choose(
                 && n["project"] == project
                 && origin(&tx, room, turn)? == project
                 && n["revision"] == v["revision"]
-                && v["action"] == "prefer",
+                && v["action"] == "prefer"
+                && n["document"]["kind"] != "method",
             "stale"
         );
         let choice = v["choice"].as_i64().context("choice")?;
@@ -147,6 +148,7 @@ pub fn command(
         );
         let mut file = None;
         match v["action"].as_str() {
+            Some("method") => crate::methods::owner(db, room, project, device, v)?,
             Some("study") => {
                 file = study::command(db, room, project, device, v)?;
             }
@@ -157,6 +159,7 @@ pub fn command(
         }
         let mut p = page(db, room, project, cursor)?;
         study::attach(db, &mut p)?;
+        crate::methods::attach(db, &mut p)?;
         if let Some(f) = file {
             p["download"] = f;
         }
@@ -166,6 +169,7 @@ pub fn command(
         let mut p = page(db, room, project, cursor)
             .unwrap_or_else(|_| json!({"event":"routes","room":room,"project":project}));
         let _ = study::attach(db, &mut p);
+        let _ = crate::methods::attach(db, &mut p);
         p["ok"] = json!(false);
         p
     })
@@ -183,6 +187,9 @@ pub fn context(db: &Connection, room: i64) -> Result<Option<Value>> {
     while let Some(r) = rows.next()? {
         if let Some(id) = r.get::<_, Option<i64>>(0)? {
             let n = note(db, id)?;
+            if n["document"]["kind"] == "method" {
+                continue;
+            }
             if n["document"]["kind"] == "guide" {
                 items.push(json!({"print":id,"goal":n["document"]["goal"],"coverage":n["document"]["judgement"]}));
                 continue;

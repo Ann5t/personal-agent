@@ -9,7 +9,7 @@ pub const RULES: &str = r#"Use read_history when past decisions, corrections, un
 // A changed tool contract requires a fresh model session. Existing local conversations
 // remain readable and the user can continue without splitting or duplicating them.
 fn tools() -> i64 {
-    10
+    11
 }
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("

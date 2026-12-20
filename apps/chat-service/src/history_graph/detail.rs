@@ -16,6 +16,7 @@ fn label(kind: &str) -> &'static str {
         "run" => "程序回执",
         "assignment" => "明确交办",
         "route" => "路线与依据",
+        "method" => "方法记录",
         "preference" => "你的标记",
         "query" => "查证提议",
         "lookup" => "公开索引回执",
@@ -60,6 +61,7 @@ fn trial(db: &Connection, id: i64, value: &mut Value) -> Result<String> {
 
 fn excerpt(db: &Connection, kind: &str, id: i64, value: &mut Value) -> Result<String> {
     match kind {
+        "method"=>crate::methods::excerpt(db,value["node"].as_i64().context("method event")?),
         "route"=>Ok(db.query_row("SELECT substr(json_extract(document,'$.goal')||' · '||json_extract(document,'$.judgement'),1,192)
                 FROM route_notes WHERE id=?",[id],|r|r.get(0))?),
         "preference"=>Ok(db.query_row("SELECT substr(body,1,192) FROM route_preferences WHERE event=?",

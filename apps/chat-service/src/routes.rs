@@ -5,6 +5,7 @@ mod gateway;
 mod lookup;
 mod model;
 mod records;
+pub(crate) use records::bind as bind_source;
 mod review;
 mod study;
 pub(crate) use study::spec as guide_spec;
@@ -36,14 +37,14 @@ pub fn schema(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn immediate(db: &Connection) -> Result<rusqlite::Transaction<'_>> {
+pub(crate) fn immediate(db: &Connection) -> Result<rusqlite::Transaction<'_>> {
     Ok(rusqlite::Transaction::new_unchecked(
         db,
         rusqlite::TransactionBehavior::Immediate,
     )?)
 }
 
-fn device_ok(db: &Connection, device: &str) -> Result<bool> {
+pub(crate) fn device_ok(db: &Connection, device: &str) -> Result<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM devices WHERE id=? AND revoked=0)",
         [device],
@@ -51,7 +52,7 @@ fn device_ok(db: &Connection, device: &str) -> Result<bool> {
     )?)
 }
 
-fn text<'a>(v: &'a Value, name: &str, limit: usize) -> Result<&'a str> {
+pub(crate) fn text<'a>(v: &'a Value, name: &str, limit: usize) -> Result<&'a str> {
     v[name]
         .as_str()
         .map(str::trim)
@@ -63,7 +64,7 @@ fn text<'a>(v: &'a Value, name: &str, limit: usize) -> Result<&'a str> {
         .context("missing or oversized field")
 }
 
-fn origin(db: &Connection, room: i64, turn: i64) -> Result<i64> {
+pub(crate) fn origin(db: &Connection, room: i64, turn: i64) -> Result<i64> {
     let project = db.query_row(
         "SELECT r.project FROM rooms r JOIN turns t ON t.room=r.id
         WHERE r.id=? AND t.seq=? AND r.folder='inbox' AND t.state IN ('running','complete')

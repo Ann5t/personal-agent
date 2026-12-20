@@ -7,7 +7,7 @@ fn digest(data: &[u8]) -> String {
         .collect()
 }
 
-pub(super) fn bind(db: &Connection, room: i64, turn: i64, s: &Value) -> Result<Value> {
+pub(crate) fn bind(db: &Connection, room: i64, turn: i64, s: &Value) -> Result<Value> {
     Ok(match s["source"].as_str() {
         Some("report") => {
             let excerpt = text(s, "excerpt", 900)?;

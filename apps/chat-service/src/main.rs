@@ -17,6 +17,7 @@ mod margin;
 mod materials;
 mod media;
 mod memory;
+mod methods;
 mod mineru;
 #[path = "../../pairing.rs"]
 mod pairing;
@@ -1730,13 +1731,19 @@ impl Session {
         }
         if m["method"] == "item/tool/call" {
             let p = &m["params"];
-            if matches!(p["tool"].as_str(), Some("plan_route" | "study_guide")) {
+            if matches!(
+                p["tool"].as_str(),
+                Some("plan_route" | "study_guide" | "method_book")
+            ) {
                 let job = p["threadId"]
                     .as_str()
                     .and_then(|id| self.jobs.get(id))
                     .filter(|g| p["turnId"] == g.turn && g.stop.is_none())
                     .map(|g| (g.room, g.seq));
                 let answer = job.and_then(|(room, seq)| {
+                    if p["tool"] == "method_book" {
+                        return methods::call(&self.db.db, room, seq, &p["arguments"]).ok();
+                    }
                     let mut args = p["arguments"].clone();
                     if p["tool"] == "study_guide" {
                         args.as_object_mut()?
@@ -1747,14 +1754,25 @@ impl Session {
                 if let Some((room, seq)) = job
                     && answer.is_some()
                 {
-                    self.stage(seq, "route", None)?;
+                    self.stage(
+                        seq,
+                        match p["tool"].as_str() {
+                            Some("method_book") => "method",
+                            Some("study_guide") => "guide",
+                            _ => "route",
+                        },
+                        None,
+                    )?;
                     if !matches!(p["arguments"]["action"].as_str(), Some("trials" | "read")) {
                         self.routes_changed(room);
                     }
                 }
                 let ok = answer.is_some();
                 let body=answer.map(|value|value.to_string()).unwrap_or_else(||
-                    "No record or external action. Check fields, scope, changes and existing evidence.".into());
+                    match p["tool"].as_str(){
+                        Some("study_guide")=>"No book saved. Use text-indexed materials and valid part numbers, quote only the current prompt, keep questions distinct, or split long material into named volumes with first/last.",
+                        Some("method_book")=>"No change. Check the source and current scope. Read before use. Only owners enable a trial. Candidates can be inspected without using them.",
+                        _=>"No record or external action. Check fields, scope, changes and existing evidence."}.into());
                 return send(
                     &mut self.model,
                     json!({"id":m["id"],"result":{"success":ok,"contentItems":[{"type":"inputText","text":body}]}}),
@@ -2049,6 +2067,15 @@ impl Session {
                 }
                 tx.commit()?;
                 self.jobs.remove(id);
+                if self.db.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM method_turns WHERE turn=?1)
+                     OR EXISTS(SELECT 1 FROM route_notes WHERE turn=?1)
+                     OR EXISTS(SELECT 1 FROM route_notes n JOIN method_defs m ON n.id=m.note WHERE n.room=?2)",
+                    [seq,room],
+                    |r| r.get::<_, bool>(0),
+                )? {
+                    self.routes_changed(room);
+                }
                 if changed {
                     self.memory_changed(room, seq)?;
                 }

@@ -41,6 +41,7 @@ CREATE VIEW IF NOT EXISTS route_preferences AS
  SELECT e.id AS event,n.id AS note,n.project,n.turn,n.room,
  json_extract(n.document,'$.goal')||' · '||CASE WHEN json_extract(n.document,'$.kind')='test'
  THEN CASE c.preference WHEN 0 THEN '撤回标记' WHEN 1 THEN '核对过记录' WHEN 2 THEN '用于拟合' WHEN 3 THEN '留作复核，独立性待查' ELSE '需要更正' END
+ WHEN json_extract(n.document,'$.kind')='method' THEN json_extract(n.document,'$.options['||(c.preference-1)||'].name')
  WHEN c.preference=0 THEN '暂不倾向任何一个方案'
  ELSE '倾向'||json_extract(n.document,'$.options['||(c.preference-1)||'].name') END||'（未授权执行）' AS body
  FROM history_events e JOIN route_notes n ON n.id=e.ref AND e.turn=n.turn

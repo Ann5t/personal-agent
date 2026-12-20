@@ -1,5 +1,6 @@
 //! Viewer-local selection. Only a matching service receipt changes a choice.
 use super::*;
+mod methods;
 mod records;
 mod study;
 fn n(v: &Value) -> i32 {
@@ -21,6 +22,9 @@ fn line(title: &str, body: &str) -> RouteLine {
 fn note(v: &Value) -> RouteCard {
     if v["document"]["kind"] == "test" {
         return records::card(v);
+    }
+    if v["document"]["kind"] == "method" {
+        return methods::card(v);
     }
     if v["document"]["kind"] == "guide" {
         return study::card(v);
@@ -330,6 +334,21 @@ pub fn install(ui: &Chat) {
             "open" | "newest" => request(&ui, json!({"action":"list"}), 0, 0),
             "reload" => request(&ui, json!({"action":"list"}), p.focus, p.cursor),
             "more" => request(&ui, json!({"action":"list"}), 0, p.next),
+            cmd if cmd.starts_with("method-")
+                && p.opened
+                && p.focus == order
+                && p.room == ui.get_active()
+                && p.project == ui.get_project()
+                && p.selected.method =>
+            {
+                request(
+                    &ui,
+                    json!({"action":"method","id":p.selected.id,"revision":p.selected.version,
+                    "cmd":&cmd[7..],"turn":choice}),
+                    order,
+                    p.cursor,
+                );
+            }
             cmd if cmd.starts_with("study-")
                 && p.opened
                 && p.focus == order

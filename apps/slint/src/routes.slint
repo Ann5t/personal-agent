@@ -5,7 +5,7 @@ import {ReadingTrack} from "compose.slint";
 
 export struct RouteLine { title:string, body:string, copy:string, action:string, cmd:string, choice:int, selected:bool }
 export struct RouteCard {
-    id:int, order:int, header:string, title:string, summary:string, pending:bool, open-label:string, study:bool, exercise:bool, limit:int,
+    id:int, order:int, header:string, title:string, summary:string, pending:bool, open-label:string, study:bool, method:bool, exercise:bool, limit:int,
     token:string, address:string, version:int, lines:[RouteLine],
 }
 export struct RoutePage { opened:bool, room:int, project:int, key:string, notice:string, download:string,
@@ -97,7 +97,7 @@ export component RoutePanel inherits Rectangle {
                                     }
                                     if line.cmd!="" && line.cmd!="page-entry" && root.writable:HorizontalLayout {
                                         Tool {label:line.action;enabled:root.free;selected:line.selected;
-                                            go=>{root.action("study-"+line.cmd,item.order,line.choice);}}
+                                            go=>{root.action((item.method?"method-":"study-")+line.cmd,item.order,line.choice);}}
                                         Rectangle {horizontal-stretch:1;}
                                     }
                                     if line.cmd=="page-entry" && root.writable:HorizontalLayout {
