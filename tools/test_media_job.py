@@ -2,7 +2,6 @@ import socket
 import sqlite3
 import unittest
 from unittest.mock import patch
-from types import SimpleNamespace
 
 from media_job import Recording, transcript, endpoint, public_address, chunks, review
 
@@ -84,8 +83,5 @@ class MediaTests(unittest.TestCase):
     def test_unverified_quote_is_not_shown(self):
         import json
         notes = '[{"quote":"下周三","note":"确认时间"},{"quote":"星期一","note":"捏造"}]'
-        fake = SimpleNamespace(stdout="\n".join(json.dumps(event) for event in [
-            dict(type="item.completed", item=dict(type="agent_message", text=notes)),
-            dict(type="turn.completed", usage=dict(input_tokens=128, output_tokens=29))]))
-        with patch("subprocess.run", return_value=fake):
+        with patch("private_model.ask", return_value=(json.loads(notes), {"input_tokens": 128})):
             self.assertEqual(review("开头\n下周三考试"), [{"line":2,"text":"确认时间"}])

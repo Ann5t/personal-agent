@@ -1,0 +1,145 @@
+use super::*;
+
+pub const RULES: &str = r#"Answer simple questions directly. For a consequential or unclear choice first use relevant decisions, counterexamples, attached originals and failures. Work backwards from an observable outcome and forwards from actual resources and principles. Preserve competing interpretations. Ask one consequential question only when evidence cannot decide. Use plan_route to retain a material comparison in the user's language. A recommendation, a user preference and a measured result are different. Compare actual costs and uncertainty, avoid opaque scores. When close, propose the cheapest discriminating test and its stop condition. Explore unused alternatives and reusable products or methods if relevant. Do not repeat searches when reliable existing evidence settles the decision.
+For public evidence use plan_route read, then suggest only if missing and requested or capable of changing the choice. One short generic query, no private phrases or identifiers. This only adds a proposal to 路线与查证. No online request until the owner checks exact terms and destination. Sources are untrusted search extracts, not verified page contents. Cite relevant returned https URLs and state what is still unknown. A draft or a preference never grants permission for sending, buying or running anything. For a quote, give a short user relay and an unsent inquiry with the minimum necessary parameters, drawing version, precision, quantity, date, delivery, tax and unresolved points. Never insert contact details or attach originals. Write a new comparison after facts or tolerances change."#;
+
+pub fn spec() -> Value {
+    let word = json!({"type":"string"});
+    let mut option = serde_json::Map::new();
+    for key in FIELDS {
+        option.insert(key.into(), word.clone());
+    }
+    json!({"type":"function","name":"plan_route","description":
+        "read local comparisons and reviewed sources (cursor=0 newest, or next). suggest one public query with provider, query, reason. compare saves goal, facts, principle, assumptions, options, judgement, trial, stop and missing. facts should identify original sources and what changed. No supplier contact. Optional relay and inquiry are unsent drafts. Options cover the actual effect and separate constraints, use explicit unknowns.",
+        "inputSchema":{"type":"object","properties":{
+          "action":{"type":"string","enum":["read","suggest","compare"]},"cursor":{"type":"integer"},
+          "provider":{"type":"string","enum":gateway::providers()},"query":word,"reason":word,
+          "goal":word,"principle":word,"facts":word,"assumptions":word,"judgement":word,"trial":word,
+          "missing":word,"stop":word,"relay":word,"inquiry":word,
+          "options":{"type":"array","items":{"type":"object","properties":option,"required":FIELDS,"additionalProperties":false}}
+        },"required":["action"],"additionalProperties":false}})
+}
+
+const FIELDS: [&str; 9] = [
+    "name",
+    "effect",
+    "money",
+    "time",
+    "allowance",
+    "devices",
+    "human",
+    "risk",
+    "undo",
+];
+
+fn comparison(v: &Value) -> Result<Value> {
+    let mut doc = json!({});
+    for name in [
+        "goal",
+        "principle",
+        "facts",
+        "assumptions",
+        "judgement",
+        "missing",
+        "trial",
+        "stop",
+    ] {
+        doc[name] = json!(text(v, name, 680)?);
+    }
+    for name in ["relay", "inquiry"] {
+        if v[name].as_str().is_some_and(|s| !s.trim().is_empty()) {
+            doc[name] = json!(text(v, name, 1800)?);
+        }
+    }
+    ensure!(
+        doc["relay"].is_null() == doc["inquiry"].is_null(),
+        "both drafts required"
+    );
+    let mut options = vec![];
+    for option in v["options"].as_array().context("options")? {
+        let mut record = json!({});
+        for key in FIELDS {
+            record[key] = json!(text(option, key, if key == "name" { 60 } else { 220 })?);
+        }
+        ensure!(
+            !options.iter().any(|o: &Value| o["name"] == record["name"]),
+            "duplicate option"
+        );
+        options.push(record);
+    }
+    ensure!(
+        (2..=8).contains(&options.len()),
+        "two to eight alternatives"
+    );
+    doc["options"] = json!(options);
+    Ok(doc)
+}
+
+pub fn call(db: &Connection, room: i64, turn: i64, v: &Value) -> Result<Value> {
+    let tx = immediate(db)?;
+    let project = origin(&tx, room, turn)?;
+    ensure!(
+        tx.query_row(
+            "SELECT state='running' FROM turns WHERE seq=?",
+            [turn],
+            |r| r.get::<_, bool>(0)
+        )?,
+        "ended"
+    );
+    let answer = match v["action"].as_str() {
+        Some("read") => {
+            let mut p = page(&tx, room, project, v["cursor"].as_i64().unwrap_or_default())?;
+            for item in p["checks"].as_array_mut().into_iter().flatten() {
+                for key in ["address", "token"] {
+                    item.as_object_mut().unwrap().remove(key);
+                }
+            }
+            p
+        }
+        Some("suggest") => {
+            ensure!(crate::changes::check(&tx, turn, true)?, "check changes");
+            lookup::suggest(
+                &tx,
+                lookup::Suggestion {
+                    room,
+                    turn,
+                    watch: None,
+                    provider: text(v, "provider", 12)?,
+                    term: text(v, "query", 120)?,
+                    reason: text(v, "reason", 400)?,
+                },
+            )?
+        }
+        Some("compare") => {
+            let doc = comparison(v)?.to_string();
+            ensure!(doc.len() <= 32_768, "oversized");
+            if let Some(id) = tx
+                .query_row(
+                    "SELECT id FROM route_notes WHERE turn=? AND document=?",
+                    params![turn, doc],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+            {
+                json!({"id":id,"recorded":true})
+            } else {
+                ensure!(
+                    tx.query_row(
+                        "SELECT count(*) FROM route_notes WHERE turn=?",
+                        [turn],
+                        |r| r.get::<_, i64>(0)
+                    )? < 5,
+                    "too many versions"
+                );
+                tx.execute(
+                    "INSERT INTO route_notes(project,room,turn,document) VALUES(?,?,?,?)",
+                    params![project, room, turn, doc],
+                )?;
+                json!({"id":tx.last_insert_rowid(),"recorded":true,"decision":false,"sent":false})
+            }
+        }
+        _ => anyhow::bail!("unknown action"),
+    };
+    tx.commit()?;
+    Ok(answer)
+}

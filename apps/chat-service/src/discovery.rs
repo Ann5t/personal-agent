@@ -190,7 +190,7 @@ fn publish(db: &mut Connection, project: i64, expected: &str, out: &Value) -> Re
     {
         return Ok(false);
     }
-    let mut changed = false;
+    let mut changed = out["lookup"] == "pending";
     let items = out["items"].as_array().context("items")?;
     // A proposal is speculative only up to delivery. Do not turn a
     // delivered suggestion (including a duplicate) into a standing order.

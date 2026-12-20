@@ -52,8 +52,12 @@ def bound_threads(db):
     # service starts a fresh model context on its next question. Do not copy
     # stale rollouts (which may include material the owner already removed).
     if db.execute("select 1 from sqlite_master where type='table' and name='bindings'").fetchone():
+        # Tool contracts starting at 10 use ephemeral threads. They have
+        # no disk rollouts and are rebuilt from the local history.
+        fields = {row[1] for row in db.execute("pragma table_info(bindings)")}
+        legacy = " where b.tools<10" if "tools" in fields else ""
         return {row[0] for row in db.execute(
-            "select r.remote from rooms r join bindings b on b.room=r.id and b.remote=r.remote")}
+            "select r.remote from rooms r join bindings b on b.room=r.id and b.remote=r.remote" + legacy)}
     return threads(db)
 
 

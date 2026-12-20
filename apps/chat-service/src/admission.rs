@@ -11,7 +11,6 @@ enum Step {
     Account,
     Connect {
         previous: Option<String>,
-        resume: bool,
     },
     Start {
         thread: String,
@@ -71,36 +70,40 @@ impl Pending {
         {
             return self.start(s, thread.clone(), false, true);
         }
-        self.open(s, work, previous, valid)
+        self.open(s, work, previous)
     }
 
-    fn open(
-        &mut self,
-        s: &mut Session,
-        work: &Path,
-        previous: Option<String>,
-        resume: bool,
-    ) -> Result<()> {
-        let mut params = json!({"cwd":work,"model":MODEL,"approvalPolicy":"never","sandbox":"read-only",
-            "config":{"web_search":"live","features.shell_tool":false},
-            "developerInstructions":format!("{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",reader::RULES,REPLY_MATH,recall::RULES,personal::RULES,execution::RULES,execution::lab::RULES,crate::workroom::RULES,execution::bench::RULES,crate::changes::RULES)});
-        let method = if resume {
-            params["threadId"] = json!(&previous);
-            "thread/resume"
-        } else {
-            params["dynamicTools"] = json!([
-                reader::spec(),
-                recall::spec(),
-                crate::changes::spec(),
-                personal::spec(),
-                execution::spec(),
-                execution::lab::spec(),
-                crate::workroom::spec(),
-                execution::bench::spec()
-            ]);
-            "thread/start"
-        };
-        self.issue(s, method, params, Step::Connect { previous, resume })
+    fn open(&mut self, s: &mut Session, work: &Path, previous: Option<String>) -> Result<()> {
+        let instructions = format!(
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            reader::RULES,
+            REPLY_MATH,
+            recall::RULES,
+            personal::RULES,
+            execution::RULES,
+            execution::lab::RULES,
+            crate::workroom::RULES,
+            execution::bench::RULES,
+            crate::changes::RULES,
+            crate::routes::RULES
+        );
+        let tools = json!([
+            reader::spec(),
+            recall::spec(),
+            crate::changes::spec(),
+            crate::routes::spec(),
+            personal::spec(),
+            execution::spec(),
+            execution::lab::spec(),
+            crate::workroom::spec(),
+            execution::bench::spec()
+        ]);
+        self.issue(
+            s,
+            "thread/start",
+            isolation::thread(work, &instructions, tools),
+            Step::Connect { previous },
+        )
     }
 
     fn start(&mut self, s: &mut Session, thread: String, rebuilt: bool, valid: bool) -> Result<()> {
@@ -181,6 +184,9 @@ impl Pending {
         if let Some(context) = crate::changes::prime(&snapshot, room, seq, arg, local)? {
             input.insert(0, context);
         }
+        if let Some(context) = crate::routes::context(&snapshot, room)? {
+            input.insert(0, context);
+        }
         recall::bind(&snapshot, room, &thread)?;
         snapshot.commit()?;
         s.db.active = room;
@@ -229,37 +235,20 @@ impl Pending {
                 self.connect(s, work)?;
                 return Ok(true);
             }
-            Step::Connect { previous, resume } => {
-                if *resume
-                    && error.and_then(|e| e["message"].as_str()).is_some_and(|e| {
-                        e.contains("no rollout found") || e.contains("thread not found")
-                    })
-                {
-                    diagnostics::record("context_recovered", None, None, None, None);
-                    self.open(s, work, previous.clone(), false)?;
-                    return Ok(true);
-                }
+            Step::Connect { previous } => {
+                ensure!(error.is_none(), "model unavailable");
+                let thread = isolation::id(result)?;
                 ensure!(
-                    error.is_none() && result["model"] == MODEL,
-                    "model unavailable"
+                    !s.jobs.contains_key(thread)
+                        && !s.live.values().any(|other| other == thread)
+                        && Some(thread) != previous.as_deref(),
+                    "thread collision"
                 );
-                let thread = result["thread"]["id"].as_str().context("thread id")?;
-                if *resume {
-                    ensure!(Some(thread) == previous.as_deref(), "resume mismatch");
-                    if !recall::valid(&s.db.db, self.room, thread)? {
-                        self.open(s, work, previous.clone(), false)?;
-                        return Ok(true);
-                    }
-                } else if let Some(old) = previous {
+                if let Some(old) = previous {
                     ensure!(s.db.db.execute("UPDATE rooms SET remote=?,reader=1 WHERE id=? AND remote=? AND folder='inbox'",
                         params![thread,self.room,old])?==1,"conversation changed");
                 }
-                self.start(
-                    s,
-                    thread.to_owned(),
-                    !*resume && previous.is_some(),
-                    *resume,
-                )?;
+                self.start(s, thread.to_owned(), previous.is_some(), false)?;
                 return Ok(true);
             }
             Step::Start {

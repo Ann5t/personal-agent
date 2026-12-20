@@ -55,6 +55,9 @@ pub(crate) fn worker_op(path: &Path, project: i64, v: &Value) -> Result<Value> {
     let key = std::env::var(TOKEN)?;
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     db.busy_timeout(std::time::Duration::from_secs(3))?;
+    if v["quota"] == "propose_lookup" {
+        return crate::routes::from_watch(&db, &key, project, v);
+    }
     claim(&db, &key, project, v, execution::spare_ready)
 }
 pub(super) fn claim(

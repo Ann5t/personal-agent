@@ -23,7 +23,10 @@ fn one_manual_inspection_needs_neither_a_discovery_nor_a_follow_grant() -> Resul
     stale["key"] = json!("other");
     assert!(manual(&s.db, room, &stale).is_err());
     s.next_check(temp.path())?;
-    s.acknowledge(temp.path(), json!({"id":1,"result":{"thread":{"id":"a"}}}))?;
+    s.acknowledge(
+        temp.path(),
+        json!({"id":1,"result":{"thread":{"id":"a","ephemeral":true},"model":MODEL}}),
+    )?;
     s.acknowledge(temp.path(), json!({"id":2,"result":{"turn":{"id":"task"}}}))?;
     s.acknowledge(temp.path(),json!({"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"task","delta":"缺少边界情况"}}))?;
     s.acknowledge(temp.path(),json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"task","status":"completed"}}}))?;
@@ -258,7 +261,10 @@ fn stopping_before_ack_interrupts_the_real_turn_and_drops_late_output() -> Resul
     let mut s = Session::new(store, mpsc::channel().1);
     s.online = true;
     s.next_check(tmp.path())?;
-    s.acknowledge(tmp.path(), json!({"id":1,"result":{"thread":{"id":"a"}}}))?;
+    s.acknowledge(
+        tmp.path(),
+        json!({"id":1,"result":{"thread":{"id":"a","ephemeral":true},"model":MODEL}}),
+    )?;
     act(
         &s.db.db,
         &Change {
@@ -290,7 +296,10 @@ fn a_midflight_return_does_not_send_twice_or_start_a_chat() -> Result<()> {
     let mut s = Session::new(store, mpsc::channel().1);
     s.online = true;
     s.next_check(tmp.path())?;
-    s.acknowledge(tmp.path(), json!({"id":1,"result":{"thread":{"id":"a"}}}))?;
+    s.acknowledge(
+        tmp.path(),
+        json!({"id":1,"result":{"thread":{"id":"a","ephemeral":true},"model":MODEL}}),
+    )?;
     s.acknowledge(tmp.path(), json!({"id":2,"result":{"turn":{"id":"task"}}}))?;
     act(
         &s.db.db,

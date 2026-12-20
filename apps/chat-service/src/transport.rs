@@ -22,6 +22,19 @@ pub(super) fn dial(dir: &Path) -> Result<TcpStream> {
 pub fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let mode = args.next().context("--stdio or --serve")?;
+    if mode == "--lookup-public" {
+        ensure!(
+            args.next().is_none()
+                && std::env::var_os("PA_REVIEW_TICKET").is_none()
+                && std::env::var_os("PA_CHECK_SCOPE").is_none(),
+            "owner only"
+        );
+        let input: Value = serde_json::from_reader(io::stdin().lock().take(2048))?;
+        return send(
+            &mut io::stdout().lock(),
+            crate::routes::reviewed_lookup(&input)?,
+        );
+    }
     let dir = match args.next() {
         Some(d) => PathBuf::from(d),
         None => {
@@ -202,7 +215,11 @@ fn serve(dir: &Path, address: Option<&str>) -> Result<()> {
         let input = c.stdout.take().context("model stdout")?;
         thread::spawn(move || pump(input, tx, Event::Model, Event::ModelClosed));
         session.online = session.login().is_ok();
-        session.budget = crate::budget::Monitor::connected();
+        if session.isolation_failed {
+            session.model_closed = true;
+        } else {
+            session.budget = crate::budget::Monitor::connected();
+        }
     }
     crate::diagnostics::record(
         if session.online {

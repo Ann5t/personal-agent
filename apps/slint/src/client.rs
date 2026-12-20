@@ -22,6 +22,7 @@ mod follow;
 mod allowance;
 mod origins;
 mod changes;
+mod routes;
 mod search;
 mod caret;
 mod receipts;
@@ -153,6 +154,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     allowance::install(ui);
     origins::install(ui);
     changes::install(ui);
+    routes::install(ui);
     if cfg!(feature="surface-lab") {
         #[cfg(feature="surface-lab")]
         surface_fixture::load(ui);
@@ -432,6 +434,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     Some("work_ack")=>follow::receive(&ui,&v),
                     Some("history_graph")=>origins::receive(&ui,&v),
                     Some("changes")=>changes::receive(&ui,&v),
+                    Some("routes")=>routes::receive(&ui,&v),
+                    Some("routes_changed")=>routes::changed(&ui,&v),
                     Some("graph_changed")=>origins::expired(&ui,"另一台设备更新了记录，请查看最新依据。"),
                     Some("budget")=>allowance::update(&ui,&v["budget"]),
                     Some("memory_result")=>ui.set_file_notice(text.into()),
@@ -586,6 +590,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         allowance::update(&ui,&Value::Null);
                         ui.set_can_origins(false);
                         ui.set_can_changes(false);
+                        routes::clear(&ui);
                         ui.set_change_count(0);
                         ui.set_only_here(false);
                         ui.set_can_budget(false);
@@ -786,6 +791,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     Some("index") => {
                         ui.set_can_origins(v["capabilities"]["history_graph"]==1);
                         changes::update(&ui,&v);
+                        routes::update(&ui,&v);
                         ui.set_can_budget(v["capabilities"]["budget"]==1);
                         let origin=ui.get_origin_page();
                         if origin.opened && (v["active"]!=origin.room||!ui.get_can_origins()){
@@ -1183,6 +1189,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_status(
                             if std::mem::take(&mut upload_interrupted) {
                                 "上传连接中断。若资料未出现，请在原位置重选同一文件续传。"
+                            } else if v["isolationFailed"]==true {
+                                "无法隔离工具。请更新主服务的 Codex CLI 并重启主服务，仍可查看历史。"
                             } else if v["modelClosed"]==true {
                                 "请检查主服务上的 Codex 并重启主服务。仍可查看历史。"
                             } else if v["online"] == false {

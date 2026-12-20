@@ -7,6 +7,7 @@ import {Ink, FlowText} from "transcript.slint";
 export component AssistantFeed inherits Rectangle {
     in property<[Room]> entries;
     in property<[Room]> watched;
+    in property<[Room]> checks;
     private property<bool> filtering;
     callback arrange(FindingWork,string);
     in property<[Room]> scopes;
@@ -72,6 +73,16 @@ export component AssistantFeed inherits Rectangle {
                 VerticalLayout {
                     alignment:start;padding-left:root.side;padding-right:root.side;padding-bottom:20px;
                     if root.notice!="":Text {text:root.notice;wrap:word-wrap;color:Ink.warning;font-size:14px;}
+                    if !root.editing && root.checks.length>0:VerticalLayout {
+                        padding-top:6px;padding-bottom:10px;spacing:5px;
+                        Text {text:"尚未发出的查询";font-size:15px;color:Ink.text;font-weight:600;}
+                        for q in root.checks:HorizontalLayout {
+                            spacing:6px;
+                            Text {text:q.title;horizontal-stretch:1;overflow:elide;vertical-alignment:center;font-size:14px;color:Ink.dim;}
+                            Tool {label:"回去核对 "+q.unread;enabled:root.available;go=>{root.read(q.id);}}
+                        }
+                        Rectangle {height:1px;background:Ink.rule;}
+                    }
                     if !root.editing && root.entries.length>0:HorizontalLayout {
                         height:Ink.target;spacing:5px;
                         Tool {label:"全部";selected:!root.filtering;muted:root.filtering;

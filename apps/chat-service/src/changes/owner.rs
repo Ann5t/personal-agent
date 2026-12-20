@@ -78,6 +78,13 @@ fn entry(db: &Connection, room: i64, after: i64, skip: i64) -> Result<Value> {
         info["hidden"] = json!(true);
         return Ok(info);
     }
+    if kind == "preference" {
+        info["excerpt"]=json!(db.query_row(
+            "SELECT substr(p.body,1,320) FROM route_preferences p JOIN history_turns h ON h.seq=p.turn
+             WHERE p.event=?1 AND h.project=?2 AND h.origin=?2 AND p.project=?2 AND NOT h.stale",
+             [reference,project],|r|r.get::<_,String>(0)).optional()?);
+        return Ok(info);
+    }
     if kind == "selection" {
         let name=db.query_row("SELECT a.name || ' · 第 ' || m.number || ' 份原件' FROM assets a JOIN version_members m ON m.asset=a.id
           WHERE a.id=?1 AND a.project=?2 AND a.room IS NULL",[reference,project],|r|r.get::<_,String>(0)).optional()?;

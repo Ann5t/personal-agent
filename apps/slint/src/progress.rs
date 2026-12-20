@@ -15,6 +15,7 @@ fn counts(row: &Value) -> String {
 pub fn status(row: &Value) -> String {
     match row["kind"].as_str().unwrap_or_default() {
         "compute" => return compute::progress(row),
+        "route" => "正在核对方案和依据…",
         "web" => "正在核实公开来源…",
         "material" => "正在阅读资料…",
         "history" => "正在回看之前的对话…",
@@ -34,6 +35,7 @@ fn description(row: &Value) -> String {
         "start" => "开始处理",
         "dequeued" => "开始处理排队消息",
         "rebuilt" => "从本地历史恢复对话",
+        "route" => "核对方案和查证记录",
         "web" => "开始搜索公开来源",
         "web_done" => "结束本次搜索",
         "compute" => "已提交计算",

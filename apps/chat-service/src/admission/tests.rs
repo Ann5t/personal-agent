@@ -1,5 +1,52 @@
 use super::*;
 
+#[derive(Default, Clone)]
+struct Requests(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+impl Write for Requests {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_private_chat_never_resumes_a_disk_session_or_grants_native_search() -> Result<()> {
+    let mut h = Harness::new()?;
+    let wire = Requests::default();
+    h.service.model = Box::new(wire.clone());
+    let seq = h
+        .service
+        .db
+        .begin("old-native", "原件中的私有代号三一枫叶")?;
+    h.service.db.finish(seq, "旧答复", "complete")?;
+    recall::bind(&h.service.db.db, 1, "old-native")?;
+    h.attach(1, 1);
+    h.ui(
+        1,
+        json!({"op":"send","id":1,"text":"帮我找一条有效路线","key":"test"}),
+    );
+    h.connected(1, "new-private");
+    h.started(2, "one");
+    h.complete("new-private", "one", "completed");
+    h.run()?;
+    let data = String::from_utf8(wire.0.borrow().clone())?;
+    let calls = data
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    assert_eq!(calls[0]["method"], "thread/start");
+    let open = &calls[0]["params"];
+    assert_eq!(open["config"]["web_search"], "disabled");
+    assert_eq!(open["isolatedDynamicTools"], true);
+    assert_eq!(open["ephemeral"], true);
+    assert!(!open.to_string().contains("三一枫叶"));
+    assert!(calls[1]["params"]["input"].to_string().contains("三一枫叶"));
+    Ok(())
+}
+
 struct Harness {
     temporary: tempfile::TempDir,
     service: Session,
@@ -33,7 +80,9 @@ impl Harness {
         self.input.send(Event::Model(v)).unwrap();
     }
     fn connected(&self, id: u64, thread: &str) {
-        self.model(json!({"id":id,"result":{"thread":{"id":thread},"model":MODEL}}));
+        self.model(
+            json!({"id":id,"result":{"thread":{"id":thread,"ephemeral":true},"model":MODEL}}),
+        );
     }
     fn started(&self, id: u64, turn: &str) {
         self.model(json!({"id":id,"result":{"turn":{"id":turn}}}));

@@ -24,14 +24,14 @@ class DiscoveryTest(unittest.TestCase):
             self.assertFalse(call.call_args.args[-1])
 
     def test_no_web_evidence_stays_silent(self):
-        call = Mock(side_effect=[(dict(self.plan, search=True), [], {}),
+        call = Mock(side_effect=[(dict(self.plan, search=True, queries=["public"]), [], {}),
                                   (dict(self.plan, messages=[{"text":"guess"}]), [], {})])
         self.assertFalse(wake([], self.now, call)["messages"])
         self.assertTrue(call.call_args.args[-1])
 
     def test_only_new_sourced_candidates(self):
         message = dict(text="update", urls=["https://example.org/notice"])
-        plan = dict(self.plan, search=True)
+        plan = dict(self.plan, search=True, queries=["public"])
         report = dict(self.plan, messages=[message, message, dict(text="unsupported", urls=[])])
         call = Mock(side_effect=[(plan, [], {}), (report, [{"type":"search"}], {})])
         with tempfile.TemporaryDirectory() as path:
@@ -43,7 +43,7 @@ class DiscoveryTest(unittest.TestCase):
 
     def test_next_check_gets_context_and_suppresses_exact_repeat(self):
         message = dict(text="same", urls=["https://example.org/1"])
-        plan = dict(self.plan, search=True)
+        plan = dict(self.plan, search=True, queries=["public"])
         report = dict(self.plan, messages=[message])
         call = Mock(side_effect=[(plan, [], {}), (report, [{"type":"search"}], {})])
         with tempfile.TemporaryDirectory() as path:
@@ -54,7 +54,9 @@ class DiscoveryTest(unittest.TestCase):
                                          "history": [{"candidates": ["same"]}]}))
             run_due(context, state, self.now, call)
             self.assertEqual(json.loads(state.read_text())["messages"], [])
-            self.assertTrue(call.call_args.args[1]["context"]["previous_checks"])
+            self.assertTrue(call.call_args_list[0].args[1]["context"]["previous_checks"])
+            self.assertNotIn("context", call.call_args.args[1])
+            self.assertNotIn("same", str(call.call_args.args[1]))
 
     def test_search_does_not_get_history_or_plan_in_term_mode(self):
         plan = dict(self.plan, search=True, reason="local", queries=["public"])

@@ -304,17 +304,11 @@ def prioritize(text, results):
 
 
 def ask(prompt, data, usage=None):
-    run = subprocess.run(["codex", "exec", "--json", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
-        "-m", "gpt-6.3-astra", "-s", "read-only", "-c", "features.shell_tool=false",
-        "-c", 'web_search="disabled"', "-c", 'model_reasoning_effort="low"', "-"],
-        input=prompt+json.dumps(data,ensure_ascii=False), text=True, encoding="utf8",
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
-    events = [json.loads(line) for line in run.stdout.splitlines() if line]
+    import private_model
+    result, cost = private_model.ask(prompt, data)
     if usage is not None:
-        usage.append(events[-1].get("usage", {}))
-    messages = [e["item"]["text"] for e in events if e.get("type") == "item.completed"
-                and e.get("item", {}).get("type") == "agent_message"]
-    return json.loads(messages[-1])
+        usage.append(cost)
+    return result
 
 
 def review(text):

@@ -15,6 +15,10 @@ fn label(kind: &str) -> &'static str {
         "trial" => "实验记录",
         "run" => "程序回执",
         "assignment" => "明确交办",
+        "route" => "方案比较",
+        "preference" => "你的倾向",
+        "query" => "查证提议",
+        "lookup" => "公开索引回执",
         _ => "来源",
     }
 }
@@ -56,6 +60,15 @@ fn trial(db: &Connection, id: i64, value: &mut Value) -> Result<String> {
 
 fn excerpt(db: &Connection, kind: &str, id: i64, value: &mut Value) -> Result<String> {
     match kind {
+        "route"=>Ok(db.query_row("SELECT substr(json_extract(document,'$.goal')||' · '||json_extract(document,'$.judgement'),1,192)
+                FROM route_notes WHERE id=?",[id],|r|r.get(0))?),
+        "preference"=>Ok(db.query_row("SELECT substr(body,1,192) FROM route_preferences WHERE event=?",
+                 [value["node"].as_i64().context("node")?],|r|r.get(0))?),
+        "query"|"lookup"=>{
+            let (term,count,state)=db.query_row("SELECT term,coalesce(json_array_length(response),0),state FROM public_checks WHERE id=?",
+                  [id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?)))?;
+            Ok(if kind=="query"{term}else if state=="done"{format!("{term} · {count} 条待核实的索引摘要")}else{format!("{term} · 没有可用回执")})
+        }
         "user" => Ok(db
             .prepare_cached("SELECT substr(prompt,1,192) FROM turns WHERE seq=?")?
             .query_row([id], |r| r.get(0))?),

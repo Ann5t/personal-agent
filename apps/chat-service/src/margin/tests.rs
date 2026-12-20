@@ -54,7 +54,7 @@ fn two_devices_rewrite_second_occurrence_and_reject_stale_changes() -> Result<()
     tx.send(Event::Ui(1, replacement(1)))?;
     tx.send(Event::Ui(1, replacement(1)))?;
     tx.send(Event::Model(
-        json!({"id":1,"result":{"thread":{"id":"separate"},"model":MODEL}}),
+        json!({"id":1,"result":{"thread":{"id":"separate","ephemeral":true},"model":MODEL}}),
     ))?;
     tx.send(Event::Model(
         json!({"id":2,"result":{"turn":{"id":"revision"}}}),
@@ -102,8 +102,10 @@ fn two_devices_rewrite_second_occurrence_and_reject_stale_changes() -> Result<()
     assert_eq!(service.db.recent(30)?.len(), 1);
     assert_eq!(service.db.thread()?.as_deref(), Some("main"));
     let log = String::from_utf8(capture.0.lock().unwrap().clone())?;
-    assert!(!log.contains("private main prompt") && !log.contains("dynamicTools"));
+    assert!(!log.contains("private main prompt"));
     let request: Value = serde_json::from_str(log.lines().next().unwrap())?;
+    assert_eq!(request["params"]["dynamicTools"], json!([]));
+    assert_eq!(request["params"]["isolatedDynamicTools"], true);
     assert_eq!(request["params"]["ephemeral"], true);
     assert_eq!(request["params"]["config"]["web_search"], "disabled");
     assert_eq!(request["params"]["config"]["features.shell_tool"], false);

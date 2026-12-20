@@ -4,7 +4,7 @@ import re
 from datetime import datetime
 import json
 from pathlib import Path
-import subprocess
+import private_model
 import tempfile
 from urllib.parse import urlsplit
 
@@ -15,20 +15,10 @@ RESEARCH = LATENT + """你已自行决定现在研究。自行选择方向和搜
 
 
 def ask(prompt, data, live):
-    cmd = ["codex"] + (["--search"] if live else []) + [
-        "exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
-        "--json", "-m", "gpt-6.3-astra", "-s", "read-only",
-        "-c", "features.shell_tool=false", "-c", 'model_reasoning_effort="low"', "-"]
-    if not live:
-        cmd[-1:-1] = ["-c", 'web_search="disabled"']
-    with tempfile.TemporaryDirectory() as work:
-        run = subprocess.run(cmd, cwd=work, input=POLICY + prompt + json.dumps(data, ensure_ascii=False),
-                             capture_output=True, text=True, check=True)
-    events = [json.loads(line) for line in run.stdout.splitlines()]
-    items = [e["item"] for e in events if e["type"] == "item.completed"]
-    answer = [i["text"] for i in items if i["type"] == "agent_message"][-1]
-    actions = [i.get("action", {}) for i in items if i["type"] == "web_search"]
-    return json.loads(answer), actions, events[-1].get("usage", {})
+    if live:
+        raise ValueError("public lookup requires reviewed terms and a service permit")
+    answer, usage = private_model.ask(POLICY + prompt, data)
+    return answer, [], usage
 
 
 def sourced(message):
@@ -126,24 +116,25 @@ def search_once(data, call, sources):
 def wake(context, now, call=ask, *, terms_only=False, sources=None):
     sources = dict(sources or {})
     data = {"now": now.isoformat(), "context": context}
-    plan, _, usage = call(PLAN + TERM_PLAN if terms_only else PLAN, data, False)
+    hints = TERM_PLAN if terms_only else "若有必要，queries 里只提议通用公开查询词。不要附上个人资料。"
+    plan, _, usage = call(PLAN + hints, data, False)
     result = dict(sources=sources, plan=plan, usage=[usage], messages=[], actions=[])
     decision = plan
     if plan["search"] is True:
-        if terms_only:
-            queries = plan.get("queries")
-            if not isinstance(queries, list) or not queries or not all(isinstance(q, str) and q.strip() for q in queries):
-                raise ValueError("public queries required")
-            research = dict(now=data["now"], public_queries=queries)
+        queries = plan.get("queries")
+        if not isinstance(queries, list) or not queries or not all(isinstance(q, str) and q.strip() for q in queries):
+            raise ValueError("public queries required")
+        if call is ask:
+            result["pending_queries"] = queries
         else:
-            research = dict(data, plan=plan)
-        decision, actions, cost = investigate(research, call, sources)
-        result["independent_candidates"] = decision.get("independent_candidates", [])
-        result["usage"].append(cost)
-        result["actions"] = actions
-        result["withheld"] = decision.get("withheld")
-        if any(a.get("type") == "search" for a in actions):
-            result["messages"] = [m for m in decision["messages"] if sourced(m)]
+            research = dict(now=data["now"], public_queries=queries)
+            decision, actions, cost = investigate(research, call, sources)
+            result["independent_candidates"] = decision.get("independent_candidates", [])
+            result["usage"].append(cost)
+            result["actions"] = actions
+            result["withheld"] = decision.get("withheld")
+            if any(a.get("type") == "search" for a in actions):
+                result["messages"] = [m for m in decision["messages"] if sourced(m)]
     if datetime.fromisoformat(decision["next"]) <= now:
         raise ValueError("wake-up must be in the future")
     result.update(next=decision["next"], follow=decision["follow"])

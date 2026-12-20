@@ -17,6 +17,8 @@ export {Executor}
 import {TaskHistory, Step} from "progress.slint";
 import {OriginPanel,OriginEntry,OriginPage} from "origins.slint";
 export {OriginEntry,OriginPage}
+import {RoutePanel,RouteCard,RouteLine,RoutePage} from "routes.slint";
+export {RouteCard,RouteLine,RoutePage}
 export {Step}
 import {QueueEditor} from "queue.slint";
 import {ProjectActions} from "project-actions.slint";
@@ -38,6 +40,11 @@ export component Chat inherits Window {
  in property<[Peer]> peers;
  in property<bool> has-progress;
  in property<bool> can-origins;
+ in property<int> route-count;
+ in property<bool> has-routes;
+ in property<[Room]> watched-queries;
+ in-out property<RoutePage> route-page;
+ callback route-action(string,int,int);
  in property<bool> can-changes;
  in-out property<bool> only-here;
  in property<int> change-count;
@@ -100,14 +107,14 @@ export component Chat inherits Window {
  in property<string> alert-seq;
  in property<string> alert-label;
  public pure function tail-visible()->bool {
-    return !root.origin-page.opened && root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && root.viewing-task==0 && !root.disabled-device && !root.pairing && !root.show-assistant && !root.library && !root.previewing
+    return !root.route-page.opened && !root.origin-page.opened && root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && root.viewing-task==0 && !root.disabled-device && !root.pairing && !root.show-assistant && !root.library && !root.previewing
       && !computers.opened && !prefs.opened && !root.options && (!root.sidebar || root.split) && !target-dialog.opened
       && !root.newer && !root.busy && root.writable && root.mode==0 && !root.reflow && view.visible-height>10px
       && view.content-height + view.content-y<=view.visible-height + 5px;
  }
  private property<bool> alert-ready:root.alert-room>0 && root.can-alert();
  public pure function can-alert()->bool {
-    return !root.origin-page.opened && root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && root.viewing-task==0 && !root.disabled-device && !root.pairing && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && !root.options
+    return !root.route-page.opened && !root.origin-page.opened && root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && root.viewing-task==0 && !root.disabled-device && !root.pairing && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && !root.options
       && !Pick.selected && root.mode==0 && !root.editing-project && root.moving==0
       && (root.sidebar || (!root.short-input && !root.previewing && !root.show-assistant));
  }
@@ -128,7 +135,7 @@ export component Chat inherits Window {
     root.manage("activate",room,seq);
  }
  public function show-alert-page(){
-    root.origin-page={};
+    root.route-page={};root.origin-page={};
     root.viewing-task=0;root.alert-room=0;root.clear-settings();target-dialog.cancel();project-dialog.cancel();queue-dialog.reset();root.clear-nav();
     if PageClip.opened {PageClip.clear();}
     root.show-assistant=false;root.overview=false;root.drawer=false;root.library=false;root.previewing=false;
@@ -248,7 +255,7 @@ export component Chat inherits Window {
     return editor.typing;
  }
  public function in-chat(x:float,y:float)->bool {
-    return !root.origin-page.opened && root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && !root.disabled-device && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && !root.show-assistant && !root.pairing && (!root.sidebar || root.split) && !root.library && !root.previewing && x*1px>=view.absolute-position.x && x*1px<=view.absolute-position.x+view.width && y*1px>=view.absolute-position.y && y*1px<view.absolute-position.y+view.height;
+    return !root.route-page.opened && !root.origin-page.opened && root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && !root.disabled-device && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && !root.show-assistant && !root.pairing && (!root.sidebar || root.split) && !root.library && !root.previewing && x*1px>=view.absolute-position.x && x*1px<=view.absolute-position.x+view.width && y*1px>=view.absolute-position.y && y*1px<view.absolute-position.y+view.height;
  }
  title:"Personal Agent · 聊天";
  icon:@image-url("icons/app.svg");
@@ -460,7 +467,7 @@ export component Chat inherits Window {
  private property<bool> show-assistant;
  in-out property<bool> hover-file;
  public function accepts-drop()->bool {
-    return !root.origin-page.opened && root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && root.on-project && !root.show-assistant && (!root.drawer || root.split) && root.connected && !root.busy && root.project>0;
+    return !root.route-page.opened && !root.origin-page.opened && root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && root.on-project && !root.show-assistant && (!root.drawer || root.split) && root.connected && !root.busy && root.project>0;
  }
  private property<int> moving;
  private property<string> ghost;
@@ -473,7 +480,7 @@ export component Chat inherits Window {
  private property<bool> watched;
  in property<string> version;
  public function changed-scope(){
-    root.origin-page={};
+    root.route-page={};root.origin-page={};
     if PageClip.opened {PageClip.clear();}
     if WindowDesk.opened {WindowDesk.go("reset");}
     if LabDesk.opened {LabDesk.action("close",0);}
@@ -546,6 +553,7 @@ export component Chat inherits Window {
  }
  private property<bool> fresh:root.active==0 && root.messages.length==0 && !root.library && !root.busy && root.pending=="" && root.connected;
  public function back()->bool {
+    if root.route-page.opened {route-pane.back();return true;}
     if root.origin-page.opened {origin-pane.back();return true;}
     if root.work-sheet.item>0 {root.close-work();return true;}
     if root.result-room>0 {root.dismiss-result();return true;}
@@ -1384,6 +1392,13 @@ export component Chat inherits Window {
     if root.can-changes && root.only-here && root.active==0 && (!root.library || root.on-project):Text {
       text:"本对话只用这里的消息和附件。仍会核对暂停与设备权限。";font-size:13px;color:Ink.dim;wrap:word-wrap;
     }
+    if root.has-routes && root.change-count==0 && (!root.library || root.on-project) && root.current-folder!="trash" && !root.show-assistant && !root.editing-project:HorizontalLayout {
+      padding-left:root.compose-inner;padding-right:root.compose-inner;spacing:6px;
+      Text {text:root.route-count>0?root.route-count+" 条公开查询待确认":root.active==0?"助手的查证记录":"可回看方案与来源";
+        font-size:13px;overflow:elide;color:root.route-count>0?Ink.warning:Ink.dim;vertical-alignment:center;horizontal-stretch:1;}
+      Tool {label:"路线与查证";selected:root.route-count>0;muted:!self.selected;enabled:root.ready && root.connected;
+        go=>{Pick.clear-range();root.route-action("open",0,0);}}
+    }
     if !root.library && root.can-changes && root.change-count>0 && root.active>0:HorizontalLayout {
       padding-left:root.compose-inner;padding-right:root.compose-inner;spacing:6px;
       Text {text:root.late-reply?"有答复仍按旧条件生成":root.change-count>1?root.change-count+" 处变动待核对":"这一步的依据有变动";
@@ -1539,6 +1554,7 @@ export component Chat inherits Window {
         quota-floor:root.quota-floor;quota-label:root.quota-label;quota-detail:root.quota-detail;
         quota-known:root.quota-scope!="";quota-change(value)=>{root.quota-change(value);}
         watched:root.watched-items;
+        checks:root.watched-queries;
         arrange(item,action)=>{root.arrange(item,action);}
         visible:root.show-assistant;
         entries:root.inbox;scopes:root.scopes;configured:root.configured;subscribed:root.subscribed;
@@ -1678,6 +1694,13 @@ export component Chat inherits Window {
     latest:root.task-cursor==0;more:root.task-next>0;live:root.task-running;online:root.connected;
     dismiss=>{root.viewing-task=0;}
     page(latest)=>{root.view-steps(root.viewing-task,latest ? 0 : root.task-next);}
+ }
+ route-pane:=RoutePanel {
+    visible:root.route-page.opened && !root.disabled-device && !root.pairing;
+    data:root.route-page;online:root.ready && root.connected;writable:root.active==0 || root.writable;
+    width:root.width;height:root.height;cap:root.under-top;foot:root.under-bottom;left:root.safe-left*1px;right:root.safe-right*1px;
+    action(cmd,idx,n)=>{root.route-action(cmd,idx,n);}
+    close=>{root.route-page={};}
  }
  origin-pane:=OriginPanel {
     visible:root.origin-page.opened && !root.disabled-device && !root.pairing;

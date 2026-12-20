@@ -195,6 +195,9 @@ fn evaluate(
         "selection" if (e.room == 0 || e.room == room) && new_file(db, turn, e.reference)? => {
             Ok(Some("input"))
         }
+        "preference" if e.source != turn && (e.room == room || uses(db, turn, e.source)?) => {
+            Ok(Some("revised"))
+        }
         "flag" if e.reference == turn => Ok(Some("question")),
         "message" | "queued" if e.source != turn && e.room != room => {
             let message: Option<String> = if e.kind == "queued" {

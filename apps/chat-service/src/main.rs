@@ -11,6 +11,7 @@ mod execution;
 mod find;
 mod history_graph;
 mod ingest;
+mod isolation;
 mod lifecycle;
 mod margin;
 mod materials;
@@ -28,6 +29,7 @@ mod queue;
 mod reader;
 mod reading;
 mod recall;
+mod routes;
 mod store;
 mod terminal_invite;
 mod versions;
@@ -94,7 +96,7 @@ struct View {
     through: Option<i64>,
 }
 fn capabilities() -> Value {
-    json!({"finding_results":1,"work":1,"budget":1,"history_graph":1,"changes":1})
+    json!({"finding_results":1,"work":1,"budget":1,"history_graph":1,"changes":1,"routes":1})
 }
 struct Session {
     budget: budget::Monitor,
@@ -106,6 +108,7 @@ struct Session {
     workroom: workroom::Rooms,
     margins: margin::Jobs,
     archive_job: Option<archive::Job>,
+    routes: routes::Worker,
     archive_readers: HashMap<usize, archive::Reader>,
     conversion: Option<mpsc::Sender<()>>,
     jobs: HashMap<String, Generation>,
@@ -125,6 +128,7 @@ struct Session {
     pending: HashMap<u64, admission::Pending>,
     online: bool,
     model_closed: bool,
+    isolation_failed: bool,
 }
 impl View {
     // Disconnect lagging readers without invalidating a view during an RPC.
@@ -150,6 +154,7 @@ impl Session {
             workroom: workroom::Rooms::default(),
             margins: margin::Jobs::default(),
             archive_job: None,
+            routes: routes::Worker::default(),
             archive_readers: HashMap::new(),
             db,
             conversion: None,
@@ -167,6 +172,7 @@ impl Session {
             pending: HashMap::new(),
             online: false,
             model_closed: false,
+            isolation_failed: false,
         }
     }
     fn select(&mut self, id: usize) {
@@ -338,7 +344,7 @@ impl Session {
         let executors = self.runs.workers.targets(&self.db.db)?;
         let allowance = budget::details(&self.db.db)?;
         let changed_graph = history_graph::invalidations(&self.db.db)?;
-        self.notify(json!({"event":"index","history_changes":changed_graph,"change_status":changes::status(&self.db.db,self.db.active)?,"capabilities":capabilities(),"budget":allowance,"executors":executors,"local_compute":execution::available(),"local_tools":execution::bench::labels(&execution::bench::advertised()),"passive":passive,"projects":projects,"follows":follows,"background_errors":errors,"background_retries":retries,"can_follow":std::env::var_os("PA_DISCOVERY_WORKER").is_some(),"news":news,"rooms":rooms,"active":self.db.active,"project":self.db.project}))
+        self.notify(json!({"event":"index","history_changes":changed_graph,"routes":routes::summary(&self.db.db,self.db.active,self.db.project)?,"change_status":changes::status(&self.db.db,self.db.active)?,"capabilities":capabilities(),"budget":allowance,"executors":executors,"local_compute":execution::available(),"local_tools":execution::bench::labels(&execution::bench::advertised()),"passive":passive,"projects":projects,"follows":follows,"background_errors":errors,"background_retries":retries,"can_follow":std::env::var_os("PA_DISCOVERY_WORKER").is_some(),"news":news,"rooms":rooms,"active":self.db.active,"project":self.db.project}))
     }
     fn history(&mut self, ready: bool) -> Result<()> {
         self.history_for(ready, None, None)
@@ -414,14 +420,18 @@ impl Session {
         }
         self.notify(self.db.library()?)?;
         if ready {
-            self.notify(json!({"event":"ready","capabilities":capabilities(),"model":MODEL,"online":self.online,"modelClosed":self.model_closed,
+            self.notify(json!({"event":"ready","capabilities":capabilities(),"model":MODEL,"online":self.online,"modelClosed":self.model_closed,"isolationFailed":self.isolation_failed,
                 "push":self.push.is_some() && self.views.get(&self.current).is_some_and(|v|v.paired && v.presence.mobile)}))?;
         }
         Ok(())
     }
     fn login(&mut self) -> Result<()> {
+        self.isolation_failed = true;
         self.rpc("initialize",json!({"capabilities":{"experimentalApi":true},"clientInfo":{"name":"personal_agent_chat","version":env!("CARGO_PKG_VERSION")}}))?;
         send(&mut self.model, json!({"method":"initialized"}))?;
+        let probe = self.rpc_raw("thread/start", isolation::challenge())?;
+        ensure!(isolation::supported(&probe), "isolated tools unavailable");
+        self.isolation_failed = false;
         self.account()
     }
     fn account(&mut self) -> Result<()> {
@@ -475,17 +485,22 @@ impl Session {
                 || !self.jobs.is_empty()
                 || !self.pending.is_empty()
                 || self.runs.busy()
+                || self.routes.busy()
                 || self.archive_job.is_some()
                 || self.lab.busy()
                 || self.workroom.busy();
             self.budget_tick(busy)?;
             self.next_check(work)?;
             self.archive_poll()?;
+            for room in self.routes.poll(&self.db.db)? {
+                self.routes_changed(room);
+            }
             self.poll_workrooms()?;
             let foreground = self.margins.busy()
                 || !self.jobs.is_empty()
                 || !self.pending.is_empty()
                 || self.runs.busy()
+                || self.routes.busy()
                 || self.archive_job.is_some();
             history_graph::tick(&self.db.db)?;
             match self.lab.poll(&self.db.db, &self.runs, foreground) {
@@ -740,6 +755,9 @@ impl Session {
                 }
                 Some("steer") => "引导未确认，请核对当前回复。输入已保留。",
                 Some("stop") => "停止未确认，请核对任务状态。",
+                Some("send" | "queue" | "continue_queue") if self.isolation_failed => {
+                    "无法隔离模型工具。请更新主服务的 Codex CLI 并重启主服务，输入和队列已保留。"
+                }
                 Some("continue_queue") if unavailable => {
                     "模型未连接，消息仍在排队。请检查主服务后继续。"
                 }
@@ -840,6 +858,23 @@ impl Session {
             }
         }
         match op {
+            "routes" => {
+                let active = self.db.active;
+                let mut result = routes::command(
+                    &mut self.routes,
+                    &self.db.db,
+                    active,
+                    self.db.project,
+                    &self.db.device,
+                    v,
+                );
+                result["key"] = json!(v["key"].as_str().filter(|s| s.len() <= 80));
+                let changed = result["ok"] == true && v["action"] != "list";
+                self.notify(result)?;
+                if changed {
+                    self.routes_changed(active);
+                }
+            }
             "changes" => {
                 let result = changes::command(&self.db.db, self.db.active, self.db.project, v);
                 if result["ok"] == true && matches!(v["action"].as_str(), Some("dismiss" | "noted"))
@@ -1299,6 +1334,13 @@ impl Session {
         )
     }
     fn request(&mut self, method: &str, params: Value) -> Result<u64> {
+        if self.isolation_failed {
+            ensure!(
+                method == "initialize"
+                    || (method == "thread/start" && params == isolation::challenge()),
+                "model isolation unavailable"
+            );
+        }
         self.seq += 1;
         send(
             &mut self.model,
@@ -1307,6 +1349,11 @@ impl Session {
         Ok(self.seq)
     }
     fn rpc(&mut self, method: &str, params: Value) -> Result<Value> {
+        let mut m = self.rpc_raw(method, params)?;
+        ensure!(m.get("error").is_none(), "{method} rejected");
+        Ok(m["result"].take())
+    }
+    fn rpc_raw(&mut self, method: &str, params: Value) -> Result<Value> {
         let seq = self.request(method, params)?;
         let end = Instant::now() + Duration::from_secs(60);
         loop {
@@ -1314,14 +1361,13 @@ impl Session {
                 .rx
                 .recv_timeout(end.saturating_duration_since(Instant::now()))?
             {
-                Event::Model(mut m) => {
+                Event::Model(m) => {
                     if m.get("method").is_some() && m.get("id").is_some() {
                         self.progress(m)?;
                         continue;
                     }
                     if m["id"] == seq {
-                        ensure!(m.get("error").is_none(), "{method} rejected");
-                        return Ok(m["result"].take());
+                        return Ok(m);
                     }
                     self.progress(m)?;
                 }
@@ -1651,6 +1697,21 @@ impl Session {
         Ok(())
     }
     // Other threads can stream even while an RPC on the foreground thread is pending.
+    fn routes_changed(&mut self, room: i64) {
+        if !self.updated.contains(&room) {
+            self.updated.push(room);
+        }
+        for view in self
+            .views
+            .values_mut()
+            .filter(|p| !p.device.is_empty() && (p.active == room || p.active == 0 || room == 0))
+        {
+            view.deliver(
+                json!({"event":"routes_changed","room":view.active,"project":view.project})
+                    .to_string(),
+            );
+        }
+    }
     fn progress(&mut self, m: Value) -> Result<()> {
         if m["method"] == "account/updated" {
             // A changed account must be verified before the next turn.
@@ -1662,6 +1723,31 @@ impl Session {
         }
         if m["method"] == "item/tool/call" {
             let p = &m["params"];
+            if p["tool"] == "plan_route" {
+                let job = p["threadId"]
+                    .as_str()
+                    .and_then(|id| self.jobs.get(id))
+                    .filter(|g| p["turnId"] == g.turn && g.stop.is_none())
+                    .map(|g| (g.room, g.seq));
+                let answer = job.and_then(|(room, seq)| {
+                    routes::call(&self.db.db, room, seq, &p["arguments"]).ok()
+                });
+                if let Some((room, seq)) = job
+                    && answer.is_some()
+                {
+                    self.stage(seq, "route", None)?;
+                    if p["arguments"]["action"] != "read" {
+                        self.routes_changed(room);
+                    }
+                }
+                let ok = answer.is_some();
+                let body=answer.map(|value|value.to_string()).unwrap_or_else(||
+                    "No record or external action. Check fields, scope, changes and existing evidence.".into());
+                return send(
+                    &mut self.model,
+                    json!({"id":m["id"],"result":{"success":ok,"contentItems":[{"type":"inputText","text":body}]}}),
+                );
+            }
             if p["tool"] == "check_changes" {
                 let result = p["threadId"]
                     .as_str()

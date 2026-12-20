@@ -104,7 +104,9 @@ impl Scope {
             self.opened
         };
         let mut q=db.prepare_cached("SELECT s.event,s.source,s.kind,s.room,s.ref,
-          CASE WHEN s.kind='answer' THEN t.reply WHEN s.kind='selection' THEN a.name ELSE t.prompt END
+          CASE WHEN s.kind='answer' THEN t.reply WHEN s.kind='selection' THEN a.name
+               WHEN s.kind='preference' THEN coalesce((SELECT body FROM route_preferences WHERE event=s.ref AND project=s.project),'')
+               ELSE t.prompt END
           FROM change_stream s
           LEFT JOIN history_turns h ON h.seq=s.source LEFT JOIN turns t ON t.seq=s.source
           LEFT JOIN assets a ON s.kind='selection' AND a.id=s.ref AND a.project=s.project AND a.room IS NULL
