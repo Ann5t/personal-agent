@@ -69,7 +69,8 @@ fn related(db: &Connection, project: i64, key: &str) -> Result<Option<String>> {
         .and_then(|s| s.parse::<i64>().ok())
     {
         return Ok(db.query_row("SELECT t.prompt FROM turns t JOIN rooms r ON r.id=t.room
-           WHERE t.seq=? AND r.project=? AND r.folder!='trash' AND t.state='complete' AND t.prompt!=''",
+           WHERE t.seq=? AND r.project=? AND r.folder!='trash' AND t.state='complete' AND t.prompt!=''
+           AND t.room NOT IN (SELECT room FROM local_context)",
             params![id,project],|r|r.get::<_,String>(0)).optional()?.map(|p|format!("你在项目中说过\n{p}")));
     }
     let Some((asset, idx)) = key.strip_prefix("doc:").unwrap_or(key).split_once(':') else {

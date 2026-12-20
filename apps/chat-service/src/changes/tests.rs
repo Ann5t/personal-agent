@@ -176,3 +176,75 @@ fn repeated_queued_edits_cannot_leave_a_stale_stop_or_skip_a_new_one() -> Result
     assert!(check(&s.db, t, false)?);
     Ok(())
 }
+
+#[test]
+fn local_chat_does_not_become_other_chats_history_or_project_watch_input() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    s.project_select(-1, "同一门课")?;
+    let project = s.project;
+    let (r, step) = question(&mut s, "open", "整理资料")?;
+    let (private, source) = question(&mut s, "private", "整理资料全部停，密笺")?;
+    s.db.execute("INSERT INTO local_context VALUES(?)", [private])?;
+    s.db.execute("UPDATE change_steps SET isolated=1 WHERE turn=?", [source])?;
+    s.finish(source, "密笺 https://hidden.example/", "complete")?;
+    let node: i64 = s.db.query_row(
+        "SELECT node FROM history_nodes WHERE seq=? AND kind='user'",
+        [source],
+        |r| r.get(0),
+    )?;
+    s.db.execute(
+        "INSERT INTO history_events(turn,kind,ref) VALUES(?,'review',?)",
+        [source, node],
+    )?;
+    s.db.execute("INSERT INTO history_reviews(id,node,project,prior,adopted,split,correction,undoable) VALUES(?,?,?,0,1,0,0,1)",[s.db.last_insert_rowid(),node,project])?;
+    let updates = read(&s, r, step)?;
+    assert_eq!(updates["blocked"], true);
+    let alert = command(&s.db, r, project, &json!({"action":"show","id":r}));
+    let (public, current) = question(&mut s, "read", "继续整理资料")?;
+    let history = |turn| {
+        crate::recall::read(
+            &s.db,
+            public,
+            current,
+            &json!({"turn":turn,"cursor":0,"room_only":false,"query":""}),
+        )
+    };
+    let decisions = call(
+        &s.db,
+        public,
+        current,
+        &json!({"action":"decisions","target":0,"cursor":0,"quote":""}),
+    )?;
+    let brief = context::decisions(&s.db, public, current, false, "继续", 4)?;
+    let watched = crate::memory::query(&s.db, project, &json!({"ids":[source],"query":""}))?;
+    let hosts = crate::memory::query(&s.db, project, &json!({"public_hosts":["hidden.example"]}))?;
+    let mut leaked = vec![];
+    for (key, body) in [
+        ("direct", format!("{:?}", history(source))),
+        ("search", format!("{:?}", history(0)?)),
+        ("updates", updates.to_string()),
+        ("owner", alert.to_string()),
+        ("review", decisions.to_string()),
+        ("brief", format!("{brief:?}")),
+        ("watch", watched.to_string()),
+        ("hosts", hosts.to_string()),
+    ] {
+        if body.contains("密笺") || body.contains("hidden.example") {
+            leaked.push(key);
+        }
+    }
+    assert_eq!(leaked, Vec::<&str>::new());
+    assert!(history(source).is_err());
+    assert_eq!(alert["entry"]["hidden"], true);
+    s.manage("open", private, "")?;
+    let same = s.begin("private", "继续")?;
+    let prior = crate::recall::read(
+        &s.db,
+        private,
+        same,
+        &json!({"turn":source,"cursor":0,"query":"","room_only":false}),
+    )?;
+    assert!(format!("{prior:?}").contains("密笺"));
+    Ok(())
+}

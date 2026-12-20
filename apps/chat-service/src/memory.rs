@@ -17,6 +17,22 @@ fn has_context(db: &Connection) -> Result<bool> {
     )?)
 }
 
+// Standalone exports predate the local-only marker. A project grant does
+// not grant access to restricted conversations or the hosts they cited.
+fn chat_scope(db: &Connection) -> Result<&'static str> {
+    Ok(
+        if db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='local_context')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            "AND t.room NOT IN (SELECT room FROM local_context)"
+        } else {
+            ""
+        },
+    )
+}
+
 pub(crate) fn query(db: &Connection, project: i64, req: &Value) -> Result<Value> {
     ensure!(
         project > 0 || (project == 0 && crate::discovery::allowed(db, 0)),
@@ -41,10 +57,11 @@ pub(crate) fn query(db: &Connection, project: i64, req: &Value) -> Result<Value>
     } else {
         "t.prompt"
     };
+    let scope = chat_scope(db)?;
     let mut q = db.prepare(&format!(
         "SELECT t.seq,t.room,{prompt} FROM turns t JOIN rooms r ON r.id=t.room
         WHERE r.project=?1 AND r.folder IN ('inbox','archive') AND t.state='complete'
-        AND t.prompt<>'' AND (?2 OR t.seq IN (SELECT value FROM json_each(?3))) ORDER BY t.seq"
+        {scope} AND t.prompt<>'' AND (?2 OR t.seq IN (SELECT value FROM json_each(?3))) ORDER BY t.seq"
     ))?;
     let mut rows = q.query(params![project, !read, serde_json::to_string(ids)?])?;
     let mut out = Vec::new();
@@ -95,10 +112,11 @@ fn previous_sources(db: &Connection, project: i64, hosts: &Value) -> Result<Valu
     } else {
         ""
     };
+    let scope = chat_scope(db)?;
     let mut q = db.prepare(&format!(
         "SELECT t.reply FROM turns t JOIN rooms r ON r.id=t.room
          WHERE r.project=?1 AND r.folder IN ('inbox','archive') AND t.state='complete'
-         {current} AND instr(t.reply,'https://')>0 ORDER BY t.seq DESC"
+         {scope} {current} AND instr(t.reply,'https://')>0 ORDER BY t.seq DESC"
     ))?;
     let mut rows = q.query([project])?;
     while !allowed.is_empty() {

@@ -92,7 +92,7 @@ fn annotate_at(
     let mut stmt=db.prepare_cached("SELECT n.kind,n.adopted,n.split,n.correction,n.revision,
         u.seq,substr(t.prompt,1,360),length(t.prompt)>360
         FROM history_current n JOIN turns here ON here.seq=?2
-        LEFT JOIN history_nodes u ON u.node=n.correction AND (u.seq<?2 OR ?4) AND u.seq!=?2 AND (?3=0 OR u.room=here.room)
+        LEFT JOIN history_nodes u ON u.node=n.correction AND (u.seq<?2 OR ?4) AND u.seq!=?2 AND (u.room=here.room OR (?3=0 AND u.room NOT IN (SELECT room FROM local_context)))
         LEFT JOIN turns t ON t.seq=u.seq
         WHERE n.seq=?1 AND (n.adopted OR n.split OR n.correction!=0) ORDER BY n.revision DESC LIMIT 8")?;
     let mut rows = stmt.query(params![source, turn, local, live])?;

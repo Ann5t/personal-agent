@@ -69,7 +69,7 @@ impl Scope {
          SELECT c.seq,max(c.stamp),substr(t.prompt,1,180) FROM candidates c
          JOIN history_turns h ON h.seq=c.seq JOIN turns t ON t.seq=h.seq
          WHERE h.project=?2 AND h.origin=?2 AND NOT h.stale AND h.state='complete'
-           AND h.seq!=?3 AND (?4=0 OR h.room=?5)
+           AND h.seq!=?3 AND (h.room=?5 OR (?4=0 AND h.room NOT IN (SELECT room FROM local_context)))
          GROUP BY c.seq HAVING ?6=0 OR max(c.stamp)<?6 ORDER BY 2 DESC LIMIT 9")?;
         let mut rows = query.query(params![
             asset,
@@ -111,7 +111,7 @@ impl Scope {
           LEFT JOIN history_turns h ON h.seq=s.source LEFT JOIN turns t ON t.seq=s.source
           LEFT JOIN assets a ON s.kind='selection' AND a.id=s.ref AND a.project=s.project AND a.room IS NULL
           WHERE s.project=?1 AND s.event>?2 AND (?3=0 OR s.event=?3)
-           AND s.source!=?4 AND (?5=0 OR s.room=?6)
+           AND s.source!=?4 AND (s.room=?6 OR (?5=0 AND s.room NOT IN (SELECT room FROM local_context)))
            AND ((s.kind='selection' AND a.id IS NOT NULL AND (s.room=0 OR s.room=?6)
            AND a.id NOT IN (SELECT value FROM json_each(?7))) OR
              (h.project=s.project AND h.origin=s.project AND NOT h.stale

@@ -53,11 +53,11 @@ pub(super) fn decisions(
               ELSE substr(t.reply,1,360) END
          FROM history_reviews r JOIN history_current n ON n.node=r.node AND n.revision=r.id
          JOIN turns t ON t.seq=n.seq JOIN rooms current ON current.id=?1 AND current.project=n.project
-         LEFT JOIN history_nodes u ON u.node=n.correction AND u.seq<?2 AND (?3=0 OR u.room=?1)
+         LEFT JOIN history_nodes u ON u.node=n.correction AND u.seq<?2 AND (u.room=?1 OR (?3=0 AND u.room NOT IN (SELECT room FROM local_context)))
          LEFT JOIN turns y ON y.seq=u.seq
          LEFT JOIN experiments e ON e.id=n.ref AND n.kind='proposal'
          WHERE n.seq<?2 AND NOT n.split AND (n.adopted OR n.correction>0)
-           AND (?3=0 OR n.room=?1) AND (n.correction=0 OR u.node IS NOT NULL)
+           AND (n.room=?1 OR (?3=0 AND n.room NOT IN (SELECT room FROM local_context))) AND (n.correction=0 OR u.node IS NOT NULL)
            AND (n.kind!='proposal' OR json_valid(e.plan))
          ORDER BY 7 DESC,r.id DESC LIMIT 48")?;
     let mut rows = stmt.query(params![room, turn, local])?;

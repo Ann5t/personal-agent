@@ -74,7 +74,7 @@ fn entry(db: &Connection, room: i64, after: i64, skip: i64) -> Result<Value> {
         "input"=>"同名资料有新的选用记录。这一步仍然使用原先那份。",
         _=>"有新消息还没核对，先不操作设备。"
     }});
-    if private && other != room {
+    if other != room && (private || local_room(db, other)?) {
         info["hidden"] = json!(true);
         return Ok(info);
     }
@@ -120,7 +120,7 @@ fn entry(db: &Connection, room: i64, after: i64, skip: i64) -> Result<Value> {
     if let Some(seq) = present {
         let origin=db.query_row("SELECT t.room,substr(t.prompt,1,320),h.state='complete'
             FROM history_turns h JOIN turns t ON t.seq=h.seq WHERE h.seq=?1 AND h.project=?2 AND h.origin=?2
-             AND NOT h.stale AND (?3=0 OR h.room=?4)",params![seq,project,private,room],
+             AND NOT h.stale AND (h.room=?4 OR (?3=0 AND h.room NOT IN (SELECT room FROM local_context)))",params![seq,project,private,room],
              |r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,bool>(2)?))).optional()?;
         if let Some((id, quote, done)) = origin {
             info["source_room"] = json!(id);
