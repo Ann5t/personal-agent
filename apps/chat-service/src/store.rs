@@ -11,6 +11,14 @@ impl Drop for StoreLock {
     }
 }
 
+pub(crate) fn require_reviewed(db: &Connection) -> Result<()> {
+    ensure!(!db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='restore_review')",
+        [], |r|r.get::<_,bool>(0))?,
+        "恢复副本待核对。请在原服务目录用 pa review-restore 查看旧数据差异。");
+    Ok(())
+}
+
 pub struct Store {
     pub(crate) db: Connection,
     pub project: i64,
@@ -31,6 +39,7 @@ impl Store {
         guard.try_lock()?;
         let guard = StoreLock(guard);
         let mut db = Connection::open(dir.join("chat.sqlite3"))?;
+        require_reviewed(&db)?;
         ensure!(
             db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? <= 4,
             "unsupported newer database"
@@ -451,6 +460,27 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_copy_waits_for_review_before_migration_search_or_dispatch() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("chat.sqlite3");
+        let db = Connection::open(&path)?;
+        db.execute_batch(
+            "CREATE TABLE restore_review(salt TEXT NOT NULL);
+            INSERT INTO restore_review VALUES('fixture');",
+        )?;
+        assert!(Store::open(dir.path()).is_err());
+        assert!(crate::memory::serve(&path, 0).is_err());
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
+            0
+        );
+        db.execute_batch("DROP TABLE restore_review;")?;
+        drop(db);
+        let _store = Store::open(dir.path())?;
+        Ok(())
+    }
+
     #[test]
     fn migrate_and_page_old_history() -> Result<()> {
         let d = tempfile::tempdir()?;

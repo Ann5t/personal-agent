@@ -69,6 +69,7 @@ class Recovery(unittest.TestCase):
           PRAGMA user_version=3;
           CREATE TABLE rooms(remote TEXT);
           CREATE TABLE devices(id);
+          CREATE TABLE queued_targets(message,device,label,arch);
           CREATE TABLE automatic_workers(device,ticket);
           INSERT INTO automatic_workers VALUES(42,'sample-grant');
           CREATE TABLE seen(device);
@@ -87,7 +88,7 @@ class Recovery(unittest.TestCase):
 
     def test_lab_grants_and_dispatch_are_paused_on_portable_copies(self):
         original = self.base / "data" / pa.DB
-        with sqlite3.connect(original) as db:
+        with contextlib.closing(sqlite3.connect(original)) as db:
             db.executescript("""
                 CREATE TABLE lab_access(project,allowed,revision);
                 INSERT INTO lab_access VALUES(0,1,2);
@@ -107,6 +108,45 @@ class Recovery(unittest.TestCase):
                                  [("unknown", ""), ("ok", "保留已完成产物")])
         with pa.database(original) as db:
             self.assertEqual(db.execute("select allowed from lab_access").fetchone(), (1,))
+
+    def test_restored_data_require_current_review_and_lose_pending_authority(self):
+        with contextlib.closing(sqlite3.connect(self.base / "data" / pa.DB)) as db:
+            db.executescript("""
+                PRAGMA user_version=4;
+                INSERT INTO turns VALUES(2);
+                CREATE TABLE public_checks(id, state, token, device);
+                INSERT INTO public_checks VALUES(1,'approved','first','a'),(2,'sent','second','b'),
+                  (3,'complete','done','c'),(4,'pending','new',null);
+                CREATE TABLE automatic_queue(message,tickets);
+                INSERT INTO automatic_queue VALUES(3,'["old"]');
+                CREATE TABLE method_state(active,previous,policy,revision);
+                INSERT INTO method_state VALUES(4,3,'project',1);
+                CREATE TABLE old_removed(source,kind,uid);
+            """)
+        self.backup()
+        pa.restore(self.snap, self.target)
+        initial = pa.review_restore(self.base, self.target)
+        self.assertTrue(initial["current"])
+        with contextlib.closing(sqlite3.connect(self.base / "data" / pa.DB)) as db:
+            db.executescript("DELETE FROM turns; INSERT INTO old_removed VALUES('source','chat','private');")
+        with self.assertRaises(ValueError):
+            pa.review_restore(self.base, self.target, initial["code"])
+        review = pa.review_restore(self.base, self.target)
+        self.assertEqual(review["schema"], 4)
+        self.assertEqual(review["changes"]["turns"]["recovered_only"], 1)
+        self.assertEqual(review["changes"]["old_removed"]["current_only"], 1)
+        self.assertNotIn("private", json.dumps(review))
+        with pa.database(self.target / "data" / pa.DB) as db:
+            self.assertTrue(pa.pending(db))
+            self.assertEqual(db.execute("select state from public_checks order by id").fetchall(),
+                [("withdrawn",),("unknown",),("complete",),("withdrawn",)])
+            self.assertEqual(db.execute("select tickets from automatic_queue").fetchone()[0], "[]")
+            self.assertEqual(db.execute("select policy from method_state").fetchone()[0], "off")
+        pa.review_restore(self.base, self.target, review["code"])
+        with pa.database(self.target / "data" / pa.DB) as db:
+            self.assertFalse(pa.pending(db))
+        with self.assertRaises(ValueError):
+            pa.review_restore(self.base, self.target, review["code"])
 
     def test_scope_and_restore(self):
         self.backup()

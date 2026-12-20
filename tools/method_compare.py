@@ -43,6 +43,8 @@ def reserve(db, data):
 
 
 def read_card(db, note, expected):
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='restore_review'").fetchone():
+        raise ValueError("恢复副本还没有核对")
     entry = db.execute("""SELECT n.fingerprint,n.body,n.version,n.revision,n.project,t.prompt,e.service,e.model
         FROM available_methods n JOIN turns t ON t.seq=n.turn CROSS JOIN method_environment e
         WHERE n.id=? AND n.active=n.id AND n.policy IN ('trial','project')""", (note,)).fetchone()

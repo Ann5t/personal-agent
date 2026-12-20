@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -191,6 +192,16 @@ def server(path, work, version, env):
     call(pa, "verify", backup)
     restored = work / "restored"
     call(pa, "restore", backup, restored)
+    blocked = subprocess.run([base / "bin" / binary, "--check-store", restored / "data"],
+                             capture_output=True, timeout=45, env=env)
+    require(blocked.returncode != 0 and b"review-restore" in blocked.stderr, "Recovery started before review")
+    review = json.loads(call(pa, "review-restore", restored))
+    require(review["current"] and review["schema"] == 4, "Recovery review incomplete")
+    call(pa, "accept-restore", restored, review["code"])
+    require(json.loads(call(pa, "doctor"))["schema"] == 4, "Wrong store generation")
+    report = work / "method.jsonl"
+    call(pa, "compare-method", base / "bin/notification-cases.json", report)
+    require(len(call(pa, "compare-method", "--check", report)) == 64, "Comparison cannot be verified")
     require(call(base / "bin" / binary, "--check-store", restored / "data") == "store ok", "Broken restore")
     # Start the installed service without any model credentials or real device.
     instance = work / "isolated"

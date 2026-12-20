@@ -26,7 +26,7 @@ case "${1:-}" in
  trace)
     shift
     exec python3 -B "$base/bin/task_trace.py" "$base" "$@" ;;
- backup|verify|restore|doctor|rollback)
+ backup|verify|restore|review-restore|accept-restore|doctor|rollback)
     mode=$1
     shift
     exec python3 -B "$base/bin/pa_maintenance.py" "$mode" "$base" "$@" ;;
@@ -134,5 +134,5 @@ EOF
  invite) exec "$app" --invite "$db" "${2:-$addr}" ;;
  devices) exec "$app" --devices "$db" ;;
  revoke|restore-device) exec "$app" "--$1" "$db" "${2:?device id required}" ;;
- *) echo "pa install [binary] | upgrade | rollback TAG | backup DIR | verify DIR | restore DIR NEW_HOME | doctor | version | window-check | tools-check | history pack ... | history check FILE | trace [ID [LOG ...]] | login | start | enable | disable | status | pair [--code] [host:port] | invite [host:port] | invite-file [host:port] | executor [name] | invite-executor [host:port] | devices | revoke ID | restore-device ID" ;;
+ *) echo "pa install [binary] | upgrade | rollback TAG | backup DIR | verify DIR | restore DIR NEW_HOME | review-restore NEW_HOME | accept-restore NEW_HOME CODE | compare-method ... | doctor | version | window-check | tools-check | history pack ... | history check FILE | trace [ID [LOG ...]] | login | start | enable | disable | status | pair [--code] [host:port] | invite [host:port] | invite-file [host:port] | executor [name] | invite-executor [host:port] | devices | revoke ID | restore-device ID" ;;
 esac

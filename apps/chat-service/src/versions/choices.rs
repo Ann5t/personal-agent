@@ -41,7 +41,44 @@ pub(crate) fn excluded(db: &Connection, room: i64) -> Result<Vec<i64>> {
 }
 
 pub(super) fn schema(db: &Connection) -> Result<()> {
-    db.execute_batch(include_str!("choices.sql"))?;
+    let legacy = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('material_pins')
+        WHERE name='name')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )?;
+    if legacy {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch(
+            "DROP VIEW IF EXISTS excluded_material;
+            DROP TRIGGER IF EXISTS lose_original;
+            DROP TRIGGER IF EXISTS forget_pin_room;
+            DROP TRIGGER IF EXISTS move_pin_room;
+            ALTER TABLE material_pins RENAME TO named_pins;",
+        )?;
+        tx.execute_batch(include_str!("choices.sql"))?;
+        {
+            let mut stmt = tx.prepare("SELECT room,project,name,asset FROM named_pins")?;
+            let mut pins = stmt.query([])?;
+            while let Some(p) = pins.next()? {
+                let name: Option<String> = p.get(2)?;
+                let asset: i64 = p.get(3)?;
+                // A removed name must never lock a later file by accident.
+                let key = name
+                    .as_deref()
+                    .map(family)
+                    .unwrap_or_else(|| asset.to_be_bytes().to_vec());
+                tx.execute(
+                    "INSERT INTO material_pins(room,project,family,asset) VALUES(?,?,?,?)",
+                    params![p.get::<_, i64>(0)?, p.get::<_, i64>(1)?, key, asset],
+                )?;
+            }
+        }
+        tx.execute_batch("DROP TABLE named_pins")?;
+        tx.commit()?;
+    } else {
+        db.execute_batch(include_str!("choices.sql"))?;
+    }
     Ok(())
 }
 

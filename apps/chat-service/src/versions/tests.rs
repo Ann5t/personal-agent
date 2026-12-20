@@ -329,3 +329,24 @@ fn stale_list_after_upload_delete_and_unrelated_files_do_not_cross_scope() -> Re
     );
     Ok(())
 }
+
+#[test]
+fn name_based_pins_migrate_once_and_missing_names_stay_unavailable() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let s = Store::open(dir.path())?;
+    s.db.execute_batch(
+        "DROP TABLE material_pins;
+        CREATE TABLE material_pins(room,project,name TEXT,asset,PRIMARY KEY(room,asset));
+        INSERT INTO material_pins VALUES(1,1,'笔记.txt',38),(1,1,NULL,39);",
+    )?;
+    drop(s);
+    for _ in 0..2 {
+        let s = Store::open(dir.path())?;
+        let pins =
+            s.db.prepare("SELECT asset,length(family) FROM material_pins ORDER BY asset")?
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(pins, vec![(38, 32), (39, 8)]);
+    }
+    Ok(())
+}
