@@ -38,7 +38,7 @@ pub(super) async fn send_blob(
     s: &mut (impl AsyncWrite + Unpin),
     mut input: impl Read,
     len: u64,
-) -> Result<()> {
+) -> Result<[u8; 32]> {
     timeout(IO, s.write_u64(len)).await??;
     let mut hash = Sha256::new();
     let mut buf = vec![0; CHUNK];
@@ -50,15 +50,16 @@ pub(super) async fn send_blob(
         timeout(IO, s.write_all(&buf[..n])).await??;
         remaining -= n as u64;
     }
-    timeout(IO, s.write_all(&hash.finalize())).await??;
+    let digest: [u8; 32] = hash.finalize().into();
+    timeout(IO, s.write_all(&digest)).await??;
     timeout(IO, s.flush()).await??;
-    Ok(())
+    Ok(digest)
 }
 
 pub(super) async fn receive(
     s: &mut (impl AsyncRead + Unpin),
     out: &mut std::fs::File,
-) -> Result<()> {
+) -> Result<[u8; 32]> {
     let mut remaining = timeout(IO, s.read_u64()).await??;
     #[cfg(all(
         target_os = "linux",
@@ -81,7 +82,7 @@ pub(super) async fn receive(
     timeout(IO, s.read_exact(&mut digest)).await??;
     ensure!(hash.finalize()[..] == digest, "payload changed");
     out.rewind()?;
-    Ok(())
+    Ok(digest)
 }
 
 #[cfg(test)]

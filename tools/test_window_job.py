@@ -77,6 +77,17 @@ class WindowRules(unittest.TestCase):
             self.assertIn("form-action 'none'", csp)
             self.assertNotIn("allow-scripts", csp)
 
+    def test_external_credentials_and_file_actions_never_reach_network(self):
+        with patch.object(web, "resolve") as dns:
+            for url in ("https://docs.example/?access_token=sample", "https://docs.example/#id_token=sample",
+                        "https://docs.example/?pass%77ord=sample", "https://docs.example/?X-Amz-Signature=sample"):
+                with self.subTest(url=url), self.assertRaises(web.Rejected):
+                    web.get(url, "docs.example", 1e12)
+            dns.assert_not_called()
+        for action in ("login", "send", "upload", "file", "download", "buy"):
+            with self.assertRaises(ValueError):
+                job.validate({"action": action, "path": "private"}, "web")
+
     def test_only_supported_input_is_forwarded(self):
         job.validate(dict(action="text", value="圆周率"), "pad")
         job.validate(dict(action="text", value="2+3="), "calc")

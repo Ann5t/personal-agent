@@ -114,6 +114,56 @@ def clean(data):
     return "".join(c for c in s if c.isprintable() or c in "\t\n")
 
 
+def observations(tool):
+    """Process-local liveness checks. These paths are never advertised to paired clients."""
+    paths = [Path(__file__)]
+    if tool in TOOLS:
+        paths += [fixed("/usr/bin/" + name) for name in TOOLS[tool]]
+    elif tool == "serial":
+        paths.append(Path(os.environ["PA_BOARD"]))
+    files = []
+    for path in paths:
+        meta = path.stat()
+        files.append([str(path.absolute()), meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns])
+    return files
+
+
+def fingerprint(tool):
+    """Bind a trial to the executables that passed the startup example."""
+    require(tool in TOOLS, "未知仿真工具")
+    proof = hashlib.sha256(tool.encode("ascii"))
+    for name in TOOLS[tool]:
+        path = fixed("/usr/bin/" + name)
+        require(path.is_file() and os.access(path, os.X_OK), "缺少工具 " + name)
+        single = hashlib.sha256()
+        with path.open("rb") as file:
+            for block in iter(lambda: file.read(256 * 1024), b""):
+                single.update(block)
+        proof.update(single.digest())
+    return proof.hexdigest()
+
+
+def version(tool):
+    # Run fixed version queries in the same sandbox, even for non-system installations.
+    with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as out:
+        src = Path(folder) / "source"
+        src.touch()
+        cmd = command(tool, src)
+        argv = cmd[:cmd.index("--remount-ro") + 2] + ["/usr/bin/" + TOOLS[tool][0],
+            {"ngspice": "--version", "iverilog": "-V", "avr": "-dumpfullversion"}[tool]]
+        result = sp.run(argv, stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT,
+                        preexec_fn=limits, env={}, timeout=5)
+        out.seek(0)
+        result_text = clean(out.read(4096))
+    if not result.returncode:
+        match = re.search({"ngspice": r"ngspice[- ]([0-9.]+)", "iverilog": r"version ([0-9.]+)",
+                           "avr": r"^([0-9.]+)"}[tool], result_text, re.I)
+        if match:
+            return " " + match[1][:20]
+    # The build fingerprint still distinguishes tools without a parseable version.
+    return ""
+
+
 def simulate(tool, body, timeout):
     require(isinstance(body, str) and 0 < len(body.encode()) <= 65536 and "\0" not in body, "源码无效")
     with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as out:
@@ -240,12 +290,17 @@ def probe(verbose):
                 require("3,19.5" in serial_demo(), "串口示例结果不符")
                 note = "示例通过"
             else:
+                proof = fingerprint(tool)
+                number = version(tool)
+                label = (("AVR GCC" + number + " + simavr") if tool == "avr" else label + number)
+                label += " · " + proof[:12]
                 body, marker = TESTS[tool]
                 text = simulate(tool, body, 10)
                 require(marker in text, "示例结果不符")
+                require(proof == fingerprint(tool), "自检过程中工具已变化")
                 note = "示例通过"
             if tool in ENABLED:
-                tools[tool] = {"label": label, "proof": proof}
+                tools[tool] = {"label": label, "proof": proof, "files": observations(tool)}
             if verbose:
                 print(tool, label, note, "已启用" if tool in ENABLED else "尚未启用", flush=True)
         except (ValueError, OSError, sp.SubprocessError) as e:
@@ -261,6 +316,7 @@ def execute(req):
         return serial_read(req["proof"])
     if tool == "serial-demo":
         return serial_demo()
+    require(req.get("proof") == fingerprint(tool), "仿真软件已变化，请重启执行端自检并重新确认实验")
     return simulate(tool, req["program"], 24)
 
 

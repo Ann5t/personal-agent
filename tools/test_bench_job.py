@@ -10,6 +10,12 @@ import bench_job as job
 
 
 class BenchChecks(unittest.TestCase):
+    def setUp(self):
+        # These examples stub discovery, not distribution binaries or host serial devices.
+        metadata = patch.object(job, "observations", return_value=[])
+        metadata.start()
+        self.addCleanup(metadata.stop)
+
     def test_disabled_or_unknown_tools_cannot_run(self):
         with patch.object(job, "ENABLED", set()), patch.object(job, "simulate") as sim:
             self.assertEqual(job.probe(False), {})
@@ -43,11 +49,25 @@ class BenchChecks(unittest.TestCase):
                 self.assertEqual(argv[argv.index(str(source)) - 1], "--ro-bind")
 
     def test_simulator_must_pass_its_reference_problem_to_be_listed(self):
-        with patch.object(job, "ENABLED", {"iverilog"}), patch.object(job, "simulate") as sim:
+        with patch.object(job, "ENABLED", {"iverilog"}), patch.object(job, "simulate") as sim, \
+                patch.object(job, "fingerprint", return_value="a" * 64), \
+                patch.object(job, "version", return_value=" 13.0"):
             sim.return_value = "wrong"
             self.assertEqual(job.probe(False), {})
             sim.return_value = "RESULT=42"
-            self.assertEqual(set(job.probe(False)), {"iverilog"})
+            snapshot = job.probe(False)
+            self.assertEqual(set(snapshot), {"iverilog"})
+            self.assertIn("13.0 · aaaaaaaaaaaa", snapshot["iverilog"]["label"])
+            self.assertEqual(job.execute({"tool": "iverilog", "program": "code",
+                                          "proof": snapshot["iverilog"]["proof"]}), "RESULT=42")
+
+    def test_changed_binary_or_missing_proof_cannot_inherit_approval(self):
+        with patch.object(job, "ENABLED", {"ngspice"}), patch.object(job, "simulate") as sim, \
+                patch.object(job, "fingerprint", return_value="new"):
+            for proof in (None, "wrong"):
+                with self.assertRaises((ValueError, OSError)):
+                    job.execute({"tool": "ngspice", "program": "example", "proof": proof})
+            sim.assert_not_called()
 
     def test_serial_is_never_opened_by_discovery_or_after_a_device_change(self):
         with patch.object(job, "ENABLED", {"serial"}), \

@@ -3,6 +3,8 @@
 pub(crate) mod routing;
 use routing::Sample;
 mod executor;
+pub(crate) mod inventory;
+mod permit;
 mod wire;
 use super::{Task, sandbox};
 use anyhow::{Context, Result, ensure};
@@ -50,10 +52,12 @@ pub enum Target {
         device: String,
         label: String,
         arch: String,
+        stamp: String,
     },
     // Persist the generation of each grant. A revoked or newly added worker
     // cannot inherit an old queued message, even if the label is identical.
     Auto(Vec<String>),
+    Host(String),
 }
 impl Target {
     pub fn queue(&self, db: &Connection, message: i64) -> Result<()> {
@@ -62,9 +66,14 @@ impl Target {
                 device,
                 label,
                 arch,
+                stamp,
             } => db.execute(
-                "INSERT INTO queued_targets VALUES(?,?,?,?)",
-                params![message, device, label, arch],
+                "INSERT INTO queued_targets(message,device,label,arch,stamp) VALUES(?,?,?,?,?)",
+                params![message, device, label, arch, stamp],
+            )?,
+            Self::Host(stamp)=> db.execute(
+                "INSERT INTO queued_targets(message,device,label,arch,stamp) VALUES(?,'@host','主服务',?,?)",
+                params![message,std::env::consts::ARCH, stamp],
             )?,
             Self::Auto(t) => db.execute(
                 "INSERT INTO automatic_queue VALUES(?,?)",
@@ -79,9 +88,14 @@ impl Target {
                 device,
                 label,
                 arch,
+                stamp,
             } => db.execute(
-                "INSERT INTO turn_targets VALUES(?,?,?,?)",
-                params![turn, device, label, arch],
+                "INSERT INTO turn_targets(turn,device,label,arch,stamp) VALUES(?,?,?,?,?)",
+                params![turn, device, label, arch, stamp],
+            )?,
+            Self::Host(stamp)=> db.execute(
+                "INSERT INTO turn_targets(turn,device,label,arch,stamp) VALUES(?,'@host','主服务',?,?)",
+                params![turn,std::env::consts::ARCH,stamp],
             )?,
             Self::Auto(t) => db.execute(
                 "INSERT INTO automatic_turn VALUES(?,?)",
@@ -91,10 +105,14 @@ impl Target {
         Ok(())
     }
     fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        if row.get::<_, String>(0)? == "@host" {
+            return Ok(Self::Host(row.get(3)?));
+        }
         Ok(Self::Pinned {
             device: row.get(0)?,
             label: row.get(1)?,
             arch: row.get(2)?,
+            stamp: row.get(3)?,
         })
     }
     fn lookup(db: &Connection, id: i64, fixed: &str, pool: &str) -> Result<Option<Self>> {
@@ -112,7 +130,7 @@ impl Target {
         Self::lookup(
             db,
             id,
-            "SELECT device,label,arch FROM queued_targets WHERE message=?",
+            "SELECT device,label,arch,stamp FROM queued_targets WHERE message=?",
             "SELECT tickets FROM automatic_queue WHERE message=?",
         )
     }
@@ -120,7 +138,7 @@ impl Target {
         Self::lookup(
             db,
             id,
-            "SELECT device,label,arch FROM turn_targets WHERE turn=?",
+            "SELECT device,label,arch,stamp FROM turn_targets WHERE turn=?",
             "SELECT tickets FROM automatic_turn WHERE turn=?",
         )
     }
@@ -128,6 +146,7 @@ impl Target {
         match self {
             Self::Pinned { label, arch, .. } => format!("{label} · Linux {arch}"),
             Self::Auto(_) => "自动选择".to_string(),
+            Self::Host(_) => "仅主服务".to_string(),
         }
     }
 }
@@ -144,6 +163,7 @@ struct Delivery {
 }
 #[derive(Clone)]
 struct Link {
+    stamp: String,
     send: tokio::sync::mpsc::Sender<Delivery>,
     revoked: Arc<AtomicBool>,
     busy: Arc<AtomicBool>,
@@ -153,6 +173,7 @@ struct Link {
 #[derive(Default, Clone)]
 pub struct Registry {
     links: Arc<Mutex<HashMap<String, Link>>>,
+    registering: Arc<Mutex<()>>,
     changed: Arc<AtomicBool>,
 }
 pub(super) struct Seat {
@@ -212,11 +233,14 @@ impl Registry {
             link.busy.load(Ordering::Acquire),
         )
     }
-    fn sample(&self, id: &str) -> Sample {
+    fn sample(&self, id: &str, stamp: &str) -> Sample {
         self.links
             .lock()
             .unwrap()
             .get(id)
+            .filter(|l| {
+                l.stamp == stamp && !l.send.is_closed() && !l.revoked.load(Ordering::Acquire)
+            })
             .map(|l| l.capacity.lock().unwrap().clone())
             .unwrap_or_default()
     }
@@ -224,28 +248,79 @@ impl Registry {
         self.changed.store(true, Ordering::Release);
     }
     pub fn targets(&self, db: &Connection) -> Result<Vec<Value>> {
-        let mut q=db.prepare("SELECT e.device,n.label,e.arch,e.version,d.revoked,EXISTS(SELECT 1 FROM automatic_workers w WHERE w.device=e.device) FROM executors e
-            JOIN enrolled n ON n.id=e.device JOIN devices d ON d.id=e.device ORDER BY n.label,e.device")?;
-        Ok(q.query_map([],|r|{
-            let id:String=r.get(0)?;
-            let (online,busy)=self.state(&id);
-            Ok(json!({"id":id,"name":r.get::<_,String>(1)?,"arch":r.get::<_,String>(2)?,
-                "version":r.get::<_,String>(3)?,"online":online,"busy":busy,"automatic":r.get::<_,bool>(5)?,"capacity":self.sample(&id).summary(),"disabled":r.get::<_,bool>(4)?}))
+        let mut q = db.prepare(
+            "SELECT e.device,n.label,e.arch,e.version,d.revoked,
+             EXISTS(SELECT 1 FROM automatic_workers w WHERE w.device=e.device),
+             b.stamp,b.python,d.last_attach,unixepoch(),
+             (SELECT c.turn FROM calculations c JOIN run_routes r ON r.run=c.id
+                WHERE c.state='running' AND r.device=e.device AND r.stamp=b.stamp
+              UNION ALL SELECT a.turn FROM lab_active a JOIN run_routes r ON r.run=-a.id
+                WHERE r.device=e.device AND r.stamp=b.stamp LIMIT 1)
+             FROM executors e JOIN enrolled n ON n.id=e.device JOIN devices d ON d.id=e.device
+             LEFT JOIN executor_bindings b ON b.device=e.device ORDER BY n.label,e.device",
+        )?;
+        Ok(q.query_map([], |r| {
+            let id: String = r.get(0)?;
+            let disabled: bool = r.get(4)?;
+            let stamp = r.get::<_, Option<String>>(6)?.unwrap_or_default();
+            let sample = self.sample(&id, &stamp);
+            let (online, busy) = self.state(&id);
+            let online = online && !disabled;
+            let selection = (!stamp.is_empty()).then(|| format!("{id}.{stamp}"));
+            let seen=sample.last_seen(r.get(9)?, r.get(8)?);
+            let seen_label = db.query_row("SELECT strftime('%Y-%m-%d %H:%M',?,'unixepoch','localtime')",[seen],|r|r.get::<_,Option<String>>(0))?;
+            let prerequisite = if disabled {
+                "在设备设置中恢复后，重新连接执行端"
+            } else if stamp.is_empty() {
+                "请更新并重新连接执行端，再选这台设备"
+            } else if !online {
+                "请在这台电脑启动执行端并连接主服务"
+            } else if !sample.fresh() {
+                "等待执行端重新报告隔离环境和可用资源"
+            } else if !sample.ready() {
+                "请释放内存或临时空间，等待执行端重新检查"
+            } else if busy {
+                "等待当前步骤完成"
+            } else {
+                ""
+            };
+            Ok(json!({
+                "id":id,"name":r.get::<_,String>(1)?,"arch":r.get::<_,String>(2)?,
+                "version":r.get::<_,String>(3)?,"online":online,"busy":online && busy,
+                "automatic":r.get::<_,bool>(5)?,"capacity":sample.summary(),"disabled":disabled,
+                "os":"Linux","python":r.get::<_,Option<String>>(7)?,
+                "selection":selection,"available":online && sample.ready(),"sandbox":online && sample.fresh(),
+                "last_seen":seen,"last_seen_label":seen_label,"slots":1,
+                "active_turn":r.get::<_,Option<i64>>(10)?,"permit_seconds":permit::SECONDS,
+                "scope":"Python 只读本次输入，限临时目录写入，不联网。工程工具逐次批准。",
+                "prerequisite":prerequisite
+            }))
         })?.collect::<rusqlite::Result<Vec<_>>>()?)
     }
-    pub fn select(&self, db: &Connection, id: &str, queued: bool) -> Result<Target> {
+    pub fn select(&self, db: &Connection, selection: &str, queued: bool) -> Result<Target> {
+        let (id, stamp) = selection.split_once('.').context("reselect the executor")?;
+        if id == "local" {
+            ensure!(inventory::current(stamp), "主服务环境已更新，请重新选择");
+            return Ok(Target::Host(stamp.to_string()));
+        }
         let (online, busy) = self.state(id);
-        ensure!(online && (queued || !busy), "executor unavailable");
+        ensure!(
+            online && (queued || !busy) && self.sample(id, stamp).ready(),
+            "executor unavailable"
+        );
         Ok(db.query_row(
-            "SELECT e.device,n.label,e.arch FROM executors e JOIN enrolled n ON n.id=e.device
-            JOIN devices d ON d.id=e.device WHERE d.revoked=0 AND e.device=?",
-            [id],
+            "SELECT e.device,n.label,e.arch,b.stamp FROM executors e JOIN enrolled n ON n.id=e.device
+            JOIN devices d ON d.id=e.device JOIN executor_bindings b ON b.device=d.id
+            WHERE d.revoked=0 AND d.kind='executor' AND e.device=? AND b.stamp=?",
+            [id, stamp],
             Target::read,
         )?)
     }
-    pub(super) fn reserve(&self, id: &str) -> Option<Seat> {
+    fn reserve(&self, id: &str, stamp: &str) -> Option<Seat> {
         let link = self.links.lock().unwrap().get(id)?.clone();
-        if link.send.is_closed()
+        if link.stamp != stamp
+            || !link.capacity.lock().unwrap().ready()
+            || link.send.is_closed()
             || link.revoked.load(Ordering::Acquire)
             || link
                 .busy
@@ -269,62 +344,65 @@ impl Registry {
     ) -> Result<()> {
         let hello = read(&mut tls).await?;
         ensure!(hello["role"] == "linux-python-v1", "unsupported executor");
-        let arch = hello["arch"]
-            .as_str()
-            .filter(|s| matches!(*s, "x86_64" | "aarch64"))
-            .context("architecture")?;
-        let label = hello["label"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
-            .context("name")?;
-        let version = hello["version"]
-            .as_str()
-            .filter(|s| {
-                !s.is_empty()
-                    && s.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
-            })
-            .context("version")?;
+        // The original role name lets an older hub answer "ready". A new
+        // worker checks the protocol too and will then explain the upgrade.
+        if hello["protocol"] != permit::PROTOCOL {
+            send(&mut tls, json!({"event":"disabled","reason":"upgrade"})).await?;
+            return Ok(());
+        }
+        ensure!(
+            hello["device"].is_null() || hello["device"] == id,
+            "identity changed"
+        );
         let db = Connection::open_with_flags(
             dir.join("chat.sqlite3"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
         )?;
         db.busy_timeout(Duration::from_secs(5))?;
-        if !register(&db, &id, label, arch, version)? {
-            send(&mut tls, json!({"event":"disabled"})).await?;
-            return Ok(());
-        }
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Delivery>(1);
         let revoked = Arc::new(AtomicBool::new(false));
         let capacity = Arc::new(Mutex::new(Sample::from(&hello["capacity"])));
-        let link = Link {
-            capacity: capacity.clone(),
-            send: tx,
-            revoked: revoked.clone(),
-            busy: Arc::default(),
-        };
-        {
-            let mut links = self.links.lock().unwrap();
-            ensure!(!links.contains_key(&id), "executor already running");
-            // The owner may have revoked the registration before we took
-            // the link lock. A later revocation will remove this link.
+        let stamp = {
+            // Serialize competing hellos without blocking the service's
+            // connection map on a SQLite writer. A second copy of a profile
+            // must not change the version under a live link.
+            let _registration = self.registering.lock().unwrap();
             ensure!(
-                db.query_row("SELECT revoked=0 FROM devices WHERE id=?", [&id], |r| r
-                    .get::<_, bool>(0))?,
-                "revoked"
+                !self.links.lock().unwrap().contains_key(&id),
+                "executor already running"
             );
-            links.insert(id.clone(), link);
-        }
+            let stamp = register(&db, &id, &hello)?;
+            if let Some(stamp) = &stamp {
+                let mut links = self.links.lock().unwrap();
+                ensure!(current(&db, &id, stamp)?, "revoked");
+                links.insert(
+                    id.clone(),
+                    Link {
+                        stamp: stamp.clone(),
+                        capacity: capacity.clone(),
+                        send: tx,
+                        revoked: revoked.clone(),
+                        busy: Arc::default(),
+                    },
+                );
+            }
+            stamp
+        };
+        let Some(stamp) = stamp else {
+            send(&mut tls, json!({"event":"disabled"})).await?;
+            return Ok(());
+        };
+        let identity = permit::identity(&id, &stamp, &hello);
+        let tools = routing::tool_versions(&hello["capacity"]);
         self.changed.store(true, Ordering::Release);
         let session = async {
-            send(&mut tls, json!({"event":"ready"})).await?;
+            send(&mut tls, json!({"event":"ready","identity":identity})).await?;
             while !revoked.load(Ordering::Acquire) {
                 tokio::select! {
                     job=rx.recv()=>{
                         let Some(job)=job else {break};
                         tokio::select!{
-                            result=dispatch(&db,&id,&mut tls,&job,&capacity)=>{
+                            result=dispatch(&db,&identity,&mut tls,&job,&capacity)=>{
                                 let _=job.reply.send(result?);
                             }
                             _=stopped(&job.cancel)=>anyhow::bail!("cancelled")
@@ -334,8 +412,10 @@ impl Registry {
                         send(&mut tls,json!({"event":"ping"})).await?;
                         let msg=read(&mut tls).await?;
                         ensure!(msg["event"]=="pong","heartbeat");
+                        ensure!(current(&db,&id,&stamp)?,"revoked");
                         let mut prev=capacity.lock().unwrap();
                         let next=Sample::from(&msg["capacity"]);
+                        ensure!(!next.fresh() || routing::tool_versions(&msg["capacity"])==tools,"tool version changed");
                         if prev.state()!=next.state(){ self.refresh(); }
                         *prev=next;
                     }
@@ -347,6 +427,11 @@ impl Registry {
             r=session=>r,
             _=stopped(&revoked)=>Ok(()),
         };
+        let last_seen = capacity.lock().unwrap().last_seen(permit::now(), 0);
+        let _ = db.execute(
+            "UPDATE devices SET last_attach=max(last_attach,?) WHERE id=? AND revoked=0",
+            params![last_seen, id],
+        );
         let mut links = self.links.lock().unwrap();
         if links
             .get(&id)
@@ -365,7 +450,46 @@ async fn stopped(flag: &AtomicBool) {
     }
 }
 
-fn register(db: &Connection, id: &str, label: &str, arch: &str, version: &str) -> Result<bool> {
+fn current(db: &Connection, id: &str, stamp: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM executor_bindings b JOIN devices d ON d.id=b.device
+            WHERE d.kind='executor' AND d.revoked=0 AND b.device=? AND b.stamp=?)",
+        [id, stamp],
+        |r| r.get(0),
+    )?)
+}
+
+fn register(db: &Connection, id: &str, hello: &Value) -> Result<Option<String>> {
+    let arch = hello["arch"]
+        .as_str()
+        .filter(|s| matches!(*s, "x86_64" | "aarch64"))
+        .context("architecture")?;
+    let label = hello["label"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        .context("name")?;
+    let version = hello["version"]
+        .as_str()
+        .filter(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
+        })
+        .context("version")?;
+    let python = hello["python"]
+        .as_str()
+        .filter(|s| {
+            s.starts_with("3.")
+                && s.split('.').count() == 3
+                && s.split('.').all(|part| part.parse::<u16>().is_ok())
+        })
+        .context("Python version")?;
+    ensure!(
+        hello["sandbox"] == true && Sample::from(&hello["capacity"]).fresh(),
+        "missing probe"
+    );
+    let tools = routing::tool_versions(&hello["capacity"]);
     let tx = db.unchecked_transaction()?;
     if tx.execute(
         "INSERT INTO devices(id,kind,last_attach) VALUES(?,'executor',unixepoch())
@@ -373,7 +497,7 @@ fn register(db: &Connection, id: &str, label: &str, arch: &str, version: &str) -
         [id],
     )? != 1
     {
-        return Ok(false);
+        return Ok(None);
     }
     tx.execute(
         "INSERT OR IGNORE INTO enrolled(id,label,platform) VALUES(?,?,'Linux')",
@@ -385,49 +509,95 @@ fn register(db: &Connection, id: &str, label: &str, arch: &str, version: &str) -
         params![id, arch, version],
     )? != 1
     {
-        return Ok(false);
+        return Ok(None);
     }
+    tx.execute(
+        "DELETE FROM executor_bindings WHERE device=? AND (python!=? OR tools!=?)",
+        params![id, python, tools],
+    )?;
+    tx.execute(
+        "INSERT OR IGNORE INTO executor_bindings(device,stamp,python,tools)
+        VALUES(?,lower(hex(randomblob(16))),?,?)",
+        params![id, python, tools],
+    )?;
+    let stamp = tx.query_row(
+        "SELECT stamp FROM executor_bindings WHERE device=?",
+        [id],
+        |r| r.get(0),
+    )?;
     tx.commit()?;
-    Ok(true)
+    Ok(Some(stamp))
 }
 
 // Only a matching live, unrevoked registration may receive data. Persist the
 // point of no automatic retry before granting permission to start the program.
 async fn dispatch(
     db: &Connection,
-    id: &str,
+    identity: &Value,
     s: &mut (impl AsyncRead + AsyncWrite + Unpin),
     job: &Delivery,
     capacity: &Mutex<Sample>,
 ) -> Result<sandbox::Output> {
+    let id = identity["device"].as_str().context("device")?;
+    let stamp = permit::token(&identity["stamp"])?;
+    let serial = job
+        .instrument
+        .as_ref()
+        .is_some_and(|v| v["tool"] == "serial");
     let authorized = || -> Result<bool> {
         Ok(!job.cancel.load(Ordering::Acquire)
-            && crate::changes::allowed(
-                db,
-                job.turn,
-                job.instrument
-                    .as_ref()
-                    .is_some_and(|v| v["tool"] == "serial"),
-            )?
+            && crate::changes::allowed(db, job.turn, serial)?
             && db.query_row(
                 "SELECT EXISTS(
-            SELECT 1 FROM dispatchable WHERE run=? AND device=?)",
-                params![job.id, id],
+                SELECT 1 FROM dispatchable d JOIN current_remote_routes r USING(run,device)
+                JOIN executor_bindings b ON b.device=d.device
+                WHERE d.run=?1 AND d.device=?2 AND b.stamp=?3 AND (
+                  EXISTS(SELECT 1 FROM calculations WHERE id=?1 AND turn=?4)
+                  OR EXISTS(SELECT 1 FROM lab_active WHERE id=-?1 AND turn=?4)))",
+                params![job.id, id, stamp, job.turn],
                 |r| r.get::<_, bool>(0),
             )?)
     };
-    ensure!(authorized()?, "inactive");
+    ensure!(
+        authorized()? && capacity.lock().unwrap().fresh(),
+        "inactive"
+    );
+    ensure!(
+        !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM dispatched WHERE run=?)",
+            [job.id],
+            |r| r.get::<_, bool>(0)
+        )?,
+        "already dispatched"
+    );
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let tag = crate::progress::trace(db, job.turn);
-    let mut offer = json!({"event":"offer","nonce":nonce,"trace":tag});
+    let operation = match (job.id < 0, job.instrument.is_some()) {
+        (_, true) => "engineering",
+        (true, false) => "experiment",
+        (false, false) => "python",
+    };
+    let mut offer = json!({"event":"offer","nonce":nonce,"trace":tag,
+        "identity":identity,"turn":job.turn,"job":job.id,"operation":operation});
     if let Some(grant) = &job.instrument {
-        ensure!(job.id < 0 && job.inputs.is_empty(), "invalid trial");
+        ensure!(
+            job.id < 0
+                && job.inputs.is_empty()
+                && grant["device"] == id
+                && grant["stamp"] == stamp
+                && grant["arch"] == identity["arch"],
+            "invalid trial"
+        );
         offer["instrument"] =
             json!({"tool":grant["tool"],"label":grant["label"],"ticket":grant["ticket"]});
     }
-    send(s, offer).await?;
+    permit::check_offer(&offer, identity)?;
+    send(s, offer.clone()).await?;
     let ack = read(s).await?;
-    ensure!(ack["accepted"] == nonce, "wrong acceptance");
+    ensure!(
+        ack["accepted"] == nonce && ack["identity"] == *identity,
+        "wrong acceptance"
+    );
     if let Some(grant) = &job.instrument {
         ensure!(
             ack["instrument"] == grant["ticket"],
@@ -435,22 +605,45 @@ async fn dispatch(
         );
     }
     ensure!(authorized()?, "approval changed during handoff");
-    send_blob(s, job.code.as_bytes(), job.code.len() as u64).await?;
+    let program = send_blob(s, job.code.as_bytes(), job.code.len() as u64).await?;
+    let mut contents = permit::Contents::new(program);
     for asset in &job.inputs {
         ensure!(authorized()?, "authorization changed");
         let input = File::open(job.copies.path().join(asset.to_string()))?;
         let size = input.metadata()?.len();
         send(s, json!({"input":asset})).await?;
-        send_blob(s, input, size).await?;
+        let digest = send_blob(s, input, size).await?;
+        if let Some(previous) = db
+            .query_row("SELECT digest FROM uploads WHERE asset=?", [asset], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+        {
+            ensure!(permit::hex(&digest) == previous, "input version changed");
+        }
+        contents.input(*asset, digest);
     }
+    let started = std::time::Instant::now();
     send(s, json!({"event":"end"})).await?;
-    ensure!(read(s).await?["prepared"] == nonce, "missing input");
+    let prepared = read(s).await?;
+    let release = permit::release(&offer, &prepared, &contents.finish())?;
     {
         // Pin the scope, destination and last applicable decision in the same
         // write transaction as the dispatch receipt. Never await under this lock.
         let tx =
             rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
-        ensure!(authorized()?, "inactive");
+        ensure!(authorized()? && permit::timely(started), "inactive");
+        if serial {
+            ensure!(
+                tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM trials t JOIN experiments e
+                ON e.id=t.experiment WHERE t.id=? AND unixepoch()-e.touched BETWEEN 0 AND 30)",
+                    [-job.id],
+                    |r| r.get::<_, bool>(0)
+                )?,
+                "serial approval expired"
+            );
+        }
         ensure!(
             tx.execute(
                 "INSERT INTO dispatched SELECT run FROM dispatchable WHERE run=? AND device=?",
@@ -460,14 +653,23 @@ async fn dispatch(
         );
         tx.commit()?;
     }
-    send(s, json!({"run":nonce})).await?;
+    ensure!(permit::timely(started) && authorized()?, "retired");
+    send(s, release.clone()).await?;
     crate::diagnostics::tagged("dispatched", tag.as_deref(), Some(job.turn), None, None);
     loop {
         let state = read(s).await?;
-        ensure!(state["nonce"] == nonce, "wrong receipt");
+        ensure!(
+            state["nonce"] == nonce
+                && state["permit"] == release["permit"]
+                && state["device"] == id,
+            "wrong receipt"
+        );
         if state["event"] == "running" {
             ensure!(authorized()?, "revoked");
-            send(s, json!({"event":"continue"})).await?;
+            if let Some(v) = state.get("capacity") {
+                *capacity.lock().unwrap() = Sample::from(v);
+            }
+            send(s, json!({"event":"continue","permit":release["permit"]})).await?;
             continue;
         }
         ensure!(state["event"] == "output", "executor failed");

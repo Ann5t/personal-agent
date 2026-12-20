@@ -87,8 +87,45 @@ fn local() -> &'static Value {
     TOOLS_READY.get_or_init(|| probe().unwrap_or(Value::Null))
 }
 
+#[cfg(target_os = "linux")]
+fn unchanged(tool: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    local()[tool]["files"].as_array().is_some_and(|files| {
+        !files.is_empty()
+            && files.iter().all(|f| {
+                let Some(path) = f[0].as_str() else {
+                    return false;
+                };
+                let Ok(m) = std::fs::metadata(path) else {
+                    return false;
+                };
+                f[1] == m.dev()
+                    && f[2] == m.ino()
+                    && f[3] == m.len()
+                    && f[4]
+                        == m.mtime()
+                            .saturating_mul(1_000_000_000)
+                            .saturating_add(m.mtime_nsec())
+            })
+    })
+}
+#[cfg(not(target_os = "linux"))]
+fn unchanged(_: &str) -> bool {
+    false
+}
+
 pub(crate) fn advertised() -> Value {
-    public(local())
+    let mut v = public(local());
+    v.as_object_mut().unwrap().retain(|k, _| unchanged(k));
+    v
+}
+
+pub(crate) fn descriptions(raw: &Value) -> Value {
+    let mut values = public(raw);
+    for item in values.as_object_mut().unwrap().values_mut() {
+        *item = item["label"].take();
+    }
+    values
 }
 
 pub(super) fn public(raw: &Value) -> Value {
@@ -130,6 +167,7 @@ pub(crate) fn labels(raw: &Value) -> String {
 pub(super) fn authorized(permit: &Value) -> bool {
     permit["tool"].as_str().is_some_and(|t| {
         TOOLS.contains(&t)
+            && unchanged(t)
             && permit["ticket"].is_string()
             && local()[t]["ticket"] == permit["ticket"]
             && local()[t]["label"] == permit["label"]

@@ -102,3 +102,25 @@ fn notification_permission_never_changes_control() {
         assert!(!visible(&p));
     }
 }
+
+#[test]
+fn a_handoff_rejects_links_with_login_secrets_and_cannot_grant_a_file_upload() {
+    for link in [
+        "https://docs.example/?access_token=example",
+        "https://docs.example/?pass%77ord=example",
+        "https://docs.example/#id_token=example",
+    ] {
+        assert!(first(&json!({"kind":"web","url":link})).is_err());
+    }
+    assert!(first(&json!({"kind":"web","url":"https://docs.example/?page=4#notes"})).is_ok());
+    for op in ["upload", "download", "pay", "send", "open", "login", "run"] {
+        assert!(
+            input(
+                &json!({"action":op,"path":"private","frame":"stale"}),
+                "web",
+                &json!({"width":360,"height":560})
+            )
+            .is_err()
+        );
+    }
+}

@@ -97,6 +97,54 @@ impl State {
     }
 }
 
+// Reject common sign-in and signed-download links before sharing the URL
+// with a renderer. This cannot detect arbitrary application-specific secrets.
+fn public_link(value: &str) -> bool {
+    let Ok(mut url) = reqwest::Url::parse(value) else {
+        return false;
+    };
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.host_str().is_none()
+        || url.scheme() != "https"
+        || url.port().is_some()
+    {
+        return false;
+    }
+    let sensitive = |u: &reqwest::Url| {
+        u.query_pairs().any(|(key, _)| {
+            matches!(
+                key.to_ascii_lowercase().as_str(),
+                "access_token"
+                    | "id_token"
+                    | "refresh_token"
+                    | "token"
+                    | "api_key"
+                    | "apikey"
+                    | "password"
+                    | "passwd"
+                    | "sessionid"
+                    | "session_id"
+                    | "authorization"
+                    | "x-amz-signature"
+                    | "x-goog-signature"
+                    | "client_secret"
+                    | "oauth_token"
+            )
+        })
+    };
+    if sensitive(&url) {
+        return false;
+    }
+    let fragment = url
+        .fragment()
+        .unwrap_or_default()
+        .trim_start_matches('?')
+        .to_owned();
+    url.set_query(Some(&fragment));
+    !sensitive(&url)
+}
+
 fn first(v: &Value) -> Result<Value> {
     let kind = v["kind"].as_str().context("kind")?;
     let mut req = json!({"action":"start","kind":kind,"wide":v["wide"]!=false});
@@ -114,9 +162,10 @@ fn first(v: &Value) -> Result<Value> {
             ensure!(
                 url.starts_with("https://")
                     && url.len() <= 4096
+                    && public_link(url)
                     && !url.contains(['\\', '@'])
                     && !url.chars().any(char::is_control),
-                "请填写不含账号信息的公开 HTTPS 网址。"
+                "请发公开 HTTPS 页面。需要登录时，请在自己的设备完成，只带回不含凭据的结果。"
             );
             req["url"] = json!(url);
         }

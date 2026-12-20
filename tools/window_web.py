@@ -11,7 +11,7 @@ import re
 import socket
 import ssl
 import time
-from urllib.parse import quote, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urljoin, urlsplit, urlunsplit
 
 
 class Rejected(ValueError):
@@ -25,6 +25,12 @@ def address(url, owner=None):
     try:
         parsed = urlsplit(url)
         host = (parsed.hostname or "").encode("idna").decode("ascii").lower()
+        private_keys = {"access_token", "id_token", "refresh_token", "token", "api_key", "apikey",
+                        "password", "passwd", "sessionid", "session_id", "authorization",
+                        "x-amz-signature", "x-goog-signature", "client_secret", "oauth_token"}
+        for segment in (parsed.query, parsed.fragment.lstrip("?")):
+            if any(k.lower() in private_keys for k, _ in parse_qsl(segment, keep_blank_values=True)):
+                raise Rejected("No sign-in or signed URLs")
         if (parsed.scheme != "https" or not host or "@" in parsed.netloc
                 or parsed.port not in (None, 443) or len(host) > 253
                 or owner and owner != host or "." not in host

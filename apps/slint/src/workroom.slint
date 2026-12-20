@@ -299,7 +299,7 @@ export component WindowPanel inherits Rectangle {
                     value <=> WindowDesk.html;hint:"在这里粘贴单页 HTML";enabled:!WindowDesk.waiting;
                 }
                 if root.setup && root.setup-form:Caption {
-                    text:WindowDesk.selected==0 ? "只读浏览同一网站的公开 HTTPS 页面。停用脚本、表单和下载。请勿粘贴带登录信息的链接。" :
+                    text:WindowDesk.selected==0 ? "仅看同一网站的公开 HTTPS 页面，禁用脚本、表单和下载。需要登录时请在自己的设备完成，再回到对话提供结果。不要粘贴登录链接。" :
                         WindowDesk.selected==1 ? "脚本只在无网络的临时浏览器内运行。请使用你信任的单页文件内容。" :
                         WindowDesk.selected==2 ? "在独立桌面里起草文字，完成后可以带回聊天草稿。" :
                         "在独立桌面里打开 XCalc，可按键或输入算式。";

@@ -1,18 +1,18 @@
 //! Explicit foreground role. This process does not open a chat database,
 //! read model settings, start a listener, or retain a local task archive.
-use super::{read, receive, sandbox, send, send_blob};
+use super::{permit, read, receive, sandbox, send, send_blob};
 use crate::pairing::{self, PairFailure};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
     fs,
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -103,12 +103,77 @@ async fn shutdown() -> Result<()> {
     Ok(())
 }
 
+// Probe the exact interpreter in the same sandbox that will run the user's
+// program. At each heartbeat and release, check that none of its launchers
+// have been replaced since the probe.
+pub(super) struct Runtime {
+    pub(super) python: String,
+    files: Vec<(PathBuf, u64, SystemTime)>,
+}
+
+impl Runtime {
+    fn files() -> Result<Vec<(PathBuf, u64, SystemTime)>> {
+        ["/usr/bin/python3", "/usr/bin/prlimit", "/usr/bin/bwrap"]
+            .into_iter()
+            .map(|path| {
+                let path = fs::canonicalize(path)?;
+                let metadata = path.metadata()?;
+                Ok((path, metadata.len(), metadata.modified()?))
+            })
+            .collect()
+    }
+    pub(super) fn probe() -> Result<Self> {
+        let files = Self::files()?;
+        let dir = tempfile::tempdir()?;
+        let mut result = sandbox::run(
+            "import sys; print('.'.join(map(str, sys.version_info[:3])))",
+            dir.path(),
+            &AtomicBool::new(false),
+        )?;
+        let mut python = String::new();
+        result.stream.read_to_string(&mut python)?;
+        ensure!(
+            result.ok && python.starts_with("3."),
+            "无法确认隔离 Python 版本"
+        );
+        let runtime = Self {
+            python: python.trim().to_owned(),
+            files,
+        };
+        runtime.check()?;
+        Ok(runtime)
+    }
+    pub(super) fn check(&self) -> Result<()> {
+        ensure!(self.files == Self::files()?, "隔离环境已变化，请重新检查");
+        Ok(())
+    }
+}
+
+fn save(path: &Path, info: &Value, initial: bool) -> Result<()> {
+    let mut f = tempfile::NamedTempFile::new_in(path.parent().context("profile")?)?;
+    f.write_all(&serde_json::to_vec(info)?)?;
+    f.as_file().sync_all()?;
+    if initial {
+        f.persist_noclobber(path)?;
+    } else {
+        f.persist(path)?;
+    }
+    Ok(())
+}
+
 async fn connect(path: &Path, info: &mut Value) -> Result<()> {
     let mut retry = false;
     loop {
         if retry {
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
+        let runtime = Runtime::probe()
+            .context("未能验证隔离环境。请检查系统 Python 3、bubblewrap 和 prlimit。")?;
+        let capacity = super::routing::report();
+        ensure!(
+            capacity.is_object(),
+            "未取得可用内存、磁盘或处理器信息，请检查系统资源后重启执行端。"
+        );
         let mut s = match pairing::connect(info, true).await {
             Ok(s) => s,
             Err(e) if e.is::<PairFailure>() || !path.exists() => return Err(e),
@@ -119,25 +184,19 @@ async fn connect(path: &Path, info: &mut Value) -> Result<()> {
         };
         if !path.exists() {
             info.as_object_mut().context("profile")?.remove("invite");
-            let mut f = tempfile::NamedTempFile::new_in(path.parent().context("profile")?)?;
-            f.write_all(&serde_json::to_vec(info)?)?;
-            f.as_file().sync_all()?;
-            f.persist_noclobber(path)?;
+            save(path, info, true)?;
         }
         let label = info["label"].as_str().context("name")?;
-        if send(
-            &mut s,
-            json!({"role":"linux-python-v1","arch":std::env::consts::ARCH,
-            "version":env!("CARGO_PKG_VERSION"),"label":label,"capacity":super::routing::report()}),
-        )
-        .await
-        .is_err()
-        {
+        let hello = json!({"role":"linux-python-v1","protocol":permit::PROTOCOL,
+            "arch":std::env::consts::ARCH,"device":info["device"],
+            "version":env!("CARGO_PKG_VERSION"),"python":runtime.python,
+            "sandbox":true,"label":label,"capacity":capacity});
+        if send(&mut s, hello.clone()).await.is_err() {
             retry = true;
             continue;
         }
-        match read(&mut s).await {
-            Ok(msg) if msg["event"] == "ready" => {}
+        let identity = match read(&mut s).await {
+            Ok(msg) if msg["event"] == "ready" => msg["identity"].clone(),
             Ok(msg) if msg["event"] == "disabled" => {
                 anyhow::bail!("执行端已停用或架构不符。请在已配对客户端检查设备设置。")
             }
@@ -145,19 +204,46 @@ async fn connect(path: &Path, info: &mut Value) -> Result<()> {
                 retry = true;
                 continue;
             }
+        };
+        ensure!(
+            identity["protocol"] == permit::PROTOCOL,
+            "主服务与执行端协议不一致，未接受任务。请先更新主服务和执行端。"
+        );
+        let device = permit::token(&identity["device"])?;
+        let stamp = permit::token(&identity["stamp"])?;
+        ensure!(
+            identity == permit::identity(device, stamp, &hello)
+                && (info["device"].is_null() || info["device"] == device),
+            "执行端身份或版本不一致，未接受任务。请核对配对身份。"
+        );
+        if info["device"].is_null() {
+            info["device"] = json!(device);
+            save(path, info, false)?;
         }
-        eprintln!("已连接，仅接受隔离的 Python 计算。按 Ctrl+C 退出。");
-        let _ = listen(&mut s).await;
+        let adapters = crate::execution::bench::labels(&capacity["tools"]);
+        if adapters.is_empty() {
+            eprintln!("已连接，可运行隔离的 Python 计算。按 Ctrl+C 退出。");
+        } else {
+            eprintln!(
+                "已连接，可运行隔离的 Python 计算。以下工具需逐次批准。\n{adapters}\n按 Ctrl+C 退出。"
+            );
+        }
+        let _ = listen(&mut s, &identity, &runtime).await;
         eprintln!("与主服务断开，未完成的任务不会自动重跑。正在重连。");
         retry = true;
     }
 }
 
-pub(super) async fn listen(s: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> Result<()> {
+pub(super) async fn listen(
+    s: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    identity: &Value,
+    runtime: &Runtime,
+) -> Result<()> {
     loop {
         let msg = read(s).await?;
         match msg["event"].as_str() {
             Some("ping") => {
+                runtime.check()?;
                 send(
                     s,
                     json!({"event":"pong","capacity":super::routing::report()}),
@@ -165,18 +251,14 @@ pub(super) async fn listen(s: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> Res
                 .await?
             }
             Some("offer") => {
+                runtime.check()?;
+                permit::check_offer(&msg, identity)?;
                 let tag = msg["trace"]
                     .as_str()
                     .filter(|v| crate::diagnostics::valid_tag(v));
                 let start = std::time::Instant::now();
                 crate::diagnostics::tagged("executor_offer", tag, None, None, None);
-                let result = execute(
-                    s,
-                    msg["nonce"].as_str().context("job")?,
-                    tag,
-                    msg.get("instrument").cloned(),
-                )
-                .await;
+                let result = execute(s, &msg, tag, runtime).await;
                 let event = match result {
                     Ok(true) => "executor_sent",
                     Ok(false) => "executor_error",
@@ -205,22 +287,22 @@ impl Drop for StopOnDrop {
 
 async fn execute(
     s: &mut (impl AsyncRead + AsyncWrite + Unpin),
-    nonce: &str,
+    offer: &Value,
     tag: Option<&str>,
-    instrument: Option<Value>,
+    runtime: &Runtime,
 ) -> Result<bool> {
-    ensure!(
-        nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_hexdigit()),
-        "invalid job id"
-    );
-    let mut ack = json!({"accepted":nonce});
+    let nonce = &offer["nonce"];
+    let identity = &offer["identity"];
+    let instrument = offer.get("instrument").cloned();
+    let mut ack = json!({"accepted":nonce,"identity":identity});
     if let Some(grant) = &instrument {
         ensure!(super::super::bench::authorized(grant), "tool changed");
         ack["instrument"] = grant["ticket"].clone();
     }
     send(s, ack).await?;
     let mut source = tempfile::tempfile()?;
-    receive(s, &mut source).await?;
+    let program = receive(s, &mut source).await?;
+    let mut contents = permit::Contents::new(program);
     let mut code = String::new();
     source.read_to_string(&mut code)?;
     drop(source);
@@ -236,24 +318,46 @@ async fn execute(
             .filter(|i| *i > 0)
             .context("file id")?;
         let mut f = fs::File::create_new(input.path().join(id.to_string()))?;
-        receive(s, &mut f).await?;
+        contents.input(id, receive(s, &mut f).await?);
     }
-    send(s, json!({"prepared":nonce})).await?;
-    ensure!(read(s).await?["run"] == nonce, "not released");
+    runtime.check()?;
+    let contents = contents.finish();
+    let prepared = permit::prepared(offer, &contents);
+    let release = permit::release(offer, &prepared, &contents)?;
+    let staged = Instant::now();
+    send(s, prepared).await?;
+    let received = read(s).await?;
+    permit::verify(staged, &release, &received)?;
+    runtime.check()?;
+    if let Some(grant) = &instrument {
+        ensure!(super::super::bench::authorized(grant), "tool changed");
+    }
     let stop = StopOnDrop(Arc::default());
     let flag = stop.0.clone();
     crate::diagnostics::tagged("executor_start", tag, None, None, None);
     let started = std::time::Instant::now();
-    let mut task = tokio::task::spawn_blocking(move || match instrument {
-        Some(permit) => super::super::bench::run(&permit, &code, &flag),
-        None => sandbox::run(&code, input.path(), &flag),
+    let mut task = tokio::task::spawn_blocking(move || {
+        ensure!(permit::timely(staged), "permit expired before start");
+        match instrument {
+            Some(permit) => super::super::bench::run(&permit, &code, &flag),
+            None => sandbox::run(&code, input.path(), &flag),
+        }
     });
+    let mut measured = Instant::now();
     let result = loop {
         tokio::select! {
             result=&mut task=>break result??,
             _=tokio::time::sleep(Duration::from_millis(350))=>{
-                send(s,json!({"event":"running","nonce":nonce})).await?;
-                ensure!(read(s).await?["event"]=="continue","cancelled");
+                let mut status = json!({"event":"running","nonce":nonce,
+                    "permit":release["permit"],"device":identity["device"]});
+                if measured.elapsed() >= Duration::from_secs(4) {
+                    runtime.check()?;
+                    status["capacity"] = super::routing::report();
+                    measured = Instant::now();
+                }
+                send(s,status).await?;
+                let next=read(s).await?;
+                ensure!(next["event"]=="continue" && next["permit"]==release["permit"],"cancelled");
             }
         }
     };
@@ -266,7 +370,8 @@ async fn execute(
     );
     send(
         s,
-        json!({"event":"output","nonce":nonce,"ok":result.ok,"capacity":super::routing::report()}),
+        json!({"event":"output","nonce":nonce,"ok":result.ok,"capacity":super::routing::report(),
+            "permit":release["permit"],"device":identity["device"]}),
     )
     .await?;
     let size = result.stream.metadata()?.len();

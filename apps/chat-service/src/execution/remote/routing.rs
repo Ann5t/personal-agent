@@ -7,6 +7,12 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
+// Adapter tickets are scoped to a process. A plain reconnect or restart of
+// the same installation must not invalidate a user's choice of computer.
+pub(super) fn tool_versions(capacity: &Value) -> String {
+    bench::descriptions(&capacity["tools"]).to_string()
+}
+
 pub(super) fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("
       CREATE TABLE IF NOT EXISTS automatic_workers(device TEXT PRIMARY KEY, ticket TEXT NOT NULL UNIQUE);
@@ -15,6 +21,23 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
       CREATE TABLE IF NOT EXISTS run_routes(
           run INTEGER PRIMARY KEY,device TEXT NOT NULL,label TEXT NOT NULL,arch TEXT NOT NULL,
           ticket TEXT NOT NULL,note TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS executor_bindings(
+          device TEXT PRIMARY KEY,stamp TEXT NOT NULL UNIQUE,python TEXT NOT NULL,tools TEXT NOT NULL);
+      CREATE TRIGGER IF NOT EXISTS forget_executor_binding AFTER DELETE ON executors BEGIN
+         DELETE FROM executor_bindings WHERE device=old.device;
+      END;
+      CREATE TRIGGER IF NOT EXISTS retire_executor_version AFTER UPDATE OF version,arch ON executors
+        WHEN new.version!=old.version OR new.arch!=old.arch BEGIN
+         DELETE FROM executor_bindings WHERE device=old.device;
+      END;
+      CREATE TRIGGER IF NOT EXISTS retire_executor_permission AFTER DELETE ON executor_bindings BEGIN
+         DELETE FROM automatic_workers WHERE device=old.device;
+      END;
+      CREATE TRIGGER IF NOT EXISTS revoke_executor_binding AFTER UPDATE OF revoked ON devices WHEN new.revoked=1 BEGIN
+         DELETE FROM executor_bindings WHERE device=new.id;
+      END;
+      DELETE FROM automatic_workers WHERE NOT EXISTS(
+         SELECT 1 FROM executor_bindings b WHERE b.device=automatic_workers.device);
       CREATE TRIGGER IF NOT EXISTS forget_automatic_worker AFTER UPDATE OF revoked ON devices WHEN new.revoked=1 BEGIN
          DELETE FROM automatic_workers WHERE device=new.id;
       END;
@@ -26,16 +49,37 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
       END;
       CREATE TRIGGER IF NOT EXISTS forget_run_route AFTER DELETE ON calculations BEGIN
          DELETE FROM run_routes WHERE run=old.id;
-      END;
-      CREATE VIEW IF NOT EXISTS active_remote_runs AS
+      END;")?;
+    // Older choices carry no proof of the reviewed environment. Keep their
+    // captions for history but never bind them to today's installation.
+    for table in ["queued_targets", "turn_targets", "run_routes"] {
+        if !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name='stamp')",
+            [table],
+            |r| r.get::<_, bool>(0),
+        )? {
+            db.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN stamp TEXT NOT NULL DEFAULT '';"
+            ))?;
+        }
+    }
+    db.execute_batch("
+      CREATE VIEW IF NOT EXISTS current_remote_routes AS
         SELECT r.run,r.device FROM run_routes r
+        JOIN executor_bindings b ON b.device=r.device AND b.stamp=r.stamp
+        JOIN executors e ON e.device=r.device AND e.arch=r.arch
+        JOIN devices d ON d.id=r.device AND d.kind='executor' AND d.revoked=0;
+      DROP VIEW IF EXISTS active_remote_runs;
+      CREATE VIEW active_remote_runs AS
+        SELECT r.run,r.device FROM run_routes r
+        JOIN current_remote_routes live ON live.run=r.run
         JOIN calculations c ON c.id=r.run AND c.state='running'
         JOIN turns t ON t.seq=c.turn AND t.state='running'
         JOIN rooms h ON h.id=t.room AND h.folder='inbox'
         JOIN devices d ON d.id=r.device AND d.revoked=0
         JOIN executors e ON e.device=r.device AND e.arch=r.arch
         WHERE (r.ticket='' AND EXISTS(
-           SELECT 1 FROM turn_targets tt WHERE tt.turn=t.seq AND tt.device=d.id AND tt.arch=e.arch))
+           SELECT 1 FROM turn_targets tt WHERE tt.turn=t.seq AND tt.device=d.id AND tt.arch=e.arch AND tt.stamp=r.stamp))
         OR (r.ticket!='' AND EXISTS(
            SELECT 1 FROM automatic_workers w JOIN automatic_turn a ON a.turn=t.seq
            WHERE w.device=d.id AND w.ticket=r.ticket AND w.ticket IN (SELECT value FROM json_each(a.tickets))));
@@ -134,10 +178,21 @@ impl Sample {
             .filter(|(t, _)| t.elapsed() <= Duration::from_secs(12))
             .map(|(_, c)| c)
     }
+    pub(super) fn fresh(&self) -> bool {
+        self.current().is_some()
+    }
+    pub(super) fn ready(&self) -> bool {
+        self.current().is_some_and(|c| c.fits(0))
+    }
+    pub(super) fn last_seen(&self, now: i64, attached: i64) -> i64 {
+        self.0.as_ref().map_or(attached, |(when, _)| {
+            attached.max(now.saturating_sub(when.elapsed().as_secs() as i64))
+        })
+    }
     pub(super) fn summary(&self) -> Value {
         self.current().map_or(Value::Null, |c| {
             json!({"cpus":c.cpus,"memory_mib":c.memory,"space_mib":c.space,
-            "busy":c.load>=90,"low":!c.fits(0),"tools":bench::labels(&c.tools)})
+            "busy":c.load>=90,"low":!c.fits(0),"tools":bench::labels(&c.tools),"adapters":bench::descriptions(&c.tools)})
         })
     }
     pub(super) fn state(&self) -> Option<(u64, bool, bool)> {
@@ -149,7 +204,8 @@ pub(crate) fn permission(db: &Connection, id: &str, allow: bool) -> Result<()> {
     let changed = if allow {
         db.execute(
             "INSERT OR IGNORE INTO automatic_workers SELECT d.id,? FROM devices d
-              JOIN executors e ON e.device=d.id WHERE d.id=? AND d.revoked=0 AND d.kind='executor'",
+              JOIN executors e ON e.device=d.id JOIN executor_bindings b ON b.device=d.id
+              WHERE d.id=? AND d.revoked=0 AND d.kind='executor'",
             params![uuid::Uuid::new_v4().simple().to_string(), id],
         )?
     } else {
@@ -171,6 +227,7 @@ impl Target {
 
 pub(super) struct Candidate {
     pub(super) id: String,
+    stamp: String,
     label: String,
     arch: String,
     ticket: String,
@@ -196,19 +253,22 @@ impl Registry {
     ) -> Result<Vec<Candidate>> {
         // Never hold the connection lock while SQLite waits on a writer.
         let mut rows = db.prepare(
-            "SELECT w.device,n.label,e.arch,w.ticket FROM automatic_workers w
+            "SELECT w.device,n.label,e.arch,w.ticket,b.stamp FROM automatic_workers w
              JOIN devices d ON d.id=w.device AND d.revoked=0
              JOIN enrolled n ON n.id=d.id JOIN executors e ON e.device=d.id
+             JOIN executor_bindings b ON b.device=d.id
              WHERE w.ticket IN (SELECT value FROM json_each(?)) ORDER BY w.device",
         )?;
         let mut found = vec![];
         let mut rows = rows.query([serde_json::to_string(tickets)?])?;
         while let Some(row) = rows.next()? {
             let id: String = row.get(0)?;
-            let sample = self.sample(&id);
+            let stamp: String = row.get(4)?;
+            let sample = self.sample(&id, &stamp);
             if let Some(c) = sample.current().filter(|c| c.idle(bytes)) {
                 found.push(Candidate {
                     id,
+                    stamp,
                     label: row.get(1)?,
                     arch: row.get(2)?,
                     ticket: row.get(3)?,
@@ -230,6 +290,7 @@ impl Registry {
 }
 struct Decision<'a> {
     device: &'a str,
+    stamp: &'a str,
     label: &'a str,
     arch: &'a str,
     ticket: &'a str,
@@ -238,14 +299,17 @@ struct Decision<'a> {
 impl Decision<'_> {
     fn save(&self, db: &Connection, id: i64) -> Result<()> {
         db.execute(
-            "INSERT INTO run_routes VALUES(?,?,?,?,?,?)",
+            "INSERT INTO run_routes(run,device,label,arch,ticket,note,stamp)
+             VALUES(?,?,?,?,?,? || coalesce((SELECT char(10) || '执行端 v' || e.version || ' · Python ' || b.python
+                  FROM executors e JOIN executor_bindings b ON b.device=e.device WHERE e.device=?2 AND b.stamp=?7),''),?7)",
             params![
                 id,
                 self.device,
                 self.label,
                 self.arch,
                 self.ticket,
-                self.note
+                self.note,
+                self.stamp
             ],
         )?;
         Ok(())
@@ -259,44 +323,58 @@ impl Registry {
         target: Option<&Target>,
         tool: &str,
     ) -> Result<Option<Value>> {
-        let offer = |tools: &Value, id: &str, label: &str, arch: &str, consent: &str| {
-            let mut spec = tools[tool].clone();
-            if !spec.is_object() {
-                return None;
-            }
-            spec["tool"] = json!(tool);
-            spec["device"] = json!(id);
-            spec["machine"] = json!(label);
-            spec["arch"] = json!(arch);
-            spec["consent"] = json!(consent);
-            Some(spec)
-        };
+        let offer =
+            |tools: &Value, id: &str, stamp: &str, label: &str, arch: &str, consent: &str| {
+                let mut spec = tools[tool].clone();
+                if !spec.is_object() {
+                    return None;
+                }
+                spec["tool"] = json!(tool);
+                spec["device"] = json!(id);
+                spec["stamp"] = json!(stamp);
+                spec["machine"] = json!(label);
+                spec["arch"] = json!(arch);
+                spec["consent"] = json!(consent);
+                Some(spec)
+            };
         match target {
             Some(Target::Pinned {
                 device,
                 label,
                 arch,
+                stamp,
             }) => {
+                if !super::current(db, device, stamp)? {
+                    return Ok(None);
+                }
                 return Ok(self
-                    .sample(device)
+                    .sample(device, stamp)
                     .current()
-                    .and_then(|c| offer(&c.tools, device, label, arch, "")));
+                    .and_then(|c| offer(&c.tools, device, stamp, label, arch, "")));
             }
             Some(Target::Auto(_)) if tool == "serial" => return Ok(None),
             Some(Target::Auto(tickets)) => {
                 for c in self.candidates(db, tickets, 0)? {
                     if self.state(&c.id) == (true, false)
-                        && let Some(v) =
-                            offer(&c.capacity.tools, &c.id, &c.label, &c.arch, &c.ticket)
+                        && let Some(v) = offer(
+                            &c.capacity.tools,
+                            &c.id,
+                            &c.stamp,
+                            &c.label,
+                            &c.arch,
+                            &c.ticket,
+                        )
                     {
                         return Ok(Some(v));
                     }
                 }
             }
-            None => {}
+            Some(Target::Host(stamp)) if !super::inventory::current(stamp) => return Ok(None),
+            None | Some(Target::Host(_)) => {}
         }
         Ok(offer(
             &bench::advertised(),
+            "",
             "",
             "主服务",
             std::env::consts::ARCH,
@@ -319,7 +397,10 @@ impl Registry {
             return Ok(missing);
         };
         if device.is_empty() {
-            if matches!(target, Some(Target::Pinned { .. })) || !bench::authorized(spec) {
+            if matches!(target, Some(Target::Pinned { .. }))
+                || matches!(target,Some(Target::Host(stamp)) if !super::inventory::current(stamp))
+                || !bench::authorized(spec)
+            {
                 return Ok(missing);
             }
             return Ok(if local_busy {
@@ -331,10 +412,16 @@ impl Registry {
         let Some(consent) = spec["consent"].as_str() else {
             return Ok(missing);
         };
+        let Some(stamp) = spec["stamp"].as_str().filter(|s| !s.is_empty()) else {
+            return Ok(missing);
+        };
         let matches = match target {
             Some(Target::Pinned {
-                device: lock, arch, ..
-            }) => lock == device && spec["arch"] == *arch && consent.is_empty(),
+                device: lock,
+                arch,
+                stamp: pinned,
+                ..
+            }) => lock == device && spec["arch"] == *arch && stamp == pinned && consent.is_empty(),
             Some(Target::Auto(tickets)) => spec["tool"] != "serial"
                 && tickets.iter().any(|t| t == consent)
                 && db.query_row(
@@ -342,16 +429,17 @@ impl Registry {
                     [device, consent],
                     |r| r.get::<_, bool>(0),
                 )?,
-            None => false,
+            None | Some(Target::Host(_)) => false,
         };
         let Some(key) = spec["tool"].as_str() else {
             return Ok(missing);
         };
-        let sample = self.sample(device);
+        let sample = self.sample(device, stamp);
         let Some(c) = sample.current() else {
             return Ok(missing);
         };
         if !matches
+            || !super::current(db, device, stamp)?
             || !spec["ticket"].is_string()
             || c.tools[key]["ticket"] != spec["ticket"]
             || c.tools[key]["label"] != spec["label"]
@@ -362,11 +450,12 @@ impl Registry {
         if self.state(device) == (true, true) {
             return Ok(Destination::Waiting(0));
         }
-        let Some(seat) = self.reserve(device) else {
+        let Some(seat) = self.reserve(device, stamp) else {
             return Ok(missing);
         };
         Decision {
             device,
+            stamp,
             label: spec["machine"].as_str().unwrap_or_default(),
             arch: spec["arch"].as_str().unwrap_or_default(),
             ticket: consent,
@@ -396,19 +485,27 @@ impl Registry {
                 device,
                 label,
                 arch,
+                stamp,
             } => {
-                let seat = self.reserve(device);
+                let sample = self.sample(device, stamp);
+                let seat = if sample.current().is_some_and(|c| c.fits(bytes))
+                    && super::current(db, device, stamp)?
+                {
+                    self.reserve(device, stamp)
+                } else {
+                    None
+                };
                 let note = if seat.is_some() {
                     "本条消息指定的设备"
                 } else {
-                    "指定设备离线、忙碌或已停用"
+                    "指定设备离线、忙碌、资源不足或版本授权已变，请核对后重新选择"
                 };
-                let note = self
-                    .sample(device)
+                let note = sample
                     .current()
                     .map_or_else(|| note.to_owned(), |c| format!("{note}\n{}", c.brief()));
                 Decision {
                     device,
+                    stamp,
                     label,
                     arch,
                     ticket: "",
@@ -416,6 +513,15 @@ impl Registry {
                 }
                 .save(db, id)?;
                 return Ok(seat.map_or(Destination::Unavailable, Destination::Selected));
+            }
+            Target::Host(stamp) => {
+                return Ok(if !super::inventory::current(stamp) || !available() {
+                    Destination::Unavailable
+                } else if local_busy {
+                    Destination::Waiting(bytes)
+                } else {
+                    Destination::Server
+                });
             }
             Target::Auto(tickets) => tickets,
         };
@@ -428,10 +534,11 @@ impl Registry {
             !local_busy && bytes >= 16 * MIB && local.as_ref().is_some_and(|c| c.idle(bytes));
         if !nearby {
             for c in self.candidates(db, tickets, bytes)? {
-                if let Some(seat) = self.reserve(&c.id) {
+                if let Some(seat) = self.reserve(&c.id, &c.stamp) {
                     let note = format!("自动选择 · 空闲且资源充足\n{}", c.capacity.brief());
                     Decision {
                         device: &c.id,
+                        stamp: &c.stamp,
                         label: &c.label,
                         arch: &c.arch,
                         ticket: &c.ticket,
@@ -467,6 +574,7 @@ impl Registry {
         };
         Decision {
             device: "",
+            stamp: "",
             label,
             arch: "",
             ticket: "",

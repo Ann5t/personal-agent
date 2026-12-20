@@ -4,7 +4,7 @@ import {Tool} from "chrome.slint";
 import {ReadingTrack} from "compose.slint";
 
 export struct Executor {
-    code:string, name:string, status:string, details:string, tools:string, available:bool, busy:bool,
+    code:string, name:string, status:string, details:string, tools:string, identity:string, activity:string, available:bool, busy:bool,
 }
 
 component DeviceRow inherits Rectangle {
@@ -15,7 +15,7 @@ component DeviceRow inherits Rectangle {
     in property<bool> active;
     in property<bool> allowed;
     callback choose();
-    height:max(64px, Ink.target + 16px) + (root.tools=="" ? 0px : services.preferred-height + 6px);
+    height:max(64px, Ink.target + 16px) + max(0px,meta.preferred-height - 15px) + (root.tools=="" ? 0px : services.preferred-height + 6px);
     border-radius:10px;
     background:root.active ? Ink.wash : hit.pressed ? Ink.active-row : hit.has-hover && root.allowed ? Ink.rule : transparent;
     border-width:focus.has-focus ? 1px : 0px;border-color:Ink.accent;
@@ -33,9 +33,9 @@ component DeviceRow inherits Rectangle {
             HorizontalLayout {
                 spacing:5px;
                 Text {text:root.title;font-size:15px;color:root.allowed?Ink.text:Ink.dim;horizontal-stretch:1;overflow:elide;font-weight:root.active?600:400;}
-                Text {text:root.active && root.allowed ? "已选" : root.status;font-size:13px;color:root.allowed?Ink.accent:Ink.dim;}
+                Text {text:root.active && root.allowed && root.status!="可对话" && root.status!="负载高" ? "已选" : root.status;font-size:13px;color:root.allowed?Ink.accent:Ink.dim;}
             }
-            Text {text:root.details;font-size:12px;color:Ink.dim;overflow:elide;}
+            meta:=Text {text:root.details;font-size:12px;color:Ink.dim;min-width:0px;wrap:word-wrap;}
             services:=Text {
                 visible:root.tools!="";text:root.tools;min-width:0px;wrap:word-wrap;
                 height:self.visible ? self.preferred-height : 0px;font-size:13px;color:Ink.accent;
@@ -49,11 +49,36 @@ component DeviceRow inherits Rectangle {
     hit:=TouchArea {enabled:root.allowed;mouse-cursor:pointer;clicked=>{root.choose();}}
 }
 
+component Entry inherits Rectangle {
+    in property<string> title;
+    in property<string> body;
+    in property<string> status;
+    height:box.preferred-height + 12px;
+    box:=VerticalLayout {
+        y:6px;spacing:4px;padding-left:8px;padding-right:8px;
+        HorizontalLayout {
+            spacing:6px;
+            Text {text:root.title;min-width:0px;wrap:word-wrap;font-size:15px;font-weight:600;color:Ink.text;horizontal-stretch:1;}
+            Text {text:root.status;font-size:13px;color:Ink.accent;}
+        }
+        Text {text:root.body;font-size:13px;color:Ink.dim;wrap:word-wrap;min-width:0px;}
+    }
+}
+
+component Hint inherits HorizontalLayout {
+    in property<string> message;
+    padding-left:8px;padding-right:8px;padding-top:4px;padding-bottom:6px;
+    Text {text:root.message;wrap:word-wrap;color:Ink.dim;font-size:13px;min-width:0px;}
+}
+
 export component DeviceChooser inherits Rectangle {
     in property<[Executor]> devices;
     in property<string> selected;
-    in property<bool> local-compute;
-    in property<string> local-tools;
+    in property<Executor> host;
+    in property<[Executor]> features;
+    private property<int> tab;
+    callback reload();
+    Timer {interval:5s;running:root.opened && root.online;triggered=>{root.reload();}}
     in property<bool> automatic;
     in property<bool> online;
     in property<bool> queue;
@@ -66,13 +91,14 @@ export component DeviceChooser inherits Rectangle {
     visible:root.opened;
     background:Ink.night ? #0007 : #18243136;
     private property<length> space:max(0px,root.height - root.cap - root.foot);
-    public function show(){root.opened=true;list.content-y=0px;keys.focus();}
+    public function show(){root.opened=true;root.tab=0;list.content-y=0px;keys.focus();if root.online {root.reload();}}
+    function change(t:int){root.tab=t;list.content-y=0px;}
     function pick(code:string){root.opened=false;root.choose(code);}
     TouchArea {clicked=>{root.opened=false;}}
     keys:=FocusScope {key-pressed(e)=>{if e.text==Key.Escape {root.opened=false;return accept;}return reject;}}
     Rectangle {
-        width:min(430px,root.width - root.left - root.right - 24px);
-        height:min(root.space - 16px,(Ink.touch || self.width<356px ? 142px : 112px) + (root.devices.length+(root.automatic?2:1))*max(67px,Ink.target + 19px));
+        width:min(466px,root.width - root.left - root.right - 24px);
+        height:min(max(0px,root.space - 16px),root.tab==0 && root.devices.length==0 ? 424px : 524px);
         x:root.left+(root.width - root.left - root.right - self.width)/2;
         y:root.cap+(root.space - self.height)/2;
         border-radius:18px;background:Ink.paper;clip:true;
@@ -84,35 +110,54 @@ export component DeviceChooser inherits Rectangle {
                 Text {text:root.queue?"排队消息的计算设备":"本条消息的计算设备";font-size:17px;font-weight:600;color:Ink.text;vertical-alignment:center;horizontal-stretch:1;overflow:elide;}
                 Tool {label:"关闭";icon:@image-url("icons/close.svg");compact:true;muted:true;go=>{root.opened=false;}}
             }
+            HorizontalLayout {
+                spacing:4px;
+                Tool {label:"设备";wide:true;centered:true;selected:root.tab==0;go=>{root.change(0);}}
+                Tool {label:"能力";wide:true;centered:true;selected:root.tab==1;go=>{root.change(1);}}
+                Tool {label:"占用";wide:true;centered:true;selected:root.tab==2;go=>{root.change(2);}}
+            }
             Rectangle {
                 vertical-stretch:1;min-height:0px;
                 list:=ScrollView {
                     vertical-scrollbar-policy:always-off;horizontal-scrollbar-policy:always-off;content-width:self.visible-width;
                     VerticalLayout {
                         alignment:start;spacing:3px;
-                        HorizontalLayout {
-                            padding-left:8px;padding-right:8px;padding-bottom:6px;
-                            Text {
-                                text:root.online ? (root.automatic ? "自动分配只用你允许的设备和主服务。指定后不会换机，仅对这条消息生效。" : "指定的电脑只接收程序和所需文件。可在设置中允许自动分配。")
-                                 : "连接已断开。重连后可选择执行端，草稿不会自动发送。";
-                                wrap:word-wrap;color:Ink.dim;font-size:13px;
+                        Hint {message:!root.online ? "连接已断开。重连后再查设备，草稿不会自动发送。"
+                            : root.tab==1 ? "这里只列出通过自检的设备。工程工具需要逐次批准，软件许可须另行核实。"
+                            : root.tab==2 ? "每台设备同时运行 1 个计算步骤。聊天可以继续。"
+                            : root.automatic ? "自动选择只用获准的设备和主服务。指定后本条消息不换机、不换版本。"
+                            : "日常对话无需选择。指定设备只对本条消息生效。";}
+                        if root.tab==0:VerticalLayout {
+                            spacing:3px;alignment:start;
+                            if root.automatic || root.selected!="":DeviceRow {
+                                title:root.automatic?"自动选择":"使用默认设置";active:root.selected=="";allowed:true;status:"默认";
+                                details:root.automatic?"按负载、空间和文件大小选择":"取消本条消息的设备指定";
+                                choose=>{root.pick("");}
                             }
+                            DeviceRow {
+                                title:root.host.name;active:root.selected==root.host.code || (!root.automatic && root.selected=="");
+                                allowed:root.online;status:root.online?root.host.status:"待重连";
+                                tools:root.online ? root.host.tools : "";details:root.host.details;
+                                choose=>{root.pick(root.host.code);}
+                            }
+                            for item in root.devices:DeviceRow {
+                                title:item.name;details:item.details;tools:root.online ? item.tools : "";status:root.online?item.status:"待重连";
+                                active:root.selected==item.code;
+                                allowed:root.online && item.available && (!item.busy || root.queue);
+                                choose=>{root.pick(item.code);}
+                            }
+                            if root.online:Hint {message:"计算不联网，仅读本次输入，写入临时目录。可在设置里配对或停用。";}
                         }
-                        if root.automatic:DeviceRow {
-                            title:"自动选择";active:root.selected=="";allowed:true;status:"默认";
-                            details:"按空闲程度、剩余空间和文件大小选择";
-                            choose=>{root.pick("");}
+                        if root.tab==1 && root.online:VerticalLayout {
+                            spacing:2px;alignment:start;
+                            for item in root.features:Entry {title:item.name;body:item.details;}
+                            Hint {message:"缺少工具？请在执行设备上启用后运行 pa tools-check，重启执行端并查看此页。口述的设备仍待核实。";}
                         }
-                        DeviceRow {
-                            title:"仅主服务";active:root.selected=="local" || (!root.automatic && root.selected=="");allowed:true;status:root.automatic?"不外派":"默认";
-                            tools:root.online ? root.local-tools : "";details:root.local-compute?"在主服务隔离计算":"主服务未通过 Python 计算自检";
-                            choose=>{root.pick(root.automatic?"local":"");}
-                        }
-                        for item in root.devices:DeviceRow {
-                            title:item.name;details:item.details;tools:root.online ? item.tools : "";status:root.online?item.status:"待重连";
-                            active:root.selected==item.code;
-                            allowed:root.online && item.available && (!item.busy || root.queue);
-                            choose=>{root.pick(item.code);}
+                        if root.tab==2 && root.online:VerticalLayout {
+                            spacing:2px;alignment:start;
+                            Entry {title:root.host.identity;body:root.host.activity;status:root.host.status;}
+                            for item in root.devices:Entry {title:item.identity;body:item.activity;status:item.status;}
+                            if root.devices.length>0:Hint {message:"远端启动许可有效期 60 秒。可以请求停止，失联时请核对结果。";}
                         }
                     }
                 }

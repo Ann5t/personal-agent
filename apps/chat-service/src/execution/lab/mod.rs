@@ -85,12 +85,14 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
                 WHERE t.seq=e.turn AND t.state='complete' AND h.project=e.project AND h.folder='inbox'))
           AND (e.background=0 OR EXISTS(SELECT 1 FROM lab_access g JOIN follows f ON f.project=g.project
                 WHERE g.project=e.project AND g.allowed=1 AND f.allowed=1));
-     CREATE VIEW IF NOT EXISTS dispatchable AS
+     DROP VIEW IF EXISTS dispatchable;
+     CREATE VIEW dispatchable AS
         SELECT run,device FROM active_remote_runs
         UNION ALL
         SELECT r.run,r.device FROM run_routes r JOIN lab_active a ON r.run=-a.id
+          JOIN current_remote_routes live ON live.run=r.run AND live.device=r.device
           JOIN devices d ON d.id=r.device AND d.revoked=0 JOIN executors e ON e.device=r.device AND e.arch=r.arch
-        WHERE (r.ticket='' AND EXISTS(SELECT 1 FROM turn_targets tt WHERE tt.turn=a.turn AND tt.device=d.id AND tt.arch=e.arch))
+        WHERE (r.ticket='' AND EXISTS(SELECT 1 FROM turn_targets tt WHERE tt.turn=a.turn AND tt.device=d.id AND tt.arch=e.arch AND tt.stamp=r.stamp))
           OR (r.ticket!='' AND EXISTS(
            SELECT 1 FROM automatic_workers w JOIN automatic_turn x ON x.turn=a.turn
            WHERE w.device=d.id AND w.ticket=r.ticket AND w.ticket IN (SELECT value FROM json_each(x.tickets))));

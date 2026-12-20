@@ -1,10 +1,17 @@
 """Start an isolated application process and communicate through its public local API."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
+import socket
+import ssl
+import struct
 import subprocess
+import sys
+import tempfile
+import unittest
 import time
 import urllib.error
 import urllib.request
@@ -71,3 +78,95 @@ class Device:
         assert other["digits"] == mine["digits"]
         host.manage("approve", id=other["device"]["id"], allow=True)
         self.workspace = self.manage("poll")["active"]["id"]
+
+@unittest.skipUnless(sys.platform.startswith("linux") and os.getenv("PA_TEST_NATIVE_EXECUTOR"),
+                     "set PA_TEST_NATIVE_EXECUTOR to a Linux agent-chat-service binary with bubblewrap")
+class PairedWorker(unittest.TestCase):
+    """Two isolated installations can be tested without a model or an account."""
+
+    def test_same_label_revocation_and_recovery(self):
+        binary = Path(os.environ["PA_TEST_NATIVE_EXECUTOR"]).resolve(strict=True)
+        with ExitStack() as stack:
+            folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            data = folder / "service"
+            data.mkdir()
+            env = dict(HOME=str(folder), CODEX_HOME=str(folder), PATH=str(folder),
+                       LANG="C.UTF-8", TMPDIR=str(folder))
+            with socket.socket() as port:
+                port.bind(("127.0.0.1", 0))
+                addr = "127.0.0.1:" + str(port.getsockname()[1])
+
+            def launch(*args, invite=b""):
+                proc = stack.enter_context(subprocess.Popen(
+                    [binary, *args], cwd=folder, env=env,
+                    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL))
+                stack.callback(lambda: proc.poll() is None and proc.terminate())
+                proc.stdin.write(invite)
+                proc.stdin.close()
+                return proc
+
+            server = launch("--listen", data, addr)
+            wait(lambda: server.poll() is not None or (data / "owner.addr").exists())
+            self.assertIsNone(server.poll())
+            # Only a paired client may open device settings. Use an actual
+            # single-use invitation, pinned to this temporary server's certificate.
+            invite = subprocess.check_output([binary, "--invite", data, addr],
+                                             cwd=folder, env=env, timeout=15).decode().split()[-1]
+            plain = stack.enter_context(socket.create_connection(("127.0.0.1", int(addr.split(":")[1])), 12))
+            with plain.makefile("rb", buffering=0) as raw:
+                def read(size):
+                    buf = b""
+                    while len(buf) < size:
+                        part = raw.read(size - len(buf))
+                        self.assertTrue(part)
+                        buf += part
+                    return buf
+                cert = (data / "server.der").read_bytes()
+                self.assertEqual(struct.unpack(">I", read(4))[0], len(cert))
+                self.assertEqual(read(len(cert)), cert)
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            tls.load_verify_locations(cadata=cert)
+            sock = stack.enter_context(tls.wrap_socket(plain, server_hostname="personal-agent.local"))
+            login = json.dumps(dict(invite=invite, token=uuid.uuid4().hex + uuid.uuid4().hex)).encode()
+            sock.sendall(struct.pack(">H", len(login)) + login)
+            self.assertEqual(sock.recv(1), b"\x01")
+            stream = stack.enter_context(sock.makefile("rb"))
+
+            def command(**values):
+                sock.sendall(json.dumps(values).encode() + b"\n")
+
+            def inventory():
+                command(op="executors")
+                for line in stream:
+                    msg = json.loads(line)
+                    if msg.get("event") == "executors":
+                        return msg["executors"]
+                    self.assertNotIn(msg.get("event"), ("error", "fatal", "peer_error"))
+                self.fail("Disconnected")
+
+            command(op="attach", platform="linux", id=0)
+            command(op="peers", action="watch")
+            self.assertEqual(inventory(), [])
+            for index in range(2):
+                invite = subprocess.check_output([binary, "--invite-executor", data, addr],
+                                                 cwd=folder, env=env, timeout=15)
+                launch("--executor", folder / str(index), "同名设备", invite=invite)
+
+            def live():
+                cards = inventory()
+                return cards if len(cards) == 2 and all(x["available"] for x in cards) else None
+
+            a, b = wait(live)
+            self.assertEqual(a["name"], b["name"])
+            self.assertNotEqual(a["selection"], b["selection"])
+            self.assertNotIn("ticket", json.dumps(a))
+            self.assertTrue(a["sandbox"] and a["python"].startswith("3."))
+            command(op="peers", action="disable", peer=a["id"])
+            wait(lambda: inventory()[0]["disabled"])
+            old, current = inventory()
+            self.assertIsNone(old["selection"])
+            self.assertFalse(old["available"])
+            self.assertEqual(current["selection"], b["selection"])
+            command(op="peers", action="enable", peer=a["id"])
+            wait(lambda: not inventory()[0]["disabled"])
+            self.assertNotEqual(inventory()[0]["selection"], a["selection"])

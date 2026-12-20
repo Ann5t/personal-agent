@@ -344,7 +344,7 @@ impl Session {
         let executors = self.runs.workers.targets(&self.db.db)?;
         let allowance = budget::details(&self.db.db)?;
         let changed_graph = history_graph::invalidations(&self.db.db)?;
-        self.notify(json!({"event":"index","history_changes":changed_graph,"routes":routes::summary(&self.db.db,self.db.active,self.db.project)?,"change_status":changes::status(&self.db.db,self.db.active)?,"capabilities":capabilities(),"budget":allowance,"executors":executors,"local_compute":execution::available(),"local_tools":execution::bench::labels(&execution::bench::advertised()),"passive":passive,"projects":projects,"follows":follows,"background_errors":errors,"background_retries":retries,"can_follow":std::env::var_os("PA_DISCOVERY_WORKER").is_some(),"news":news,"rooms":rooms,"active":self.db.active,"project":self.db.project}))
+        self.notify(json!({"event":"index","history_changes":changed_graph,"routes":routes::summary(&self.db.db,self.db.active,self.db.project)?,"change_status":changes::status(&self.db.db,self.db.active)?,"capabilities":capabilities(),"budget":allowance,"executors":executors,"host":execution::remote::inventory::host(&self.db.db)?,"local_compute":execution::available(),"local_tools":execution::bench::labels(&execution::bench::advertised()),"passive":passive,"projects":projects,"follows":follows,"background_errors":errors,"background_retries":retries,"can_follow":std::env::var_os("PA_DISCOVERY_WORKER").is_some(),"news":news,"rooms":rooms,"active":self.db.active,"project":self.db.project}))
     }
     fn history(&mut self, ready: bool) -> Result<()> {
         self.history_for(ready, None, None)
@@ -517,7 +517,7 @@ impl Session {
                 // position, material lists, or transcript contents.
                 let line =
                     json!({"event":"executors","executors":self.runs.workers.targets(&self.db.db)?,
-                    "local_compute":execution::available(),"local_tools":execution::bench::labels(&execution::bench::advertised())})
+                    "host":execution::remote::inventory::host(&self.db.db)?,"local_compute":execution::available(),"local_tools":execution::bench::labels(&execution::bench::advertised())})
                     .to_string();
                 for view in self.views.values_mut().filter(|v| !v.device.is_empty()) {
                     view.deliver(line.clone());
@@ -765,7 +765,7 @@ impl Session {
                     "未发送。请检查主服务上的 Codex 并重启主服务，输入已保留。"
                 }
                 Some("send") if unavailable => "未发送。请在主服务检查 ChatGPT 登录，输入已保留。",
-                _ if rejected => "发送时指定设备不可用，未改派。请等它空闲或更换设备后再发。",
+                _ if rejected => "指定设备不可用或版本已变，未改派。请核对计算设备后重新发送。",
                 Some("send" | "queue") if !self.online => {
                     "模型未连接，请检查服务端登录。输入已保留。"
                 }
@@ -954,6 +954,11 @@ impl Session {
                 self.notify(json!({"event":"result_detail","detail":detail}))?;
             }
             "close_result" => self.views.get_mut(&client).unwrap().result = None,
+            "executors" => {
+                self.notify(json!({"event":"executors","executors":self.runs.workers.targets(&self.db.db)?,
+                    "host":execution::remote::inventory::host(&self.db.db)?,
+                    "local_compute":execution::available(),"local_tools":execution::bench::labels(&execution::bench::advertised())}))?;
+            }
             "peers" => {
                 if self.peer_change(v).is_err() {
                     self.notify(json!({"event":"peer_error"}))?;

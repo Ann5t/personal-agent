@@ -124,6 +124,7 @@ mod tests {
             "INSERT INTO waiting(room,body) VALUES(1,'first'),(1,'second'),(2,'private')",
         )?;
         let target = execution::remote::Target::Pinned {
+            stamp: String::new(),
             device: "one".into(),
             label: "书房".into(),
             arch: "arm64".into(),
