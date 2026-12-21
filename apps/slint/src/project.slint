@@ -31,6 +31,10 @@ export component ProjectBody inherits Rectangle {
     in property <[Room]> rooms;
     in property <int> scope;
     in property <bool> overview;
+    in property <bool> show-chat-scope;
+    in property <bool> local-chat;
+    in property <bool> can-set-scope;
+    callback change-scope();
     in property <bool> reviewing;
     in property <bool> available;
     in property <bool> writable;
@@ -249,10 +253,15 @@ export component ProjectBody inherits Rectangle {
                     }
                 }
             }
-            if root.overview && root.rooms.length>0:VerticalLayout {
-                if recent.preferred-height>0px:VerticalLayout {
+            if root.overview && (root.rooms.length>0 || root.show-chat-scope):VerticalLayout {
+                if recent.preferred-height>0px || root.show-chat-scope:HorizontalLayout {
                     padding-top:root.height<340px?12px:24px;
-                    Text {text:"对话";font-size:16px;color:Ink.text;font-weight:600;height:Ink.target;vertical-alignment:center;}
+                    Text {text:"对话";font-size:16px;color:Ink.text;font-weight:600;height:Ink.target;vertical-alignment:center;horizontal-stretch:1;}
+                    if root.show-chat-scope:Tool {
+                        label:root.local-chat ? "仅本对话" : "只用本对话";
+                        selected:root.local-chat;muted:!self.selected;enabled:root.can-set-scope;
+                        go=>{root.change-scope();}
+                    }
                 }
                 recent:=VerticalLayout {
                     for entry in root.rooms:Rectangle {

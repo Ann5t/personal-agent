@@ -225,7 +225,7 @@ export component AssistantFeed inherits Rectangle {
                         Rectangle {height:14px;}
                         Text {text:"允许留意的内容";color:Ink.text;font-weight:600;font-size:16px;}
                         Rectangle {height:8px;}
-                        Text {text:root.configured ? "所选对话和资料会交给当前模型。助手按需使用公开关键词联网，发现值得留意的事才会提醒你。" : "当前服务端没有安装后台探索组件。";
+                        Text {text:root.configured ? "所选对话和资料会交给当前模型。需要联网查询时，助手会先列出查询词和地址，等你确认。" : "当前服务端没有安装后台探索组件。";
                             wrap:word-wrap;color:Ink.dim;font-size:14px;}
                         if root.retry-needed:Rectangle {height:8px;}
                         if root.retry-needed:Text {

@@ -521,6 +521,53 @@ mod layout_tests {
     }
 
     #[test]
+    fn narrow_empty_project_can_start_an_isolated_conversation() {
+        use slint::platform::{PointerEventButton, WindowEvent, update_timers_and_animations};
+        let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(win.clone()))).unwrap();
+        let ui = crate::platform::open().unwrap();
+        ui.set_touch_mode(true);
+        ui.set_pairing(false);
+        ui.set_connected(true);
+        ui.set_ready(true);
+        ui.set_can_changes(true);
+        let project = crate::Room {
+            kind: 3,
+            project: 2,
+            title: "第一次光学设计".into(),
+            folder: "inbox".into(),
+            ..Default::default()
+        };
+        ui.set_rooms(slint::ModelRc::new(slint::VecModel::from(vec![project.clone()])));
+        ui.set_active_project(project);
+        ui.set_project(2);
+        ui.show().unwrap();
+        win.set_size(slint::PhysicalSize::new(320, 654));
+        let click = |x, y| {
+            let mut pixels = vec![slint::Rgb8Pixel::default(); 320 * 654];
+            for _ in 0..3 {
+                update_timers_and_animations();
+                win.draw_if_needed(|r| {r.render(&mut pixels, 320);});
+            }
+            let position = slint::LogicalPosition::new(x, y);
+            let button = PointerEventButton::Left;
+            win.dispatch_event(WindowEvent::PointerMoved { position });
+            win.dispatch_event(WindowEvent::PointerPressed { position, button });
+            win.dispatch_event(WindowEvent::PointerReleased { position, button });
+        };
+        ui.invoke_project_changed(true, true, "inbox".into());
+        click(94., 183.);
+        assert!(ui.get_viewing_project_files());
+        ui.set_draft("只看这一份".into());
+        // The switch must be reachable beside 对话 even with no rooms to render.
+        click(257., 192.);
+        assert!(ui.get_only_here());
+        assert_eq!(ui.get_draft(), "只看这一份");
+        click(257., 192.);
+        assert!(!ui.get_only_here());
+    }
+
+    #[test]
     fn search_accepts_the_first_keystroke_after_the_keyboard_shrinks_a_split_view() {
         use slint::platform::{PointerEventButton, WindowEvent, update_timers_and_animations};
         let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
