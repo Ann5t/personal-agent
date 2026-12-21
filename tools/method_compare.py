@@ -13,6 +13,7 @@ import method_exam as exam
 import private_model
 
 FORMAT = 1
+PREVIEW = Path(__file__).with_name("preview-version").read_text("ascii").strip()
 
 
 def check_limit(maximum, data):
@@ -43,9 +44,11 @@ def reserve(db, data):
 
 
 def read_card(db, note, expected):
-    version = Path(__file__).with_name("preview-version").read_text("ascii").strip()
+    if (db.execute("PRAGMA user_version").fetchone() != (5,) or not db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='runtime'").fetchone()):
+        raise ValueError("对照测试仅适用于当前预览版")
     marker = db.execute("SELECT service,restore_review FROM runtime WHERE id=1").fetchone()
-    if not marker or marker[0] != version:
+    if not marker or marker[0] != PREVIEW:
         raise ValueError("对照测试仅适用于当前预览版")
     if marker[1] is not None:
         raise ValueError("恢复副本还没有核对")
@@ -142,6 +145,9 @@ def compare(args):
     with contextlib.ExitStack() as stack:
         stamp, db = {}, None
         if register:
+            lock = args.db.with_name(f"chat-{PREVIEW}.lock")
+            if args.db.name != "chat.sqlite3" or not lock.is_file() or lock.is_symlink() or args.db.is_symlink():
+                raise ValueError("请选择本版服务建立的工作库")
             db = stack.enter_context(contextlib.closing(sqlite3.connect(
                 args.db.resolve().as_uri() + "?mode=rw", uri=True)))
             card, stamp, origin = read_card(db, args.note, args.fingerprint)

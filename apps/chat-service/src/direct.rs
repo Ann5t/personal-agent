@@ -351,3 +351,72 @@ fn invitations_are_single_use_and_retries_keep_identity() {
     fs::write(ticket, "0").unwrap();
     assert!(authenticate(dir, &json!({"invite":"first","token":"b".repeat(64)})).is_err());
 }
+
+#[tokio::test]
+async fn client_verifies_the_release_before_sending_invitation_or_device_data() -> Result<()> {
+    use crate::pairing::{PROTOCOL, PairFailure};
+    let id = rcgen::generate_simple_self_signed(vec!["personal-agent.local".to_owned()])?;
+    let cert = id.cert.der();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let mut info = json!({"address":listener.local_addr()?.to_string(), "pin":hash(cert),
+        "invite":"unused", "token":"a".repeat(64)});
+    for protocol in [
+        None,
+        Some(b"personal-agent/other".as_slice()),
+        Some(PROTOCOL),
+    ] {
+        #[allow(deprecated)]
+        let mut config =
+            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_protocol_versions(&[&rustls::version::TLS13])?
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![cert.clone()],
+                    PrivatePkcs8KeyDer::from(id.signing_key.serialize_der()).into(),
+                )?;
+        config.alpn_protocols = protocol.into_iter().map(<[u8]>::to_vec).collect();
+        let service = async {
+            let (mut socket, _) = listener.accept().await?;
+            socket.write_u32(cert.len() as u32).await?;
+            socket.write_all(cert).await?;
+            let connection = TlsAcceptor::from(Arc::new(config)).accept(socket).await;
+            if protocol.is_some_and(|p| p != PROTOCOL) {
+                ensure!(connection.is_err(), "foreign protocol accepted");
+            } else {
+                let mut stream = connection?;
+                if protocol.is_none() {
+                    ensure!(
+                        stream.read_u8().await.is_err(),
+                        "unexpected registration byte"
+                    );
+                } else {
+                    let mut data = vec![0u8; stream.read_u16().await? as usize];
+                    stream.read_exact(&mut data).await?;
+                    ensure!(
+                        serde_json::from_slice::<Value>(&data)?["invite"] == "unused",
+                        "missing invitation"
+                    );
+                    stream.write_u8(1).await?;
+                    stream.flush().await?;
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let (client, server) = tokio::join!(crate::pairing::connect(&mut info, false), service);
+        server?;
+        if protocol == Some(PROTOCOL) {
+            drop(client?);
+        } else {
+            let error = client.err().context("unexpected pairing")?;
+            assert!(
+                matches!(
+                    error.downcast_ref::<PairFailure>(),
+                    Some(PairFailure::Version)
+                ),
+                "{error}"
+            );
+            assert_eq!(info["invite"], "unused");
+        }
+    }
+    Ok(())
+}

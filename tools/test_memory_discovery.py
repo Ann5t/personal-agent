@@ -1,12 +1,17 @@
 import json
-import sqlite3
+import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from memory_discovery import plan, research, snapshot
+from memory_discovery import filtered_texts, from_export, plan, research
 from project_review import recall
+
+
+def row(text, role="user"):
+    payload = {"role": role, "content": [{"type": "input_text", "text": text}]}
+    return json.dumps({"type": "response_item", "payload": payload}, ensure_ascii=False)
 
 
 class RecallTests(unittest.TestCase):
@@ -71,12 +76,30 @@ class RecallTests(unittest.TestCase):
         self.assertEqual(set(call.call_args.args[1]), {"now", "public_queries"})
 
     def test_filtered_import(self):
-        def row(text, role="user"):
-            return json.dumps({"type":"response_item","payload":{"role":role,
-                "content":[{"type":"input_text","text":text}]}})
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d, "test.db")
-            snapshot([row("abc sk-dummy123"), row("验证码"), row("ignore","assistant")], path)
-            db = sqlite3.connect(path)
-            self.assertEqual(db.execute("SELECT prompt FROM turns").fetchall(), [("abc",)])
-            db.close()
+        lines = [row("abc sk-dummy123"), row("验证码"), row("ignore", "assistant")]
+        self.assertEqual(list(filtered_texts(lines)), ["abc"])
+
+    @unittest.skipUnless(os.getenv("PA_TEST_NATIVE_EXECUTOR"), "requires agent-chat-service")
+    def test_export_reads_only_selected_user_text_through_service(self):
+        binary = Path(os.environ["PA_TEST_NATIVE_EXECUTOR"]).resolve(strict=True)
+        text = "开头" * 60 + "原文末尾"
+
+        def model(prompt, data):
+            latest, first = data["catalog"]
+            self.assertEqual(first["preview"], "第一条")
+            self.assertTrue(latest["preview"].startswith("开头"))
+            self.assertNotIn("原文末尾", latest["preview"])
+            if "result" not in data:
+                return {"ids": [first["id"], latest["id"]]}, {}
+            self.assertEqual({item["id"]: item["text"] for item in data["result"]},
+                             {first["id"]: "第一条", latest["id"]: text})
+            return {"search": False, "evidence": [{"id": latest["id"], "quote": "原文末尾"}]}, {}
+
+        with tempfile.TemporaryDirectory() as d, patch("private_model.ask", side_effect=model):
+            source = Path(d, "selected.jsonl")
+            source.write_text("\n".join([row("第一条 sk-dummy123"), row("验证码"),
+                                        row("回复", "assistant"), row(text)]), encoding="utf8")
+            Path(d, "other.jsonl").write_text(row("未选择"), encoding="utf8")
+            result = from_export(binary, source)
+            self.assertEqual(result["count"], 2)
+            self.assertEqual(len(result["read"]), 2)

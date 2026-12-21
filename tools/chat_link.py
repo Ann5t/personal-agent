@@ -7,6 +7,10 @@ import subprocess
 import threading
 import time
 import uuid
+from pathlib import Path
+
+
+PREVIEW = Path(__file__).with_name("preview-version").read_text("ascii").strip()
 
 
 def send(pipe, event):
@@ -152,10 +156,12 @@ def serve_client(cmd, client, profile, env, *, resume=False, heartbeat=False):
     pulse = time.monotonic()
     rejected = False
     retry = 0
+    hello_deadline = None
     ready = False
 
     def disconnect():
-        nonlocal link, ready, retry
+        nonlocal link, ready, retry, hello_deadline
+        hello_deadline = None
         player.stop()
         if link:
             try:
@@ -179,11 +185,14 @@ def serve_client(cmd, client, profile, env, *, resume=False, heartbeat=False):
             if player.path and time.monotonic() >= player.until:
                 player.stop()
                 send(client.stdin, dict(event="playing", text=""))
+            if hello_deadline is not None and time.monotonic() >= hello_deadline:
+                disconnect()
+                send(client.stdin, dict(event="offline"))
             if not link and time.monotonic() >= retry:
                 try:
                     link = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
                     threading.Thread(target=receive, args=(link.stdout, inbox, link), daemon=True).start()
-                    send(link.stdin, dict(cache.attach(), client="android" if heartbeat else "desktop"))
+                    hello_deadline = time.monotonic() + 25
                 except OSError:
                     disconnect()
             try:
@@ -228,6 +237,20 @@ def serve_client(cmd, client, profile, env, *, resume=False, heartbeat=False):
                 if v is None:
                     disconnect()
                     send(client.stdin, dict(event="offline"))
+                    continue
+                if hello_deadline is not None:
+                    if v != {"event": "preview", "version": PREVIEW}:
+                        disconnect()
+                        retry = time.monotonic() + 15
+                        send(client.stdin, dict(event="offline"))
+                        send(client.stdin, dict(event="notice", text=f"两端版本不同。请使用 {PREVIEW}，草稿留在本机。"))
+                    else:
+                        hello_deadline = None
+                        try:
+                            send(link.stdin, dict(cache.attach(), client="android" if heartbeat else "desktop"))
+                        except OSError:
+                            disconnect()
+                            send(client.stdin, dict(event="offline"))
                     continue
                 if v["event"] == "revoked":
                     rejected = True

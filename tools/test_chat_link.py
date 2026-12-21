@@ -3,9 +3,9 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from chat_link import Cache
+from chat_link import Cache, serve_client
 import run_chat
 
 
@@ -39,6 +39,57 @@ class DevelopmentLauncher(unittest.TestCase):
                 connect.assert_not_called()
                 self.assertEqual(check.call_args.args[0][-1], "--version")
                 self.assertNotIn("--stdio", check.call_args.args[0])
+
+
+    def test_remote_dev_logins_are_versioned_and_ssh_offline_can_open_drafts(self):
+        home = f"$HOME/.local/share/pa-test/{run_chat.PREVIEW}/login"
+        for option, target in [("--wsl", "/tmp/dev build"), ("--ssh", "dev")]:
+            with patch("sys.argv", ["run_chat", option, target]), \
+                 patch("run_chat.subprocess.run") as check, patch("run_chat.connect") as connect:
+                good = run_chat.subprocess.CompletedProcess([], 0, run_chat.PREVIEW.encode())
+                check.side_effect = [good, good if option == "--wsl" else
+                                     run_chat.subprocess.CalledProcessError(255, "ssh")]
+                run_chat.main()
+                cmd = connect.call_args.args[0]
+                self.assertIn(f'CODEX_HOME="{home}"', " ".join(cmd))
+                self.assertEqual(cmd[-1], "--stdio")
+                self.assertNotIn("personal-agent/", " ".join(cmd))
+
+    def test_a_different_preview_after_disconnect_gets_no_attach_or_cached_history(self):
+        # Drive the transport with an ordered stream of process events.
+        client, first, changed = Mock(), Mock(), Mock()
+        client.wait.return_value = 0
+        def receiver(*, target, args, **options):
+            _, inbox, process = args
+            def start():
+                if process is client:
+                    return
+                if process is first:
+                    inbox.put((first, dict(event="preview", version=run_chat.PREVIEW)))
+                    inbox.put((first, dict(event="history", active=2, project=1, turns=["local"])))
+                    inbox.put((first, dict(event="ready")))
+                    inbox.put((first, None))
+                    inbox.put((client, dict(op="draft", text="offline draft")))
+                else:
+                    inbox.put((changed, dict(event="preview", version="another")))
+                    inbox.put((changed, dict(event="history", active=2, project=1, turns=["foreign"])))
+                    inbox.put((client, None))
+            return Mock(start=start)
+
+        with TemporaryDirectory() as root, patch("chat_link.threading.Thread", side_effect=receiver), \
+             patch("chat_link.subprocess.Popen", side_effect=[first, changed]), \
+             patch("chat_link.time.monotonic", side_effect=iter(range(0, 500, 2))):
+            self.assertEqual(serve_client(["service"], client, Path(root), {}, resume=True), 0)
+            self.assertEqual(json.loads(first.stdin.write.call_args.args[0])["op"], "attach")
+            changed.stdin.write.assert_not_called()
+            cache = Cache(Path(root), resume=True)
+            try:
+                self.assertEqual(cache.get("history1/2")["turns"], ["local"])
+                self.assertEqual(cache.get("draft1/2"), "offline draft")
+            finally:
+                cache.db.close()
+            events = [json.loads(call.args[0]) for call in client.stdin.write.call_args_list]
+            self.assertTrue(any("版本不同" in row.get("text", "") for row in events))
 
 
 class CacheTest(unittest.TestCase):

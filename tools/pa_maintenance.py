@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import sqlite3
 import sys
@@ -13,6 +14,14 @@ import tempfile
 
 DB = "chat.sqlite3"
 VERSION = Path(__file__).with_name("preview-version").read_text("ascii").strip()
+LOCK = "chat-" + VERSION + ".lock"
+BACKUP = "backup"
+
+
+def require_current_folder(path):
+    lock = path.parent / LOCK
+    require(not lock.is_symlink() and lock.is_file(), "请使用本版服务建立的数据目录")
+    return lock
 
 
 def require(ok, reason):
@@ -27,14 +36,16 @@ def digest(path):
 
 @contextlib.contextmanager
 def stopped(base):
-    with (base / "data/chat.lock").open("a+b") as guard:
+    with require_current_folder(base / "data" / DB).open("r+b") as guard:
         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
+        yield guard
 
 
 @contextlib.contextmanager
 def database(path, immutable=False):
     require(path.is_file() and not path.is_symlink(), "missing database")
+    if not immutable:
+        require_current_folder(path)
     uri = path.absolute().as_uri() + "?mode=ro" + ("&immutable=1" if immutable else "")
     with contextlib.closing(sqlite3.connect(uri, uri=True)) as db:
         db.execute("pragma trusted_schema=off")
@@ -49,16 +60,62 @@ def database(path, immutable=False):
         yield db
 
 
+def approval(path):
+    # Only the reviewed destination may install over a nonempty data folder.
+    return hashlib.sha256(os.fsencode(path.resolve()) + snapshot_digest(path).encode()).digest()
+
+
 def check_home(base):
     if not any(base.iterdir()):
         return
     problem = "预览版换版请使用空目录。仅同版、已核对的恢复副本可在原位安装。"
     data = base / "data"
-    require(not data.is_symlink() and set(base.iterdir()) == {data} and (data / DB).is_file(), problem)
-    require(all(p.name in (DB, DB + "-shm", DB + "-wal", "chat.lock")
+    require(not data.is_symlink() and data.is_dir() and set(base.iterdir()) == {data}, problem)
+    if not any(data.iterdir()):
+        return
+    path = data / DB
+    require(path.is_file() and all(p.name in (DB, DB + "-shm", DB + "-wal", LOCK)
                 and p.is_file() and not p.is_symlink() for p in data.iterdir()), problem)
-    with database(data / DB) as db:
-        require(not pending(db), problem)
+    with stopped(base) as guard:
+        require(guard.read(33) == approval(path), problem)
+        with database(path) as db:
+            require(not pending(db), problem)
+
+
+def install(base, binary, *, packaged):
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    check_home(base)
+    helpers = """preview-version pa_maintenance.py assistant_archive.py task_trace.py
+        media_job.py mineru_job.py mineru_archive.py project_review.py memory_discovery.py
+        discovery_job.py notification_review.py history_terms.py explore.py private_model.py
+        method_exam.py method_compare.py notification-cases.json bench_job.py window_job.py
+        window_host.py window_web.py requirements-mineru.txt requirements-media.txt""".split()
+    if packaged:
+        helpers += "LICENSE COPYING THIRD-PARTY.txt window_cdp.py NotoSansSC.ttf OFL.txt".split()
+    source = Path(__file__).resolve().parent
+    # A killed installer can leave an unused sibling, never a half-live bin.
+    with tempfile.TemporaryDirectory(prefix=".pa-install-", dir=base.parent) as tmp:
+        stage = Path(tmp)
+        for name in helpers:
+            shutil.copyfile(source / name, stage / name)
+        for src, name in ((binary, "agent-chat-service"), (source / "pa-server.sh", "pa")):
+            shutil.copyfile(src, stage / name)
+            (stage / name).chmod(0o700)
+        (stage / "instance").write_text(VERSION + ":" + secrets.token_hex(16), encoding="ascii")
+        (base / "data").mkdir(mode=0o700, exist_ok=True)
+        stage.rename(base / "bin")
+
+
+def model_home(base, home):
+    problem = "模型目录不属于这次安装。请指定新的空目录，再运行 pa login。"
+    require(home.is_absolute() and not home.is_symlink(), problem)
+    owner = (base / "bin/instance").read_bytes()
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    marker = home / ".pa-service"
+    if not any(home.iterdir()):
+        with marker.open("xb") as file:
+            file.write(owner)
+    require(marker.is_file() and not marker.is_symlink() and marker.read_bytes() == owner, problem)
 
 
 def verify(folder):
@@ -68,7 +125,8 @@ def verify(folder):
     require(set(folder.iterdir()) == {path, folder / "manifest.json"} and not path.is_symlink()
             and path.is_file() and digest(path) == meta["sha256"], "backup checksum failed")
     with database(path, True) as db:
-        require(not pending(db), "尚未核对恢复副本")
+        require(db.execute("SELECT restore_review FROM runtime WHERE id=1").fetchone() == (BACKUP,),
+                "请选择本版服务生成的备份")
     return meta["sha256"]
 
 
@@ -121,16 +179,14 @@ def prepare_copy(db, *, restored=False):
             db.execute(f"delete from {table}")
         db.execute("insert into quota_runtime(id) values(1)")
         pause_background_work(db)
-        if restored:
-            db.execute("UPDATE runtime SET restore_review=hex(randomblob(16)) WHERE id=1")
+        db.execute("UPDATE runtime SET restore_review=coalesce(?,hex(randomblob(16))) WHERE id=1",
+                   (None if restored else BACKUP,))
     db.execute("vacuum")
 
 
 def pause_background_work(db):
-    # An existing project grant from the environment must not resume work.
+    # A restored copy never resumes research automatically.
     db.execute("update follows set allowed=0,revision=revision+1 where allowed")
-    db.execute("insert or ignore into follows(project,allowed) values(0,0)")
-    db.execute("insert or ignore into follows(project,allowed) select id,0 from projects")
     db.execute("delete from exploration")
     db.execute("delete from discovery_failures")
     db.execute("update source_tasks set state='indexed' where state in ('review','stalled','unreviewed')")
@@ -162,6 +218,7 @@ def restore(source, target):
         root = Path(tmp)
         dest = root / "data" / DB
         dest.parent.mkdir()
+        (dest.parent / LOCK).touch(mode=0o600)
         shutil.copyfile(source / DB, dest)
         require(digest(dest) == checksum, "backup changed during restore")
         with contextlib.closing(sqlite3.connect(dest)) as db:
@@ -214,13 +271,14 @@ def review_restore(base, target, acceptance=None):
     new = target / "data" / DB
     require(new.resolve() != old.resolve(), "compare with the original service home")
     with contextlib.ExitStack() as stack:
-        stack.enter_context(stopped(target))
+        guard = stack.enter_context(stopped(target))
         current = None
         if old.exists():
             stack.enter_context(stopped(base))
             current = stack.enter_context(database(old))
         db = stack.enter_context(database(new))
-        require(pending(db), "this directory is not awaiting review")
+        marker, = db.execute("SELECT restore_review FROM runtime WHERE id=1").fetchone()
+        require(marker and marker != BACKUP, "this directory is not awaiting review")
         changes = {}
         for table, columns in _REVIEW.items():
             incoming = review_rows(db, table, columns)
@@ -243,6 +301,10 @@ def review_restore(base, target, acceptance=None):
                         (not old.exists() if current is None else snapshot_digest(old) == state[2]),
                         "database changed. Review again")
                 writer.execute("UPDATE runtime SET restore_review=NULL WHERE id=1")
+            guard.write(approval(new))
+            guard.truncate()
+            guard.flush()
+            os.fsync(guard.fileno())
             return
         return dict(current=current is not None, schema=db.execute("pragma user_version").fetchone()[0],
                     warning="旧备份可能带回已删除的内容。对照只覆盖列出的记录，不能证明数据已清除。",
@@ -265,8 +327,11 @@ def main(args):
     os.umask(0o077)
     command, base, *params = args
     base = Path(base)
-    if command == "check-home":
-        check_home(base)
+    if command == "install":
+        install(base, Path(params[0]), packaged=params[1] == "package")
+        return
+    if command == "model-home":
+        model_home(base, Path(params[0]))
         return
     if command == "doctor":
         doctor(base)

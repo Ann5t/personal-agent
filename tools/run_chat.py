@@ -5,11 +5,11 @@ import os
 from pathlib import Path
 import re
 import hashlib
-from chat_link import connect
+from chat_link import PREVIEW, connect
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
-PREVIEW = Path(__file__).with_name("preview-version").read_text("ascii").strip()
+REMOTE_HOME = f'$HOME/.local/share/pa-test/{PREVIEW}'
 
 
 def remote(alias):
@@ -25,14 +25,14 @@ def remote(alias):
         "-oServerAliveInterval=10",
         "-oServerAliveCountMax=3",
         alias,
-        "agent-chat-service",
+        f'env CODEX_HOME="{REMOTE_HOME}/login" agent-chat-service',
     ]
     return cmd
 
 
 def linux_command(service):
     return ["wsl.exe", "-e", "sh", "-lc",
-            'export CODEX_HOME="$HOME/.local/share/pa-test/login"; '
+            f'export CODEX_HOME="{REMOTE_HOME}/login"; '
             'export PATH="$HOME/.local/share/pa-test/bin:$PATH"; '
             'exec "$@"', "pa", service]
 
@@ -63,7 +63,8 @@ def main():
         if not args.wsl.startswith("/") or (args.wsl_dir and not args.wsl_dir.startswith("/")):
             parser.error("Use absolute Linux paths")
         service = linux_command(args.wsl)
-        directory = args.wsl_dir
+        if args.wsl_dir:
+            directory = args.wsl_dir.rstrip("/") + "/" + PREVIEW + "/data"
     elif args.ssh:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", args.ssh):
             parser.error("Specify a configured SSH host alias")
@@ -80,7 +81,13 @@ def main():
         env.setdefault("PA_MINERU_WORKER", str(ROOT / "tools" / "mineru_job.py"))
         service = [str(ROOT / "target/debug" / ("agent-chat-service" + EXE))]
     require_preview([ui], env)
-    require_preview(service, env)
+    try:
+        require_preview(service, env)
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+        # An unreachable host can still open a local draft. A positively
+        # identified different release was rejected above, before cache load.
+        if not args.ssh or getattr(error, "returncode", 255) != 255:
+            raise
     cmd = [*service, "--stdio"] + ([directory] if directory else [])
     identity = hashlib.sha256(repr((cmd, args.device)).encode()).hexdigest()
     profile = Path.home() / ".personal-agent" / "clients" / PREVIEW / identity

@@ -4,7 +4,9 @@ import json
 from pathlib import Path
 import contextlib
 import sqlite3
+import shutil
 import tempfile
+from unittest.mock import patch
 import unittest
 import subprocess
 
@@ -17,6 +19,26 @@ import pa_maintenance as pa
 
 
 class InstalledCommands(unittest.TestCase):
+    def test_interrupted_install_can_retry_without_taking_over_existing_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "试验"
+            exe = Path(tmp) / "service"
+            exe.write_text("fixture")
+            copy = shutil.copyfile
+            def interrupt(src, dst):
+                if dst.name == "discovery_job.py":
+                    raise InterruptedError()
+                return copy(src, dst)
+            with patch("pa_maintenance.shutil.copyfile", side_effect=interrupt), self.assertRaises(InterruptedError):
+                pa.install(base, exe, packaged=False)
+            self.assertFalse((base / "bin").exists())
+            (base / "data").mkdir(exist_ok=True)
+            pa.install(base, exe, packaged=False)
+            self.assertTrue((base / "bin/pa").is_file())
+            self.assertEqual((base / "bin/agent-chat-service").read_text(), "fixture")
+            with self.assertRaises(ValueError):
+                pa.install(base, exe, packaged=False)
+
     def test_pair_arguments_and_optional_document_worker(self):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp) / "install space"
@@ -46,6 +68,23 @@ printf '%s\\n' "$@" "${{PA_MINERU_WORKER:-off}}" "${{PA_MINERU_PYTHON:-off}}"
             self.assertEqual(output("start")[-1], str(interpreter))
             env["PA_MINERU_PYTHON"] = "custom"
             self.assertEqual(output("start")[-1], "custom")
+            old = Path(temp) / "previous"
+            old.mkdir()
+            (old / "auth.json").write_text("fixture")
+            env["PA_CODEX_HOME"] = str(old)
+            for verb in ("login", "start", "enable"):
+                bad = subprocess.run([cmd, verb], env=env, capture_output=True, text=True)
+                self.assertNotEqual(bad.returncode, 0)
+                self.assertIn("模型目录", bad.stderr)
+            self.assertEqual(list(old.iterdir()), [old / "auth.json"])
+            env["PA_CODEX_HOME"] = str(Path(temp) / "new")
+            self.assertEqual(output("start")[-1], "custom")
+            self.assertEqual(output("start")[-1], "custom")
+            other = Path(temp) / "other"
+            subprocess.run(["sh", script, "install", exe], check=True, capture_output=True,
+                           env=dict(env, PA_SERVER_HOME=str(other)))
+            with self.assertRaises(ValueError):
+                pa.model_home(other, Path(env["PA_CODEX_HOME"]))
 
 
 class Recovery(unittest.TestCase):
@@ -94,6 +133,53 @@ class Recovery(unittest.TestCase):
     def assert_cleared(self, db, *tables):
         for name in tables:
             self.assertIsNone(db.execute(f"select 1 from {name} limit 1").fetchone(), name)
+
+    def test_backup_is_inert_and_only_the_reviewed_directory_can_install(self):
+        self.backup()
+        before = {p: pa.digest(p) for p in self.snap.iterdir()}
+        for mode in ("--check-store", "--stdio", "--invite"):
+            result = subprocess.run([self.binary, mode, self.snap, "127.0.0.1:65000"],
+                                    capture_output=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+        self.assertEqual({p: pa.digest(p) for p in self.snap.iterdir()}, before)
+        pa.verify(self.snap)
+        loose = self.root / "loose"
+        (loose / "data").mkdir(parents=True)
+        shutil.copyfile(self.snap / pa.DB, loose / "data" / pa.DB)
+        self.start(loose, False)
+        (loose / "data" / pa.LOCK).touch()
+        self.start(loose, False)
+        with self.assertRaises(ValueError):
+            pa.review_restore(self.base, loose)
+        copied = self.root / "copied"
+        shutil.copytree(self.base, copied)
+        with self.assertRaises(ValueError):
+            pa.check_home(copied)
+        pa.restore(self.snap, self.target)
+        pa.review_restore(self.base, self.target, pa.review_restore(self.base, self.target)["code"])
+        pa.check_home(self.target)
+        other = self.root / "not reviewed"
+        shutil.copytree(self.target, other)
+        with self.assertRaises(ValueError):
+            pa.check_home(other)
+        with contextlib.closing(sqlite3.connect(self.target / "data" / pa.DB)) as db:
+            db.executescript("UPDATE projects SET name='changed'")
+        with self.assertRaises(ValueError):
+            pa.check_home(self.target)
+
+    def test_old_project_numbers_are_not_grants(self):
+        with patch.dict(os.environ, PA_DISCOVERY_PROJECT="1", PA_DISCOVERY_PROJECTS="1,2"):
+            self.start(self.base)
+            with pa.database(self.path) as db:
+                self.assertIsNone(db.execute("select 1 from follows where allowed").fetchone())
+            self.seed("insert into follows(project,allowed) values(1,1)")
+            self.start(self.base)
+            with pa.database(self.path) as db:
+                self.assertEqual(db.execute("select allowed from follows where project=1").fetchone(), (1,))
+            self.seed("update follows set allowed=0 where project=1")
+            self.start(self.base)
+            with pa.database(self.path) as db:
+                self.assertEqual(db.execute("select allowed from follows where project=1").fetchone(), (0,))
 
     def test_restored_data_require_current_review_and_lose_pending_authority(self):
         self.seed("""
@@ -157,12 +243,12 @@ class Recovery(unittest.TestCase):
             INSERT INTO parts(asset,data) SELECT id,cast(name AS blob) FROM assets;
             INSERT INTO uploads SELECT id,'private-phone','digest-'||id FROM assets;
             INSERT INTO drafts_owner SELECT id,'private-phone' FROM assets WHERE room=1;
-            INSERT INTO waiting(id,room,body) VALUES(1,1,'等我确认');
+            INSERT INTO waiting(id,room,body) VALUES(1,1,'等我确认'),(2,1,'指定设备');
             INSERT INTO reply_files VALUES(5,1),(2,999);
             INSERT INTO discovery_receipts(device,request,signature,room,project,message)
                 VALUES('private-phone','request','proof',1,1,1);
             INSERT INTO automatic_queue VALUES(1,'["token"]');
-            INSERT INTO queued_targets VALUES(1,'peer','test','cpu','grant');
+            INSERT INTO queued_targets VALUES(2,'peer','test','cpu','grant');
             INSERT INTO attention(room,seq,kind,destination) VALUES(1,1,'result','private-phone');
             INSERT INTO push_dispatch(seq,device,ticket,status) VALUES(1,'private-phone','ticket','waiting');
         """)
@@ -171,11 +257,18 @@ class Recovery(unittest.TestCase):
             self.assertEqual(db.execute("select asset from parts order by asset").fetchall(), [(1,), (3,), (5,)])
             self.assertEqual(db.execute("select * from reply_files").fetchall(), [(5,1)])
             self.assertEqual(db.execute("select distinct device from uploads").fetchall(), [("",)])
-            self.assertEqual(db.execute("select tickets from automatic_queue").fetchone(), ("[]",))
-            self.assertNotEqual(db.execute("select stamp from queued_targets").fetchone(), ("grant",))
             self.assertEqual(db.execute("select destination,delivered is not null from attention").fetchone(), (None,1))
             self.assert_cleared(db, "drafts_owner", "discovery_receipts", "push_dispatch", "devices")
         self.assertNotIn(b"private-phone", (self.snap / pa.DB).read_bytes())
+        pa.restore(self.snap, self.target)
+        for path in (self.snap / pa.DB, self.target / "data" / pa.DB):
+            with pa.database(path, True) as db:
+                self.assertEqual(db.execute("select id from waiting order by id").fetchall(), [(1,), (2,)])
+                self.assertEqual(db.execute("select message,tickets from automatic_queue").fetchall(), [(1,"[]")])
+                self.assertEqual(db.execute(
+                    "select message,device,label,arch from queued_targets").fetchall(), [(2,"peer","test","cpu")])
+                self.assertRegex(db.execute("select stamp from queued_targets").fetchone()[0],
+                                 "^restored-[A-F0-9]{32}$")
         with pa.database(self.path) as db:
             self.assertEqual(db.execute("select count(*) from assets").fetchone(), (5,))
 

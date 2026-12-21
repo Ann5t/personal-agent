@@ -7,32 +7,6 @@ use std::{
     path::Path,
 };
 
-// Standalone imports contain only user messages. A live server also knows
-// which past answers have been superseded or lost access to their sources.
-fn has_context(db: &Connection) -> Result<bool> {
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='stale_personal')",
-        [],
-        |r| r.get(0),
-    )?)
-}
-
-// Standalone exports predate the local-only marker. A project grant does
-// not grant access to restricted conversations or the hosts they cited.
-fn chat_scope(db: &Connection) -> Result<&'static str> {
-    Ok(
-        if db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='local_context')",
-            [],
-            |r| r.get::<_, bool>(0),
-        )? {
-            "AND t.room NOT IN (SELECT room FROM local_context)"
-        } else {
-            ""
-        },
-    )
-}
-
 pub(crate) fn query(db: &Connection, project: i64, req: &Value) -> Result<Value> {
     ensure!(
         project > 0 || (project == 0 && crate::discovery::allowed(db, 0)),
@@ -50,19 +24,16 @@ pub(crate) fn query(db: &Connection, project: i64, req: &Value) -> Result<Value>
     let read = !ids.is_empty();
     // A correction can itself have read the obsolete preference. In that
     // case expose only the owner's still-current verbatim statements.
-    let prompt = if has_context(db)? {
-        "CASE WHEN EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)
+    let mut q = db.prepare(
+        "SELECT t.seq,t.room,
+         CASE WHEN EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)
               THEN (SELECT group_concat(quote,char(10)) FROM available_statements WHERE source=t.seq)
-              ELSE t.prompt END"
-    } else {
-        "t.prompt"
-    };
-    let scope = chat_scope(db)?;
-    let mut q = db.prepare(&format!(
-        "SELECT t.seq,t.room,{prompt} FROM turns t JOIN rooms r ON r.id=t.room
-        WHERE r.project=?1 AND r.folder IN ('inbox','archive') AND t.state='complete'
-        {scope} AND t.prompt<>'' AND (?2 OR t.seq IN (SELECT value FROM json_each(?3))) ORDER BY t.seq"
-    ))?;
+              ELSE t.prompt END
+         FROM turns t JOIN rooms r ON r.id=t.room
+         WHERE r.project=?1 AND r.folder IN ('inbox','archive') AND t.state='complete'
+         AND t.room NOT IN (SELECT room FROM local_context)
+         AND t.prompt<>'' AND (?2 OR t.seq IN (SELECT value FROM json_each(?3))) ORDER BY t.seq"
+    )?;
     let mut rows = q.query(params![project, !read, serde_json::to_string(ids)?])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
@@ -107,17 +78,13 @@ fn previous_sources(db: &Connection, project: i64, hosts: &Value) -> Result<Valu
         allowed.insert(host);
     }
     let mut result = Vec::new();
-    let current = if has_context(db)? {
-        "AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)"
-    } else {
-        ""
-    };
-    let scope = chat_scope(db)?;
-    let mut q = db.prepare(&format!(
+    let mut q = db.prepare(
         "SELECT t.reply FROM turns t JOIN rooms r ON r.id=t.room
          WHERE r.project=?1 AND r.folder IN ('inbox','archive') AND t.state='complete'
-         {scope} {current} AND instr(t.reply,'https://')>0 ORDER BY t.seq DESC"
-    ))?;
+         AND t.room NOT IN (SELECT room FROM local_context)
+         AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)
+         AND instr(t.reply,'https://')>0 ORDER BY t.seq DESC",
+    )?;
     let mut rows = q.query([project])?;
     while !allowed.is_empty() {
         let Some(row) = rows.next()? else { break };
@@ -136,7 +103,43 @@ fn previous_sources(db: &Connection, project: i64, hosts: &Value) -> Result<Valu
     Ok(json!(result))
 }
 
+// Only the filtered statements cross this pipe. The temporary view has
+// no workspace path and cannot be used for quota operations.
+pub fn serve_export() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    db.execute_batch("PRAGMA temp_store=MEMORY")?;
+    let tx = db.transaction()?;
+    crate::store::initialize(&tx)?;
+    tx.execute_batch(
+        "INSERT INTO projects VALUES(1,'export');
+        INSERT INTO rooms(id,remote,title,folder,project) VALUES(1,'export','export','archive',1);",
+    )?;
+    let mut lines = io::stdin().lock().lines();
+    {
+        let mut insert =
+            tx.prepare("INSERT INTO turns(room,prompt,state) VALUES(1,?,'complete')")?;
+        while let Some(text) =
+            serde_json::from_str::<Option<String>>(&lines.next().context("incomplete export")??)?
+        {
+            insert.execute([text])?;
+        }
+    }
+    tx.commit()?;
+    for line in lines {
+        crate::send(
+            &mut io::stdout().lock(),
+            query(&db, 1, &serde_json::from_str(&line?)?)?,
+        )?;
+    }
+    Ok(())
+}
+
 pub fn serve(path: &Path, project: i64) -> Result<()> {
+    ensure!(
+        path.file_name().is_some_and(|v| v == "chat.sqlite3")
+            && crate::store::current_directory(path.parent().unwrap_or(Path::new(".")))?,
+        "请选择本版服务数据目录"
+    );
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     crate::store::require_current(&db)?;
     for line in io::stdin().lock().lines() {
@@ -161,10 +164,11 @@ mod tests {
     #[test]
     fn prior_hosts_follow_project_scope() -> Result<()> {
         let db = Connection::open_in_memory()?;
-        db.execute_batch("CREATE TABLE rooms(id,project,folder);CREATE TABLE turns(seq INTEGER PRIMARY KEY,room,reply,state);
-        INSERT INTO rooms VALUES(1,1,'archive'),(2,2,'inbox');
-        INSERT INTO turns(room,reply,state) VALUES(1,'https://example.org/path?k=private https://other.org/','complete'),
-        (2,'https://excluded.org/','complete'),(1,'https://excluded.org@other.org/','complete');")?;
+        crate::store::initialize(&db)?;
+        db.execute_batch("INSERT INTO rooms(id,project,folder,remote,title)
+        VALUES(1,1,'archive','a','a'),(2,2,'inbox','b','b');
+        INSERT INTO turns(room,reply,state,prompt) VALUES(1,'https://example.org/path?k=private https://other.org/','complete','sample'),
+        (2,'https://excluded.org/','complete','sample'),(1,'https://excluded.org@other.org/','complete','sample');")?;
         let req = json!({"public_hosts":["example.org","excluded.org"]});
         assert_eq!(query(&db, 1, &req)?, json!(["example.org"]));
         db.execute("UPDATE rooms SET folder='trash' WHERE id=1", [])?;
@@ -175,11 +179,15 @@ mod tests {
     #[test]
     fn late_match_and_scope_changes() -> Result<()> {
         let db = Connection::open_in_memory()?;
-        db.execute_batch("CREATE TABLE rooms(id,project,folder);CREATE TABLE turns(seq,room,prompt,state);
-          INSERT INTO rooms VALUES(1,1,'archive'),(2,2,'inbox'),(3,1,'trash');
-          INSERT INTO turns VALUES(2,2,'private','complete'),(3,3,'trash','complete'),(4,1,'draft','running');")?;
+        crate::store::initialize(&db)?;
+        db.execute_batch("INSERT INTO rooms(id,project,folder,remote,title)
+          VALUES(1,1,'archive','a','a'),(2,2,'inbox','b','b'),(3,1,'trash','c','c');
+          INSERT INTO turns(seq,room,prompt,state) VALUES(2,2,'private','complete'),(3,3,'trash','complete'),(4,1,'draft','running');")?;
         let text = format!("{}尾部", "课".repeat(180000));
-        db.execute("INSERT INTO turns VALUES(1,1,?,'complete')", [&text])?;
+        db.execute(
+            "INSERT INTO turns(seq,room,prompt,state) VALUES(1,1,?,'complete')",
+            [&text],
+        )?;
         let all = json!({"ids":[1,2,3,4],"query":""});
         let found = query(&db, 1, &json!({"ids":[],"query":"尾部"}))?;
         assert!(found[0]["preview"].as_str().unwrap().contains("尾部"));

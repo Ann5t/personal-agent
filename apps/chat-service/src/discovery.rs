@@ -56,21 +56,6 @@ pub fn schema(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub fn operator_grants(db: &Connection) -> Result<()> {
-    // Honor explicit operator grants on first use. An in-app withdrawal wins
-    // over a pre-existing environment variable on subsequent restarts.
-    for name in ["PA_DISCOVERY_PROJECT", "PA_DISCOVERY_PROJECTS"] {
-        for s in std::env::var(name).unwrap_or_default().split(',') {
-            if let Ok(p) = s.trim().parse::<i64>()
-                && p > 0
-            {
-                db.execute("INSERT OR IGNORE INTO follows(project,allowed) SELECT id,1 FROM projects WHERE id=?",[p])?;
-            }
-        }
-    }
-    Ok(())
-}
-
 pub fn allowed(db: &Connection, project: i64) -> bool {
     db.query_row(
         "SELECT allowed FROM follows WHERE project=?",

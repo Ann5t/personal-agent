@@ -30,6 +30,40 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+// Its name identifies the workspace before SQLite can touch a foreign
+// journal. The lock stays in place across crashes and same-build restarts.
+const LOCK: &str = concat!("chat-", env!("CARGO_PKG_VERSION"), ".lock");
+
+fn can_initialize(dir: &Path) -> Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        ensure!(
+            entry.file_type()?.is_file()
+                && (name == LOCK || (name == "chat.sqlite3" && entry.metadata()?.len() == 0)),
+            "{FRESH_DIRECTORY}"
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn current_directory(dir: &Path) -> Result<bool> {
+    let lock = dir.join(LOCK);
+    if lock.try_exists()? {
+        ensure!(lock.symlink_metadata()?.is_file(), "{FRESH_DIRECTORY}");
+        let path = dir.join("chat.sqlite3");
+        if path.try_exists()? {
+            let meta = path.symlink_metadata()?;
+            ensure!(meta.is_file(), "{FRESH_DIRECTORY}");
+            if meta.len() > 0 {
+                return Ok(true);
+            }
+        }
+    }
+    can_initialize(dir)?;
+    Ok(false)
+}
+
 struct StoreLock(File);
 impl Drop for StoreLock {
     fn drop(&mut self) {
@@ -70,7 +104,7 @@ pub(crate) fn require_current(db: &Connection) -> Result<()> {
 
 // Check the release before writing. A crash during creation leaves
 // either an empty file or the entire current schema, including its identity.
-fn initialize(db: &Connection) -> Result<()> {
+pub(crate) fn initialize(db: &Connection) -> Result<()> {
     db.execute_batch(include_str!("store/initialize.sql"))?;
     db.execute(
         "INSERT INTO runtime(id,service,model) VALUES(1,?,?)",
@@ -113,12 +147,13 @@ pub struct Store {
 impl Store {
     pub fn open(dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(dir)?;
+        current_directory(dir)?;
         let guard = File::options()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(dir.join("chat.lock"))?;
+            .open(dir.join(LOCK))?;
         guard.try_lock()?;
         let guard = StoreLock(guard);
         let mut db = Connection::open(dir.join("chat.sqlite3"))?;
@@ -126,20 +161,20 @@ impl Store {
             "SELECT user_version=0 AND NOT EXISTS(SELECT 1 FROM sqlite_schema) FROM pragma_user_version",
             [], |r| r.get::<_,bool>(0))?;
         if empty {
-            // Certificates and previously trusted devices must never seed a new owner.
+            // A new owner may not adopt orphaned credentials or unrelated files.
             for entry in std::fs::read_dir(dir)? {
-                let name = entry?.file_name();
+                let entry = entry?;
                 ensure!(
-                    matches!(
-                        name.to_str(),
-                        Some(
-                            "chat.lock"
-                                | "chat.sqlite3"
-                                | "chat.sqlite3-wal"
-                                | "chat.sqlite3-shm"
-                                | "chat.sqlite3-journal"
-                        )
-                    ),
+                    entry.file_type()?.is_file()
+                        && matches!(
+                            entry.file_name().to_str(),
+                            Some(
+                                LOCK | "chat.sqlite3"
+                                    | "chat.sqlite3-wal"
+                                    | "chat.sqlite3-shm"
+                                    | "chat.sqlite3-journal"
+                            )
+                        ),
                     "{FRESH_DIRECTORY}"
                 );
             }
@@ -154,7 +189,6 @@ impl Store {
             tx.execute_batch(include_str!("store/recover.sql"))?;
             crate::archive::recover(&tx)?;
         }
-        crate::discovery::operator_grants(&tx)?;
         tx.commit()?;
         let project = db.query_row("SELECT project FROM focus", [], |r| r.get(0))?;
         let active = db.query_row("SELECT id FROM focus", [], |r| r.get(0))?;
@@ -492,8 +526,27 @@ mod tests {
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join("trusted-test"), "previous")?;
         assert!(Store::open(dir.path()).is_err());
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
         Ok(())
     }
+
+    #[test]
+    fn initial_open_retries_an_empty_file_but_never_claims_a_foreign_journal() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        File::create(path.join("chat.sqlite3"))?;
+        assert!(!current_directory(path)?);
+        let journal = path.join("chat.sqlite3-wal");
+        std::fs::write(&journal, b"older")?;
+        assert!(Store::open(path).is_err());
+        assert_eq!(std::fs::read(&journal)?, b"older");
+        assert!(!path.join(LOCK).exists());
+        std::fs::remove_file(journal)?;
+        drop(Store::open(path)?);
+        assert!(current_directory(path)?);
+        Ok(())
+    }
+
     #[test]
     fn foreign_store_is_refused_before_any_write() -> Result<()> {
         for generation in [0, 3, 4, 5, 65535] {
@@ -513,6 +566,7 @@ mod tests {
             assert!(error.to_string().contains("空目录"), "{error}");
             assert!(crate::memory::serve(&path, 0).is_err());
             assert_eq!(original, std::fs::read(path)?);
+            assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
         }
         Ok(())
     }

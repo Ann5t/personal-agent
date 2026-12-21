@@ -29,6 +29,13 @@ pub(super) fn dial(dir: &Path) -> Result<TcpStream> {
 pub fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let mode = args.next().context("--stdio or --serve")?;
+    if mode == "--memory-export" {
+        ensure!(
+            args.next().is_none() && std::env::var_os("PA_CHECK_SCOPE").is_none(),
+            "standalone export only"
+        );
+        return crate::memory::serve_export();
+    }
     if mode == "--lookup-public" {
         ensure!(
             args.next().is_none()
@@ -44,6 +51,10 @@ pub fn main() -> Result<()> {
     }
     let dir = match args.next() {
         Some(d) => PathBuf::from(d),
+        None if mode == "--stdio" => PathBuf::from(std::env::var_os("HOME").context("HOME")?)
+            .join(".local/share/pa-test")
+            .join(env!("CARGO_PKG_VERSION"))
+            .join("data"),
         None => PathBuf::from(std::env::var_os("HOME").context("HOME")?)
             .join(".local/share/personal-agent")
             .join(env!("CARGO_PKG_VERSION"))
@@ -84,10 +95,10 @@ pub fn main() -> Result<()> {
         println!("store ok");
         return Ok(());
     }
-    let path = dir.join("chat.sqlite3");
-    if mode == "--invite" || mode == "--invite-executor" || (mode == "--stdio" && path.exists()) {
+    if mode == "--invite" || mode == "--invite-executor" {
+        ensure!(crate::store::current_directory(&dir)?, "请先启动本版服务。");
         let db = rusqlite::Connection::open_with_flags(
-            &path,
+            dir.join("chat.sqlite3"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?;
         crate::store::require_current(&db)?;
@@ -131,6 +142,8 @@ pub fn main() -> Result<()> {
         return Ok(());
     }
     ensure!(mode == "--stdio", "need --stdio");
+    // Only the owner initializes or recovers a store, under the writer lock.
+    crate::store::current_directory(&dir)?;
     let mut stream = match dial(&dir) {
         Ok(s) => s,
         Err(_) => {
@@ -164,6 +177,11 @@ pub fn main() -> Result<()> {
             }
         }
     };
+    // A previous --version probe may have reached a different process.
+    send(
+        &mut io::stdout().lock(),
+        json!({"event":"preview","version":env!("CARGO_PKG_VERSION")}),
+    )?;
     let mut outgoing = stream.try_clone()?;
     thread::spawn(move || {
         let _ = io::copy(&mut io::stdin().lock(), &mut outgoing);

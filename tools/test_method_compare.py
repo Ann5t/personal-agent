@@ -125,6 +125,19 @@ class CompareMethods(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     exam.validate(data)
 
+    def test_card_requires_this_schema_before_lookup(self):
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE runtime(id,service,restore_review)")
+            db.execute("INSERT INTO runtime VALUES(1,?,NULL)", (compare.PREVIEW,))
+            db.execute("PRAGMA user_version=4")
+            with self.assertRaisesRegex(ValueError,"当前预览"):
+                compare.read_card(db, 1, "fixture")
+            db.execute("PRAGMA user_version=5")
+            db.execute("UPDATE runtime SET restore_review='backup'")
+            with self.assertRaisesRegex(ValueError,"核对"):
+                compare.read_card(db, 1, "fixture")
+        db.close()
+
     def test_a_failed_first_call_consumes_the_registered_holdouts_across_reopen(self):
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -133,9 +146,10 @@ class CompareMethods(unittest.TestCase):
             root = Path(tmp).resolve()
             data = fake_book()
             args = SimpleNamespace(cases=root / "cases.json", report=root / "interrupted.jsonl",
-                db=root / "trial.db", note=1, fingerprint="fixture", home=root,
+                db=root / "chat.sqlite3", note=1, fingerprint="fixture", home=root,
                 strong="full", light="lite", calls=4 * len(data["cases"]))
             args.cases.write_text(json.dumps(data), encoding="utf-8")
+            (root / f"chat-{compare.PREVIEW}.lock").touch()
             db = sqlite3.connect(args.db)
             db.execute("CREATE TABLE method_seen(digest TEXT PRIMARY KEY)")
             db.close()

@@ -9,6 +9,9 @@ if [ "${1:-}" != install ] && [ "$(cat "$base/bin/preview-version" 2>/dev/null |
     exit 1
 fi
 export CODEX_HOME="${PA_CODEX_HOME:-$base/codex}"
+case "${1:-}" in
+    login|start|enable) python3 -B "$base/bin/pa_maintenance.py" model-home "$base" "$CODEX_HOME" ;;
+esac
 db="$base/data"
 app="$base/bin/agent-chat-service"
 addr=${PA_LISTEN:-127.0.0.1:38126}
@@ -38,27 +41,9 @@ case "${1:-}" in
  install)
     binary=${2:-"$package/agent-chat-service"}
     [ "$("$binary" --version)" = "$version" ] || { echo "安装包版本不一致" >&2; exit 1; }
-    if [ -e "$base" ]; then
-        # Accept an empty directory or a reviewed restore of this build only.
-        python3 -B "$package/pa_maintenance.py" check-home "$base"
-    fi
-    mkdir -p "$base/bin" "$db"
-    install -m 700 "$binary" "$base/bin/service.new"
-    mv -f "$base/bin/service.new" "$app"
-    for helper in preview-version pa_maintenance.py assistant_archive.py task_trace.py media_job.py mineru_job.py mineru_archive.py project_review.py memory_discovery.py discovery_job.py notification_review.py history_terms.py explore.py private_model.py method_exam.py method_compare.py notification-cases.json bench_job.py window_job.py window_host.py window_cdp.py window_web.py NotoSansSC.ttf OFL.txt; do
-        if [ -f "$(dirname "$0")/$helper" ]; then
-            install -m 600 "$(dirname "$0")/$helper" "$base/bin/$helper.new"
-            mv -f "$base/bin/$helper.new" "$base/bin/$helper"
-        fi
-    done
-    for notice in LICENSE COPYING THIRD-PARTY.txt requirements-mineru.txt requirements-media.txt; do
-        if [ -f "$(dirname "$0")/$notice" ]; then
-            install -m 600 "$(dirname "$0")/$notice" "$base/bin/$notice"
-        fi
-    done
-
-    install -m 700 "$0" "$base/bin/pa.new"
-    mv -f "$base/bin/pa.new" "$base/bin/pa"
+    mode=package
+    if [ -n "${2:-}" ]; then mode=source; fi
+    python3 -B "$package/pa_maintenance.py" install "$base" "$binary" "$mode"
     echo "Installed: $base/bin/pa"
     ;;
  enable)

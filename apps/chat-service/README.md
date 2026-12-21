@@ -2,16 +2,16 @@
 
 开发者可按下文从源码运行。使用独立安装包时，请先看[直连和配对](../../docs/独立服务端与直连.md)。
 
-开发测试优先在 WSL 独立登录，避免测试线程出现在 Windows 日常 Codex。Linux 需有完整的 Codex CLI 及同版本配套工具 codex-code-mode-host，放在 ~/.local/share/pa-test/bin 或 Linux PATH。PowerShell 里从仓库根目录运行以下命令，已有独立登录时跳过 login。
+开发测试优先在 WSL 独立登录，避免测试线程出现在 Windows 日常 Codex。Linux 需有完整的 Codex CLI 及同版本配套工具 codex-code-mode-host，放在 ~/.local/share/pa-test/bin 或 Linux PATH。PowerShell 里从仓库根目录运行以下命令，已有本版独立登录时跳过 login。
 
 ```powershell
-wsl -e sh -lc 'umask 077; mkdir -p ~/.local/share/pa-test/login; export PATH="$HOME/.local/share/pa-test/bin:$PATH"; CODEX_HOME="$HOME/.local/share/pa-test/login" codex login --device-auth'
+wsl -e sh -lc 'umask 077; mkdir -p ~/.local/share/pa-test/0.18.0-preview.1/login; export PATH="$HOME/.local/share/pa-test/bin:$PATH"; CODEX_HOME="$HOME/.local/share/pa-test/0.18.0-preview.1/login" codex login --device-auth'
 wsl -e sh -lc 'CARGO_TARGET_DIR=/tmp/pa-chat-check cargo build --offline --locked -p agent-chat-service'
 cargo build --locked --manifest-path apps/slint/Cargo.toml --target-dir target/slint
 python tools/run_chat.py --wsl /tmp/pa-chat-check/debug/agent-chat-service
 ```
 
-该方式用 Windows Slint 经标准输入输出连接 Linux 服务端，保留 Linux 服务端数据库。不同环境登录相同账号仍可能共享账号用量。不要复制日常登录文件。
+该方式用 Windows Slint 经标准输入输出连接 Linux 服务端，开发库在 `~/.local/share/pa-test/0.18.0-preview.1/data`。可用 `--wsl-dir` 指定 Linux 根目录，下面按版本创建 `data`。不同环境登录相同账号仍可能共享账号用量。不要复制日常登录文件。
 
 也可以完全在 Windows 本地运行。启动器把 CODEX_HOME 指向本版开发目录下的 model。预览版换版后用新目录登录。登录文件不得随数据导出。PowerShell 下运行
 
@@ -33,7 +33,7 @@ Enter 发送，Shift+Enter 换行。创建对话后首次发送才落库，草�
 
 ## SSH 开发连接
 
-在已有可信 SSH 配置、已核验主机密钥且可非交互登录的环境中，运行 python tools/run_chat.py --ssh 主机别名。远端 Linux 用户的非交互 PATH 需包含 agent-chat-service 和已用 ChatGPT 登录的 codex。远端使用独立个人账户，数据位于 `~/.local/share/personal-agent/0.18.0-preview.1/data`。客户端不传本机登录文件或本机聊天库。SSH 失败时检查启动终端。不要把服务端标准输出用于日志。
+在已有可信 SSH 配置、已核验主机密钥且可非交互登录的环境中，运行 python tools/run_chat.py --ssh 主机别名。远端 Linux 用户的非交互 PATH 需包含 agent-chat-service 和已用 ChatGPT 登录的 codex。在远端用独立账户，先按上面的登录示例把 `CODEX_HOME` 设为 `$HOME/.local/share/pa-test/0.18.0-preview.1/login` 再登录。远端开发库位于 `~/.local/share/pa-test/0.18.0-preview.1/data`。每次重连先核对服务版本，再发送设备标识。客户端不传本机登录文件或本机聊天库。SSH 失败时检查启动终端。不要把服务端标准输出用于日志。
 
 ### 多端接续开发验收
 
@@ -176,7 +176,7 @@ python -B tools/mineru_archive.py book.pdf --zip result.zip
 
 ### 开发环境的主动探索
 
-安装脚本将后台工具随程序放入 bin 目录，启动时设置 PA_DISCOVERY_WORKER 和 PA_DISCOVERY_PYTHON。未使用脚本时要自行配置解释器和脚本的绝对路径。已设置 PA_DISCOVERY_PROJECT 或 PA_DISCOVERY_PROJECTS 的明确授权仅在首次初始化该项目时生效，客户端收回后重启不会重新授权。未授权即不启动此范围的研究。项目 ID 仅在当前数据库内有效。
+安装脚本将后台工具随程序放入 bin 目录，启动时设置 PA_DISCOVERY_WORKER 和 PA_DISCOVERY_PYTHON。未使用脚本时要自行配置解释器和脚本的绝对路径。在客户端按项目选择是否允许后台跟进。授权和收回只在本版当前工作库生效，重启不改变选择。未授权的项目不会开始研究。
 
 服务端在授权范围、前台工作、资源和余量都允许时开展阅读。模型可提议公开词，检索权限单独授予。只读到目录时不能作为已看过原文的依据。缺少新输入和已核对结果时等待。已经发给模型的资料无法收回。
 

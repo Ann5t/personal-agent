@@ -152,10 +152,11 @@ class PairedWorker(unittest.TestCase):
             command(op="attach", platform="linux", id=0)
             command(op="peers", action="watch")
             self.assertEqual(inventory(), [])
+            workers = []
             for index in range(2):
                 invite = subprocess.check_output([binary, "--invite-executor", data, addr],
                                                  cwd=folder, env=env, timeout=15)
-                launch("--executor", folder / str(index), "同名设备", invite=invite)
+                workers.append(launch("--executor", folder / str(index), "同名设备", invite=invite))
 
             def live():
                 cards = inventory()
@@ -199,3 +200,27 @@ class PairedWorker(unittest.TestCase):
             self.assertNotEqual(restored["selection"], a["selection"])
             self.assertEqual(other["selection"], b["selection"])
             rejected(stamp=reviewed)
+
+            workers[0].terminate()
+            workers[0].wait(timeout=10)
+            wait(lambda: sum(x["available"] for x in inventory()) == 1)
+            profile = folder / "0" / "executor.json"
+            original = profile.read_bytes()
+            for stale in (None, "other-preview"):
+                saved = json.loads(original)
+                if stale:
+                    saved["preview"] = stale
+                else:
+                    del saved["preview"]
+                copied = folder / ("foreign" if stale else "untagged")
+                copied.mkdir()
+                record = copied / "executor.json"
+                record.write_text(json.dumps(saved))
+                before = record.read_bytes()
+                result = subprocess.run([binary, "--executor", copied], cwd=folder, env=env,
+                                        text=True, capture_output=True, timeout=15)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("重新配对", result.stderr)
+                self.assertEqual(record.read_bytes(), before)
+            launch("--executor", profile.parent)
+            self.assertEqual({x["id"] for x in wait(live)}, {a["id"], b["id"]})
