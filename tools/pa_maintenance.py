@@ -98,6 +98,17 @@ def prepare_copy(db, *, restored=False):
             # can still have a drafts_owner row. Neither is an unsent draft.
             db.execute("""create temp table discard as select id from assets
                           where kind='loading' or (room is not null and turn is null)""")
+            if "reply_files" in tables:
+                # Already accepted, but awaiting explicit resume. The queue link,
+                # not the sender's device receipt, survives a portable restore.
+                if "waiting" in tables:
+                    db.execute("""delete from reply_files where not exists (
+                        select 1 from waiting w join assets a on a.room=w.room
+                        where w.id=reply_files.message and a.id=reply_files.asset
+                        and a.turn is null and a.kind!='loading')""")
+                    db.execute("delete from discard where id in (select asset from reply_files)")
+                else:
+                    db.execute("delete from reply_files")
             for table in ("parts", "passages", "recordings", "source_tasks", "uploads", "drafts_owner"):
                 if table in tables:
                     db.execute(f"delete from {table} where asset in (select id from discard)")
@@ -235,7 +246,8 @@ _REVIEW = {
     "turns": "seq room prompt reply state", "assets": "id room turn name bytes kind content",
     "uploads": "asset digest", "personal": "id quote retired", "stale_personal": "turn",
     "old_removed": "source kind uid", "old_data": "id source uid revision state digest",
-    "history_reviews": "id node prior adopted split correction undoable", "work_steps": "id state output", "waiting": "id room body",
+    "history_reviews": "id node prior adopted split correction undoable", "work_steps": "id state output",
+    "waiting": "id room body", "reply_files": "asset message",
     "method_defs": "note fingerprint version", "method_reviews": "note revision feedback",
     "personal_sources": "entry source", "margin_versions": "margin revision body origin",
     "margin_posts": "id margin question answer", "route_notes": "id room turn document",

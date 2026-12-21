@@ -237,6 +237,46 @@ class Recovery(unittest.TestCase):
             self.assertEqual(db.execute("select count(*) from assets").fetchone(), (5,))
             self.assertEqual(db.execute("select count(*) from drafts_owner").fetchone(), (3,))
 
+    def test_accepted_reply_keeps_its_own_files_but_not_drafts_or_device_authority(self):
+        original = self.base / "data" / pa.DB
+        with contextlib.closing(sqlite3.connect(original)) as db:
+            db.executescript("""
+                alter table assets add column room;
+                alter table assets add column turn;
+                alter table assets add column kind;
+                alter table parts add column asset;
+                create table drafts_owner(asset,device);
+                create table uploads(asset,device,digest);
+                create table reply_files(asset primary key,message);
+                create table waiting(id primary key,room,body);
+                create table discovery_receipts(message,device,request);
+                insert into waiting values(10,2,'read the attachment'),(11,2,'follow-up');
+                insert into discovery_receipts values(10,42,'private-request');
+                insert into assets values(1,2,null,'text'),(2,2,null,'original'),
+                    (3,2,null,'text'),(4,3,null,'text'),(5,2,null,'loading'),(6,2,null,'text');
+                insert into drafts_owner values(1,42),(2,42),(3,42);
+                insert into reply_files values(1,10),(2,10),(4,11),(5,10),(6,12);
+                insert into parts values('part-a',1),('part-b',2),('private-draft',3),
+                    ('private-wrong-room',4),('private-upload',5),('private-orphan',6);
+                insert into uploads values(2,42,'keep-digest'),(4,42,'private-digest');
+            """)
+        self.backup()
+        pa.restore(self.snap, self.target)
+        for file in (self.snap / pa.DB, self.target / "data" / pa.DB):
+            with pa.database(file) as db:
+                self.assertEqual(db.execute("select id from assets order by id").fetchall(), [(1,), (2,)])
+                self.assertEqual(db.execute("select * from reply_files order by asset").fetchall(), [(1,10), (2,10)])
+                self.assertEqual(db.execute("select data from parts where asset is not null order by asset").fetchall(),
+                                 [("part-a",), ("part-b",)])
+                self.assertEqual(db.execute("select device,digest from uploads").fetchall(), [("", "keep-digest")])
+                self.assertEqual(db.execute("select count(*) from waiting").fetchone(), (2,))
+                for table in ("discovery_receipts", "drafts_owner", "devices"):
+                    self.assertFalse(db.execute(f"select 1 from {table}").fetchall())
+            self.assertNotIn(b"private-", file.read_bytes())
+        with pa.database(original) as db:
+            self.assertEqual(db.execute("select count(*) from assets").fetchone(), (6,))
+            self.assertEqual(db.execute("select count(*) from reply_files").fetchone(), (5,))
+
     def test_restore_also_cleans_legacy_snapshots_and_pauses_each_external_job(self):
         self.backup()
         file = self.snap / pa.DB
