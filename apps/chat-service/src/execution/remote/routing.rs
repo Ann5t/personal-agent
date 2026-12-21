@@ -200,17 +200,18 @@ impl Sample {
     }
 }
 
-pub(crate) fn permission(db: &Connection, id: &str, allow: bool) -> Result<()> {
-    let changed = if allow {
-        db.execute(
-            "INSERT OR IGNORE INTO automatic_workers SELECT d.id,? FROM devices d
-              JOIN executors e ON e.device=d.id JOIN executor_bindings b ON b.device=d.id
-              WHERE d.id=? AND d.revoked=0 AND d.kind='executor'",
-            params![uuid::Uuid::new_v4().simple().to_string(), id],
-        )?
-    } else {
-        db.execute("DELETE FROM automatic_workers WHERE device=?", [id])?
-    };
+pub(crate) fn allow_automatic(db: &Connection, id: &str, stamp: &str) -> Result<bool> {
+    // A worker can register a different environment while the dialog is open.
+    Ok(db.execute(
+        "INSERT OR IGNORE INTO automatic_workers SELECT d.id,? FROM devices d
+          JOIN executors e ON e.device=d.id JOIN executor_bindings b ON b.device=d.id
+          WHERE d.id=? AND d.revoked=0 AND d.kind='executor' AND b.stamp=? AND b.stamp!=''",
+        params![uuid::Uuid::new_v4().simple().to_string(), id, stamp],
+    )? == 1)
+}
+
+pub(crate) fn stop_automatic(db: &Connection, id: &str) -> Result<()> {
+    let changed = db.execute("DELETE FROM automatic_workers WHERE device=?", [id])?;
     ensure!(changed == 1, "stale permission");
     Ok(())
 }

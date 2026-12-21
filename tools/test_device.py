@@ -135,14 +135,17 @@ class PairedWorker(unittest.TestCase):
             def command(**values):
                 sock.sendall(json.dumps(values).encode() + b"\n")
 
-            def inventory():
-                command(op="executors")
+            def receive(event):
                 for line in stream:
                     msg = json.loads(line)
-                    if msg.get("event") == "executors":
-                        return msg["executors"]
+                    if msg.get("event") == event:
+                        return msg
                     self.assertNotIn(msg.get("event"), ("error", "fatal", "peer_error"))
                 self.fail("Disconnected")
+
+            def inventory():
+                command(op="executors")
+                return receive("executors")["executors"]
 
             command(op="attach", platform="linux", id=0)
             command(op="peers", action="watch")
@@ -161,6 +164,28 @@ class PairedWorker(unittest.TestCase):
             self.assertNotEqual(a["selection"], b["selection"])
             self.assertNotIn("ticket", json.dumps(a))
             self.assertTrue(a["sandbox"] and a["python"].startswith("3."))
+
+            def settings():
+                command(op="peers", action="watch")
+                peers = {item["id"]: item for item in receive("peers")["items"] if item["executor"]}
+                return peers if len(peers) == 2 else None
+
+            peers = wait(settings)
+            reviewed = peers[a["id"]]["stamp"]
+            self.assertEqual(a["selection"], f'{a["id"]}.{reviewed}')
+            self.assertIsNone(peers[a["id"]]["automatic"])
+
+            def rejected(**fields):
+                command(op="peers", action="allow_auto", peer=a["id"], **fields)
+                self.assertEqual(receive("peer_error")["reason"], "executor_changed")
+                self.assertFalse(any(row["automatic"] for row in inventory()))
+
+            rejected()
+            rejected(stamp=peers[b["id"]]["stamp"])
+            command(op="peers", action="allow_auto", peer=a["id"], stamp=reviewed)
+            wait(lambda: inventory()[0]["automatic"])
+            command(op="peers", action="stop_auto", peer=a["id"])
+            wait(lambda: not inventory()[0]["automatic"])
             command(op="peers", action="disable", peer=a["id"])
             wait(lambda: inventory()[0]["disabled"])
             old, current = inventory()
@@ -168,5 +193,7 @@ class PairedWorker(unittest.TestCase):
             self.assertFalse(old["available"])
             self.assertEqual(current["selection"], b["selection"])
             command(op="peers", action="enable", peer=a["id"])
-            wait(lambda: not inventory()[0]["disabled"])
-            self.assertNotEqual(inventory()[0]["selection"], a["selection"])
+            restored, other = wait(live)
+            self.assertNotEqual(restored["selection"], a["selection"])
+            self.assertEqual(other["selection"], b["selection"])
+            rejected(stamp=reviewed)

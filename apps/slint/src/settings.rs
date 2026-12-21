@@ -40,6 +40,33 @@ fn qr_image(line:&str)->Option<slint::Image>{
     }
     Some(slint::Image::from_rgb8(buf))
 }
+fn device_request(action: &str, code: &str, value: &str) -> Value {
+    if action == "allow_auto" {
+        json!({"op":"peers","action":action,"peer":code,"stamp":value})
+    } else {
+        json!({"op":"peers","action":action,"peer":code,"value":value})
+    }
+}
+
+fn peer(r: &Value) -> Peer {
+    let s = |key: &str| r[key].as_str().unwrap_or("").into();
+    let stamp = r["stamp"].as_str().unwrap_or_default();
+    let automatic = r["automatic"] == true;
+    Peer {
+        code: s("id"),
+        name: s("name"),
+        online: r["online"] == true,
+        executor: r["executor"] == true,
+        automatic,
+        can_schedule: r["executor"] == true && (automatic || !stamp.is_empty()),
+        stamp: stamp.into(),
+        local: r["self"] == true,
+        platform: s("platform"),
+        blocked: r["disabled"] == true,
+        last: s("last"),
+    }
+}
+
 pub fn install(ui: &Chat) {
     let weak = ui.as_weak();
     ui.on_theme(move |mode| {
@@ -71,7 +98,7 @@ pub fn install(ui: &Chat) {
                 }
             }
         } else { text };
-        if !write(json!({"op":"peers","action":action.as_str(),"peer":code.as_str(),"value":text.as_str()})) && action!="close"{
+        if !write(device_request(&action, &code, &text)) && action!="close"{
             ui.set_peer_feedback("正在重新连接…".into());
         }
     });
@@ -89,23 +116,11 @@ pub fn receive(ui: &Chat, v: &Value) {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|r| {
-                let s = |key: &str| r[key].as_str().unwrap_or("").into();
-                Peer {
-                    code: s("id"),
-                    name: s("name"),
-                    online: r["online"] == true,
-                    executor: r["executor"] == true,
-                    automatic: r["automatic"] == true,
-                    can_schedule: r["executor"] == true && r["automatic"].is_boolean(),
-                    local: r["self"] == true,
-                    platform: s("platform"),
-                    blocked: r["disabled"] == true,
-                    last: s("last"),
-                }
-            })
+            .map(peer)
             .collect::<Vec<_>>();
         ui.set_peers(Rc::new(VecModel::from(rows)).into());
+    } else if v["event"] == "peer_error" && v["reason"] == "executor_changed" {
+        ui.set_peer_feedback("计算环境或授权已变，请核对设备列表后重新选择。".into());
     } else if v["event"] == "ticket" {
         let worker=v["executor"]==true;
         if ui.get_ticket_kind() != if worker {2} else {1} {return;}
@@ -133,5 +148,27 @@ pub fn receive(ui: &Chat, v: &Value) {
         }else{ui.set_peer_feedback("邀请不完整，请重新生成连接码。".into());}
     } else {
         ui.set_peer_feedback("操作未完成，请检查设备状态或服务端地址".into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automatic_work_uses_the_reviewed_stamp_and_legacy_servers_only_allow_revocation() {
+        let mut row = json!({"id":"desk","executor":true,"automatic":false});
+        assert!(!peer(&row).can_schedule);
+        row["automatic"] = json!(true);
+        assert!(peer(&row).can_schedule && peer(&row).automatic);
+        row["automatic"] = Value::Null;
+        row["stamp"] = json!("a".repeat(32));
+        let reviewed = peer(&row);
+        assert!(reviewed.can_schedule && !reviewed.automatic);
+        row["stamp"] = json!("b".repeat(32));
+        let request = device_request("allow_auto", &reviewed.code, &reviewed.stamp);
+        assert_eq!(request["peer"], "desk");
+        assert_eq!(request["stamp"], "a".repeat(32));
+        assert_ne!(request["stamp"], row["stamp"]);
     }
 }

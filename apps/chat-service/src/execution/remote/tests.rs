@@ -83,6 +83,70 @@ async fn a_legacy_handshake_cannot_register_a_ready_worker() -> Result<()> {
 }
 
 #[test]
+fn stale_settings_cannot_grant_automatic_work_to_a_changed_executor() -> Result<()> {
+    use crate::{Event, Session};
+    use std::sync::mpsc;
+
+    let dir = tempfile::tempdir()?;
+    let (tx, rx) = mpsc::channel();
+    let mut s = Session::new(Store::open(dir.path())?, rx);
+    let mut greeting = hello("实验电脑", "x86_64", "1");
+    let original = super::register(&s.db.db, "desk", &greeting)?.unwrap();
+    let (out, lines) = mpsc::sync_channel(80);
+    tx.send(Event::Join(1, out))?;
+    tx.send(Event::Ui(
+        1,
+        json!({"op":"attach","device":"1".repeat(32),"paired":true,"platform":"android"}),
+    ))?;
+    tx.send(Event::Ui(1, json!({"op":"peers","action":"watch"})))?;
+    drop(tx);
+    s.serve(dir.path())?;
+    s.select(1);
+    let listed = s.peer_list(1)?;
+    let desk = &listed["items"][1];
+    assert_eq!(desk["id"], "desk");
+    assert_eq!(desk["stamp"], original);
+    assert!(!desk["automatic"].is_boolean());
+    greeting["python"] = json!("3.12.3");
+    let current = super::register(&s.db.db, "desk", &greeting)?.unwrap();
+    assert_ne!(current, original);
+    let mut allow = json!({"op":"peers","action":"allow_auto","peer":"desk","stamp":desk["stamp"]});
+    s.peer_change(&allow)?;
+    assert!(
+        Target::automatic(&s.db.db)?.is_none(),
+        "旧设置页批准了新环境"
+    );
+    let replies = lines
+        .try_iter()
+        .map(|line| serde_json::from_str::<Value>(&line))
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    let refreshed = &replies[replies.len() - 2];
+    assert_eq!(refreshed["event"], "peers");
+    assert_eq!(refreshed["items"][1]["stamp"], current);
+    assert_eq!(replies.last().unwrap()["reason"], "executor_changed");
+
+    let legacy = json!({"op":"peers","action":"allow_auto","peer":"desk"});
+    s.peer_change(&legacy)?;
+    assert!(Target::automatic(&s.db.db)?.is_none());
+    allow["stamp"] = refreshed["items"][1]["stamp"].clone();
+    s.peer_change(&allow)?;
+    assert!(Target::automatic(&s.db.db)?.is_some());
+    assert_eq!(s.peer_list(1)?["items"][1]["automatic"], true);
+    s.peer_change(&legacy)?;
+    assert!(Target::automatic(&s.db.db)?.is_some());
+    s.peer_change(&json!({"op":"peers","action":"stop_auto","peer":"desk"}))?;
+    assert!(Target::automatic(&s.db.db)?.is_none());
+
+    greeting["capacity"]["tools"] =
+        json!({"ngspice":{"label":"ngspice 43","ticket":"a".repeat(32)}});
+    let changed = super::register(&s.db.db, "desk", &greeting)?.unwrap();
+    assert_ne!(changed, current);
+    s.peer_change(&allow)?;
+    assert!(Target::automatic(&s.db.db)?.is_none());
+    Ok(())
+}
+
+#[test]
 fn a_pinned_queue_survives_reconnect_but_never_an_upgrade_or_regrant() -> Result<()> {
     use crate::execution::Destination;
     let d = tempfile::tempdir()?;
@@ -100,7 +164,11 @@ fn a_pinned_queue_survives_reconnect_but_never_an_upgrade_or_regrant() -> Result
     let selection = card["selection"].as_str().unwrap();
     assert!(hub.select(&s.db, "one", false).is_err());
     let target = hub.select(&s.db, selection, false)?;
-    routing::permission(&s.db, "one", true)?;
+    assert!(routing::allow_automatic(
+        &s.db,
+        "one",
+        &stamp(&s.db, "one")?
+    )?);
     let automatic = Target::automatic(&s.db)?.unwrap();
     s.db.execute("INSERT INTO waiting(room,body) VALUES(1,'计算')", [])?;
     let message = s.db.last_insert_rowid();
@@ -151,9 +219,9 @@ fn a_pinned_queue_survives_reconnect_but_never_an_upgrade_or_regrant() -> Result
     let Target::Auto(tickets) = automatic else {
         panic!()
     };
-    routing::permission(db, "one", true)?;
-    assert!(hub.candidates(db, &tickets, 0)?.is_empty());
     let second = stamp(db, "one")?;
+    assert!(routing::allow_automatic(db, "one", &second)?);
+    assert!(hub.candidates(db, &tickets, 0)?.is_empty());
     greeting["python"] = json!("3.12.3");
     let third = super::register(db, "one", &greeting)?.unwrap();
     assert_ne!(second, third);
@@ -279,7 +347,11 @@ async fn exchange(outcome: Outcome, automatic: bool) -> Result<()> {
         let selection = card["selection"].as_str().unwrap();
         let selected = hub.select(&s.db, selection, false)?;
         let target = if automatic {
-            routing::permission(&s.db, "desk", true)?;
+            assert!(routing::allow_automatic(
+                &s.db,
+                "desk",
+                &stamp(&s.db, "desk")?
+            )?);
             Target::automatic(&s.db)?.unwrap()
         } else {
             selected.clone()
@@ -464,15 +536,17 @@ fn idle_seats_are_reserved_once_and_queued_work_cannot_gain_new_permission() -> 
     let _second = add_worker(&hub, db, "two", 1)?;
     let _third = add_worker(&hub, db, "three", 98)?;
     assert!(Target::automatic(db)?.is_none());
-    assert!(routing::permission(db, "missing", true).is_err());
-    routing::permission(db, "one", true)?;
-    assert!(routing::permission(db, "one", true).is_err());
-    routing::permission(db, "three", true)?;
+    let first_stamp = stamp(db, "one")?;
+    assert!(!routing::allow_automatic(db, "missing", &first_stamp)?);
+    assert!(!routing::allow_automatic(db, "two", &first_stamp)?);
+    assert!(routing::allow_automatic(db, "one", &first_stamp)?);
+    assert!(!routing::allow_automatic(db, "one", &first_stamp)?);
+    assert!(routing::allow_automatic(db, "three", &stamp(db, "three")?)?);
     let policy = Target::automatic(db)?.unwrap();
     db.execute("INSERT INTO waiting(room,body) VALUES(1,'a')", [])?;
     let message = db.last_insert_rowid();
     policy.queue(db, message)?;
-    routing::permission(db, "two", true)?;
+    assert!(routing::allow_automatic(db, "two", &stamp(db, "two")?)?);
     let queued = Target::queued(db, message)?.unwrap();
     assert_eq!(queued.caption(), "自动选择");
     let Target::Auto(ids) = &queued else { panic!() };
@@ -510,10 +584,10 @@ fn idle_seats_are_reserved_once_and_queued_work_cannot_gain_new_permission() -> 
         )
     };
     assert!(permitted()?);
-    routing::permission(db, "one", false)?;
+    routing::stop_automatic(db, "one")?;
     assert!(!permitted()?);
     drop(seat);
-    routing::permission(db, "one", true)?;
+    assert!(routing::allow_automatic(db, "one", &first_stamp)?);
     assert!(!permitted()?);
     assert!(hub.candidates(db, ids, 0)?.is_empty());
     db.execute("UPDATE devices SET revoked=1 WHERE id='one'", [])?;
@@ -536,7 +610,11 @@ async fn waiting_holds_no_seat_can_cancel_and_drains_in_order() -> Result<()> {
     let mut s = Store::open(d.path())?;
     let mut pool = Pool::default();
     let mut worker = add_worker(&pool.workers, &s.db, "one", 1)?;
-    routing::permission(&s.db, "one", true)?;
+    assert!(routing::allow_automatic(
+        &s.db,
+        "one",
+        &stamp(&s.db, "one")?
+    )?);
     let target = Target::automatic(&s.db)?.unwrap();
     let seq = s.begin_queued("t", "batch", None, Some(&target))?;
     let room = s.active;

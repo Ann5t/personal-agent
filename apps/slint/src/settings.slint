@@ -3,7 +3,7 @@ import {Ink} from "transcript.slint";
 import {Tool} from "chrome.slint";
 import {ReadingTrack} from "compose.slint";
 
-export struct Peer { code:string, name:string, online:bool, local:bool, platform:string, blocked:bool, last:string, executor:bool, automatic:bool, can-schedule:bool }
+export struct Peer { code:string, name:string, online:bool, local:bool, platform:string, blocked:bool, last:string, executor:bool, automatic:bool, can-schedule:bool, stamp:string }
 
 // On a phone settings temporarily take the reading surface. On a large
 // screen the same content stays near the center while the conversation waits.
@@ -70,7 +70,11 @@ export component Preferences inherits Rectangle {
         if root.invite {
             if field.text!="" {root.feedback="正在准备邀请…";root.action(root.worker?"invite_executor":"invite","",field.text);}
         }else{
-            root.action(root.page==5 ? (root.selected.automatic ? "stop_auto" : "allow_auto") : root.page==1 ? "name" : root.selected.blocked ? "enable" : "disable",root.selected.code,field.text);
+            if root.page==5 {
+                root.action(root.selected.automatic ? "stop_auto" : "allow_auto",root.selected.code,root.selected.stamp);
+            }else{
+                root.action(root.page==1 ? "name" : root.selected.blocked ? "enable" : "disable",root.selected.code,field.text);
+            }
             root.back();
         }
     }
@@ -228,6 +232,10 @@ export component Preferences inherits Rectangle {
                                 Text {text:peer.automatic?"可自动分配":"仅手动指定";overflow:elide;vertical-alignment:center;font-size:13px;color:Ink.dim;horizontal-stretch:1;}
                                 Tool {label:peer.automatic?"改为手动":"允许自动分配";muted:peer.automatic;quiet:true;selected:!peer.automatic;enabled:root.online;
                                     go=>{root.selected=peer;root.page=5;root.feedback="";keys.focus();}}
+                            }
+                            if peer.executor && !peer.blocked && !peer.can-schedule:Text {
+                                text:"请更新主服务或重新连接计算设备，再开启自动分配。";
+                                color:Ink.dim;wrap:word-wrap;font-size:13px;
                             }
                         }
                         Text {
