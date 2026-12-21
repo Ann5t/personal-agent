@@ -43,10 +43,14 @@ def reserve(db, data):
 
 
 def read_card(db, note, expected):
-    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='restore_review'").fetchone():
+    version = Path(__file__).with_name("preview-version").read_text("ascii").strip()
+    marker = db.execute("SELECT service,restore_review FROM runtime WHERE id=1").fetchone()
+    if not marker or marker[0] != version:
+        raise ValueError("对照测试仅适用于当前预览版")
+    if marker[1] is not None:
         raise ValueError("恢复副本还没有核对")
     entry = db.execute("""SELECT n.fingerprint,n.body,n.version,n.revision,n.project,t.prompt,e.service,e.model
-        FROM available_methods n JOIN turns t ON t.seq=n.turn CROSS JOIN method_environment e
+        FROM available_methods n JOIN turns t ON t.seq=n.turn CROSS JOIN runtime e
         WHERE n.id=? AND n.active=n.id AND n.policy IN ('trial','project')""", (note,)).fetchone()
     if not entry or entry[0] != expected or entry[7] != private_model.MODEL or entry[4] <= 0:
         raise ValueError("请在项目原对话选定试用版本，核对编号、版本校验值和服务配置")

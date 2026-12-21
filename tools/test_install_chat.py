@@ -36,7 +36,7 @@ class InstallChat(unittest.TestCase):
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode != 0, fail, result.stderr)
 
-    def test_updates_preserve_previous_version_and_user_content(self):
+    def test_replacement_keeps_only_current_binary_and_leaves_user_files_alone(self):
         draft = self.home / "PersonalAgent/client/draft"
         draft.parent.mkdir(parents=True)
         legacy = self.data / "applications/io.github.ann5t.personalagent.desktop"
@@ -50,9 +50,8 @@ class InstallChat(unittest.TestCase):
         self.install()
         self.install()
         self.assertEqual(self.app.read_text(), "next")
-        self.install("--rollback")
-        self.assertEqual(self.app.read_text(), self.first)
-        self.install("--rollback")
+        self.assertFalse((self.base / "previous").exists())
+        self.install("--rollback", fail=True)
         self.assertEqual(self.app.read_text(), "next")
         more = self.base / "other"
         more.write_text("keep")

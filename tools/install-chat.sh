@@ -3,11 +3,11 @@
 set -eu
 umask 077
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-[ "$#" -le 1 ] || fail "用法：sh install-chat.sh [--rollback | --uninstall]"
+[ "$#" -le 1 ] || fail "用法：sh install-chat.sh [--uninstall]"
 mode=${1-}
 case "$mode" in
     ''|--install) mode=--install ;;
-    --rollback|--uninstall) ;;
+    --uninstall) ;;
     *) fail "未知操作 $mode" ;;
 esac
 src=$(CDPATH='' cd -P -- "$(dirname -- "$0")" && pwd)
@@ -18,7 +18,7 @@ case "$data" in *'='*|*[[:cntrl:]]*) fail "桌面启动路径不能包含等号�
 base="$data/$id"
 menu="$data/applications/$id.desktop"
 app="$base/personal-agent-slint"
-old="$base/previous"
+
 if [ "$mode" = --install ]; then
     [ -s "$src/personal-agent-slint" ] && [ -s "$src/app.svg" ] || fail "请先完整解压客户端。"
     mkdir -p -- "$data/applications"
@@ -34,7 +34,7 @@ legal="$base/preview-licenses"
 if [ -L "$legal" ] || { [ -e "$legal" ] && { [ ! -d "$legal" ] || [ ! -f "$legal/.owned" ]; }; }; then
     fail "许可目录已被占用。"
 fi
-for file in "$legal/.owned" "$legal/LICENSE" "$legal/COPYING" "$legal/THIRD-PARTY.txt" "$base/.owned" "$app" "$old" "$base/app.svg" "$base/install-chat.sh" "$menu"; do
+for file in "$legal/.owned" "$legal/LICENSE" "$legal/COPYING" "$legal/THIRD-PARTY.txt" "$base/.owned" "$app" "$base/app.svg" "$base/install-chat.sh" "$menu"; do
     if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then
         fail "目标文件类型异常，未作更改。"
     fi
@@ -48,7 +48,7 @@ if [ "$mode" = --uninstall ]; then
         rm -f -- "$legal/COPYING" "$legal/LICENSE" "$legal/THIRD-PARTY.txt" "$legal/.owned"
         rmdir -- "$legal" 2>/dev/null || true
     fi
-    rm -f -- "$menu" "$app" "$old" "$base/app.svg" "$base/install-chat.sh" "$base/.owned"
+    rm -f -- "$menu" "$app" "$base/app.svg" "$base/install-chat.sh" "$base/.owned"
     rmdir -- "$base" 2>/dev/null || true
     echo "已卸载。配对信息、草稿与服务端数据已保留。"
     exit
@@ -58,30 +58,26 @@ stage=$(mktemp -d "$base/.stage.XXXXXXXX")
 entry=
 cleanup() {
     if [ -n "$entry" ]; then rm -f -- "$entry"; fi
-    rm -f -- "$stage/new" "$stage/old" "$stage/app.svg" "$stage/install-chat.sh"
+    rm -f -- "$stage/new" "$stage/app.svg" "$stage/install-chat.sh"
     rmdir -- "$stage" || true
 }
 trap cleanup EXIT
-if [ "$mode" = --rollback ]; then
-    [ -s "$old" ] && [ -s "$app" ] || fail "没有可以回退的版本。"
-    source="$old"
-else
-    source="$src/personal-agent-slint"
-    install -m 644 "$src/app.svg" "$stage/app.svg"
-    install -m 700 "$src/install-chat.sh" "$stage/install-chat.sh"
-    if [ -f "$src/COPYING" ]; then
-        mkdir -p -- "$legal"
-        printf '%s\n' "$id" >"$legal/.owned"
-        for name in LICENSE COPYING THIRD-PARTY.txt; do
-            install -m 600 "$src/$name" "$legal/$name"
-        done
-    fi
-    entry=$(mktemp "$data/applications/.$id.XXXXXXXX.desktop")
-    # GIO checks argv[0] before expanding %% to %. Use a fixed executable
-    # and pass our absolute path as a quoted argument, without a shell.
-    exe=$(printf '%s' "$app" | sed 's/["$`\\]/\\&/g; s/\\/\\\\/g; s/%/%%/g')
-    icon=$(printf '%s' "$base/app.svg" | sed 's/\\/\\\\/g')
-    cat >"$entry" <<EOF
+source="$src/personal-agent-slint"
+install -m 644 "$src/app.svg" "$stage/app.svg"
+install -m 700 "$src/install-chat.sh" "$stage/install-chat.sh"
+if [ -f "$src/COPYING" ]; then
+    mkdir -p -- "$legal"
+    printf '%s\n' "$id" >"$legal/.owned"
+    for name in LICENSE COPYING THIRD-PARTY.txt; do
+        install -m 600 "$src/$name" "$legal/$name"
+    done
+fi
+entry=$(mktemp "$data/applications/.$id.XXXXXXXX.desktop")
+# GIO checks argv[0] before expanding %% to %. Use a fixed executable
+# and pass our absolute path as a quoted argument, without a shell.
+exe=$(printf '%s' "$app" | sed 's/["$`\\]/\\&/g; s/\\/\\\\/g; s/%/%%/g')
+icon=$(printf '%s' "$base/app.svg" | sed 's/\\/\\\\/g')
+cat >"$entry" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Personal Agent Preview
@@ -94,23 +90,16 @@ Terminal=false
 Categories=Network;Chat;
 X-PersonalAgent=$id
 EOF
-    if command -v desktop-file-validate >/dev/null 2>&1; then
-        desktop-file-validate "$entry"
-    fi
+if command -v desktop-file-validate >/dev/null 2>&1; then
+    desktop-file-validate "$entry"
 fi
 install -m 700 "$source" "$stage/new"
 cmp -s "$source" "$stage/new" || fail "复制校验失败。"
-if [ -s "$app" ] && ! cmp -s "$stage/new" "$app"; then
-    install -m 700 "$app" "$stage/old"
-    mv -fT -- "$stage/old" "$old"
-fi
 mv -fT -- "$stage/new" "$app"
-if [ -n "$entry" ]; then
-    mv -fT -- "$stage/app.svg" "$base/app.svg"
-    mv -fT -- "$stage/install-chat.sh" "$base/install-chat.sh"
-    mv -fT -- "$entry" "$menu"
-    entry=
-fi
+mv -fT -- "$stage/app.svg" "$base/app.svg"
+mv -fT -- "$stage/install-chat.sh" "$base/install-chat.sh"
+mv -fT -- "$entry" "$menu"
+entry=
 if command -v fc-list >/dev/null 2>&1 && [ -z "$(fc-list :lang=zh family)" ]; then
     echo "未检测到中文字体。请先安装中文字体，如 Noto Sans CJK。" >&2
 fi

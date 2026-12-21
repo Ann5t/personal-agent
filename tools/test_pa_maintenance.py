@@ -1,4 +1,5 @@
 import sys
+import os
 import json
 from pathlib import Path
 import contextlib
@@ -6,12 +7,12 @@ import sqlite3
 import tempfile
 import unittest
 import subprocess
-from unittest.mock import patch
+
 
 if sys.platform != "linux":
     raise unittest.SkipTest("Linux service maintenance")
 
-import fcntl
+
 import pa_maintenance as pa
 
 
@@ -20,9 +21,11 @@ class InstalledCommands(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp) / "install space"
             exe = Path(temp) / "service"
-            exe.write_text("""#!/bin/sh
-printf '%s\\n' "$@" "${PA_MINERU_WORKER:-off}" "${PA_MINERU_PYTHON:-off}"
+            exe.write_text(f"""#!/bin/sh
+if [ "$1" = --version ]; then echo {pa.VERSION}; exit 0; fi
+printf '%s\\n' "$@" "${{PA_MINERU_WORKER:-off}}" "${{PA_MINERU_PYTHON:-off}}"
 """)
+            exe.chmod(0o700)
             (Path(temp) / "codex").symlink_to("/bin/false")
             script = Path(__file__).with_name("pa-server.sh")
             env = dict(HOME=temp, PATH=f"{temp}:/usr/bin:/bin", PA_SERVER_HOME=str(home))
@@ -46,369 +49,205 @@ printf '%s\\n' "$@" "${PA_MINERU_WORKER:-off}" "${PA_MINERU_PYTHON:-off}"
 
 
 class Recovery(unittest.TestCase):
+    """Use the shipping database creator, never a hand-written earlier schema."""
+
+    @classmethod
+    def setUpClass(cls):
+        root = Path(__file__).resolve().parents[1]
+        target = Path(os.environ.get("CARGO_TARGET_DIR", root / "target"))
+        cls.binary = Path(os.environ.get("PA_TEST_NATIVE_EXECUTOR", target / "debug/agent-chat-service"))
+        if not cls.binary.is_file():
+            subprocess.run(["cargo", "build", "--locked", "-p", "agent-chat-service"], cwd=root, check=True)
+        if subprocess.check_output([cls.binary, "--version"], text=True).strip() != pa.VERSION:
+            raise RuntimeError("Build the current service before testing maintenance")
+
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.base = Path(tmp.name)
-        self.snap = self.base / "snapshot"
-        self.target = self.base / "restored"
-        data = self.base / "data"
-        data.mkdir()
-        self.home = self.base / "codex"
-        self.session = Path("sessions/2026/12/17/rollout-2026-12-17T00-00-00-" + "a"*36 + ".jsonl")
-        source = self.home / self.session
-        source.parent.mkdir(parents=True)
-        source.write_text("model context")
-        source.with_name(source.name.replace("a"*36, "b"*36)).write_text("unrelated")
-        (self.home / "auth.json").write_text("excluded")
-        (data / "server.key").write_text("excluded")
-        db = sqlite3.connect(data / pa.DB)
-        self.addCleanup(db.close)
-        db.executescript("""
-          PRAGMA journal_mode=WAL;
-          PRAGMA user_version=3;
-          CREATE TABLE rooms(remote TEXT);
-          CREATE TABLE devices(id);
-          CREATE TABLE queued_targets(message,device,label,arch);
-          CREATE TABLE automatic_workers(device,ticket);
-          INSERT INTO automatic_workers VALUES(42,'sample-grant');
-          CREATE TABLE seen(device);
-          CREATE TABLE projects(id);
-          CREATE TABLE turns(seq);
-          CREATE TABLE assets(id);
-          CREATE TABLE parts(data BLOB);
-          INSERT INTO parts VALUES(X'00ff');
-          INSERT INTO devices VALUES(42);
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.base = self.root / "current"
+        self.path = self.base / "data" / pa.DB
+        self.snap = self.root / "snapshot"
+        self.target = self.root / "restored"
+        self.start(self.base)
+        self.seed("""
+            INSERT INTO projects VALUES(1,'光学');
+            INSERT INTO rooms(id,remote,title,project) VALUES(1,'ephemeral','验收',1);
+            INSERT INTO turns(seq,room,prompt,reply,state) VALUES(1,1,'继续','记录','complete');
+            INSERT INTO bindings VALUES(1,'ephemeral');
+            INSERT INTO devices VALUES('private-phone','phone',0,0);
         """)
-        db.execute("insert into rooms values(?)", ("a"*36,))
-        db.commit()
+
+    def start(self, base, works=True):
+        result = subprocess.run([self.binary, "--check-store", base / "data"], capture_output=True, timeout=10)
+        self.assertEqual(result.returncode == 0, works, result.stderr)
+        return result
+
+    def seed(self, sql):
+        with contextlib.closing(sqlite3.connect(self.path)) as db:
+            db.executescript(sql)
 
     def backup(self):
-        pa.backup(self.base, self.home, self.snap)
+        pa.backup(self.base, self.snap)
+        pa.verify(self.snap)
 
-    def test_lab_grants_and_dispatch_are_paused_on_portable_copies(self):
-        original = self.base / "data" / pa.DB
-        with contextlib.closing(sqlite3.connect(original)) as db:
-            db.executescript("""
-                CREATE TABLE lab_access(project,allowed,revision);
-                INSERT INTO lab_access VALUES(0,1,2);
-                CREATE TABLE experiments(state,rev,reason);
-                INSERT INTO experiments VALUES('running',2,''),('queued',2,''),('target',1,'');
-                CREATE TABLE trials(state,artifact);
-                INSERT INTO trials VALUES('running',''),('ok','保留已完成产物');
-            """)
-        self.backup()
-        pa.restore(self.snap, self.target)
-        for where in (self.snap / pa.DB, self.target / "data" / pa.DB):
-            with pa.database(where) as db:
-                self.assertEqual(db.execute("select allowed from lab_access").fetchone(), (0,))
-                self.assertEqual(db.execute("select state from experiments").fetchall(),
-                                 [("paused",), ("paused",), ("target",)])
-                self.assertEqual(db.execute("select * from trials").fetchall(),
-                                 [("unknown", ""), ("ok", "保留已完成产物")])
-        with pa.database(original) as db:
-            self.assertEqual(db.execute("select allowed from lab_access").fetchone(), (1,))
+    def assert_cleared(self, db, *tables):
+        for name in tables:
+            self.assertIsNone(db.execute(f"select 1 from {name} limit 1").fetchone(), name)
 
     def test_restored_data_require_current_review_and_lose_pending_authority(self):
-        with contextlib.closing(sqlite3.connect(self.base / "data" / pa.DB)) as db:
-            db.executescript("""
-                PRAGMA user_version=4;
-                INSERT INTO turns VALUES(2);
-                CREATE TABLE public_checks(id, state, token, device);
-                INSERT INTO public_checks VALUES(1,'approved','first','a'),(2,'sent','second','b'),
-                  (3,'complete','done','c'),(4,'pending','new',null);
-                CREATE TABLE automatic_queue(message,tickets);
-                INSERT INTO automatic_queue VALUES(3,'["old"]');
-                CREATE TABLE method_state(active,previous,policy,revision);
-                INSERT INTO method_state VALUES(4,3,'project',1);
-                CREATE TABLE old_removed(source,kind,uid);
-            """)
+        self.seed("""
+            INSERT INTO follows(project,allowed) VALUES(1,1);
+            INSERT INTO lab_access VALUES(1,1,7);
+            INSERT INTO experiments(project,turn,key,plan,origin,background,state)
+                VALUES(1,1,'key','{}','chat',0,'running');
+            INSERT INTO trials(experiment,step,state) VALUES(1,1,'running');
+            INSERT INTO work_items(room,project,source,watching,watcher) VALUES(1,1,1,1,'private-phone');
+            INSERT INTO work_steps(item,device,scope,source_revision,mode,state)
+                VALUES(1,'private-phone','test',1,'spare','queued');
+            INSERT INTO quota_policy VALUES('user',50,1);
+            INSERT INTO method_state(family,active,policy) VALUES(1,1,'trial');
+            INSERT INTO public_checks(project,room,turn,origin,scope,provider,term,address,reason,token,state)
+                VALUES(1,1,1,'chat',1,'wiki','q','','why','secret1','sent'),
+                      (1,1,1,'chat',1,'wiki','r','','why','secret2','pending');
+        """)
         self.backup()
         pa.restore(self.snap, self.target)
-        initial = pa.review_restore(self.base, self.target)
-        self.assertTrue(initial["current"])
-        with contextlib.closing(sqlite3.connect(self.base / "data" / pa.DB)) as db:
-            db.executescript("DELETE FROM turns; INSERT INTO old_removed VALUES('source','chat','private');")
-        with self.assertRaises(ValueError):
-            pa.review_restore(self.base, self.target, initial["code"])
-        review = pa.review_restore(self.base, self.target)
-        self.assertEqual(review["schema"], 4)
-        self.assertEqual(review["changes"]["turns"]["recovered_only"], 1)
-        self.assertEqual(review["changes"]["old_removed"]["current_only"], 1)
-        self.assertNotIn("private", json.dumps(review))
         with pa.database(self.target / "data" / pa.DB) as db:
+            schema = db.execute("pragma schema_version").fetchone()
             self.assertTrue(pa.pending(db))
-            self.assertEqual(db.execute("select state from public_checks order by id").fetchall(),
-                [("withdrawn",),("unknown",),("complete",),("withdrawn",)])
-            self.assertEqual(db.execute("select tickets from automatic_queue").fetchone()[0], "[]")
-            self.assertEqual(db.execute("select policy from method_state").fetchone()[0], "off")
+        self.assertIn(b"review-restore", self.start(self.target, False).stderr)
+        with self.assertRaises(ValueError):
+            pa.check_home(self.target)
+        before = pa.review_restore(self.base, self.target)
+        self.seed("INSERT INTO projects VALUES(2,'私密项目')")
+        with self.assertRaises(ValueError):
+            pa.review_restore(self.base, self.target, before["code"])
+        review = pa.review_restore(self.base, self.target)
+        self.assertEqual(review["changes"]["projects"]["current_only"], 1)
+        self.assertNotIn("私密项目", str(review))
         pa.review_restore(self.base, self.target, review["code"])
+        pa.check_home(self.target)
+        self.start(self.target)
         with pa.database(self.target / "data" / pa.DB) as db:
+            self.assertEqual(db.execute("pragma schema_version").fetchone(), schema)
             self.assertFalse(pa.pending(db))
-        with self.assertRaises(ValueError):
-            pa.review_restore(self.base, self.target, review["code"])
-
-    def test_scope_and_restore(self):
-        self.backup()
-        self.assertEqual(set(pa.verify(self.snap)), {pa.DB, str(self.session)})
-        pa.restore(self.snap, self.target)
-        self.assertEqual((self.target / "codex" / self.session).read_text(), "model context")
-        with pa.database(self.target / "data" / pa.DB) as db:
-            self.assertEqual(db.execute("select * from devices").fetchall(), [])
-            self.assertEqual(db.execute("select * from automatic_workers").fetchall(), [])
-            self.assertEqual(db.execute("select * from parts").fetchone()[0], b"\0\xff")
-        with self.assertRaises(ValueError):
-            pa.restore(self.snap, self.target)
-
-    def test_push_material_is_local_and_unread_history_survives(self):
-        keydir = self.base / "credentials"
-        keydir.mkdir()
-        (keydir / "harmony-push.json").write_text("test-private-marker")
-        (self.base / "data/push-targets.sqlite3").write_text("test-private-device")
-        with contextlib.closing(sqlite3.connect(self.base / "data" / pa.DB)) as db:
-            db.executescript("""
-                CREATE TABLE push_dispatch(seq, ticket);
-                INSERT INTO push_dispatch VALUES(17,'test-private-ticket');
-                CREATE TABLE attention(seq);
-                INSERT INTO attention VALUES(17);
-            """)
-        self.backup()
-        with pa.database(self.base / "data" / pa.DB) as original:
-            self.assertEqual(original.execute("SELECT count(*) FROM push_dispatch").fetchone(), (1,))
-        self.assertEqual(set(pa.verify(self.snap)), {pa.DB, str(self.session)})
-        self.assertFalse(any(b"test-private-" in p.read_bytes() for p in self.snap.rglob("*") if p.is_file()))
-        pa.restore(self.snap, self.target)
-        with pa.database(self.target / "data" / pa.DB) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM push_dispatch").fetchone(), (0,))
-            self.assertEqual(db.execute("SELECT seq FROM attention").fetchone(), (17,))
-
-    def test_backup_keeps_confirmed_history_without_uploads_or_device_ids(self):
-        with contextlib.closing(sqlite3.connect(self.base / "data" / pa.DB)) as db:
-            db.executescript("""
-                CREATE TABLE old_packs(id,device,phase);
-                CREATE TABLE old_parts(pack,data);
-                CREATE TABLE old_bytes(digest,data);
-                CREATE TABLE old_data(pack,digest,body);
-                INSERT INTO old_packs VALUES(1,'private-old-a','ready'),(2,'private-old-b','review'),
-                (3,'private-old-c','read'),(4,'private-old-d','parts');
-                INSERT INTO old_parts VALUES(3,'private-old-content'),(4,'private-old-parts');
-                INSERT INTO old_bytes VALUES('a','keep bytes'),('b','private-old-bytes');
-                INSERT INTO old_data VALUES(1,'a','approved'),(2,'b','private-old-preview'),
-                (3,'a','private-old-also');
-            """)
-        self.backup()
-        pa.restore(self.snap, self.target)
-        for db_path in (self.snap / pa.DB, self.target / "data" / pa.DB):
-            self.assertNotIn(b"private-old", db_path.read_bytes())
-            with pa.database(db_path, True) as db:
-                self.assertEqual(db.execute("select body from old_data").fetchall(), [("approved",)])
-                self.assertEqual(db.execute("select data from old_bytes").fetchall(), [("keep bytes",)])
-        with pa.database(self.base / "data" / pa.DB) as db:
-            self.assertEqual(db.execute("select count(*) from old_packs").fetchone(), (4,))
-
-    def test_drafts_and_incomplete_uploads_never_leave_the_source(self):
-        with contextlib.closing(sqlite3.connect(self.base / "data" / pa.DB)) as db:
-            db.executescript("""
-                alter table assets add column room;
-                alter table assets add column turn;
-                alter table assets add column kind;
-                alter table parts add column asset;
-                create table drafts_owner(asset,device);
-                create table uploads(asset,device,digest);
-                create table passages(asset,body);
-                insert into assets values(1,2,7,'text'),(2,null,null,'text'),
-                    (3,2,null,'text'),(4,null,null,'loading'),(5,0,null,'indexing');
-                insert into drafts_owner values(1,42),(3,42),(5,42);
-                insert into parts values('sent',1),('shared',2),('private-draft',3),
-                    ('private-upload',4),('private-unindexed',5);
-                insert into uploads values(2,42,'keep-digest'),(4,42,'private-digest');
-                insert into passages values(3,'private-index');
-            """)
-        self.backup()
-        pa.restore(self.snap, self.target)
-        for file in (self.snap / pa.DB, self.target / "data" / pa.DB):
-            with pa.database(file) as db:
-                self.assertEqual(db.execute("select id from assets order by id").fetchall(), [(1,), (2,)])
-                self.assertEqual(db.execute("select data from parts where asset is not null order by asset").fetchall(),
-                                 [("sent",), ("shared",)])
-                self.assertEqual(db.execute("select device,digest from uploads").fetchall(), [("", "keep-digest")])
-            self.assertNotIn(b"private-", file.read_bytes())
-        with pa.database(self.base / "data" / pa.DB) as db:
-            self.assertEqual(db.execute("select count(*) from assets").fetchone(), (5,))
-            self.assertEqual(db.execute("select count(*) from drafts_owner").fetchone(), (3,))
+            self.assert_cleared(db, "devices", "bindings", "quota_policy", "quota_workers")
+            self.assertEqual(db.execute("select busy,book from quota_runtime").fetchall(), [(1, "{}")])
+            self.assertEqual(db.execute("select allowed from lab_access").fetchone(), (0,))
+            self.assertEqual(db.execute("select sum(allowed) from follows").fetchone(), (0,))
+            self.assertEqual(db.execute("select state from experiments").fetchone(), ("paused",))
+            self.assertEqual(db.execute("select state from trials").fetchone(), ("unknown",))
+            self.assertEqual(db.execute("select watching,watcher from work_items").fetchone(), (0, ""))
+            self.assertEqual(db.execute("select state,device from work_steps").fetchone(), ("interrupted",""))
+            self.assertEqual(db.execute("select active,policy from method_state").fetchone(), (0, "off"))
+            self.assertEqual(db.execute("select state from public_checks order by id").fetchall(),
+                             [("unknown",), ("withdrawn",)])
+            self.assertEqual(db.execute("select prompt from turns").fetchone(), ("继续",))
+        with pa.database(self.path) as db:
+            self.assertEqual(db.execute("select state from experiments").fetchone(), ("running",))
+            self.assertEqual(db.execute("select id from devices").fetchone(), ("private-phone",))
 
     def test_accepted_reply_keeps_its_own_files_but_not_drafts_or_device_authority(self):
-        original = self.base / "data" / pa.DB
-        with contextlib.closing(sqlite3.connect(original)) as db:
-            db.executescript("""
-                alter table assets add column room;
-                alter table assets add column turn;
-                alter table assets add column kind;
-                alter table parts add column asset;
-                create table drafts_owner(asset,device);
-                create table uploads(asset,device,digest);
-                create table reply_files(asset primary key,message);
-                create table waiting(id primary key,room,body);
-                create table discovery_receipts(message,device,request);
-                insert into waiting values(10,2,'read the attachment'),(11,2,'follow-up');
-                insert into discovery_receipts values(10,42,'private-request');
-                insert into assets values(1,2,null,'text'),(2,2,null,'original'),
-                    (3,2,null,'text'),(4,3,null,'text'),(5,2,null,'loading'),(6,2,null,'text');
-                insert into drafts_owner values(1,42),(2,42),(3,42);
-                insert into reply_files values(1,10),(2,10),(4,11),(5,10),(6,12);
-                insert into parts values('part-a',1),('part-b',2),('private-draft',3),
-                    ('private-wrong-room',4),('private-upload',5),('private-orphan',6);
-                insert into uploads values(2,42,'keep-digest'),(4,42,'private-digest');
-            """)
+        self.seed("""
+            INSERT INTO assets(id,project,room,turn,name,kind) VALUES
+              (1,1,NULL,NULL,'shared','text'),(2,1,1,NULL,'draft','text'),
+              (3,1,1,1,'sent','text'),(4,1,NULL,NULL,'partial','loading'),
+              (5,1,1,NULL,'pending','text');
+            INSERT INTO parts(asset,data) SELECT id,cast(name AS blob) FROM assets;
+            INSERT INTO uploads SELECT id,'private-phone','digest-'||id FROM assets;
+            INSERT INTO drafts_owner SELECT id,'private-phone' FROM assets WHERE room=1;
+            INSERT INTO waiting(id,room,body) VALUES(1,1,'等我确认');
+            INSERT INTO reply_files VALUES(5,1),(2,999);
+            INSERT INTO discovery_receipts(device,request,signature,room,project,message)
+                VALUES('private-phone','request','proof',1,1,1);
+            INSERT INTO automatic_queue VALUES(1,'["token"]');
+            INSERT INTO queued_targets VALUES(1,'peer','test','cpu','grant');
+            INSERT INTO attention(room,seq,kind,destination) VALUES(1,1,'result','private-phone');
+            INSERT INTO push_dispatch(seq,device,ticket,status) VALUES(1,'private-phone','ticket','waiting');
+        """)
         self.backup()
-        pa.restore(self.snap, self.target)
-        for file in (self.snap / pa.DB, self.target / "data" / pa.DB):
-            with pa.database(file) as db:
-                self.assertEqual(db.execute("select id from assets order by id").fetchall(), [(1,), (2,)])
-                self.assertEqual(db.execute("select * from reply_files order by asset").fetchall(), [(1,10), (2,10)])
-                self.assertEqual(db.execute("select data from parts where asset is not null order by asset").fetchall(),
-                                 [("part-a",), ("part-b",)])
-                self.assertEqual(db.execute("select device,digest from uploads").fetchall(), [("", "keep-digest")])
-                self.assertEqual(db.execute("select count(*) from waiting").fetchone(), (2,))
-                for table in ("discovery_receipts", "drafts_owner", "devices"):
-                    self.assertFalse(db.execute(f"select 1 from {table}").fetchall())
-            self.assertNotIn(b"private-", file.read_bytes())
-        with pa.database(original) as db:
-            self.assertEqual(db.execute("select count(*) from assets").fetchone(), (6,))
-            self.assertEqual(db.execute("select count(*) from reply_files").fetchone(), (5,))
+        with pa.database(self.snap / pa.DB, True) as db:
+            self.assertEqual(db.execute("select asset from parts order by asset").fetchall(), [(1,), (3,), (5,)])
+            self.assertEqual(db.execute("select * from reply_files").fetchall(), [(5,1)])
+            self.assertEqual(db.execute("select distinct device from uploads").fetchall(), [("",)])
+            self.assertEqual(db.execute("select tickets from automatic_queue").fetchone(), ("[]",))
+            self.assertNotEqual(db.execute("select stamp from queued_targets").fetchone(), ("grant",))
+            self.assertEqual(db.execute("select destination,delivered is not null from attention").fetchone(), (None,1))
+            self.assert_cleared(db, "drafts_owner", "discovery_receipts", "push_dispatch", "devices")
+        self.assertNotIn(b"private-phone", (self.snap / pa.DB).read_bytes())
+        with pa.database(self.path) as db:
+            self.assertEqual(db.execute("select count(*) from assets").fetchone(), (5,))
 
-    def test_restore_also_cleans_legacy_snapshots_and_pauses_each_external_job(self):
+    def test_no_stale_model_files_incomplete_imports_or_automatic_requests(self):
+        history = self.base / "codex/sessions/2026/12/21"
+        history.mkdir(parents=True)
+        (history / "rollout-2026-12-21T10-20-30-00000000-0000-0000-0000-000000000000.jsonl").write_text("old")
+        self.seed("""
+            INSERT INTO old_packs(id,device,sha,phase) VALUES
+              (1,'private-phone','one','ready'),(2,'private-phone','two','read');
+            INSERT INTO old_parts(pack,data) VALUES(2,x'ffee');
+            INSERT INTO old_data(id,pack,source,kind,uid,revision,project,chat,ordinal,selected,title,body,
+              stamp,role,state,node,parent,original,digest,size,hint)
+              SELECT id,id,'src','file','uid'||id,'v','','',0,0,'','','','','','','','',sha,2,0 FROM old_packs;
+            INSERT INTO old_bytes VALUES('one',0,x'aaaa'),('two',0,x'bbbb');
+            INSERT INTO assets(id,project,name,kind) VALUES(1,1,'url','text'),(2,1,'notes','text');
+            INSERT INTO source_tasks(asset,source,state) VALUES(1,'url','extract'),(2,'document','review');
+            INSERT INTO conversions(pdf,running,status) VALUES(2,1,'queued');
+        """)
         self.backup()
-        file = self.snap / pa.DB
-        with contextlib.closing(sqlite3.connect(file)) as db:
-            db.executescript("""
-                alter table assets add column room;
-                alter table assets add column turn;
-                alter table assets add column kind;
-                alter table parts add column asset;
-                insert into assets values(1,1,null,'original'),(2,null,null,'processing');
-                insert into parts values('legacy-private-draft',1);
-                create table follows(project integer primary key,allowed,revision default 1);
-                insert into projects values(7),(9);
-                insert into follows values(0,1,4),(7,1,3);
-                create table exploration(project);
-                insert into exploration values(7);
-                create table discovery_failures(project);
-                insert into discovery_failures values(0);
-                create table source_tasks(asset,state);
-                insert into source_tasks values(2,'extract'),(3,'review'),(4,'done');
-                create table conversions(running,status);
-                insert into conversions values(1,'queued'),(0,'done');
-            """)
-        manifest = self.snap / "manifest.json"
-        meta = json.loads(manifest.read_text())
-        meta["files"][pa.DB] = pa.digest(file)
-        manifest.write_text(json.dumps(meta))
-        pa.restore(self.snap, self.target)
-        recovered = self.target / "data" / pa.DB
-        self.assertNotIn(b"legacy-private-draft", recovered.read_bytes())
-        with pa.database(recovered) as db:
-            self.assertEqual(db.execute("select * from follows order by project").fetchall(),
-                             [(0, 0, 5), (7, 0, 4), (9, 0, 1)])
-            for table in ("exploration", "discovery_failures"):
-                self.assertEqual(db.execute(f"select * from {table}").fetchall(), [])
+        self.assertEqual({p.name for p in self.snap.iterdir()}, {pa.DB, "manifest.json"})
+        with pa.database(self.snap / pa.DB, True) as db:
+            self.assertEqual(db.execute("select phase,device from old_packs").fetchall(), [("ready","backup-1")])
+            self.assertEqual(db.execute("select digest from old_bytes").fetchall(), [("one",)])
+            self.assert_cleared(db, "old_parts")
             self.assertEqual(db.execute("select state from source_tasks order by asset").fetchall(),
-                             [("unreadable",), ("indexed",), ("done",)])
-            self.assertEqual(db.execute("select sum(running) from conversions").fetchone(), (0,))
-        pa.verify(self.snap)
-        self.assertIn(b"legacy-private-draft", file.read_bytes())
+                             [("unreadable",), ("indexed",)])
+            self.assertEqual(db.execute("select running from conversions").fetchone(), (0,))
 
-    def test_no_overwrite_or_partial_restore(self):
+    def test_reject_other_releases_even_when_the_schema_matches(self):
         self.backup()
-        with self.assertRaises(ValueError):
-            self.backup()
-        (self.snap / pa.DB).write_bytes(b"corrupted")
+        meta = self.snap / "manifest.json"
+        original = json.loads(meta.read_text())
+        for bad in (dict(original, preview="other"), {"format": 1, "files": {pa.DB: original["sha256"]}}):
+            meta.write_text(json.dumps(bad))
+            with self.assertRaises(ValueError):
+                pa.restore(self.snap, self.target)
+            self.assertFalse(self.target.exists())
+        with contextlib.closing(sqlite3.connect(self.snap / pa.DB)) as db:
+            db.executescript("update runtime set service='other'")
+        meta.write_text(json.dumps(dict(original, sha256=pa.digest(self.snap / pa.DB))))
         with self.assertRaises(ValueError):
             pa.restore(self.snap, self.target)
         self.assertFalse(self.target.exists())
 
-    def test_missing_context(self):
-        (self.home / self.session).unlink()
+    def test_refuse_old_database_without_mutation(self):
+        for schema in (0,3,4,99):
+            self.seed(f"pragma user_version={schema}")
+            before = pa.digest(self.path)
+            with self.assertRaises(ValueError):
+                self.backup()
+            self.assertEqual(pa.digest(self.path), before)
+            self.assertFalse(self.snap.exists())
+
+    def test_running_process_overwrite_traversal_and_partial_restore_are_refused(self):
+        with pa.stopped(self.base), self.assertRaises(BlockingIOError):
+            self.backup()
+        self.backup()
         with self.assertRaises(ValueError):
             self.backup()
-        self.assertFalse(self.snap.exists())
-
-    def test_only_bound_sessions_are_required_and_copied(self):
-        with contextlib.closing(sqlite3.connect(self.base / "data" / pa.DB)) as db:
-            db.executescript("""
-              ALTER TABLE rooms ADD COLUMN id INTEGER;
-              UPDATE rooms SET id=1;
-              CREATE TABLE bindings(room INTEGER PRIMARY KEY, remote TEXT);
-              INSERT INTO bindings SELECT id,remote FROM rooms;
-              INSERT INTO rooms VALUES('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',2);
-              INSERT INTO rooms VALUES('local-import',3);
-              INSERT INTO turns VALUES(9);
-            """)
-        self.backup()
-        self.assertEqual(set(pa.verify(self.snap)), {pa.DB, str(self.session)})
-        pa.restore(self.snap, self.target)
-        with pa.database(self.target / "data" / pa.DB) as db:
-            self.assertEqual(db.execute("select count(*) from rooms").fetchone(), (3,))
-            self.assertEqual(db.execute("select * from turns").fetchall(), [(9,)])
-        (self.home / self.session).unlink()
         with self.assertRaises(ValueError):
-            pa.backup(self.base,self.home,self.base / "incomplete")
-
-    def test_running(self):
-        with (self.base / "data/chat.lock").open("wb") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            with self.assertRaises(BlockingIOError):
-                self.backup()
-
-    def test_reject_traversal(self):
-        self.backup()
-        m = self.snap / "manifest.json"
-        value = json.loads(m.read_text())
-        value["files"]["../secret"] = "unknown"
-        m.write_text(json.dumps(value))
+            pa.restore(self.snap, self.base)
+        extra = self.snap / "extra"
+        extra.symlink_to(self.path)
         with self.assertRaises(ValueError):
             pa.verify(self.snap)
-
-    def test_rollback_cannot_revive_waiting_tasks(self):
-        with contextlib.closing(sqlite3.connect(self.base / "data" / pa.DB)) as db:
-            db.executescript("create table waiting(id); insert into waiting values(4)")
-        candidate = self.base / "bin-41"
-        candidate.mkdir()
-        current = self.base / "bin"
-        current.mkdir()
-        (current / "version").write_text("new")
-        binary = candidate / "agent-chat-service"
-        binary.write_text("#!/bin/sh\necho store ok\n")
-        binary.chmod(0o700)
-        pa.backup(self.base, self.home, self.base / "backup-41")
-        with self.assertRaisesRegex(ValueError, "auto-run queued tasks"):
-            pa.rollback(self.base, self.home, "41")
-        self.assertEqual((current / "version").read_text(), "new")
-        (candidate / "queue-policy").write_text("explicit-resume-1\n")
-        pa.rollback(self.base, self.home, "41")
-        self.assertTrue((current / "agent-chat-service").is_file())
-        with pa.database(self.base / "data" / pa.DB) as db:
-            self.assertEqual(db.execute("select * from waiting").fetchall(), [(4,)])
-
-    def test_trial_checks_full_store_without_changing_live_devices(self):
-        candidate = self.base / "trial"
-        candidate.mkdir()
-        with self.assertRaisesRegex(ValueError, "migration check failed"):
-            def fail(command, **kwargs):
-                with contextlib.closing(sqlite3.connect(command[-1] / pa.DB)) as db:
-                    self.assertEqual(db.execute("select id from devices").fetchall(), [(42,)])
-                    db.executescript("delete from devices")
-                return subprocess.CompletedProcess(command, 1, stdout=b"")
-
-            with patch("pa_maintenance.subprocess.run", side_effect=fail):
-                pa.check_candidate(self.base, self.home, candidate, "19", candidate)
-        self.assertFalse((self.base / "backup-19").exists())
-        with pa.database(self.base / "data" / pa.DB) as db:
-            self.assertEqual(db.execute("select id from devices").fetchall(), [(42,)])
-
-    def test_reject_future_version(self):
-        db = sqlite3.connect(self.base / "data" / pa.DB)
-        db.execute("pragma user_version=99")
-        db.close()
+        extra.unlink()
+        (self.snap / pa.DB).write_bytes(b"corrupt")
         with self.assertRaises(ValueError):
-            self.backup()
+            pa.restore(self.snap, self.target)
+        self.assertFalse(self.target.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

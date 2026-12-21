@@ -1,4 +1,5 @@
 import argparse
+import subprocess
 import sys
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ from chat_link import connect
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
+PREVIEW = Path(__file__).with_name("preview-version").read_text("ascii").strip()
 
 
 def remote(alias):
@@ -23,16 +25,23 @@ def remote(alias):
         "-oServerAliveInterval=10",
         "-oServerAliveCountMax=3",
         alias,
-        "agent-chat-service --stdio",
+        "agent-chat-service",
     ]
     return cmd
 
 
-def linux_command(service, directory=None):
+def linux_command(service):
     return ["wsl.exe", "-e", "sh", "-lc",
             'export CODEX_HOME="$HOME/.local/share/pa-test/login"; '
             'export PATH="$HOME/.local/share/pa-test/bin:$PATH"; '
-            'exec "$@"', "pa", service, "--stdio"] + ([directory] if directory else [])
+            'exec "$@"', "pa", service]
+
+
+def require_preview(command, env):
+    result = subprocess.run([*command, "--version"], env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, check=True, timeout=20)
+    if result.stdout.strip() != PREVIEW.encode("ascii"):
+        raise SystemExit(f"请重新构建同版客户端和服务端（{PREVIEW}）。")
 
 
 def main():
@@ -49,26 +58,32 @@ def main():
     env = os.environ.copy()
     for name in ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"):
         env.pop(name, None)
+    directory = None
     if args.wsl:
         if not args.wsl.startswith("/") or (args.wsl_dir and not args.wsl_dir.startswith("/")):
             parser.error("Use absolute Linux paths")
-        cmd = linux_command(args.wsl, args.wsl_dir)
+        service = linux_command(args.wsl)
+        directory = args.wsl_dir
     elif args.ssh:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", args.ssh):
             parser.error("Specify a configured SSH host alias")
-        cmd = remote(args.ssh)
+        service = remote(args.ssh)
     else:
-        data = args.data_dir.resolve()
-        home = data / "model"
+        root = args.data_dir.resolve() / PREVIEW
+        directory = str(root / "data")
+        home = root / "model"
         home.mkdir(parents=True, exist_ok=True, mode=0o700)
         env["CODEX_HOME"] = str(home)
         env.setdefault("PA_MEDIA_PYTHON", sys.executable)
         env.setdefault("PA_MEDIA_WORKER", str(ROOT / "tools" / "media_job.py"))
         env.setdefault("PA_MINERU_PYTHON", sys.executable)
         env.setdefault("PA_MINERU_WORKER", str(ROOT / "tools" / "mineru_job.py"))
-        cmd = [str(ROOT / "target/debug" / ("agent-chat-service" + EXE)), "--stdio", str(data)]
+        service = [str(ROOT / "target/debug" / ("agent-chat-service" + EXE))]
+    require_preview([ui], env)
+    require_preview(service, env)
+    cmd = [*service, "--stdio"] + ([directory] if directory else [])
     identity = hashlib.sha256(repr((cmd, args.device)).encode()).hexdigest()
-    profile = Path.home() / ".personal-agent" / "clients" / identity
+    profile = Path.home() / ".personal-agent" / "clients" / PREVIEW / identity
     return connect(cmd, ui, profile, env)
 
 

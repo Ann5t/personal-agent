@@ -3,9 +3,9 @@ set -eu
 umask 077
 case "$0" in /*) file=$0 ;; *) file=$PWD/$0 ;; esac
 case "${1:---install}" in
-    --install|--uninstall|--rollback) [ "$#" -le 1 ] || exit 2 ;;
+    --install|--uninstall) [ "$#" -le 1 ] || exit 2 ;;
     --extract) [ "$#" -eq 2 ] || exit 2 ;;
-    *) printf '用法  sh %s [--install | --rollback | --uninstall | --extract 新目录]\n' "$0" >&2; exit 2 ;;
+    *) printf '用法  sh %s [--install | --uninstall | --extract 新目录]\n' "$0" >&2; exit 2 ;;
 esac
 stage=$(mktemp -d "${TMPDIR:-/tmp}/pa-client.XXXXXXXX")
 cleanup() {

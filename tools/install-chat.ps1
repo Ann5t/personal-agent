@@ -1,19 +1,18 @@
 [CmdletBinding()]
 param(
     [string]$Destination = (Join-Path $env:LOCALAPPDATA 'Programs\PersonalAgentPreview'),
-    [switch]$Rollback,
     [switch]$Uninstall,
     [switch]$NoShortcut
 )
 $ErrorActionPreference = 'Stop'
-if ($Rollback -and $Uninstall) { throw 'Choose rollback or uninstall.' }
+
 $root = [IO.Path]::GetFullPath($Destination)
-if (!$Rollback -and !$Uninstall) { [IO.Directory]::CreateDirectory($root) | Out-Null }
+if (!$Uninstall) { [IO.Directory]::CreateDirectory($root) | Out-Null }
 $current = Join-Path $root 'PersonalAgent.exe'
-$previous = Join-Path $root 'PersonalAgent.previous.exe'
+
 $marker = Join-Path $root '.pa-installed'
 $docs = @('LICENSE','COPYING','THIRD-PARTY.txt')
-$owned = @([IO.Path]::GetFileName($current),[IO.Path]::GetFileName($previous)) + $docs
+$owned = @([IO.Path]::GetFileName($current)) + $docs
 $known = @{}
 foreach ($path in (@($root,$marker) + @($owned | ForEach-Object { Join-Path $root $_ }))) {
     if ((Test-Path -LiteralPath $path) -and
@@ -23,13 +22,13 @@ foreach ($path in (@($root,$marker) + @($owned | ForEach-Object { Join-Path $roo
 }
 if ([IO.File]::Exists($marker)) {
     foreach ($line in [IO.File]::ReadAllLines($marker)) {
-        if ($line -notmatch '^([A-Fa-f0-9]{64})(?:  (.+))?$') {throw 'Invalid installation record.'}
-        $name = if ($Matches[2]) {$Matches[2]} else {'PersonalAgent.exe'}
+        if ($line -notmatch '^([A-Fa-f0-9]{64})  (.+)$') {throw 'Invalid installation record.'}
+        $name = $Matches[2]
         if ($owned -notcontains $name -or $known.ContainsKey($name)) {throw 'Unexpected installation record.'}
         $known[$name] = $Matches[1]
     }
 }
-if (($Uninstall -or $Rollback) -and !$known.ContainsKey('PersonalAgent.exe')) {throw 'No managed preview installed.'}
+if ($Uninstall -and !$known.ContainsKey('PersonalAgent.exe')) {throw 'No managed preview installed.'}
 foreach ($name in $owned) {
     $path = Join-Path $root $name
     if (Test-Path -LiteralPath $path) {
@@ -57,8 +56,8 @@ if ($Uninstall) {
     Write-Output 'Preview removed. Pairings and drafts retained.'
     return
 }
-$source = if ($Rollback) { $previous } else { Join-Path $PSScriptRoot 'PersonalAgent.exe' }
-if (![IO.File]::Exists($source)) { throw 'Missing installer payload or previous build.' }
+$source = Join-Path $PSScriptRoot 'PersonalAgent.exe'
+if (![IO.File]::Exists($source)) { throw 'Missing installer payload.' }
 $stage = Join-Path $root ([Guid]::NewGuid().ToString('N') + '.tmp')
 try {
     [IO.File]::Copy($source,$stage)
@@ -66,16 +65,14 @@ try {
     if ((Get-FileHash -LiteralPath $stage -Algorithm SHA256).Hash -ne $expected) { throw 'Copy verification failed.' }
     if ([IO.File]::Exists($current)) {
         if ((Get-FileHash -LiteralPath $current -Algorithm SHA256).Hash -ne $expected) {
-            [IO.File]::Replace($stage,$current,$previous)
+            [IO.File]::Replace($stage,$current,[NullString]::Value)
         }
     } else {
         [IO.File]::Move($stage,$current)
     }
-    if (!$Rollback) {
-        foreach ($name in $docs) {
-            $notice = Join-Path $PSScriptRoot $name
-            if ([IO.File]::Exists($notice)) {[IO.File]::Copy($notice,(Join-Path $root $name),$true)}
-        }
+    foreach ($name in $docs) {
+        $notice = Join-Path $PSScriptRoot $name
+        if ([IO.File]::Exists($notice)) {[IO.File]::Copy($notice,(Join-Path $root $name),$true)}
     }
     $records = foreach ($name in $owned) {
         $path = Join-Path $root $name

@@ -3,8 +3,42 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from chat_link import Cache
+import run_chat
+
+
+class DevelopmentLauncher(unittest.TestCase):
+    def test_fresh_store_does_not_open_a_login_or_other_releases_cache(self):
+        with TemporaryDirectory() as root, patch.object(Path, "home", return_value=Path(root)), \
+                patch("sys.argv", ["run_chat", "--data-dir", root]), \
+                patch("run_chat.subprocess.run") as check, patch("run_chat.connect") as connect:
+            check.return_value.stdout = (run_chat.PREVIEW + "\r\n").encode()
+            run_chat.main()
+            service, ui, profile, env = connect.call_args.args
+            here = Path(root).resolve() / run_chat.PREVIEW
+            self.assertEqual(Path(env["CODEX_HOME"]), here / "model")
+            self.assertTrue((here / "model").is_dir())
+            self.assertEqual(service[-2:], ["--stdio", str(here / "data")])
+            self.assertFalse((here / "data").exists())
+            self.assertEqual(profile.parent, Path(root) / ".personal-agent/clients" / run_chat.PREVIEW)
+            self.assertEqual(check.call_args_list[0].args[0], [ui, "--version"])
+            self.assertEqual(check.call_args_list[1].args[0], [service[0], "--version"])
+
+    def test_remote_version_failure_stops_before_loading_any_cache(self):
+        for option, target in [("--ssh", "dev"), ("--wsl", "/tmp/service")]:
+            with patch("sys.argv", ["run_chat", option, target]), \
+                    patch("run_chat.subprocess.run") as check, patch("run_chat.connect") as connect:
+                check.side_effect = [
+                    run_chat.subprocess.CompletedProcess([], 0, run_chat.PREVIEW.encode()),
+                    run_chat.subprocess.CompletedProcess([], 0, b"other-preview"),
+                ]
+                with self.assertRaisesRegex(SystemExit, "同版"):
+                    run_chat.main()
+                connect.assert_not_called()
+                self.assertEqual(check.call_args.args[0][-1], "--version")
+                self.assertNotIn("--stdio", check.call_args.args[0])
 
 
 class CacheTest(unittest.TestCase):

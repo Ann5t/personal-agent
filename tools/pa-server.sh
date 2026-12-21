@@ -1,7 +1,13 @@
 #!/bin/sh
 set -eu
 umask 077
-base=${PA_SERVER_HOME:-"$HOME/.local/share/personal-agent"}
+package=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+version=$(cat "$package/preview-version")
+base=${PA_SERVER_HOME:-"$HOME/.local/share/personal-agent/$version"}
+if [ "${1:-}" != install ] && [ "$(cat "$base/bin/preview-version" 2>/dev/null || :)" != "$version" ]; then
+    echo "请先把预览版 $version 安装到空目录。" >&2
+    exit 1
+fi
 export CODEX_HOME="${PA_CODEX_HOME:-$base/codex}"
 db="$base/data"
 app="$base/bin/agent-chat-service"
@@ -14,8 +20,7 @@ if [ -f "$base/bin/bench_job.py" ]; then
 fi
 case "${1:-}" in
  tools-check) exec /usr/bin/python3 -IB "$base/bin/bench_job.py" --check ;;
- upgrade)
-    exec python3 -B "$(dirname "$0")/pa_maintenance.py" upgrade "$base" "$(dirname "$0")" ;;
+
  window-check) exec /usr/bin/python3 -IB "$base/bin/window_job.py" --check ;;
  history)
     shift
@@ -26,16 +31,21 @@ case "${1:-}" in
  trace)
     shift
     exec python3 -B "$base/bin/task_trace.py" "$base" "$@" ;;
- backup|verify|restore|review-restore|accept-restore|doctor|rollback)
+ backup|verify|restore|review-restore|accept-restore|doctor)
     mode=$1
     shift
     exec python3 -B "$base/bin/pa_maintenance.py" "$mode" "$base" "$@" ;;
  install)
-    if [ -e "$app" ]; then echo "Existing installation: use upgrade" >&2; exit 1; fi
+    binary=${2:-"$package/agent-chat-service"}
+    [ "$("$binary" --version)" = "$version" ] || { echo "安装包版本不一致" >&2; exit 1; }
+    if [ -e "$base" ]; then
+        # Accept an empty directory or a reviewed restore of this build only.
+        python3 -B "$package/pa_maintenance.py" check-home "$base"
+    fi
     mkdir -p "$base/bin" "$db"
-    install -m 700 "${2:-$(dirname "$0")/agent-chat-service}" "$base/bin/service.new"
+    install -m 700 "$binary" "$base/bin/service.new"
     mv -f "$base/bin/service.new" "$app"
-    for helper in pa_maintenance.py assistant_archive.py task_trace.py media_job.py mineru_job.py mineru_archive.py project_review.py memory_discovery.py discovery_job.py notification_review.py history_terms.py explore.py private_model.py method_exam.py method_compare.py notification-cases.json bench_job.py window_job.py window_host.py window_cdp.py window_web.py NotoSansSC.ttf OFL.txt; do
+    for helper in preview-version pa_maintenance.py assistant_archive.py task_trace.py media_job.py mineru_job.py mineru_archive.py project_review.py memory_discovery.py discovery_job.py notification_review.py history_terms.py explore.py private_model.py method_exam.py method_compare.py notification-cases.json bench_job.py window_job.py window_host.py window_cdp.py window_web.py NotoSansSC.ttf OFL.txt; do
         if [ -f "$(dirname "$0")/$helper" ]; then
             install -m 600 "$(dirname "$0")/$helper" "$base/bin/$helper.new"
             mv -f "$base/bin/$helper.new" "$base/bin/$helper"
@@ -46,7 +56,7 @@ case "${1:-}" in
             install -m 600 "$(dirname "$0")/$notice" "$base/bin/$notice"
         fi
     done
-    printf '%s\n' 'explicit-resume-1' > "$base/bin/queue-policy"
+
     install -m 700 "$0" "$base/bin/pa.new"
     mv -f "$base/bin/pa.new" "$base/bin/pa"
     echo "Installed: $base/bin/pa"
@@ -134,5 +144,5 @@ EOF
  invite) exec "$app" --invite "$db" "${2:-$addr}" ;;
  devices) exec "$app" --devices "$db" ;;
  revoke|restore-device) exec "$app" "--$1" "$db" "${2:?device id required}" ;;
- *) echo "pa install [binary] | upgrade | rollback TAG | backup DIR | verify DIR | restore DIR NEW_HOME | review-restore NEW_HOME | accept-restore NEW_HOME CODE | compare-method ... | doctor | version | window-check | tools-check | history pack ... | history check FILE | trace [ID [LOG ...]] | login | start | enable | disable | status | pair [--code] [host:port] | invite [host:port] | invite-file [host:port] | executor [name] | invite-executor [host:port] | devices | revoke ID | restore-device ID" ;;
+ *) echo "pa install [binary] | backup DIR | verify DIR | restore DIR NEW_HOME | review-restore NEW_HOME | accept-restore NEW_HOME CODE | compare-method ... | doctor | version | window-check | tools-check | history pack ... | history check FILE | trace [ID [LOG ...]] | login | start | enable | disable | status | pair [--code] [host:port] | invite [host:port] | invite-file [host:port] | executor [name] | invite-executor [host:port] | devices | revoke ID | restore-device ID" >&2; exit 2 ;;
 esac

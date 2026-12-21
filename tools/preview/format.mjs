@@ -14,7 +14,7 @@ export function names(version) {
   if (!/^\d+\.\d+\.\d+-preview\.\d+$/.test(version)) throw Error('Expected version number with preview suffix')
   const base = 'personal-agent-' + version + '-'
   const files = ['android.apk', 'linux-x64.run', 'windows-x64.zip', 'server-linux-x64.tar.gz', 'client-dependencies.zip']
-  if (!/^0\.17\.0-preview\.[1-8]$/.test(version)) files.push('browser-clip.zip')
+  files.push('browser-clip.zip')
   return files.map(file => base + file).concat(['LICENSE', 'COPYING', 'THIRD-PARTY.txt']).sort()
 }
 

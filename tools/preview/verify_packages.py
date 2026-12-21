@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -111,14 +112,11 @@ def windows(path, work, version):
     run(*cmd)
     legal(dest, path.parent)
     require((dest / app).read_bytes() == expected and run(dest / app, "--version") == version, "Wrong Windows binary")
-    run(*cmd, "-Rollback")
-    require((dest / app).read_bytes() == b"previous", "Rollback did not restore previous binary")
-    run(*cmd, "-Rollback")
-    require((dest / app).read_bytes() == expected, "Cannot recover Windows upgrade")
+    require(not (dest / "PersonalAgent.previous.exe").exists(), "Installer kept a previous binary")
     (dest / "keep.txt").write_text("keep")
     run(*cmd, "-Uninstall")
     require(list(dest.iterdir()) == [dest / "keep.txt"], "Uninstall changed unrelated files")
-    print("Windows install, upgrade, version, rollback and uninstall verified")
+    print("Windows install, replacement, version and uninstall verified")
 
 
 def linux(path, work, version, env):
@@ -139,13 +137,10 @@ def linux(path, work, version, env):
     legal(dest / "preview-licenses", path.parent)
     require(binary.read_bytes() == expected and run(binary, "--version", env=env) == version, "Wrong Linux binary")
     require(menu.is_file(), "No Linux menu entry")
-    run("sh", path, "--rollback", env=env)
-    require(binary.read_bytes() == b"previous", "Cannot rollback Linux upgrade")
-    run("sh", path, "--rollback", env=env)
-    require(binary.read_bytes() == expected, "Cannot restore Linux upgrade")
+    require(not (dest / "previous").exists(), "Installer kept a previous binary")
     run("sh", path, "--uninstall", env=env)
     require(not menu.exists() and not binary.exists(), "Linux uninstall incomplete")
-    print("Linux install, upgrade, version, rollback and uninstall verified")
+    print("Linux install, replacement, version and uninstall verified")
 
 
 def server(path, work, version, env):
@@ -177,16 +172,29 @@ def server(path, work, version, env):
     call(pa, "history", "check", bundle, "--review", work / "review.txt")
     require("sample" in (work / "review.txt").read_text("utf8"), "Cannot review a generated history package")
 
-    def cycle():
-        rows = call("sh", "pa-server.sh", "upgrade")
-        tag = re.search(r"previous version tag: ([0-9]+)", rows)[1]
-        require(call(pa, "verify", base / ("backup-" + tag)) == "verify ok", "Invalid upgrade backup")
-        call(pa, "rollback", tag)
-        require(call(pa, "version") == version, "Unexpected rollback binary")
-
-    cycle()
     require(call(base / "bin" / binary, "--check-store", base / "data") == "store ok", "Cannot open store")
-    cycle()
+    # Even with an explicit path, a previously used home cannot be taken over.
+    previous = work / "other release"
+    (previous / "data").mkdir(parents=True)
+    store = previous / "data/chat.sqlite3"
+    with sqlite3.connect(store) as db:
+        db.executescript("PRAGMA user_version=4; CREATE TABLE history(thing); INSERT INTO history VALUES(1);")
+    before = store.read_bytes()
+    old_env = dict(env, PA_SERVER_HOME=str(previous))
+    for command in (["sh", "pa-server.sh", "install"], [base / "bin" / binary, "--check-store", store.parent],
+                    [pa, "backup", work / "old backup"]):
+        result = subprocess.run(command, cwd=package, env=old_env, capture_output=True, timeout=20)
+        require(result.returncode and store.read_bytes() == before, "Opened or changed an incompatible store")
+    require(not (previous / "bin").exists(), "Replaced an existing home")
+    default_env = {k: v for k, v in env.items() if k != "PA_SERVER_HOME"}
+    default = Path(env["HOME"]) / ".local/share/personal-agent"
+    (default / "data").mkdir(parents=True)
+    sentinel = default / "data/chat.sqlite3"
+    sentinel.write_bytes(before)
+    run("sh", "pa-server.sh", "install", env=default_env, cwd=package)
+    require(run(default / version / "bin/pa", "version", env=default_env) == version
+            and sentinel.read_bytes() == before and not list((default / version / "data").iterdir()),
+            "Default install inherited old data")
     backup = work / "fresh backup"
     call(pa, "backup", backup)
     call(pa, "verify", backup)
@@ -196,9 +204,9 @@ def server(path, work, version, env):
                              capture_output=True, timeout=45, env=env)
     require(blocked.returncode != 0 and b"review-restore" in blocked.stderr, "Recovery started before review")
     review = json.loads(call(pa, "review-restore", restored))
-    require(review["current"] and review["schema"] == 4, "Recovery review incomplete")
+    require(review["current"] and review["schema"] == 5, "Recovery review incomplete")
     call(pa, "accept-restore", restored, review["code"])
-    require(json.loads(call(pa, "doctor"))["schema"] == 4, "Wrong store generation")
+    require(json.loads(call(pa, "doctor"))["schema"] == 5, "Wrong store generation")
     report = work / "method.jsonl"
     call(pa, "compare-method", base / "bin/notification-cases.json", report)
     require(len(call(pa, "compare-method", "--check", report)) == 64, "Comparison cannot be verified")
@@ -208,7 +216,7 @@ def server(path, work, version, env):
     instance.mkdir()
     with local_server(base / "bin" / binary, instance) as invitation:
         require(invitation.is_file(), "No invitation")
-    print("Server install, all helpers, startup, invitation, upgrade, restore and rollback verified")
+    print("Server install, helpers, startup, invitation, clean replacement and same-release restore verified")
 
 
 def main():
@@ -226,17 +234,16 @@ def main():
         return folder / f"personal-agent-{args.version}-{suffix}"
 
     check_sources(asset("client-dependencies.zip"), args.version)
-    if not re.fullmatch(r"0\.17\.0-preview\.[1-8]", args.version):
-        with ZipFile(asset("browser-clip.zip")) as clip:
-            require(sorted(clip.namelist()) == sorted([*CLIP_FILES, "LICENSE"]), "Browser package file list")
-            require(not clip.testzip() and all(clip.read(name) for name in clip.namelist()), "Browser package contents")
-            check_extension(clip.read("manifest.json"), args.version)
-            if args.version == VERSION:
-                for name in clip.namelist():
-                    path = ROOT / "LICENSE" if name == "LICENSE" else ROOT / "apps/browser-clip" / name
-                    require(clip.read(name).replace(b"\r\n", b"\n") == path.read_bytes().replace(b"\r\n", b"\n"),
-                            f"Browser package differs from this checkout: {name}")
-        print("Browser extension manifest, permissions and contents verified")
+    require(args.version == VERSION, "Use the verifier from the matching release")
+    with ZipFile(asset("browser-clip.zip")) as clip:
+        require(sorted(clip.namelist()) == sorted([*CLIP_FILES, "LICENSE"]), "Browser package file list")
+        require(not clip.testzip() and all(clip.read(name) for name in clip.namelist()), "Browser package contents")
+        check_extension(clip.read("manifest.json"), args.version)
+        for name in clip.namelist():
+            path = ROOT / "LICENSE" if name == "LICENSE" else ROOT / "apps/browser-clip" / name
+            require(clip.read(name).replace(b"\r\n", b"\n") == path.read_bytes().replace(b"\r\n", b"\n"),
+                    f"Browser package differs from this checkout: {name}")
+    print("Browser extension manifest, permissions and contents verified")
     if args.android:
         android(asset("android.apk"), args.version)
     with tempfile.TemporaryDirectory() as tmp:

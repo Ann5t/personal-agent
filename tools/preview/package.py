@@ -17,25 +17,25 @@ TOOLS = ROOT / "tools"
 CLIP_FILES = ("manifest.json", "review.css", "review.html", "review.js", "excerpt.js")
 SERVICE = (
     "bench_job.py", "window_job.py", "window_host.py", "window_cdp.py", "window_web.py", "NotoSansSC.ttf", "OFL.txt",
-    "pa-server.sh", "pa_maintenance.py", "assistant_archive.py", "task_trace.py", "media_job.py", "project_review.py",
+    "pa-server.sh", "preview-version", "pa_maintenance.py", "assistant_archive.py", "task_trace.py", "media_job.py", "project_review.py",
     "memory_discovery.py", "discovery_job.py", "notification_review.py", "history_terms.py",
     "explore.py", "private_model.py", "method_exam.py", "method_compare.py", "notification-cases.json", "mineru_job.py", "mineru_archive.py", "requirements-mineru.txt", "requirements-media.txt",
 )
 INSTRUCTIONS = {
     "windows": """解压整个 ZIP，双击 PersonalAgent.exe 即可打开。
 如需安装到开始菜单，用 PowerShell 运行 .\\install-chat.ps1。
-更新前退出客户端。用新包再次安装。回退加 -Rollback，卸载加 -Uninstall。
+更新前退出客户端。用新包再次安装。卸载加 -Uninstall。
 """,
     "linux": """在终端运行 sh install-chat.sh，在应用菜单打开 Personal Agent 预览。
-更新前退出客户端。用新包再次安装。回退加 --rollback，卸载加 --uninstall。
+更新前退出客户端。用新包再次安装。卸载加 --uninstall。
 """,
     "server": """需要 Linux x64、glibc 2.34+、Python 3.11+ 和支持工具隔离的 Codex CLI。
 已验证 Linux CLI 0.179.0 的隔离能力。若提示无法隔离，请更新 CLI 和配套工具后重启服务。
 升级前校验备份。数据库升级到格式 4 后，旧主服务不能直接读取。
-已有服务先停服备份，再运行 sh pa-server.sh upgrade，保留原来的监听设置。
-首次安装用普通用户进入 server 目录，依次运行
+有旧预览版时，先用旧版 pa disable 停服务，前台运行的服务或计算端直接退出。
+用普通用户进入 server 目录，依次运行
   sh pa-server.sh install
-  export PATH="$HOME/.local/share/personal-agent/bin:$PATH"
+  export PATH="$HOME/.local/share/personal-agent/$(cat preview-version)/bin:$PATH"
   pa login
 可选工程工具需在执行设备上运行 pa tools-check 检查。
 可选的独立窗口在 Linux 主服务上运行。执行 pa window-check 检查浏览器、计算器和临时文稿。
@@ -52,11 +52,12 @@ INSTRUCTIONS = {
 
 def payload(platform, files):
     instructions = (
-        f"Personal Agent {VERSION}\n\n{INSTRUCTIONS[platform]}\n"
+        f"Personal Agent {VERSION}\n\n试验预览版，换版从空状态开始。服务端、计算端、客户端须同版。\n"
+        f"旧数据和备份不导入。需重新登录服务并配对。\n\n{INSTRUCTIONS[platform]}\n"
         "手机扫 pa pair 显示的二维码。同一台电脑上，打开 pa invite-file 生成的文件。\n"
         "不能扫码时运行 pa pair --code，填写地址和 11 位连接码。邀请仅限本人使用，10 分钟内有效一次。\n"
         "预览版与 0.16 系列分开安装。请保留旧应用和原有数据。\n\n"
-        "安装与升级见同版源码中的 docs/独立服务端与直连.md，构建和验签见 tools/preview/README.md。\n"
+        "安装和换版见同版源码中的 docs/独立服务端与直连.md，构建和验签见 tools/preview/README.md。\n"
         "已发布版本 https://github.com/Ann5t/personal-agent/releases\n"
     )
     return {**files, "README.txt": instructions.encode("utf8")}
