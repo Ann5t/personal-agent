@@ -249,17 +249,17 @@ impl Pool {
         let id = arg["run"].as_i64().context("run")?;
         let part = arg["part"].as_i64().context("part")?;
         let request = message["id"].clone();
+        ensure!(id > 0 || (id == 0 && part == 1), "bad new request");
+        if !crate::changes::check(db, turn, false)? {
+            let result = if id > 0 {
+                outdated_output()
+            } else {
+                json!({"ok":false,"error":"The basis changed. No computation was dispatched. Use check_changes, explain the affected step and do not retry or switch devices."})
+            };
+            return Ok(Some(response(request, Ok(result))));
+        }
         if id > 0 {
             return Ok(Some(response(request, read_output(db, turn, id, part))));
-        }
-        ensure!(id == 0 && part == 1, "bad new request");
-        if !crate::changes::check(db, turn, false)? {
-            return Ok(Some(response(
-                request,
-                Ok(
-                    json!({"ok":false,"error":"The basis changed. No computation was dispatched. Use check_changes, explain the affected step and do not retry or switch devices."}),
-                ),
-            )));
         }
         let key = p["callId"]
             .as_str()
@@ -470,9 +470,7 @@ impl Pool {
             );
             for request in p.requests {
                 let result = if !current {
-                    Ok(
-                        json!({"ok":false,"error":"This run used an earlier revision. Do not adopt its output. Check changes before continuing."}),
-                    )
+                    Ok(outdated_output())
                 } else if !cancelled && ok {
                     read_output(db, done.turn, done.id, 1)
                 } else {
@@ -492,6 +490,10 @@ impl Pool {
         }
         Ok(responses)
     }
+}
+
+fn outdated_output() -> Value {
+    json!({"ok":false,"error":"This run used an earlier revision. Do not adopt its output. Use check_changes before continuing."})
 }
 
 pub fn response(id: Value, result: Result<Value>) -> Value {

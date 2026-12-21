@@ -33,6 +33,17 @@ pub fn isolated(db: &Connection, turn: i64) -> Result<bool> {
         .query_row([turn], |r| r.get(0))?)
 }
 
+#[derive(Debug)]
+pub(crate) struct SelectionChanged;
+
+impl std::fmt::Display for SelectionChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the selected input changed")
+    }
+}
+
+impl std::error::Error for SelectionChanged {}
+
 pub fn check_input(db: &Connection, turn: i64, asset: i64) -> Result<()> {
     let room = db.query_row("SELECT room FROM turns WHERE seq=?", [turn], |r| r.get(0))?;
     ensure!(
@@ -47,7 +58,7 @@ pub fn check_input(db: &Connection, turn: i64, asset: i64) -> Result<()> {
         WHERE step.turn=?1 AND e.event>step.opened AND original.room IS NULL AND g.selected!=original.id
         AND (e.room=0 OR e.room=step.room)
         AND NOT EXISTS(SELECT 1 FROM material_pins p WHERE p.asset=original.id AND p.room=step.room))",
-        [turn,asset],|r|r.get::<_,bool>(0))?,"the selected input changed");
+        [turn,asset],|r|r.get::<_,bool>(0))?,SelectionChanged);
     ensure!(
         !isolated(db, turn)?
             || db.query_row(

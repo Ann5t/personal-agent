@@ -151,6 +151,9 @@ impl Store {
                 let Ok(uri) = self.figure(asset, number) else {
                     return Ok(vec![text("Figure not available.")]);
                 };
+                if let Some(seq) = turn {
+                    crate::changes::check_input(&self.db, seq, asset)?;
+                }
                 return Ok(vec![
                     text(&format!("Embedded figure {number}, asset {asset}")),
                     json!({"type":"inputImage","imageUrl":uri}),
@@ -166,6 +169,7 @@ impl Store {
                     )]);
                 };
                 if let Some(seq) = turn {
+                    crate::changes::check_input(&self.db, seq, asset)?;
                     self.db.execute(
                         "INSERT OR IGNORE INTO material_spans VALUES(?1,?2,?3,?3)",
                         params![seq, asset, page],
@@ -220,6 +224,9 @@ impl Store {
                 };
                 let mut png = std::io::Cursor::new(Vec::new());
                 region.write_to(&mut png, image::ImageFormat::Png)?;
+                if let Some(seq) = turn {
+                    crate::changes::check_input(&self.db, seq, asset)?;
+                }
                 return Ok(vec![
                     text(&format!(
                         "{w}x{h}, part {start}. Part 0 overview. Full-resolution tiles 1..{total} in row order, {cols} columns."
@@ -301,6 +308,18 @@ impl Store {
                     "More results. Repeat identical arguments with part={next} to continue."
                 )));
                 break;
+            }
+            if let Some(seq) = turn
+                && let Err(error) = crate::changes::check_input(&self.db, seq, id)
+            {
+                if asset != 0 || !error.is::<crate::changes::SelectionChanged>() {
+                    return Err(error);
+                }
+                // Keep the hit's slot so the next offset still counts the same matches.
+                out.push(text(&format!(
+                    "Asset {id} was not read because the selected version changed. Use check_changes to find the current version."
+                )));
+                continue;
             }
             let crossing = origin.filter(|(p, _)| *p < part);
             let (excerpt, line) = if hits > 1 || crossing.is_some() {

@@ -136,13 +136,17 @@ fn a_pinned_original_survives_a_new_project_choice_but_cannot_be_replaced_by_del
 }
 
 fn put(s: &Store, name: &str, data: &str, shared: bool) -> Result<i64> {
+    put_bytes(s, name, data.as_bytes(), shared)
+}
+
+fn put_bytes(s: &Store, name: &str, data: &[u8], shared: bool) -> Result<i64> {
     use sha2::{Digest, Sha256};
-    let hash = Sha256::digest(data.as_bytes())
+    let hash = Sha256::digest(data)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
     let (id, _) = s.resume(name, shared, &hash)?;
-    for chunk in data.as_bytes().chunks(65536) {
+    for chunk in data.chunks(65536) {
         s.append(id, chunk)?;
     }
     let duplicate = s.finish_upload(id, data.len() as i64)?;
@@ -156,6 +160,162 @@ fn stamp(s: &Store, id: i64) -> i64 {
     catalog(&s.db, s.project).unwrap()[&id]["stamp"]
         .as_i64()
         .unwrap()
+}
+
+fn start_with_original(s: &mut Store, old: i64, pinned: bool) -> Result<i64> {
+    assert_eq!(s.choose_version(old, stamp(s, old))?, Some(1));
+    if pinned {
+        let first = s.begin("phone", "准备")?;
+        s.finish(first, "", "complete")?;
+        assert!(s.pin_material(s.active, old, stamp(s, old), true)?);
+    }
+    s.begin("phone", "核对原始数据")
+}
+
+#[test]
+fn calculation_continuation_rechecks_the_selected_input_unless_pinned() -> Result<()> {
+    for pinned in [true, false] {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path())?;
+        s.project_select(-1, "计算")?;
+        let old = put(&s, "读数.txt", "16", true)?;
+        let new = put(&s, "读数.txt", "21", true)?;
+        let turn = start_with_original(&mut s, old, pinned)?;
+        crate::changes::check_input(&s.db, turn, old)?;
+        s.db.execute(
+            "INSERT INTO calculations(turn,request,program,file_name,state)
+             VALUES(?,'sample','print(16)','','complete')",
+            [turn],
+        )?;
+        let run = s.db.last_insert_rowid();
+        s.db.execute("INSERT INTO calculation_inputs VALUES(?,?)", [run, old])?;
+        s.db.execute(
+            "INSERT INTO calculation_output VALUES(?1,1,'读数'),(?1,2,'16')",
+            [run],
+        )?;
+        let mut pool = crate::execution::Pool::default();
+        let mut page = |s: &Store, part: i64| -> Result<Value> {
+            let request = json!({"id":part,"params":{"arguments":{"run":run,"part":part,
+                "program":"","filename":"","inputs":[]}}});
+            let reply = pool.submit(&s.db, s.active, turn, &request)?.unwrap();
+            Ok(serde_json::from_str(
+                reply["result"]["contentItems"][0]["text"].as_str().unwrap(),
+            )?)
+        };
+        assert_eq!(page(&s, 1)?["next"], 2);
+        assert_eq!(s.choose_version(new, stamp(&s, new))?, Some(2));
+        let next = page(&s, 2)?;
+        assert_eq!(next["ok"], pinned);
+        if pinned {
+            assert_eq!(next["output"], "16");
+        } else {
+            assert!(next["output"].is_null());
+            assert!(next["error"].as_str().unwrap().contains("change"));
+        }
+        assert!(!pool.busy());
+    }
+    Ok(())
+}
+
+#[test]
+fn late_material_read_checks_only_returned_hits_after_selection() -> Result<()> {
+    for pinned in [true, false] {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path())?;
+        s.project_select(-1, "光路")?;
+        let old = put(&s, "公差.txt", "测量旧值", true)?;
+        let new = put(&s, "公差.txt", "测量新值", true)?;
+        let other = put(&s, "基准.txt", "测量基准", true)?;
+        put(&s, "条件.txt", "测量条件", true)?;
+        let last = put(&s, "结论.txt", "测量结论", true)?;
+        let turn = start_with_original(&mut s, old, pinned)?;
+        assert_eq!(s.choose_version(new, stamp(&s, new))?, Some(2));
+        assert!(crate::changes::check(&s.db, turn, false)?);
+        let read = |args: Value| s.read_for_turn(s.active, &args, Some(turn));
+        let used = |id| {
+            s.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM change_inputs WHERE turn=? AND kind='asset' AND source=?)",
+                [turn, id],
+                |r| r.get::<_, bool>(0),
+            )
+        };
+        let found = read(json!({"asset":0,"query":"基准"}))?;
+        assert_eq!(found.len(), 1);
+        assert!(used(other)? && !used(old)? && !used(new)?);
+        let found = serde_json::to_string(&read(json!({"asset":0,"query":"测量"}))?)?;
+        assert!(found.contains("测量基准"));
+        assert_eq!(found.contains("测量旧值"), pinned);
+        assert_eq!(found.contains("测量新值"), !pinned);
+        assert_eq!(found.contains("was not read"), !pinned);
+        assert_eq!(used(old)?, pinned);
+        assert_eq!(used(new)?, !pinned);
+        if !pinned {
+            assert!(found.contains("part=4"));
+            assert!(!used(last)?);
+            let more = read(json!({"asset":0,"query":"测量","part":4}))?;
+            assert_eq!(more.len(), 1);
+            assert!(more[0]["text"].as_str().unwrap().contains("测量结论"));
+            assert!(used(last)?);
+        }
+        assert_eq!(read(json!({"asset":old,"part":1})).is_ok(), pinned);
+        assert_eq!(read(json!({"asset":new,"part":1})).is_ok(), !pinned);
+        assert!(crate::changes::check(&s.db, turn, false)?);
+    }
+    Ok(())
+}
+
+fn check_late_image(embedded: bool) -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    for pinned in [true, false] {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path())?;
+        s.project_select(-1, "图件")?;
+        let add = |color| -> Result<i64> {
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(2, 2, image::Rgb([color, 0, 0]))
+                .write_to(&mut png, image::ImageFormat::Png)?;
+            if embedded {
+                let pixels = STANDARD.encode(png.get_ref());
+                let index = STANDARD.encode("[图 1]");
+                let html = format!(
+                    "<!doctype html><!--pa-mineru-v1--><img src=\"data:image/png;base64,{pixels}\"><!--pa-text:{index}-->"
+                );
+                put(&s, "记录.html", &html, true)
+            } else {
+                put_bytes(&s, "记录.png", png.get_ref(), true)
+            }
+        };
+        let old = add(11)?;
+        let new = add(22)?;
+        let turn = start_with_original(&mut s, old, pinned)?;
+        assert_eq!(s.choose_version(new, stamp(&s, new))?, Some(2));
+        assert!(crate::changes::check(&s.db, turn, false)?);
+        let part = if embedded { -1 } else { 1 };
+        let read =
+            |id: i64| s.read_for_turn(s.active, &json!({"asset":id,"part":part}), Some(turn));
+        let (expected, denied) = if pinned { (old, new) } else { (new, old) };
+        assert!(read(denied).is_err());
+        assert_eq!(read(expected)?[1]["type"], "inputImage");
+        let inputs = s.db.query_row(
+            "SELECT group_concat(source) FROM change_inputs WHERE turn=? AND kind='asset'",
+            [turn],
+            |r| r.get::<_, Option<String>>(0),
+        )?;
+        assert_eq!(inputs, Some(expected.to_string()));
+        assert_eq!(s.choose_version(old, stamp(&s, old))?, Some(3));
+        assert_eq!(crate::changes::check(&s.db, turn, false)?, pinned);
+    }
+    Ok(())
+}
+
+#[test]
+fn late_image_tile_tracks_only_the_permitted_version() -> Result<()> {
+    check_late_image(false)
+}
+
+#[test]
+fn late_embedded_figure_tracks_only_the_permitted_version() -> Result<()> {
+    check_late_image(true)
 }
 
 #[test]
