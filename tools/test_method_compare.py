@@ -4,6 +4,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from types import SimpleNamespace
 
 import method_exam as exam
 import method_compare as compare
@@ -15,6 +16,21 @@ def sample():
 
 
 class Exams(unittest.TestCase):
+    def test_oversized_input_is_refused_before_opening_a_report_or_contacting_a_model(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work)
+            args = SimpleNamespace(cases=path / "cases", report=path / "unused", calls=None,
+                                   db=None, note=None, fingerprint=None, home=None, light=None, strong=None)
+            args.cases.write_bytes(b" " * (3 * 1024 * 1024 + 1))
+            with self.assertRaisesRegex(ValueError, "3 MiB"):
+                compare.compare(args)
+            data = sample()
+            data["cases"] = [data["cases"][0]] * 201
+            args.cases.write_text(json.dumps(data), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "200"):
+                compare.compare(args)
+            self.assertFalse(args.report.exists())
+
     def test_visible_data_contains_no_answers_history_or_feedback(self):
         case = sample()
         original = copy.deepcopy(case)
