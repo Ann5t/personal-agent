@@ -32,19 +32,37 @@ pub fn schema(tx: &Connection) -> Result<()> {
 }
 
 pub fn status(db: &Connection, room: i64) -> Result<Value> {
+    Ok(statuses(db, Some(room))?.remove(&room).unwrap_or_default())
+}
+
+/// None selects only assistant findings, so the index never loads ordinary histories.
+pub(super) fn statuses(db: &Connection, room: Option<i64>) -> Result<HashMap<i64, Value>> {
     let mut q=db.prepare_cached("SELECT w.id,w.revision,w.watching,w.project,w.source,
       s.id,s.state,s.mode,substr(s.scope,1,160),s.ended,s.reason,
-      EXISTS(SELECT 1 FROM follows f WHERE f.project=w.project AND f.allowed=1)
+      EXISTS(SELECT 1 FROM follows f WHERE f.project=w.project AND f.allowed=1), w.room
       FROM work_visible w
       LEFT JOIN work_steps s ON s.id=(SELECT id FROM work_steps WHERE item=w.id ORDER BY id DESC LIMIT 1)
-      WHERE w.room=? ORDER BY (s.id IS NOT NULL AND s.ended IS NULL) DESC,w.source DESC LIMIT 1")?;
-    let Some(mut v)=q.query_row([room],|r|{
-        Ok(json!({"item":r.get::<_,i64>(0)?,"revision":r.get::<_,i64>(1)?,"watch":r.get::<_,bool>(2)?,
+      WHERE w.room IN (SELECT ?1 WHERE ?1 IS NOT NULL UNION ALL SELECT room FROM discoveries WHERE ?1 IS NULL)
+      ORDER BY w.room,(s.id IS NOT NULL AND s.ended IS NULL) DESC,w.source DESC
+      LIMIT CASE WHEN ?1 IS NULL THEN -1 ELSE 1 END")?;
+    let mut rows = q.query([room])?;
+    let mut map = HashMap::new();
+    while let Some(r) = rows.next()? {
+        let room = r.get::<_, i64>(12)?;
+        if map.contains_key(&room) {
+            continue;
+        }
+        let v = json!({"item":r.get::<_,i64>(0)?,"revision":r.get::<_,i64>(1)?,"watch":r.get::<_,bool>(2)?,
          "project":r.get::<_,i64>(3)?,"source":r.get::<_,i64>(4)?,
          "step":r.get::<_,Option<i64>>(5)?.unwrap_or(0),"state":r.get::<_,Option<String>>(6)?.unwrap_or_default(),
          "mode":r.get::<_,Option<String>>(7)?.unwrap_or_default(),"scope":r.get::<_,Option<String>>(8)?.unwrap_or_default(),
-         "ended":r.get::<_,Option<i64>>(9)?,"reason":r.get::<_,Option<String>>(10)?.unwrap_or_default(),"allowed":r.get::<_,bool>(11)?}))
-    }).optional()? else {return Ok(Value::Null)};
+         "ended":r.get::<_,Option<i64>>(9)?,"reason":r.get::<_,Option<String>>(10)?.unwrap_or_default(),"allowed":r.get::<_,bool>(11)?});
+        map.insert(room, label(v));
+    }
+    Ok(map)
+}
+
+fn label(mut v: Value) -> Value {
     let active = v["step"] != 0 && v["ended"].is_null();
     let normal = active && v["mode"] == "normal";
     let scope = v["scope"]
@@ -91,7 +109,7 @@ pub fn status(db: &Connection, room: i64) -> Result<Value> {
     v["active"] = json!(active);
     v["can_assign"] = json!(!active || !normal && v["state"] == "queued");
     v["normal"] = json!(normal);
-    Ok(v)
+    v
 }
 
 #[derive(Debug)]

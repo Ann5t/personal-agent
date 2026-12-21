@@ -29,6 +29,9 @@ export component AssistantFeed inherits Rectangle {
     callback read(int);
     callback result(int,string);
     private property<int> expanded;
+    callback page(int,string);
+    changed expanded=>{if root.available {root.page(self.expanded,"0");}}
+    changed available=>{if self.available && self.visible && self.expanded>0 {root.page(self.expanded,"0");}}
     callback choose(int,bool);
     callback retry(int,string);
     in property<string> retry-hint;
@@ -43,7 +46,7 @@ export component AssistantFeed inherits Rectangle {
     private property<bool> editing;
     changed editing=>{root.showing-budget=false;if root.editing && root.available && root.can-budget {root.quota-change(-1);}}
     private property<length> side:max(8px,(self.width - root.inset-left - root.inset-right - 680px)/2);
-    changed visible=>{if !self.visible {self.editing=false;self.rating=0;self.notice="";}}
+    changed visible=>{if !self.visible {self.editing=false;self.rating=0;self.expanded=0;self.notice="";}}
     public function back()->bool{
         if root.rating!=0 {root.rating=0;return true;}
         if root.expanded!=0 {root.expanded=0;return true;}
@@ -124,20 +127,26 @@ export component AssistantFeed inherits Rectangle {
                                 if item.excerpt!="":FlowText {value:item.excerpt;}
                                 result-list:=VerticalLayout {
                                     alignment:start;spacing:4px;
-                                    if item.results.length>0:Tool {
-                                        label:item.results.length>1 && root.expanded==item.id ? "收起结果" :
-                                            (item.results.length==1?"查看结果":"查看 "+item.results.length+" 条结果")+
+                                    if item.result-count>0:Tool {
+                                        label:item.result-count>1 && root.expanded==item.id ? "收起结果" :
+                                            (item.result-count==1?"查看结果":"查看 "+item.result-count+" 条结果")+
                                             (item.unread>0?" · "+item.unread+" 条未读":"");
                                         wide:true;selected:item.unread>0;enabled:root.available;
-                                        go=>{if item.results.length==1 {root.result(item.id,item.results[0].location);}
+                                        go=>{if item.result-count==1 {root.result(item.id,item.latest-result);}
                                             else {root.expanded=root.expanded==item.id ? 0 : item.id;}}
                                     }
-                                    if item.results.length>1 && root.expanded==item.id:VerticalLayout {
+                                    if item.result-count>1 && root.expanded==item.id:VerticalLayout {
                                         spacing:3px;
+                                        if item.earlier-page:Tool {label:"回到最新结果";wide:true;enabled:root.available;
+                                            go=>{root.page(item.id,"0");}}
                                         for row in item.results:Tool {
                                             label:row.text;wide:true;wrap-label:true;enabled:root.available;
                                             go=>{root.result(item.id,row.location);}
                                         }
+                                        if item.older-results!="":Tool {label:"更早的结果";wide:true;enabled:root.available;
+                                            go=>{root.page(item.id,item.older-results);}}
+                                        if item.results.length==0 && !item.earlier-page:Tool {
+                                            label:"重新加载结果";wide:true;enabled:root.available;go=>{root.page(item.id,"0");}}
                                     }
                                 }
                                 if item.work.item>0 && (item.work.label!="" || item.work.waiting):Text {

@@ -16,7 +16,7 @@ export struct FindingWork {
     item:int,room:int,revision:int,step:int,title:string,label:string,scope:string,
     watching:bool,active:bool,normal:bool,stopping:bool,allowed:bool,waiting:bool,can-assign:bool,
 }
-export struct Room { work:FindingWork,stamp:int,chat-count:int,file-count:int,continued:bool,followed:bool,origin:string,date:string,rank:int,excerpt:string,needle:string,kind:int,project:int,id:int,title:string,folder:string,mark:string,feedback:string,feedback-revision:int,retry-ticket:string,results:[Note],unread:int }
+export struct Room { work:FindingWork,stamp:int,chat-count:int,file-count:int,continued:bool,followed:bool,origin:string,date:string,rank:int,excerpt:string,needle:string,kind:int,project:int,id:int,title:string,folder:string,mark:string,feedback:string,feedback-revision:int,retry-ticket:string,results:[Note],unread:int,result-count:int,latest-result:string,older-results:string,earlier-page:bool }
 
 // A single vertical surface. Expanding the list never creates a second scroll area.
 export component ProjectBody inherits Rectangle {

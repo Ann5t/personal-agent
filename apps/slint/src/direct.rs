@@ -263,6 +263,7 @@ fn replay(events: &mpsc::SyncSender<Value>) {
         let _ = events.send(h);
         if let Some(mut index) = cached("recent-index") && index["active"] == current {
             index["passive"] = Value::Null;
+            index["offline"]=json!(true);
             let _ = events.send(index);
         }
         let _ = events.send(json!({"event":"mobile_offline"}));
@@ -404,7 +405,7 @@ async fn exchange(
     let mut known_routes=cached("recent-index").unwrap_or_default();
     let pending = cached("pending").unwrap_or_default();
     let resume = READER.lock().unwrap().hint(&prior["active"]);
-    tx.send(json!({"op":"attach","activation":attention::pending(),"foreground":attention::front(),"background":attention::enabled(),"platform":platform::OS,"client":platform::DEVICE,"id":prior["active"],"project":prior["project"],"pending":pending["key"],"resume":resume}))?;
+    tx.send(json!({"op":"attach","result_notice":attention::notice(),"activation":attention::pending(),"foreground":attention::front(),"background":attention::enabled(),"platform":platform::OS,"client":platform::DEVICE,"id":prior["active"],"project":prior["project"],"pending":pending["key"],"resume":resume}))?;
     *LINK.lock().unwrap() = Some(tx.clone());
     // Focus may have changed during the TLS connection.
     tx.send(json!({"op":"presence","foreground":attention::front(),"background":attention::enabled()}))?;
@@ -454,6 +455,7 @@ async fn exchange(
                     Some("client_profile_changed" | "paired" | "pair_error") => continue,
                     Some("ping")=>{tx.send(json!({"op":"pong"}))?;continue}
                     Some("attention") if Native::DELIVERY==Delivery::System && !attention::front()=>{
+                        attention::remember_notice(&v);
                         Native::background_message(&v);continue;
                     }
                     Some("revoked")=>{
@@ -526,7 +528,19 @@ async fn exchange(
                         Native::reconcile_notifications(&v);
                         reconcile_local(&profiles::home(),&known_routes,&v);
                         known_routes=v.clone();
-                        store_snapshot("recent-index",&v);
+                        // Open pages and receipts belong to this live session only.
+                        known_routes["open_result"]=Value::Null;
+                        known_routes["result_notice"]=Value::Null;
+                        if v["capabilities"]["result_pages"]==1 {
+                            for r in known_routes["rooms"].as_array_mut().into_iter().flatten() {
+                                if let Some(row)=r.as_object_mut() {
+                                    row.remove("results");
+                                    row.remove("result_next");
+                                    row.remove("result_before");
+                                }
+                            }
+                        }
+                        store_snapshot("recent-index",&known_routes);
                     }
                     Some("push_registration")=>{
                         diagnostics::record(if v["ok"]==true {"push_synced"} else {"push_registration_failed"}, None,None,None,None);

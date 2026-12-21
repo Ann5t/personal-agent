@@ -108,11 +108,18 @@ export component Chat inherits Window {
  in-out property<int> alert-room;
  in property<string> alert-seq;
  in property<string> alert-label;
+ in property<bool> can-result-pages;
+ in property<bool> alert-passive-result;
+ in property<string> answer-anchor;
+ private property<string> measured-answer;
+ private property<length> answer-bottom;
  public pure function tail-visible()->bool {
     return !root.route-page.opened && !root.origin-page.opened && root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && root.viewing-task==0 && !root.disabled-device && !root.pairing && !root.show-assistant && !root.library && !root.previewing
       && !computers.opened && !prefs.opened && !root.options && (!root.sidebar || root.split) && !target-dialog.opened
-      && !root.newer && !root.busy && root.writable && root.mode==0 && !root.reflow && view.visible-height>10px
-      && view.content-height + view.content-y<=view.visible-height + 5px;
+      && (!root.newer || root.answer-anchor!="") && !root.busy && root.writable && root.mode==0 && !root.reflow && view.visible-height>10px
+      && (root.answer-anchor=="" ? view.content-height + view.content-y<=view.visible-height + 5px :
+          root.measured-answer==root.answer-anchor && root.answer-bottom + view.content-y>=10px
+          && root.answer-bottom + view.content-y<=view.visible-height + 5px);
  }
  private property<bool> alert-ready:root.alert-room>0 && root.can-alert();
  public pure function can-alert()->bool {
@@ -134,9 +141,12 @@ export component Chat inherits Window {
         && !root.pairing && !root.disabled-device && !root.opening-reply;
  }
  public function accept-alert(room:int,seq:string){
-    root.manage("activate",room,seq);
+    if root.alert-passive-result && root.alert-room==room && root.alert-seq==seq {
+        root.manage("read_result",room,seq);
+    } else {root.manage("activate",room,seq);}
  }
  public function show-alert-page(){
+    root.result-room=0;root.close-work();
     root.route-page={};root.origin-page={};
     root.viewing-task=0;root.alert-room=0;root.clear-settings();target-dialog.cancel();project-dialog.cancel();queue-dialog.reset();root.clear-nav();
     if PageClip.opened {PageClip.clear();}
@@ -1234,6 +1244,14 @@ export component Chat inherits Window {
        if root.more && root.connected:Tool {label:"查看更早的消息";muted:true;enabled:root.ready;go=>{root.follow=false;root.manage("more",root.active,"");}}
        for entry[index] in root.messages:Rectangle {
         property <Message> msg:entry.first;
+        // The latest ordinary answer may be followed by independent findings.
+        property<length> answer-edge:root.answer-anchor!="" && msg.anchor==root.answer-anchor ? self.y+self.height : -1px;
+        function measure-end(){
+            if self.answer-edge>=0px {root.measured-answer=msg.anchor;root.answer-bottom=self.answer-edge;}
+        }
+        init=>{self.measure-end();}
+        changed answer-edge=>{self.measure-end();}
+        changed msg=>{self.measure-end();}
         property<int> probe:Pick.probe;
         changed probe=>{
            if Pick.py>=self.absolute-position.y && Pick.py<self.absolute-position.y+turn.height && !msg.mine && msg.asset==0 && msg.location=="" {Pick.source=msg.anchor;}
@@ -1573,6 +1591,7 @@ export component Chat inherits Window {
         close=>{root.show-assistant=false;}
         read(id)=>{root.open-chat(id);}
         result(id,seq)=>{root.manage("read_result",id,seq);}
+        page(id,before)=>{if root.can-result-pages {root.manage("result_page",id,before);}}
         choose(id,enabled)=>{root.manage("follow",id,enabled?"allow":"deny");}
     }
    }

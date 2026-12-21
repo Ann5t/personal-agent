@@ -3,6 +3,9 @@
 use serde_json::Value;
 
 pub(super) fn retired(index: &Value, sequence: i64) -> bool {
+    if index["result_notice"]["seq"] == sequence && index["rooms"].is_array() {
+        return sequence > 0 && index["result_notice"]["unread"] == false;
+    }
     sequence > 0
         && index["rooms"].as_array().is_some_and(|rows| {
             !rows.iter().any(|r| {
@@ -60,6 +63,10 @@ mod tests {
         let mut feed = json!({"rooms":[{"seq":9,"new":true,"folder":"inbox","results":[
             {"seq":4,"unread":true},{"seq":7,"unread":false}]}]});
         assert!(!retired(&feed, 4));
+        let mut compact = json!({"rooms":[],"result_notice":{"room":22,"seq":4,"unread":true}});
+        assert!(!retired(&compact, 4));
+        compact["result_notice"]["unread"] = json!(false);
+        assert!(retired(&compact, 4));
         assert!(retired(&feed, 7));
         feed["rooms"][0]["folder"] = json!("trash");
         assert!(retired(&feed, 4));

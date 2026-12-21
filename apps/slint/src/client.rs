@@ -219,7 +219,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                 return;
             }
         }
-        if matches!(op.as_str(),"read_result"|"close_result"){
+        if matches!(op.as_str(),"read_result"|"close_result"|"result_page"){
             if !write(json!({"op":op.as_str(),"id":id,"text":text.as_str()})){
                 ui.set_status("连接已断开，请重连后再查看。".into());
             }
@@ -551,7 +551,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     }
                     Some("library") => files::library(&ui, &v),
                     Some("attention")=>inbox.offer(&ui,&v),
-                    Some("result_detail")=>inbox.show_result(&ui,&v["detail"]),
+                    Some("result_detail")=>inbox.receive_result(&ui,&v),
                     Some("revoked" | "client_profile_changed") => {
                         margin::reset(&ui);
                         workroom::reset(&ui,&window_state);
@@ -812,6 +812,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                             origins::expired(&ui,"可用来源已变化，请重新查看。");
                         }
                         compute::refresh(&ui,&v);
+                        ui.set_can_result_pages(v["capabilities"]["result_pages"]==1);
                         inbox.index(&ui,&v);
                         ui.set_unread_elsewhere(v["rooms"].as_array().is_some_and(|rows|rows.iter().any(|r|
                             r["id"]!=v["active"] && r["new"]==true && r["folder"]=="inbox" && r["running"]!=true
@@ -859,7 +860,11 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         for r in v["rooms"].as_array().into_iter().flatten() {
                             let room = Room {
                                 work:follow::from_row(r,&awaiting),
-                                unread:r["results"].as_array().into_iter().flatten().filter(|x|x["unread"]==true).count() as i32,
+                                unread:r["result_unread"].as_i64().map(|v|v as i32).unwrap_or_else(||r["results"].as_array().into_iter().flatten().filter(|x|x["unread"]==true).count() as i32),
+                                result_count:r["result_count"].as_i64().map(|v|v as i32).unwrap_or_else(||r["results"].as_array().map_or(0,|a|a.len() as i32)),
+                                latest_result:r["result_latest"].as_i64().or_else(||r["results"][0]["seq"].as_i64()).map(|n|n.to_string()).unwrap_or_default().into(),
+                                older_results:r["result_next"].as_i64().map(|n|n.to_string()).unwrap_or_default().into(),
+                                earlier_page:r["result_before"].as_i64().is_some_and(|n|n>0),
                                 results:Rc::new(VecModel::from(r["results"].as_array().into_iter().flatten().map(|x|Note{
                                     location:x["seq"].to_string().into(),
                                     text:format!("{}{}  {}",if x["unread"]==true{"●  "}else{""},x["date"].as_str().unwrap_or_default(),x["excerpt"].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ")).into(),
@@ -992,7 +997,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         if v["result_detail"].is_object() && v["activation"].is_object() {
                             inbox.show_result(&ui,&v["result_detail"]);
                         }
-                        if v["activation"].is_object() && v["jump"][1]==3 {
+                        if v["activation"].is_object() && !v["result_detail"].is_object() && v["jump"][1]==3 {
                             playback::stop(&ui);
                             ui.invoke_show_alert_page();
                         }
@@ -1050,6 +1055,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_long_answer(false);
                         ui.set_follow(false);
                         let mut history = Vec::new();
+                        let mut answer_end=slint::SharedString::default();
                         for row in v["turns"].as_array().into_iter().flatten() {
                             let seq = row["seq"].as_i64().unwrap_or_default();
                             let anchor = slint::SharedString::from(format!("{seq}/prompt"));
@@ -1139,8 +1145,12 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                                     history.push(response(item));
                                 }
                             }
+                            if row["seq"]==v["answer_seq"] && let Some(last)=history.last(){
+                                answer_end=last.first.anchor.clone();
+                            }
                         }
-
+                        if v["answer_at_edge"]!=true && history.last().is_some_and(|last|last.first.anchor==answer_end){answer_end=Default::default();}
+                        ui.set_answer_anchor(answer_end);
                         ui.global::<Pick>().invoke_clear_range();
                         if v["newer"]==true && v["generation"].is_i64(){
                             ui.set_busy(true);

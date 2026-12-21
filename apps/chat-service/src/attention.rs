@@ -12,10 +12,11 @@ pub fn schema(db: &Connection) -> Result<()> {
         [],
         |r| r.get(0),
     )?;
+    // Replace the unconditional completion trigger on existing databases too.
+    db.execute_batch("DROP TRIGGER IF EXISTS attention_done;")?;
     if old {
         db.execute_batch(
             "CREATE TEMP TABLE old_attention AS SELECT * FROM attention;
-            DROP TRIGGER IF EXISTS attention_done;
             DROP TRIGGER IF EXISTS attention_discovered;
             DROP TRIGGER IF EXISTS attention_forward;
             DROP TABLE attention;",
@@ -28,8 +29,11 @@ pub fn schema(db: &Connection) -> Result<()> {
     CREATE UNIQUE INDEX IF NOT EXISTS latest_answer ON attention(room) WHERE kind!='result';
     CREATE INDEX IF NOT EXISTS room_alerts ON attention(room,seq);
     CREATE INDEX IF NOT EXISTS waiting_attention ON attention(due) WHERE delivered IS NULL;
-    CREATE TRIGGER IF NOT EXISTS attention_done AFTER UPDATE OF state ON turns
-      WHEN OLD.state='running' AND NEW.state IN ('complete','failed') BEGIN
+    -- An inspection can append a newer turn while this reply is streaming.
+    -- Keep that newer alert and any delivery already in flight.
+    CREATE TRIGGER attention_done AFTER UPDATE OF state ON turns
+      WHEN OLD.state='running' AND NEW.state IN ('complete','failed')
+        AND NEW.seq=(SELECT last_seq FROM rooms WHERE id=NEW.room) BEGIN
         INSERT OR REPLACE INTO attention(room,seq,kind) VALUES(NEW.room,NEW.seq,NEW.state);
       END;
     CREATE TRIGGER IF NOT EXISTS attention_discovered AFTER INSERT ON discoveries BEGIN
@@ -110,7 +114,14 @@ impl Session {
             self.db.navigate(room)?;
             let view = self.views.get_mut(&self.current).unwrap();
             view.result = None;
-            view.through = Some(0);
+            // A result does not advance last_seq. Keep the promised answer at
+            // the bottom of this window even after dozens of later results.
+            let trailing: bool = self.db.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM turns WHERE room=? AND seq>?)",
+                [room, seq],
+                |r| r.get(0),
+            )?;
+            view.through = Some(if trailing { seq } else { 0 });
             view.depth = 30;
             view.jump = Some((0, 3));
             self.save();
@@ -125,21 +136,35 @@ impl Session {
     }
 
     pub(super) fn observed(&mut self, room: i64, seq: i64) -> Result<()> {
-        let view = &self.views[&self.current];
-        if let Some(open) = view.result {
-            if open == (room, seq) && view.presence.foreground.is_some() {
-                let n=self.db.db.execute("UPDATE discovery_results SET read_at=unixepoch()
-                    WHERE room=? AND seq=? AND read_at IS NULL AND seq IN (SELECT seq FROM readable_results)",[room,seq])?;
+        let view = self.views.get_mut(&self.current).unwrap();
+        if let Some((source, result)) = view.result {
+            if (source, result) == (room, seq) && view.presence.foreground.is_some() {
+                let n = self.db.db.execute(
+                    "UPDATE discovery_results SET read_at=unixepoch()
+                    WHERE room=?1 AND seq=?2 AND read_at IS NULL
+                      AND EXISTS(SELECT 1 FROM readable_results WHERE room=?1 AND seq=?2)",
+                    [room, seq],
+                )?;
                 if n > 0 {
                     self.updated.push(0);
+                    return Ok(());
                 }
             }
-            return Ok(());
+            // A different device can remove the detail before this receipt arrives.
+            // A still-readable detail, even one read elsewhere, covers the room.
+            if self.db.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM readable_results WHERE room=? AND seq=?)",
+                [source, result],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Ok(());
+            }
+            view.result = None;
         }
         if room <= 0
             || seq <= 0
             || room != view.active
-            || view.through != Some(0)
+            || (view.through != Some(0) && view.through != Some(seq))
             || view.presence.foreground.is_none()
         {
             return Ok(());
@@ -467,6 +492,68 @@ mod tests {
             s.db.db
                 .query_row("SELECT count(*) FROM seen", [], |r| r.get::<_, i64>(0))?,
             0
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stale_result_cannot_block_a_visible_reply_after_another_device_archives_it() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let reply = store.begin("m", "后续安排")?;
+        let room = store.active;
+        store.finish(reply, "改到周一", "complete")?;
+        let finding = discovery::deliver(&store.db, 0, "topic", "背景", "原发现")?.unwrap();
+        assert!(discovery::results::publish(
+            &store.db, finding, "step", "进展"
+        )?);
+        let result = discovery::results::list(&store.db, finding)?[0]["seq"]
+            .as_i64()
+            .unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut s = Session::new(store, rx);
+        let mut readers = Vec::new();
+        for id in [1, 2] {
+            let (out, lines) = mpsc::sync_channel(64);
+            readers.push(lines);
+            tx.send(Event::Join(id, out))?;
+            tx.send(Event::Ui(
+                id,
+                json!({"op":"attach","device":format!("{id:032x}"),"id":room,
+                    "paired":true,"foreground":true}),
+            ))?;
+        }
+        tx.send(Event::Ui(
+            1,
+            json!({"op":"read_result","id":finding,"text":result.to_string()}),
+        ))?;
+        drop(tx);
+        s.serve(dir.path())?;
+        s.select(1);
+        let seen = |s: &Session| {
+            s.db.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM seen WHERE room=? AND seq=?)",
+                [room, reply],
+                |r| r.get::<_, bool>(0),
+            )
+        };
+        // An earlier room receipt cannot read through a still-open detail.
+        s.observed(room, reply)?;
+        assert!(!seen(&s)?);
+        assert_eq!(s.views[&1].result, Some((finding, result)));
+        s.select(2);
+        s.db.manage("move", finding, "archive")?;
+        s.select(1);
+        assert!(discovery::results::detail(&s.db.db, s.views[&1].result)?.is_none());
+        s.observed(room, reply)?;
+        assert!(seen(&s)?);
+        assert_eq!(s.views[&1].result, None);
+        s.observed(finding, result)?;
+        s.select(2);
+        s.db.manage("move", finding, "inbox")?;
+        assert_eq!(
+            discovery::results::list(&s.db.db, finding)?[0]["unread"],
+            true
         );
         Ok(())
     }

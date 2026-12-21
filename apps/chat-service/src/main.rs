@@ -94,10 +94,12 @@ struct View {
     watch: bool,
     jump: Option<(i64, i64)>,
     result: Option<(i64, i64)>,
+    result_page: Option<(i64, i64)>,
+    result_notice: Option<(i64, i64)>,
     through: Option<i64>,
 }
 fn capabilities() -> Value {
-    json!({"finding_results":1,"work":1,"budget":1,"history_graph":1,"changes":1,"routes":1})
+    json!({"finding_results":1,"result_pages":1,"work":1,"budget":1,"history_graph":1,"changes":1,"routes":1})
 }
 struct Session {
     budget: budget::Monitor,
@@ -193,6 +195,9 @@ impl Session {
     }
     fn emit(&mut self, id: usize, v: Value) {
         if let Some(peer) = self.views.get_mut(&id) {
+            if v["event"] == "attention" && v["kind"] == "result" {
+                peer.result_notice = v["target"].as_i64().zip(v["sequence"].as_i64());
+            }
             peer.deliver(v.to_string());
         }
     }
@@ -297,33 +302,36 @@ impl Session {
     }
     fn index(&mut self) -> Result<()> {
         let mut rooms = self.db.index()?;
-        let mut seen = self
+        let seen = self
             .db
             .db
-            .prepare_cached("SELECT MAX(seq) FROM seen WHERE room=?1")?;
+            .prepare_cached("SELECT room,max(seq) FROM seen GROUP BY room")?
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+        let mut totals = discovery::results::totals(&self.db.db)?;
+        let mut tasks = work::statuses(&self.db.db, None)?;
+        let page = self.views[&self.current].result_page;
         for r in &mut rooms {
             let id = r["id"].as_i64().unwrap();
+            let mut fresh = false;
             if r["assistant"] == true {
-                r["results"] = discovery::results::list(&self.db.db, id)?;
-                r["work"] = work::status(&self.db.db, id)?;
+                fresh = totals
+                    .remove(&id)
+                    .unwrap_or_default()
+                    .attach(&self.db.db, r, page)?;
+                r["work"] = tasks.remove(&id).unwrap_or_default();
             } else if id == self.db.active {
                 r["work"] = work::inspection(&self.db.db, id)?;
             }
             r["running"] = json!(self.jobs.values().any(|g| g.room == id));
-            let last: Option<i64> = seen.query_row([id], |r| r.get(0))?;
+            let last = seen.get(&id).copied();
             r["answer_unread"] = json!(
                 r["running"] != true
                     && last.unwrap_or(0) < r["seq"].as_i64().unwrap_or_default()
                     && (r["assistant"] != true || r["continued"] == true || r["opened"] != true)
             );
-            r["new"] = json!(
-                r["answer_unread"] == true
-                    || r["results"]
-                        .as_array()
-                        .is_some_and(|rows| rows.iter().any(|x| x["unread"] == true))
-            );
+            r["new"] = json!(r["answer_unread"] == true || fresh);
         }
-        drop(seen);
         let news=self.db.db.query_row("SELECT d.room,r.title FROM discoveries d JOIN rooms r ON r.id=d.room
              LEFT JOIN news_state n ON n.room=d.room WHERE r.folder='inbox' AND n.opened IS NULL AND NOT EXISTS(SELECT 1 FROM source_news s WHERE s.room=d.room AND s.retired=1) ORDER BY d.initial DESC LIMIT 1",[],
              |r|Ok(json!({"id":r.get::<_,i64>(0)?,"title":r.get::<_,String>(1)?}))).optional()?;
@@ -347,12 +355,26 @@ impl Session {
         };
         let executors = self.runs.workers.targets(&self.db.db)?;
         let allowance = budget::details(&self.db.db)?;
+        let view = self.views.get_mut(&self.current).unwrap();
+        if let Some(p) = &passive
+            && p["kind"] == "result"
+        {
+            view.result_notice = p["target"].as_i64().zip(p["sequence"].as_i64());
+        }
+        let open_result = discovery::results::state(&self.db.db, view.result)?;
+        if open_result["available"] == false {
+            view.result = None;
+        }
+        let result_notice = discovery::results::state(&self.db.db, view.result_notice)?;
+        if result_notice["unread"] == false {
+            view.result_notice = None;
+        }
         let changed_graph = history_graph::invalidations(&self.db.db)?;
         let routes = routes::summary(&self.db.db, self.db.active, self.db.project)?;
         let change_status = changes::status(&self.db.db, self.db.active)?;
         let (host, local_tools) = execution::remote::inventory::host_with_labels(&self.db.db)?;
         self.notify(json!({
-            "event":"index","history_changes":changed_graph,"routes":routes,"change_status":change_status,
+            "event":"index","open_result":open_result,"result_notice":result_notice,"history_changes":changed_graph,"routes":routes,"change_status":change_status,
             "capabilities":capabilities(),"budget":allowance,"executors":executors,"host":host,
             "local_compute":execution::available(),"local_tools":local_tools,"passive":passive,
             "projects":projects,"follows":follows,"background_errors":errors,"background_retries":retries,
@@ -420,22 +442,26 @@ impl Session {
             [active],
             |r| r.get::<_, i64>(0),
         )?;
-        let folder: String = if active == 0 {
-            "inbox".into()
+        let (folder, answer_seq): (String, i64) = if active == 0 {
+            ("inbox".into(), 0)
         } else {
-            self.db
-                .db
-                .query_row("SELECT folder FROM rooms WHERE id=?", [active], |r| {
-                    r.get(0)
-                })?
+            self.db.db.query_row(
+                "SELECT folder,last_seq FROM rooms WHERE id=?",
+                [active],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?
         };
         let stage = job
             .map(|g| progress::summary(&self.db.db, g.seq, "running"))
             .transpose()?
             .flatten();
-        let detail = discovery::results::detail(&self.db.db, view.result)?;
+        let detail = if activation.is_some() {
+            discovery::results::detail(&self.db.db, view.result)?
+        } else {
+            None
+        };
         let starting = self.advance.contains(&active) || (job.is_none() && self.reserved(active));
-        self.notify(json!({"event":"history","history_graph":1,"result_detail":detail,"margins":margin::list(&self.db.db,active)?,"stage":stage,"activation":activation,"folder":folder,"project":self.db.project,"stopping":job.is_some_and(|g|g.stop.is_some()),"turns":turns,"jump":jump,
+        self.notify(json!({"event":"history","history_graph":1,"answer_seq":answer_seq,"answer_at_edge":through>0 && through==answer_seq,"result_detail":detail,"margins":margin::list(&self.db.db,active)?,"stage":stage,"activation":activation,"folder":folder,"project":self.db.project,"stopping":job.is_some_and(|g|g.stop.is_some()),"turns":turns,"jump":jump,
       "active":active,"more":more,"newer":through>0,"writable":folder=="inbox","bookmark":offset,"anchor":anchor,"ratio":ratio,"depth":depth,"queued":queued,"queue_stamp":queue::stamp(&self.db.db,active)?,"queue_paused":queued>0 && !starting && job.is_none_or(|g|!self.chain.contains(&g.seq)),
       "generation":job.map(|g|g.seq),"refresh":!ready}))?;
         if self.views.contains_key(&self.current) {
@@ -648,6 +674,8 @@ impl Session {
                             presence: attention::Presence::default(),
                             jump: None,
                             result: None,
+                            result_page: None,
+                            result_notice: None,
                             through: None,
                         },
                     );
@@ -809,6 +837,9 @@ impl Session {
             let view = self.views.get_mut(&client).unwrap();
             view.device = device.to_string();
             view.presence.mobile = attention::device_kind(v) != "desktop";
+            view.result_notice = v["result_notice"]["room"]
+                .as_i64()
+                .zip(v["result_notice"]["seq"].as_i64());
             view.presence.update(v);
             self.db.device = device.to_string();
             if v["paired"] == true {
@@ -935,13 +966,11 @@ impl Session {
             "workroom" => self.workroom_command(v)?,
             "lab" => {
                 let paired = self.views[&client].paired || self.listener.is_none();
+                // This connection serves one synchronous transaction here. A read
+                // must not trigger another client's poll and a failed write rolls back.
+                let before = self.db.db.total_changes();
                 let result = execution::lab::command(&self.db.db, self.db.project, paired, v);
-                if result["failure"].is_null()
-                    && matches!(
-                        v["action"].as_str(),
-                        Some("on" | "off" | "delete" | "start" | "pause" | "resume" | "take")
-                    )
-                {
+                if result["failure"].is_null() && self.db.db.total_changes() != before {
                     self.lab.kick();
                     let deleted = if v["action"] == "delete" {
                         v["experiment"].clone()
@@ -971,14 +1000,30 @@ impl Session {
                 self.notify(json!({"event":"push_registration","ok":ok}))?;
             }
             "activate" => self.activate_alert(v, None)?,
+            "result_page" => {
+                let before = arg.parse::<i64>().unwrap_or_default().max(0);
+                self.views.get_mut(&client).unwrap().result_page = (id > 0).then_some((id, before));
+                self.index()?;
+            }
             "read_result" => {
                 let open = (id, arg.parse()?);
-                let detail = discovery::results::detail(&self.db.db, Some(open))?
-                    .context("result removed")?;
-                self.views.get_mut(&client).unwrap().result = Some(open);
-                self.notify(json!({"event":"result_detail","detail":detail}))?;
+                let detail = discovery::results::detail(&self.db.db, Some(open))?;
+                let view = self.views.get_mut(&client).unwrap();
+                if detail.is_some() {
+                    view.result = Some(open);
+                } else if view.result == Some(open) {
+                    view.result = None;
+                }
+                self.notify(
+                    json!({"event":"result_detail","room":id,"seq":open.1,"detail":detail}),
+                )?;
             }
-            "close_result" => self.views.get_mut(&client).unwrap().result = None,
+            "close_result" => {
+                let view = self.views.get_mut(&client).unwrap();
+                if view.result == Some((id, arg.parse()?)) {
+                    view.result = None;
+                }
+            }
             "executors" => {
                 let state = self.executor_message()?;
                 self.notify(state)?;

@@ -11,6 +11,22 @@ use std::time::{Duration, Instant};
 static FRONT: AtomicBool = AtomicBool::new(false);
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static OPEN: Mutex<Option<Value>> = Mutex::new(None);
+static NOTICE: Mutex<Option<(i64, i64)>> = Mutex::new(None);
+
+pub fn remember_notice(v: &Value) {
+    *NOTICE.lock().unwrap() = if v["kind"] == "result" {
+        v["target"].as_i64().zip(v["sequence"].as_i64())
+    } else {
+        None
+    };
+}
+
+pub fn notice() -> Option<Value> {
+    NOTICE
+        .lock()
+        .unwrap()
+        .map(|(room, seq)| json!({"room":room,"seq":seq}))
+}
 
 #[cfg(any(pa_mobile, test))]
 pub(crate) fn tap(room: i64, seq: i64) {
@@ -27,6 +43,7 @@ pub(crate) fn push_tapped(ticket: &str) -> bool {
 }
 
 pub fn clear_pending() {
+    *NOTICE.lock().unwrap() = None;
     *OPEN.lock().unwrap() = None;
 }
 
@@ -96,6 +113,9 @@ pub struct Inbox {
     visible_since: Option<Instant>,
     sent: Option<Instant>,
     result_unread: bool,
+    // A read receipt is only valid on the connection that delivered the detail.
+    reconnecting: bool,
+    restoring: Option<(i32, i64)>,
     offered: Option<(i32, i64)>,
     hide: Option<Instant>,
     last_hint: i64,
@@ -105,6 +125,42 @@ pub struct Inbox {
 }
 
 impl Inbox {
+    fn dismiss(&mut self, ui: &Chat, room: i32, seq: i64) {
+        if ui.get_result_room() == room && ui.get_result_id().parse::<i64>().ok() == Some(seq) {
+            ui.set_result_room(0);
+            ui.set_result_body("".into());
+            ui.set_result_title("".into());
+            self.visible_since = None;
+            self.sent = None;
+            self.result_unread = false;
+            let _ = write(json!({"op":"close_result","id":room,"text":seq.to_string()}));
+        }
+    }
+    pub fn receive_result(&mut self, ui: &Chat, v: &Value) {
+        let d = &v["detail"];
+        let Some((room, seq)) = v["room"]
+            .as_i64()
+            .or_else(|| d["room"].as_i64())
+            .zip(v["seq"].as_i64().or_else(|| d["seq"].as_i64()))
+        else {
+            return;
+        };
+        let room = room as i32;
+        if self.restoring == Some((room, seq)) {
+            self.restoring = None;
+            if ui.get_result_room() != room || ui.get_result_id().parse::<i64>().ok() != Some(seq) {
+                let _ = write(json!({"op":"close_result","id":room,"text":seq.to_string()}));
+                return;
+            }
+        }
+        if d["room"] == room && d["seq"] == seq && d["text"].is_string() {
+            self.show_result(ui, d);
+        } else {
+            self.dismiss(ui, room, seq);
+            self.clear(ui);
+            ui.set_status("这条跟进结果已移除。".into());
+        }
+    }
     pub fn show_result(&mut self, ui: &Chat, v: &Value) {
         if let (Some(room), Some(seq), Some(text)) =
             (v["room"].as_i64(), v["seq"].as_i64(), v["text"].as_str())
@@ -113,6 +169,8 @@ impl Inbox {
             self.visible_since = None;
             self.sent = None;
             self.result_unread = v["unread"] == true;
+            self.reconnecting = false;
+            self.restoring = None;
             ui.set_result_title(v["title"].as_str().unwrap_or("跟进结果").into());
             ui.set_result_body(text.into());
             ui.set_result_id(seq.to_string().into());
@@ -120,6 +178,10 @@ impl Inbox {
         }
     }
     pub fn disconnected(&mut self) {
+        self.reconnecting = true;
+        self.restoring = None;
+        self.sent = None;
+        self.visible_since = None;
         self.activating = None;
     }
     pub fn loaded(&mut self, v: &Value) {
@@ -134,22 +196,30 @@ impl Inbox {
         }
         self.visible_since = None;
         self.sent = None;
-        self.tail_tag = v["turns"]
+        let ordinary = v["turns"]
             .as_array()
-            .and_then(|t| t.last())
-            .and_then(|last| last["trace"].as_str())
+            .and_then(|rows| match v.get("answer_seq") {
+                Some(seq) => rows.iter().rev().find(|row| row["seq"] == *seq),
+                None => rows.last(),
+            });
+        self.tail_tag = ordinary
+            .and_then(|row| row["trace"].as_str())
             .filter(|tag| crate::diagnostics::valid_tag(tag))
             .map(str::to_string);
-        self.tail = if v["newer"] == true || v["generation"].is_number() || v["folder"] != "inbox" {
+        self.tail = if (v["newer"] == true && v["answer_at_edge"] != true)
+            || v["generation"].is_number()
+            || v["folder"] != "inbox"
+        {
             None
         } else {
-            v["turns"]
-                .as_array()
-                .and_then(|t| t.last())
-                .and_then(|last| Some((v["active"].as_i64()? as i32, last["seq"].as_i64()?)))
+            ordinary.and_then(|row| Some((v["active"].as_i64()? as i32, row["seq"].as_i64()?)))
         };
     }
     pub fn index(&mut self, ui: &Chat, v: &Value) {
+        if v["offline"] == true {
+            return;
+        }
+        let paged = v["capabilities"]["result_pages"] == 1;
         let result = |room: i32, seq: i64, unread_only: bool| {
             v["rooms"].as_array().is_some_and(|items| {
                 items.iter().any(|r| {
@@ -161,18 +231,36 @@ impl Inbox {
                 })
             })
         };
-        if ui.get_result_room() > 0
+        let room = ui.get_result_room();
+        if room > 0
             && let Ok(seq) = ui.get_result_id().parse::<i64>()
         {
-            if !result(ui.get_result_room(), seq, false) {
-                ui.set_result_room(0);
-                ui.set_result_body("".into());
-            } else if !result(ui.get_result_room(), seq, true) {
-                self.result_unread = false;
+            let open = &v["open_result"];
+            let confirmed = open["room"] == room && open["seq"] == seq;
+            if (confirmed && open["available"] == false) || (!paged && !result(room, seq, false)) {
+                self.dismiss(ui, room, seq);
+                self.reconnecting = false;
+            } else if self.reconnecting && !confirmed && pending().is_none() {
+                if write(json!({"op":"read_result","id":room,"text":seq.to_string()})) {
+                    self.restoring = Some((room, seq));
+                    self.reconnecting = false;
+                }
+            } else if confirmed || !paged {
+                self.result_unread = if confirmed {
+                    open["unread"] == true
+                } else {
+                    result(room, seq, true)
+                };
+                self.reconnecting = false;
             }
+        } else {
+            self.reconnecting = false;
         }
         let current = |room: i32, seq: i64| {
-            result(room, seq, true)
+            (v["result_notice"]["room"] == room
+                && v["result_notice"]["seq"] == seq
+                && v["result_notice"]["unread"] == true)
+                || (!paged && result(room, seq, true))
                 || v["rooms"].as_array().is_some_and(|items| {
                     items.iter().any(|r| {
                         r["id"] == room
@@ -227,6 +315,8 @@ impl Inbox {
         self.hide = None;
         ui.set_alert_room(room as i32);
         ui.set_alert_label(title.into());
+        ui.set_alert_passive_result(v["kind"] == "result" && v["passive"] == true);
+        remember_notice(v);
         ui.set_alert_seq(seq.to_string().into());
         if !front() {
             Native::taskbar(ui, true);
@@ -277,7 +367,12 @@ impl Inbox {
             }
         }
         if ui.get_result_room() > 0 {
-            if self.result_unread && stable && ui.invoke_result_visible() {
+            if self.result_unread
+                && !self.reconnecting
+                && self.restoring.is_none()
+                && stable
+                && ui.invoke_result_visible()
+            {
                 if self
                     .visible_since
                     .get_or_insert_with(Instant::now)
@@ -333,6 +428,25 @@ impl Inbox {
 #[cfg(test)]
 mod route_tests {
     use super::*;
+
+    #[test]
+    fn a_result_at_the_tail_is_never_an_ordinary_read_receipt() {
+        let mut inbox = Inbox::default();
+        let mut history = json!({"active":3,"folder":"inbox","answer_seq":12,
+          "turns":[{"seq":11},{"seq":12},{"seq":13}]});
+        inbox.loaded(&history);
+        assert_eq!(inbox.tail, Some((3, 12)));
+        history["answer_seq"] = json!(1);
+        inbox.loaded(&history);
+        assert_eq!(inbox.tail, None);
+        history["answer_seq"] = json!(13);
+        history["newer"] = json!(true);
+        inbox.loaded(&history);
+        assert_eq!(inbox.tail, None);
+        history["answer_at_edge"] = json!(true);
+        inbox.loaded(&history);
+        assert_eq!(inbox.tail, Some((3, 13)));
+    }
 
     #[test]
     fn tapping_during_disconnect_retries_only_until_loaded_and_newer_taps_win() {

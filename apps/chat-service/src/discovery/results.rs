@@ -54,19 +54,90 @@ pub fn publish(tx: &Connection, room: i64, origin: &str, body: &str) -> Result<b
     Ok(true)
 }
 
+/// Each device can expand one finding. Other rooms send counts, never excerpts.
+#[derive(Default)]
+pub struct Totals {
+    count: i64,
+    unread: i64,
+    latest: i64,
+}
+pub fn totals(db: &Connection) -> Result<HashMap<i64, Totals>> {
+    let mut q = db.prepare_cached(
+        "SELECT room,count(*),sum(read_at IS NULL),max(seq)
+        FROM readable_results GROUP BY room",
+    )?;
+    Ok(q.query_map([], |row| {
+        Ok((
+            row.get(0)?,
+            Totals {
+                count: row.get(1)?,
+                unread: row.get(2)?,
+                latest: row.get(3)?,
+            },
+        ))
+    })?
+    .collect::<rusqlite::Result<_>>()?)
+}
+impl Totals {
+    pub fn attach(
+        &self,
+        db: &Connection,
+        row: &mut Value,
+        page: Option<(i64, i64)>,
+    ) -> Result<bool> {
+        row["result_count"] = json!(self.count);
+        row["result_unread"] = json!(self.unread);
+        row["result_latest"] = json!(self.latest);
+        if let Some((room, before)) = page
+            && row["id"] == room
+            && self.count > 1
+        {
+            let mut entries = items(db, room, before)?;
+            if entries.len() > PAGE {
+                entries.pop();
+                row["result_next"] = entries[PAGE - 1]["seq"].clone();
+            }
+            row["result_before"] = json!(before);
+            row["results"] = Value::Array(entries);
+        }
+        Ok(self.unread > 0)
+    }
+}
+/// A receipt follows an exact result even when it is on another page.
+pub fn state(db: &Connection, open: Option<(i64, i64)>) -> Result<Value> {
+    let Some((room, seq)) = open else {
+        return Ok(Value::Null);
+    };
+    let unread = db
+        .prepare_cached("SELECT read_at IS NULL FROM readable_results WHERE room=? AND seq=?")?
+        .query_row([room, seq], |r| r.get::<_, bool>(0))
+        .optional()?;
+    Ok(json!({"room":room,"seq":seq,"available":unread.is_some(),"unread":unread.unwrap_or(false)}))
+}
+
+const PAGE: usize = 8;
+#[cfg(test)]
 pub fn list(db: &Connection, room: i64) -> Result<Value> {
+    Ok(Value::Array(items(db, room, 0)?))
+}
+fn items(db: &Connection, room: i64, before: i64) -> Result<Vec<Value>> {
     let mut q = db.prepare_cached(
         "SELECT x.seq,x.read_at IS NULL,substr(t.reply,1,72),
         strftime('%m-%d %H:%M',x.created,'unixepoch','localtime') FROM readable_results x
-        JOIN turns t ON t.seq=x.seq WHERE x.room=? ORDER BY x.seq DESC",
+        JOIN turns t ON t.seq=x.seq WHERE x.room=? AND x.seq<? ORDER BY x.seq DESC LIMIT ?",
     )?;
-    Ok(Value::Array(
-        q.query_map([room], |r| {
+    Ok(q.query_map(
+        [
+            room,
+            if before > 0 { before } else { i64::MAX },
+            PAGE as i64 + 1,
+        ],
+        |r| {
             Ok(json!({"seq":r.get::<_,i64>(0)?,
         "unread":r.get::<_,bool>(1)?,"excerpt":r.get::<_,String>(2)?,"date":r.get::<_,String>(3)?}))
-        })?
-        .collect::<rusqlite::Result<_>>()?,
-    ))
+        },
+    )?
+    .collect::<rusqlite::Result<_>>()?)
 }
 
 pub fn detail(db: &Connection, open: Option<(i64, i64)>) -> Result<Option<Value>> {
@@ -76,4 +147,114 @@ pub fn detail(db: &Connection, open: Option<(i64, i64)>) -> Result<Option<Value>
     Ok(db.query_row("SELECT r.title,t.reply,x.read_at IS NULL FROM readable_results x JOIN rooms r ON r.id=x.room
          JOIN turns t ON t.seq=x.seq WHERE x.room=? AND x.seq=?", [room,seq],
          |r|Ok(json!({"room":room,"seq":seq,"title":r.get::<_,String>(0)?,"text":r.get::<_,String>(1)?,"unread":r.get::<_,bool>(2)?}))).optional()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn events(n: i64, act: impl FnOnce(i64, i64, &mut Vec<Value>)) -> Result<Vec<Value>> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let room = discovery::deliver(&store.db, 0, "demo", "练习", "原始提醒")?.unwrap();
+        store.active = room;
+        let ordinary = store.begin(&store.thread()?.unwrap(), "我的新问题")?;
+        store.finish(ordinary, "普通回复", "complete")?;
+        let tx = store.db.transaction()?;
+        for i in 1..=n {
+            assert!(publish(
+                &tx,
+                room,
+                &format!("step/{i}"),
+                &format!("分页摘要标记 {i}")
+            )?);
+        }
+        tx.commit()?;
+        let (send, recv) = mpsc::channel();
+        let (out, lines) = mpsc::sync_channel(128);
+        send.send(Event::Join(1, out))?;
+        let mut req = vec![json!({"op":"attach","device":"desk","id":room,"foreground":true})];
+        act(room, ordinary, &mut req);
+        for v in req {
+            send.send(Event::Ui(1, v))?;
+        }
+        drop(send);
+        Session::new(store, recv).serve(dir.path())?;
+        Ok(lines
+            .try_iter()
+            .map(|s| serde_json::from_str(&s).unwrap())
+            .collect())
+    }
+
+    #[test]
+    fn index_is_bounded_and_expansion_only_reads_the_requested_page() -> Result<()> {
+        let run = |n| {
+            events(n, |room, seq, v| {
+                v.push(json!({"op":"result_page","id":room,"text":"0"}));
+                v.push(json!({"op":"result_page","id":room,"text":(seq+n-7).to_string()}));
+                v.push(json!({"op":"result_page","id":0,"text":"0"}));
+            })
+        };
+        let small = run(12)?;
+        let large = run(1012)?;
+        let indexes = |events: Vec<Value>| {
+            events
+                .into_iter()
+                .filter(|e| e["event"] == "index")
+                .collect::<Vec<_>>()
+        };
+        let small = indexes(small);
+        let large = indexes(large);
+        assert!(!large[0].to_string().contains("分页摘要标记"));
+        assert!(large[0].to_string().len() < small[0].to_string().len() + 80);
+        let row = |i: usize| &large[i]["rooms"][0];
+        assert_eq!(row(0)["result_count"], 1012);
+        assert_eq!(row(0)["result_unread"], 1012);
+        assert_eq!(row(1)["results"].as_array().unwrap().len(), 8);
+        assert_eq!(row(1)["results"][7]["seq"], row(1)["result_next"]);
+        assert_eq!(row(1)["results"][0]["excerpt"], "分页摘要标记 1012");
+        assert_eq!(row(2)["results"][0]["excerpt"], "分页摘要标记 1004");
+        assert!(row(3)["results"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn an_answer_alert_lands_on_its_reply_even_with_many_later_results() -> Result<()> {
+        let v = events(75, |room, seq, v| {
+            v.push(json!({"op":"activate","id":room,"sequence":seq}));
+            v.push(json!({"op":"observed","id":room,"sequence":seq}));
+        })?;
+        let target = v.iter().find(|e| e["activation"].is_object()).unwrap();
+        assert_eq!(
+            target["turns"].as_array().unwrap().last().unwrap()["seq"],
+            2
+        );
+        assert_eq!(target["newer"], true);
+        let last = v.iter().rfind(|e| e["event"] == "index").unwrap();
+        assert_eq!(last["rooms"][0]["answer_unread"], false);
+        assert_eq!(last["rooms"][0]["result_unread"], 75);
+        Ok(())
+    }
+
+    #[test]
+    fn stale_close_cannot_clear_a_new_detail_or_consume_the_underlying_reply() -> Result<()> {
+        let v = events(2, |room, seq, v| {
+            for i in [1, 2] {
+                v.push(json!({"op":"read_result","id":room,"text":(seq+i).to_string()}));
+            }
+            v.push(json!({"op":"close_result","id":room,"text":(seq+1).to_string()}));
+            v.push(json!({"op":"observed","id":room,"sequence":seq+2}));
+            v.push(json!({"op":"observed","id":room,"sequence":seq}));
+            v.push(json!({"op":"open","id":room}));
+        })?;
+        let history = v.iter().find(|x| x["event"] == "history").unwrap();
+        assert_eq!(history["answer_seq"], 2);
+        assert_eq!(history["turns"][3]["seq"], 4);
+        let last = v.iter().rfind(|x| x["event"] == "index").unwrap();
+        assert_eq!(last["open_result"]["seq"], 4, "{last}");
+        assert_eq!(last["open_result"]["unread"], false);
+        assert_eq!(last["rooms"][0]["answer_unread"], true);
+        assert_eq!(last["rooms"][0]["result_unread"], 1);
+        Ok(())
+    }
 }

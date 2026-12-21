@@ -113,6 +113,69 @@ impl Harness {
 }
 
 #[test]
+fn returning_a_paused_experiment_notifies_the_other_device_once() -> Result<()> {
+    let mut h = Harness::new()?;
+    let s = &mut h.service.db;
+    let turn = s.begin("lab", "试算误差")?;
+    let plan = json!({"title":"试算","question":"能否收敛","metric":"误差","direction":"min",
+        "target":0.1,"rounds":3,"patience":2,"seconds":1,"fixed":false,"inputs":[],
+        "program":"print('{}')"});
+    execution::lab::propose(&s.db, s.active, turn, &json!({"params":{"arguments":plan}}))?;
+    s.finish(turn, "请核对", "complete")?;
+    let experiment: i64 =
+        s.db.query_row("SELECT id FROM experiments WHERE turn=?", [turn], |r| {
+            r.get(0)
+        })?;
+    let request = |action: &str, control: i64| {
+        json!({"op":"lab","action":action,"ticket":action,"project":0,"experiment":experiment,
+            "control":control,"rev":control,"busy":false})
+    };
+    // Pause before the runner can claim a trial. Neither device will poll a paused page.
+    for (action, revision) in [("start", 1), ("pause", 2)] {
+        let reply = execution::lab::command(&s.db, 0, true, &request(action, revision));
+        assert!(reply["failure"].is_null(), "{reply}");
+    }
+    let room = s.active;
+    h.attach(1, room);
+    h.attach(2, room);
+    h.ui(2, request("detail", 3));
+    h.ui(1, request("return", 3));
+    h.ui(1, request("return", 3));
+    h.ui(2, request("poll", 3));
+    h.ui(2, request("resume", 3));
+    h.ui(2, request("resume", 4));
+    let peer = h.output.pop().unwrap();
+    let owner = h.output.pop().unwrap();
+    let session = h.run()?;
+    let events = peer
+        .try_iter()
+        .map(|line| serde_json::from_str::<Value>(&line).unwrap())
+        .filter(|v| matches!(v["event"].as_str(), Some("lab" | "lab_changed")))
+        .collect::<Vec<_>>();
+    assert_eq!(events[0]["page"]["state"], "paused");
+    assert_eq!(events[0]["page"]["background"], false);
+    assert_eq!(
+        events[1],
+        json!({"event":"lab_changed","project":0,"id":experiment,"deleted":null})
+    );
+    assert_eq!(events.len(), 5);
+    let page = &events[2]["page"];
+    assert_eq!(page["control"], 4);
+    assert_eq!(page["background"], true);
+    assert_eq!(page["state"], "paused");
+    assert_eq!(page["allowed"], false);
+    assert!(events[3]["failure"].is_string());
+    assert!(events[4]["failure"].is_string());
+    assert!(
+        !owner
+            .try_iter()
+            .any(|line| line.contains("\"lab_changed\""))
+    );
+    assert!(!execution::lab::active(&session.db.db, 0));
+    Ok(())
+}
+
+#[test]
 fn another_rooms_late_directive_reaches_the_right_inflight_request() -> Result<()> {
     for (task, update, hold) in [
         ("先实现界面的核对入口", "界面全部停", true),

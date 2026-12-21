@@ -209,6 +209,42 @@ mod layout_tests {
         }
     }
     #[test]
+    fn passive_result_opens_without_claiming_the_mobile_delivery() {
+        let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(win))).unwrap();
+        let ui = crate::platform::open().unwrap();
+        let actions = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let capture = actions.clone();
+        ui.on_manage(move |op, room, text| {
+            capture
+                .borrow_mut()
+                .push((op.to_string(), room, text.to_string()))
+        });
+        ui.set_alert_room(7);
+        ui.set_alert_seq("32".into());
+        ui.set_alert_passive_result(true);
+        ui.invoke_accept_alert(7, "32".into());
+        ui.set_alert_passive_result(false);
+        ui.invoke_accept_alert(7, "32".into());
+        assert_eq!(
+            *actions.borrow(),
+            [
+                ("read_result".to_string(), 7, "32".to_string()),
+                ("activate".to_string(), 7, "32".to_string())
+            ]
+        );
+    }
+    #[test]
+    fn an_ordinary_alert_replaces_a_result_overlay() {
+        let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(win))).unwrap();
+        let ui = crate::platform::open().unwrap();
+        ui.set_result_room(19);
+        ui.set_result_body("刚刚查看的旧结果".into());
+        ui.invoke_show_alert_page();
+        assert_eq!(ui.get_result_room(), 0);
+    }
+    #[test]
     fn embedded_theme_follows_host_without_replacing_manual_choice() {
         use slint::platform::update_timers_and_animations;
         crate::platform::system_theme(true);

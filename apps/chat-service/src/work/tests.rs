@@ -1,8 +1,7 @@
 use super::*;
-#[test]
-fn one_manual_inspection_needs_neither_a_discovery_nor_a_follow_grant() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let mut store = Store::open(temp.path())?;
+
+fn running_inspection(dir: &Path) -> Result<(Session, Value)> {
+    let mut store = Store::open(dir)?;
     store
         .db
         .execute("INSERT INTO devices VALUES('desk','desktop',0,0)", [])?;
@@ -22,14 +21,78 @@ fn one_manual_inspection_needs_neither_a_discovery_nor_a_follow_grant() -> Resul
     let mut stale = v.clone();
     stale["key"] = json!("other");
     assert!(manual(&s.db, room, &stale).is_err());
-    s.next_check(temp.path())?;
+    s.next_check(dir)?;
     s.acknowledge(
-        temp.path(),
+        dir,
         json!({"id":1,"result":{"thread":{"id":"a","ephemeral":true},"model":MODEL}}),
     )?;
-    s.acknowledge(temp.path(), json!({"id":2,"result":{"turn":{"id":"task"}}}))?;
-    s.acknowledge(temp.path(),json!({"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"task","delta":"缺少边界情况"}}))?;
-    s.acknowledge(temp.path(),json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"task","status":"completed"}}}))?;
+    s.acknowledge(dir, json!({"id":2,"result":{"turn":{"id":"task"}}}))?;
+    s.acknowledge(dir,json!({"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"task","delta":"缺少边界情况"}}))?;
+    Ok((s, stale))
+}
+
+fn finish_inspection(s: &mut Session, dir: &Path) -> Result<i64> {
+    s.acknowledge(dir,json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"task","status":"completed"}}}))?;
+    Ok(s.db
+        .db
+        .query_row("SELECT output FROM work_steps", [], |r| r.get(0))?)
+}
+
+#[test]
+fn manual_alert_survives_both_completion_orders_before_delivery() -> Result<()> {
+    for inspection_first in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let (mut s, _) = running_inspection(temp.path())?;
+        let reply = s.db.begin("source", "下一个问题")?;
+        if !inspection_first {
+            s.db.finish(reply, "提议 B", "complete")?;
+        }
+        let output = finish_inspection(&mut s, temp.path())?;
+        assert!(output > reply);
+        if inspection_first {
+            s.db.finish(reply, "提议 B", "complete")?;
+        }
+        s.db.db.execute("UPDATE attention SET due=0", [])?;
+        let alert = s.next_alert("desk")?.context("missing latest alert")?;
+        assert_eq!(alert["target"], s.db.active);
+        assert_eq!(alert["sequence"], output);
+        assert!(s.next_alert("phone")?.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn manual_alert_keeps_its_lease_after_upgrading_an_older_trigger() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    Store::open(temp.path())?.db.execute_batch(
+        "DROP TRIGGER attention_done;
+         CREATE TRIGGER attention_done AFTER UPDATE OF state ON turns
+         WHEN OLD.state='running' AND NEW.state IN ('complete','failed') BEGIN
+           INSERT OR REPLACE INTO attention(room,seq,kind) VALUES(NEW.room,NEW.seq,NEW.state);
+         END;",
+    )?;
+    let (mut s, _) = running_inspection(temp.path())?;
+    let reply = s.db.begin("source", "下一个问题")?;
+    let output = finish_inspection(&mut s, temp.path())?;
+    s.db.db.execute("UPDATE attention SET due=0", [])?;
+    assert_eq!(s.next_alert("desk")?.unwrap()["sequence"], output);
+    s.db.finish(reply, "无法完成", "failed")?;
+    s.delivery_ack("desk", output)?;
+    assert!(s.db.db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM attention WHERE seq=? AND destination='desk' AND delivered IS NOT NULL)",
+        [output],
+        |r| r.get::<_, bool>(0)
+    )?);
+    assert!(s.next_alert("phone")?.is_none());
+    Ok(())
+}
+
+#[test]
+fn one_manual_inspection_needs_neither_a_discovery_nor_a_follow_grant() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut s, mut stale) = running_inspection(temp.path())?;
+    let room = s.db.active;
+    finish_inspection(&mut s, temp.path())?;
     assert_eq!(inspection(&s.db.db, room)?["state"], "done");
     assert_eq!(
         s.db.db.query_row(
