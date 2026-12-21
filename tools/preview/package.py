@@ -29,7 +29,9 @@ INSTRUCTIONS = {
     "linux": """在终端运行 sh install-chat.sh，在应用菜单打开 Personal Agent 预览。
 更新前退出客户端。用新包再次安装。回退加 --rollback，卸载加 --uninstall。
 """,
-    "server": """需要 Linux x64、glibc 2.34+、Python 3.11+ 和 Codex CLI。
+    "server": """需要 Linux x64、glibc 2.34+、Python 3.11+ 和支持工具隔离的 Codex CLI。
+已验证 Linux CLI 0.179.0 的隔离能力。若提示无法隔离，请更新 CLI 和配套工具后重启服务。
+升级前校验备份。数据库升级到格式 4 后，旧主服务不能直接读取。
 已有服务先停服备份，再运行 sh pa-server.sh upgrade，保留原来的监听设置。
 首次安装用普通用户进入 server 目录，依次运行
   sh pa-server.sh install

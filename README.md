@@ -2,21 +2,21 @@
 
 Personal Agent 是运行在自己电脑或服务器上的 AI 助手。电脑交办任务，关掉聊天窗口，手机还能看进度、改要求、接着读。主服务需保持在线。
 
-[**下载预览版 0.17.0-preview.12**](https://github.com/Ann5t/personal-agent/releases/tag/v0.17.0-preview.12)　·　[开发进度](docs/开发进度.md)　·　[本版变化](docs/releases/0.17.0-preview.12.md)　·　[所有版本](https://github.com/Ann5t/personal-agent/releases)
+[**下载预览版 0.18.0-preview.1**](https://github.com/Ann5t/personal-agent/releases/tag/v0.18.0-preview.1) · [开发进度](docs/开发进度.md) · [本版变化](docs/releases/0.18.0-preview.1.md) · [所有版本](https://github.com/Ann5t/personal-agent/releases)
 
-**本版**　[搜索直达原话](docs/releases/0.17.0-preview.12.md)。草稿写到一半，重开后可以从原位置接着写。
+**本版可以这样试**　在两段对话里分别讨论方案和动手验证。改主意时，点「这次依据」看哪些步骤受影响。想让助手留意一个发现，点「替我跟进」。[查看完整用法](docs/长期协作.md)
 
 ## 试用新版
 
-1. **准备主服务**　[下载 Linux x64 服务端](https://github.com/Ann5t/personal-agent/releases/download/v0.17.0-preview.12/personal-agent-0.17.0-preview.12-server-linux-x64.tar.gz)。需要 Codex CLI 和 Python 3.11+。Windows 可用 WSL。
-2. **装客户端**　[Android 8+ APK](https://github.com/Ann5t/personal-agent/releases/download/v0.17.0-preview.12/personal-agent-0.17.0-preview.12-android.apk)　·　[Windows x64 ZIP](https://github.com/Ann5t/personal-agent/releases/download/v0.17.0-preview.12/personal-agent-0.17.0-preview.12-windows-x64.zip)　·　[Linux x64 安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.17.0-preview.12/personal-agent-0.17.0-preview.12-linux-x64.run)
+1. **准备主服务**　[下载 Linux x64 服务端](https://github.com/Ann5t/personal-agent/releases/download/v0.18.0-preview.1/personal-agent-0.18.0-preview.1-server-linux-x64.tar.gz)。需要支持工具隔离的 Codex CLI 和 Python 3.11+。Windows 可用 WSL。
+2. **装客户端**　[Android 8+ APK](https://github.com/Ann5t/personal-agent/releases/download/v0.18.0-preview.1/personal-agent-0.18.0-preview.1-android.apk)　·　[Windows x64 ZIP](https://github.com/Ann5t/personal-agent/releases/download/v0.18.0-preview.1/personal-agent-0.18.0-preview.1-windows-x64.zip)　·　[Linux x64 安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.18.0-preview.1/personal-agent-0.18.0-preview.1-linux-x64.run)
 3. **[连接第一台设备](docs/独立服务端与直连.md#初次使用)**　手机扫服务端 `pa pair` 显示的二维码。同机电脑打开 `pa invite-file` 生成的邀请文件。
 
-**更新预览版**　等任务结束，[停服、备份并升级主服务](docs/独立服务端与直连.md#服务端维护)，再[更新客户端](docs/独立服务端与直连.md#安装和更新客户端)到同一版本。保留原应用和数据。
+**从旧预览版升级**　先[停服、备份并校验](docs/独立服务端与直连.md#服务端维护)。升级会改变数据库格式，旧主服务无法直接读新库。再[更新各端](docs/独立服务端与直连.md#安装和更新客户端)到同一版本。
 
 手机熄屏后提醒可能延迟。[实测范围](docs/日用版交付核对.md)　·　[构建与验签](tools/preview/README.md)
 
-![搜索「听雨亭」，查看两次回答中的集合地点和路线说明](docs/screens/preview/find-text.png)
+![在助手中把这次核对交回空闲跟进，仍保留关注](docs/screens/preview/follow-arrangement.png)
 
 ## 正式版 0.16.16
 
