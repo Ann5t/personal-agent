@@ -11,21 +11,36 @@ use std::time::{Duration, Instant};
 static FRONT: AtomicBool = AtomicBool::new(false);
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static OPEN: Mutex<Option<Value>> = Mutex::new(None);
-static NOTICE: Mutex<Option<(i64, i64)>> = Mutex::new(None);
+static NOTICE: Mutex<Option<(String, i64, i64)>> = Mutex::new(None);
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn restore_notice(profile: String, room: i64, seq: i64) {
+    *NOTICE.lock().unwrap() =
+        (room > 0 && seq > 0 && !profile.is_empty()).then_some((profile, room, seq));
+}
 
 pub fn remember_notice(v: &Value) {
     *NOTICE.lock().unwrap() = if v["kind"] == "result" {
-        v["target"].as_i64().zip(v["sequence"].as_i64())
+        v["target"]
+            .as_i64()
+            .zip(v["sequence"].as_i64())
+            .map(|(r, s)| (crate::profiles::current(), r, s))
     } else {
         None
     };
 }
 
 pub fn notice() -> Option<Value> {
+    notice_for(&crate::profiles::current())
+}
+
+fn notice_for(profile: &str) -> Option<Value> {
     NOTICE
         .lock()
         .unwrap()
-        .map(|(room, seq)| json!({"room":room,"seq":seq}))
+        .as_ref()
+        .filter(|(owner, _, _)| owner == profile)
+        .map(|(_, room, seq)| json!({"room":room,"seq":seq}))
 }
 
 #[cfg(any(pa_mobile, test))]
@@ -124,6 +139,19 @@ pub struct Inbox {
     activating: Option<Value>,
 }
 
+fn requested(ui: &Chat) -> Option<(i32, i64)> {
+    let room = ui.get_requested_result_room();
+    if room <= 0 {
+        return None;
+    }
+    Some((room, ui.get_requested_result_id().parse().ok()?))
+}
+pub fn cancel_request(ui: &Chat) {
+    if let Some((room, seq)) = requested(ui) {
+        let _ = write(json!({"op":"close_result","id":room,"text":seq.to_string()}));
+    }
+    ui.set_requested_result_room(0);
+}
 impl Inbox {
     fn dismiss(&mut self, ui: &Chat, room: i32, seq: i64) {
         if ui.get_result_room() == room && ui.get_result_id().parse::<i64>().ok() == Some(seq) {
@@ -146,16 +174,27 @@ impl Inbox {
             return;
         };
         let room = room as i32;
+        let open =
+            ui.get_result_room() == room && ui.get_result_id().parse::<i64>().ok() == Some(seq);
+        let wanted = requested(ui);
+        let matched = wanted == Some((room, seq))
+            || (wanted.is_none() && self.restoring == Some((room, seq)) && open);
         if self.restoring == Some((room, seq)) {
             self.restoring = None;
-            if ui.get_result_room() != room || ui.get_result_id().parse::<i64>().ok() != Some(seq) {
-                let _ = write(json!({"op":"close_result","id":room,"text":seq.to_string()}));
-                return;
-            }
         }
+        if !matched {
+            if !open {
+                let _ = write(json!({"op":"close_result","id":room,"text":seq.to_string()}));
+            }
+            return;
+        }
+        ui.set_requested_result_room(0);
         if d["room"] == room && d["seq"] == seq && d["text"].is_string() {
             self.show_result(ui, d);
         } else {
+            if !open {
+                let _ = write(json!({"op":"close_result","id":room,"text":seq.to_string()}));
+            }
             self.dismiss(ui, room, seq);
             self.clear(ui);
             ui.set_status("这条跟进结果已移除。".into());
@@ -165,6 +204,7 @@ impl Inbox {
         if let (Some(room), Some(seq), Some(text)) =
             (v["room"].as_i64(), v["seq"].as_i64(), v["text"].as_str())
         {
+            ui.set_requested_result_room(0);
             self.clear(ui);
             self.visible_since = None;
             self.sent = None;
@@ -232,7 +272,14 @@ impl Inbox {
             })
         };
         let room = ui.get_result_room();
-        if room > 0
+        if let Some((room, seq)) = requested(ui) {
+            if self.reconnecting
+                && pending().is_none()
+                && write(json!({"op":"read_result","id":room,"text":seq.to_string()}))
+            {
+                self.reconnecting = false;
+            }
+        } else if room > 0
             && let Ok(seq) = ui.get_result_id().parse::<i64>()
         {
             let open = &v["open_result"];
@@ -366,6 +413,10 @@ impl Inbox {
                 Native::taskbar(ui, false);
             }
         }
+        if requested(ui).is_some() {
+            self.visible_since = None;
+            return;
+        }
         if ui.get_result_room() > 0 {
             if self.result_unread
                 && !self.reconnecting
@@ -428,6 +479,15 @@ impl Inbox {
 #[cfg(test)]
 mod route_tests {
     use super::*;
+
+    #[test]
+    fn cold_notification_only_goes_to_its_original_connection() {
+        restore_notice("primary".into(), 7, 54);
+        assert_eq!(notice_for("primary"), Some(json!({"room":7,"seq":54})));
+        assert_eq!(notice_for("other"), None);
+        restore_notice("primary".into(), 0, 0);
+        assert!(notice_for("primary").is_none());
+    }
 
     #[test]
     fn a_result_at_the_tail_is_never_an_ordinary_read_receipt() {

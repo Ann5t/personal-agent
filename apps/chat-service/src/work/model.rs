@@ -17,7 +17,7 @@ impl Check {
         let Some((source,basis))=db.query_row(
             "SELECT source,basis FROM work_allowed WHERE id=? AND attempt=? AND state IN ('running','returning')",
             [self.id,self.attempt],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,Option<i64>>(1)?))).optional()? else{return Ok(false)};
-        inputs_current(db, source, basis)
+        inputs_current(db, self.id, source, basis)
     }
     pub(crate) fn dispatch(&self, db: &Connection, size: usize) -> Result<bool> {
         let tx =
@@ -63,16 +63,57 @@ impl Check {
             [self.room],
             |r| r.get::<_, bool>(0),
         )?;
+        let valid = before != "stopping" && self.allowed(&tx)?;
+        let (issued, failures): (bool, i64) = tx.query_row(
+            "SELECT issued IS NOT NULL,failures FROM work_steps WHERE id=?",
+            [self.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if valid && self.spare && !issued && state != "complete" {
+            // Never retry a request that could have been sent. Before dispatch
+            // the same bounded step has at most two retries, including restarts.
+            let delay = match failures {
+                0 => 60,
+                1 => 300,
+                _ => 0,
+            };
+            if delay > 0 {
+                tx.execute(
+                    "UPDATE work_steps SET state='queued',failures=failures+1,
+                  retry_at=unixepoch()+?,reason='模型未连接，稍后重试' WHERE id=?",
+                    [delay, self.id],
+                )?;
+                tx.commit()?;
+                s.updated.push(self.room);
+                return Ok(());
+            }
+            tx.execute(
+                "UPDATE work_items SET checked=max(coalesce(checked,source),coalesce(
+                (SELECT basis FROM work_steps WHERE id=?1),source)) WHERE id=?2",
+                [self.id, item],
+            )?;
+        }
+        let response = if valid && self.spare && state == "complete" {
+            format_result_with_matching_quote(&tx, &self, answer)?
+        } else {
+            Review::Text(answer.trim().to_owned())
+        };
         let gap;
         let (final_state, reason) = if before == "stopping" {
             ("cancelled", "")
-        } else if !self.allowed(&tx)? {
+        } else if !valid {
             ("interrupted", "原许可或资料已变，未采用在途结果")
+        } else if self.spare && !issued && state != "complete" {
+            (
+                "failed",
+                "模型连接连续失败，已停止重试。有新补充或重新交办时再试。",
+            )
+        } else if matches!(response, Review::Invalid) {
+            ("failed", "核对未通过，返回格式或引用原文有误。")
         } else if state == "complete" && !answer.trim().is_empty() {
-            let text = if self.spare {
-                format_result_with_matching_quote(&tx, &self, answer)?
-            } else {
-                Some(answer.trim().to_owned())
+            let text = match response {
+                Review::Text(t) => Some(t),
+                Review::Empty | Review::Invalid => None,
             };
             gap = if self.reading.unread > 0 {
                 format!("仅核对部分内容，还有 {} 字未读。", self.reading.unread)
@@ -132,36 +173,48 @@ impl Check {
     }
 }
 
+enum Review {
+    Empty,
+    Invalid,
+    Text(String),
+}
+
 fn format_result_with_matching_quote(
     db: &Connection,
     check: &Check,
     answer: &str,
-) -> Result<Option<String>> {
-    let Ok(v) = serde_json::from_str::<Value>(answer) else {
-        return Ok(None);
+) -> Result<Review> {
+    let Ok(Value::Object(v)) = serde_json::from_str::<Value>(answer) else {
+        return Ok(Review::Invalid);
     };
-    let Some(quote) = v["quote"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| (4..=320).contains(&s.chars().count()))
-    else {
-        return Ok(None);
+    if v.is_empty() {
+        return Ok(Review::Empty);
+    }
+    let (Some(quote), Some(result)) = (
+        v.get("quote").and_then(Value::as_str).map(str::trim),
+        v.get("result").and_then(Value::as_str).map(str::trim),
+    ) else {
+        return Ok(Review::Invalid);
     };
-    let Some(result) = v["result"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return Ok(None);
-    };
-    let found = check.quoted(db, quote)?;
-    Ok(found.then(|| format!("据原文「{quote}」\n\n{result}")))
+    if v.len() != 2
+        || !(4..=320).contains(&quote.chars().count())
+        || result.is_empty()
+        || !check.quoted(db, quote)?
+    {
+        return Ok(Review::Invalid);
+    }
+    Ok(Review::Text(format!("据原文「{quote}」\n\n{result}")))
 }
 
-fn inputs_current(db: &Connection, source: i64, basis: Option<i64>) -> Result<bool> {
+fn inputs_current(db: &Connection, id: i64, source: i64, basis: Option<i64>) -> Result<bool> {
+    let extras = db
+        .prepare_cached("SELECT turn FROM work_supplements WHERE step=? ORDER BY turn")?
+        .query_map([id], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     for turn in [Some(source), basis.filter(|&t| t != source)]
         .into_iter()
         .flatten()
+        .chain(extras)
     {
         if !crate::changes::check(db, turn, false)?
             || db
@@ -177,6 +230,14 @@ fn inputs_current(db: &Connection, source: i64, basis: Option<i64>) -> Result<bo
 // Only new evidence from this finding can schedule another check. Reading,
 // asking about progress or an unrelated project change does not qualify.
 fn schedule(db: &Connection) -> Result<()> {
+    // Incorporate supplements that arrived while a check waited for headroom.
+    // An issued check owns its immutable snapshot and is never replaced here.
+    db.execute("UPDATE work_steps SET state='interrupted',reason='已有新补充，合并核对',ended=unixepoch()
+       WHERE mode='spare' AND state='queued' AND issued IS NULL AND basis IS NOT NULL
+       AND EXISTS(SELECT 1 FROM work_items w JOIN rooms r ON r.id=w.room
+         JOIN follows f ON f.project=r.project AND f.allowed JOIN turns t ON t.room=r.id
+         JOIN turn_trace u ON u.turn=t.seq WHERE w.id=work_steps.item AND t.seq>work_steps.basis
+           AND t.prompt!='' AND t.state='complete' AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq))",[])?;
     let candidate = db
         .query_row(
             "WITH latest AS (
@@ -219,12 +280,20 @@ impl Session {
         let db = &self.db.db;
         let idle = self.next_idle_check <= Instant::now();
         if idle {
+            db.execute("UPDATE work_steps SET state='interrupted',reason='依据已撤回或答复已过期，请取得新答复',ended=unixepoch()
+                WHERE id IN (SELECT id FROM work_obsolete)",[])?;
+        }
+        if idle {
             self.next_idle_check = Instant::now() + Duration::from_secs(5);
             schedule(db)?;
         }
-        let Some((check, input)) = candidate(db, idle, &mut self.review_after, |size| {
-            budget::check_ready(db, size)
-        })?
+        let mut batch=if idle && self.margins.spare_slot() && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM work_steps WHERE mode='spare' AND state='queued' AND ended IS NULL AND retry_at<=unixepoch())",
+            [],|r|r.get::<_,bool>(0))? {budget::Batch::open(db)?}else{None};
+        let Some((check, input)) =
+            candidate(db, batch.is_some(), &mut self.review_after, |id, size| {
+                batch.as_mut().context("spare check")?.ready(db, id, size)
+            })?
         else {
             return Ok(());
         };
@@ -247,11 +316,12 @@ fn candidate(
     db: &Connection,
     idle: bool,
     after: &mut i64,
-    ready: impl Fn(usize) -> Result<bool>,
+    mut ready: impl FnMut(i64, usize) -> Result<bool>,
 ) -> Result<Option<(Check, String)>> {
     let mut steps = db.prepare_cached(
         "SELECT a.id,a.device,a.room,a.attempt+1,a.mode='spare',a.source,a.basis
-        FROM work_allowed a WHERE (a.mode='normal' OR ?1) AND a.state='queued'
+        FROM work_allowed a WHERE (a.mode='normal' OR ?1) AND a.state='queued' AND a.retry_at<=unixepoch()
+        AND NOT EXISTS (SELECT 1 FROM work_supplements u JOIN work_blocked b ON b.turn=u.turn WHERE u.step=a.id)
         AND NOT EXISTS(SELECT 1 FROM work_blocked h WHERE h.turn IN (a.source,a.basis))
         ORDER BY a.mode, CASE WHEN a.mode='normal' THEN a.attempt ELSE a.id<=?2 END, a.id LIMIT 12",
     )?;
@@ -277,7 +347,9 @@ fn candidate(
             *after = check.id;
         }
         let input = check.first_page(db)?;
-        if (!check.spare || ready(input.len())?) && inputs_current(db, source, basis)? {
+        if (!check.spare || ready(check.id, input.len())?)
+            && inputs_current(db, check.id, source, basis)?
+        {
             return Ok(Some((check, input)));
         }
     }

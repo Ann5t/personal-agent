@@ -385,3 +385,155 @@ fn a_midflight_return_does_not_send_twice_or_start_a_chat() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn automatic_routing_does_not_send_plain_progress_or_control_to_the_model() -> Result<()> {
+    let (_d, mut store, room) = seeded()?;
+    store.navigate(room)?;
+    store.device = "phone".into();
+    act(
+        &store.db,
+        &Change {
+            action: "assign",
+            ..first(room)
+        },
+    )?;
+    let mut s = Session::new(store, mpsc::channel().1);
+    let (out, _rx) = mpsc::sync_channel(128);
+    s.views.insert(
+        s.current,
+        crate::View {
+            out: Some(out),
+            device: "phone".into(),
+            active: room,
+            depth: 30,
+            paired: true,
+            ..Default::default()
+        },
+    );
+    let mut send = |text: &str, target: Option<execution::remote::Target>| -> Result<Value> {
+        let v =
+            json!({"op":"send","id":room,"text":text,"key":text,"executor":"","automatic":true});
+        s.receive_reply(&v, text, target)?;
+        status(&s.db.db, room)
+    };
+    let auto = || Some(execution::remote::Target::Auto(vec!["desk".into()]));
+    for text in ["汇报进度", "汇报一下进度", "进度怎么样了？", "看看进度"] {
+        let flag = send(text, auto())?;
+        assert_eq!(flag["state"], "queued");
+        assert_eq!(flag["revision"], 2);
+    }
+    assert_eq!(send("停止", auto())?["state"], "cancelled");
+    assert_eq!(send("替我跟进", auto())?["watch"], true);
+    assert_eq!(send("取消关注", auto())?["watch"], false);
+    send(
+        "先暂停",
+        Some(execution::remote::Target::Host("explicit".into())),
+    )?;
+    send("汇报一下进度，然后比较两个新方案", auto())?;
+    assert_eq!(
+        s.db.db
+            .query_row("SELECT count(*) FROM waiting", [], |r| r.get::<_, i64>(0))?,
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn returning_an_issued_check_with_scope_closed_keeps_the_owners_result() -> Result<()> {
+    let (d, store, room) = seeded()?;
+    act(
+        &store.db,
+        &Change {
+            action: "assign",
+            ..first(room)
+        },
+    )?;
+    let mut s = Session::new(store, mpsc::channel().1);
+    s.online = true;
+    s.next_check(d.path())?;
+    s.acknowledge(
+        d.path(),
+        json!({"id":1,"result":{"thread":{"id":"a","ephemeral":true},"model":MODEL}}),
+    )?;
+    s.acknowledge(d.path(), json!({"id":2,"result":{"turn":{"id":"task"}}}))?;
+    discovery::authorize(&s.db.db, 0, false)?;
+    let v = status(&s.db.db, room)?;
+    assert_eq!(v["issued"], true);
+    let request = Change {
+        device: "desk",
+        action: "return",
+        request: "back",
+        step: 1,
+        expected: v["revision"].as_i64().unwrap(),
+        ..first(room)
+    };
+    assert_eq!(act(&s.db.db, &request).unwrap_err().to_string(), "closed");
+    assert!(s.db.db.query_row(
+        "SELECT mode='normal' AND charge='normal' AND device='phone' FROM work_steps",
+        [],
+        |r| r.get::<_, bool>(0)
+    )?);
+    s.acknowledge(d.path(),json!({"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"task","delta":"本轮仍有结论"}}))?;
+    s.acknowledge(d.path(),json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"task","status":"completed"}}}))?;
+    assert_eq!(status(&s.db.db, room)?["has_result"], true);
+    assert_eq!(status(&s.db.db, room)?["watch"], false);
+    Ok(())
+}
+
+#[test]
+fn retry_stop_only_after_reopening_the_exact_original_inspection() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let (mut s, _) = running_inspection(d.path())?;
+    let room = s.db.active;
+    let mut req = inspection(&s.db.db, room)?;
+    req["action"] = "stop".into();
+    req["key"] = "stop-here".into();
+    s.db.manage("open", 0, "")?;
+    assert!(manual(&s.db, room, &req).is_err());
+    assert_eq!(status(&s.db.db, room)?["state"], "running");
+    s.db.navigate(room)?;
+    manual(&s.db, room, &req)?;
+    manual(&s.db, room, &req)?;
+    assert_eq!(status(&s.db.db, room)?["state"], "stopping");
+    Ok(())
+}
+
+#[test]
+fn late_current_answer_never_falls_back_and_releases_old_manual_checks() -> Result<()> {
+    for restart in [false, true] {
+        let d = tempfile::tempdir()?;
+        let mut s = Store::open(d.path())?;
+        s.db.execute("INSERT INTO devices VALUES('desk','desktop',0,0)", [])?;
+        s.device = "desk".into();
+        let old = s.begin("thread", "旧问题")?;
+        s.finish(old, "旧回复", "complete")?;
+        let t = s.begin("thread", "本轮问题")?;
+        let room = s.active;
+        s.finish(t, "本轮回复", "complete")?;
+        let req = json!({"action":"assign","key":"once","source":t,"revision":0});
+        manual(&s, room, &req)?;
+        s.db.execute("UPDATE change_steps SET late=1 WHERE turn=?", [t])?;
+        if restart {
+            drop(s);
+            s = Store::open(d.path())?;
+        }
+        let mut session = Session::new(s, mpsc::channel().1);
+        session.next_idle_check = Instant::now();
+        session.next_check(d.path())?;
+        let v = inspection(&session.db.db, room)?;
+        assert_eq!(v["source"], t);
+        assert_eq!(v["state"], "interrupted");
+        assert_eq!(v["can_assign"], false);
+        assert!(v["label"].as_str().unwrap().contains("过期"));
+        assert!(
+            manual(
+                &session.db,
+                room,
+                &json!({"action":"assign","key":"again","source":t,"revision":v["revision"]})
+            )
+            .is_err()
+        );
+    }
+    Ok(())
+}

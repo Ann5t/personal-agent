@@ -2,21 +2,15 @@
 //! wakes the Android bridge only on a real change. A scheduled job in a fresh
 //! process uses a metadata-only connection and never creates a Slint window.
 use super::chars;
-use crate::{
-    attention::{allow, enabled, focus, tap},
-};
+use crate::attention::{allow, enabled, focus, tap};
 use jni_sys::{JNIEnv, jobject, jstring};
 use serde_json::{Value, json};
 use std::sync::{
     LazyLock,
-    atomic::AtomicI64,
     mpsc::{self, Receiver, Sender},
 };
 use std::{
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Mutex, atomic::AtomicBool},
     time::Duration,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -24,7 +18,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 pub static RESUMED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 pub static OFFER: AtomicBool = AtomicBool::new(false);
 pub static REQUEST: AtomicBool = AtomicBool::new(false);
-static POSTED: AtomicI64 = AtomicI64::new(0);
+static POSTED: Mutex<Option<(String, i64, i64)>> = Mutex::new(None);
 static OUT: LazyLock<(Sender<Value>, Mutex<Receiver<Value>>)> = LazyLock::new(|| {
     let (tx, rx) = mpsc::channel();
     (tx, Mutex::new(rx))
@@ -34,19 +28,39 @@ pub fn enqueue(v: &Value) {
     if !enabled() {
         return;
     }
-    POSTED.store(v["sequence"].as_i64().unwrap_or(0), Ordering::Relaxed);
     let mut tagged = v.clone();
-    tagged["profile"] = json!(crate::profiles::current());
+    let scope = crate::profiles::current();
+    let seq = v["sequence"].as_i64().unwrap_or_default();
+    let room = if v["kind"] == "result" {
+        v["target"].as_i64().unwrap_or_default()
+    } else {
+        0
+    };
+    *POSTED.lock().unwrap() = Some((scope.clone(), room, seq));
+    tagged["profile"] = json!(scope);
     let _ = OUT.0.send(tagged);
 }
 pub fn cancel() {
-    POSTED.store(0, Ordering::Relaxed);
-    let _ = OUT.0.send(json!({"event":"clear","profile":crate::profiles::current()}));
+    *POSTED.lock().unwrap() = None;
+    let _ = OUT
+        .0
+        .send(json!({"event":"clear","profile":crate::profiles::current()}));
 }
 pub fn sync(v: &Value) {
-    let seq = POSTED.load(Ordering::Relaxed);
-    if crate::platform::notifications::retired(v, seq) {
-        cancel();
+    use crate::platform::notifications::{retired, retired_result};
+    let mut posted = POSTED.lock().unwrap();
+    if let Some((scope, room, seq)) = posted.as_ref()
+        && *scope == crate::profiles::current()
+        && if *room > 0 {
+            retired_result(v, *room, *seq)
+        } else {
+            retired(v, *seq)
+        }
+    {
+        let _ = OUT
+            .0
+            .send(json!({"event":"clear","profile":scope,"sequence":seq}));
+        *posted = None;
     }
 }
 
@@ -58,18 +72,21 @@ fn java_string(env: *mut JNIEnv, value: &str) -> jstring {
     unsafe { ((**env).NewString.unwrap())(env, s.as_ptr(), s.len() as i32) }
 }
 #[unsafe(no_mangle)]
-extern "system" fn Java_lab_pa_Alerts_state(
-    _: *mut JNIEnv,
-    _: jobject,
-    active: u8,
-    yes: u8,
-    last: i64,
-) {
-    if last > 0 {
-        POSTED.store(last, Ordering::Relaxed);
-    }
+extern "system" fn Java_lab_pa_Alerts_state(_: *mut JNIEnv, _: jobject, active: u8, yes: u8) {
     allow(yes != 0);
     focus(active != 0);
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_lab_pa_Alerts_restoreRoute(
+    env: *mut JNIEnv,
+    _: jobject,
+    scope: jstring,
+    room: i64,
+    seq: i64,
+) {
+    let id = chars(env, scope);
+    *POSTED.lock().unwrap() = (seq > 0 && !id.is_empty()).then(|| (id.clone(), room, seq));
+    crate::attention::restore_notice(id, room, seq);
 }
 #[unsafe(no_mangle)]
 extern "system" fn Java_lab_pa_Alerts_next(env: *mut JNIEnv, _: jobject) -> jstring {
@@ -77,10 +94,17 @@ extern "system" fn Java_lab_pa_Alerts_next(env: *mut JNIEnv, _: jobject) -> jstr
     result(env, &v)
 }
 #[unsafe(no_mangle)]
-extern "system" fn Java_lab_pa_Alerts_received(env: *mut JNIEnv, _: jobject, id: i64, scope: jstring) {
+extern "system" fn Java_lab_pa_Alerts_received(
+    env: *mut JNIEnv,
+    _: jobject,
+    id: i64,
+    scope: jstring,
+) {
     let expected = chars(env, scope);
     let link = crate::LINK.lock().unwrap();
-    if let Some(tx) = link.as_ref() && expected == crate::profiles::current() {
+    if let Some(tx) = link.as_ref()
+        && expected == crate::profiles::current()
+    {
         let _ = tx.send(json!({"op":"received","id":id}));
     }
 }
@@ -90,9 +114,9 @@ extern "system" fn Java_lab_pa_Alerts_open(_: *mut JNIEnv, _: jobject, room: i64
         tap(room, id);
     }
 }
-async fn check(mut profile: Value, received: i64) -> anyhow::Result<Value> {
+async fn check(mut profile: Value, received: i64, room: i64, seq: i64) -> anyhow::Result<Value> {
     let mut socket = crate::connect_pair(&mut profile).await?;
-    let data = json!({"op":"attach","platform":"android","client":"android","poll_alert":true,"received":received});
+    let data = json!({"op":"attach","platform":"android","client":"android","poll_alert":true,"received":received,"result_notice":{"room":room,"seq":seq}});
     socket.write_all(format!("{data}\n").as_bytes()).await?;
     socket.flush().await?;
     let mut input = BufReader::new(socket).lines();
@@ -111,9 +135,16 @@ extern "system" fn Java_lab_pa_Alerts_release(env: *mut JNIEnv, _: jobject) -> j
 
 // A JobService can start without a window or the in-memory HOME binding.
 #[unsafe(no_mangle)]
-extern "system" fn Java_lab_pa_Alerts_profile(env: *mut JNIEnv, _: jobject, path: jstring) -> jstring {
+extern "system" fn Java_lab_pa_Alerts_profile(
+    env: *mut JNIEnv,
+    _: jobject,
+    path: jstring,
+) -> jstring {
     let dir = crate::profiles::preview(chars(env, path));
-    let id = crate::profiles::list(&dir).ok().and_then(|ids| ids.into_iter().next()).unwrap_or_default();
+    let id = crate::profiles::list(&dir)
+        .ok()
+        .and_then(|ids| ids.into_iter().next())
+        .unwrap_or_default();
     java_string(env, &id)
 }
 #[unsafe(no_mangle)]
@@ -123,6 +154,8 @@ extern "system" fn Java_lab_pa_Alerts_check(
     path: jstring,
     scope: jstring,
     received: i64,
+    room: i64,
+    seq: i64,
 ) -> jstring {
     let base = crate::profiles::preview(chars(env, path));
     let id = chars(env, scope);
@@ -132,7 +165,8 @@ extern "system" fn Java_lab_pa_Alerts_check(
             .enable_all()
             .build()?;
         rt.block_on(async {
-            tokio::time::timeout(Duration::from_secs(20), check(profile, received)).await?
+            tokio::time::timeout(Duration::from_secs(20), check(profile, received, room, seq))
+                .await?
         })
     };
     let mut v = poll().unwrap_or_else(|_| json!({"event":"offline"}));

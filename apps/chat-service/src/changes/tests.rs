@@ -89,7 +89,7 @@ fn restart_preserves_read_only_materials_when_a_paused_experiment_resumes() -> R
     let (old, experiment) = paused_experiment(&mut s, "old")?;
 
     s.db.execute(
-        "INSERT INTO material_spans VALUES(?1,61,1,2),(?1,61,3,3)",
+        "INSERT INTO material_spans(turn,asset,first,last) VALUES(?1,61,1,2),(?1,61,3,3)",
         [old],
     )?;
     drop(s);
@@ -97,7 +97,10 @@ fn restart_preserves_read_only_materials_when_a_paused_experiment_resumes() -> R
     let mut s = Store::open(tmp.path())?;
     assert!(allowed(&s.db, old, false)?);
     let (recent, _) = paused_experiment(&mut s, "recent")?;
-    s.db.execute("INSERT INTO material_spans VALUES(?,61,1,1)", [recent])?;
+    s.db.execute(
+        "INSERT INTO material_spans(turn,asset,first,last) VALUES(?,61,1,1)",
+        [recent],
+    )?;
     let recorded = guard::current(&s.db)?;
     let (independent, other) = paused_experiment(&mut s, "other")?;
     drop(s);
@@ -509,5 +512,51 @@ fn correction_identifies_only_the_reviewed_proposal_in_a_shared_turn() -> Result
     s.db.execute("INSERT INTO local_context VALUES(?)", [original])?;
     assert!(brief()?.is_empty());
     assert!(reviews()?["items"].as_array().unwrap().is_empty());
+    Ok(())
+}
+
+#[test]
+fn late_answers_keep_the_history_warning_on_every_live_page() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    let (room, reader) = question(&mut s, "read", "核对当前决策")?;
+    let (_, source) = question(&mut s, "old", "计算旧版")?;
+    let (_, stop) = question(&mut s, "stop", "全部暂停")?;
+    s.finish(stop, "已停", "complete")?;
+    s.db.execute("UPDATE change_steps SET late=1 WHERE turn=?", [source])?;
+    s.finish(source, &"旧".repeat(6001), "complete")?;
+    let batch = read(&s, room, reader)?;
+    let answer = &batch["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["turn"] == source && v["kind"] == "answer")
+        .unwrap();
+    assert_eq!(answer["late"], true);
+    let mut cursor = 0;
+    let mut amount = 0;
+    loop {
+        let page = call(
+            &s.db,
+            room,
+            reader,
+            &json!({"action":"passage","target":answer["event"],"cursor":cursor,"quote":""}),
+        )?;
+        let item = &page["items"][0];
+        assert_eq!(item["warning"], answer["warning"]);
+        assert!(
+            item["warning"]
+                .as_str()
+                .unwrap()
+                .contains("earlier revision")
+        );
+        amount += item["excerpt"].as_str().unwrap().chars().count();
+        if let Some(next) = page["next"].as_i64() {
+            cursor = next;
+        } else {
+            break;
+        }
+    }
+    assert_eq!(amount, 6001);
     Ok(())
 }

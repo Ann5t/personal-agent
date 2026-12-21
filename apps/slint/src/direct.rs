@@ -9,7 +9,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 static HOME: OnceLock<PathBuf> = OnceLock::new();
 type Sender = tokio::sync::mpsc::UnboundedSender<Value>;
 static LINK: Mutex<Option<Sender>> = Mutex::new(None);
-static READER: std::sync::LazyLock<Mutex<resume::Reader>> = std::sync::LazyLock::new(Default::default);
+static READER: std::sync::LazyLock<Mutex<resume::Reader>> =
+    std::sync::LazyLock::new(Default::default);
 // A sender can outlive a server disconnect while the UI is paused.
 // The notification fallback must check recent input from the transport.
 static LAST_FRAME: Mutex<Option<std::time::Instant>> = Mutex::new(None);
@@ -31,10 +32,7 @@ fn resume_connection() {
 
 // Established links get an immediate retry. Failed handshakes or a
 // server which accepts and immediately drops us still have a backoff.
-async fn reconnect_after(
-    lifetime: Option<Duration>,
-    wake: &mut tokio::sync::watch::Receiver<()>,
-) {
+async fn reconnect_after(lifetime: Option<Duration>, wake: &mut tokio::sync::watch::Receiver<()>) {
     if lifetime.is_some_and(|d| d >= RETRY) {
         return;
     }
@@ -85,32 +83,53 @@ fn cached(name: &str) -> Option<Value> {
 }
 // Only compare complete, server-supplied room lists. A filtered search response
 // must never be interpreted as deleted data. Do not remove a new-chat draft (id=0).
-fn reconcile_local(root:&std::path::Path, old:&Value, new:&Value) {
-    let (Some(before),Some(after))=(old["rooms"].as_array(),new["rooms"].as_array()) else { return; };
-    let routes:std::collections::HashMap<i64,i64>=after.iter()
-        .filter_map(|r|Some((r["id"].as_i64()?,r["project"].as_i64()?))).collect();
-    if after.len()!=routes.len(){return;}
+fn reconcile_local(root: &std::path::Path, old: &Value, new: &Value) {
+    let (Some(before), Some(after)) = (old["rooms"].as_array(), new["rooms"].as_array()) else {
+        return;
+    };
+    let routes: std::collections::HashMap<i64, i64> = after
+        .iter()
+        .filter_map(|r| Some((r["id"].as_i64()?, r["project"].as_i64()?)))
+        .collect();
+    if after.len() != routes.len() {
+        return;
+    }
     for row in before {
-        let (Some(room),Some(scope))=(row["id"].as_i64().filter(|r|*r>0),row["project"].as_i64())else{continue;};
-        let file=root.join(format!("draft-{scope}-{room}"));
+        let (Some(room), Some(scope)) = (
+            row["id"].as_i64().filter(|r| *r > 0),
+            row["project"].as_i64(),
+        ) else {
+            continue;
+        };
+        let file = root.join(format!("draft-{scope}-{room}"));
         match routes.get(&room) {
-            Some(to) if *to!=scope=>{
-                let dest=root.join(format!("draft-{to}-{room}"));
-                if !dest.exists() && std::fs::rename(&file,&dest).is_ok(){caret::moved(&file,&dest);}
-            }
-            None=>{
-                let _=std::fs::remove_file(&file);
-                let _=std::fs::remove_file(file.with_extension("tmp"));
-                caret::clear(&file);
-                margin::purge(root,room);
-                receipts::clear(root, &json!({"room":room}));
-                for (name,field) in [("pending","room"),("position","id"),("recent","active")] {
-                    let path=root.join(name);
-                    if let Ok(b)=std::fs::read(&path) && let Ok(v)=serde_json::from_slice::<Value>(&b)
-                        && v[field]==room {let _=std::fs::remove_file(path);}
+            Some(to) if *to != scope => {
+                let dest = root.join(format!("draft-{to}-{room}"));
+                if !dest.exists() && std::fs::rename(&file, &dest).is_ok() {
+                    caret::moved(&file, &dest);
                 }
             }
-            _=>()
+            None => {
+                let _ = std::fs::remove_file(&file);
+                let _ = std::fs::remove_file(file.with_extension("tmp"));
+                caret::clear(&file);
+                margin::purge(root, room);
+                receipts::clear(root, &json!({"room":room}));
+                for (name, field) in [
+                    ("pending", "room"),
+                    ("position", "id"),
+                    ("recent", "active"),
+                ] {
+                    let path = root.join(name);
+                    if let Ok(b) = std::fs::read(&path)
+                        && let Ok(v) = serde_json::from_slice::<Value>(&b)
+                        && v[field] == room
+                    {
+                        let _ = std::fs::remove_file(path);
+                    }
+                }
+            }
+            _ => (),
         }
     }
 }
@@ -126,28 +145,46 @@ fn read_draft(file: &std::path::Path) -> io::Result<(String, String, bool)> {
 }
 // A receipt belongs to the editor that submitted the message. A later draft
 // can differ from the file on disk if the device ran out of space.
-fn acknowledge_draft(root: &std::path::Path, submitted: &Value, project: i32, room: i32, draft: &str,target:&str, only_here:bool) -> bool {
-    let (Some(source), Some(sent)) = (submitted["room"].as_i64(), submitted["text"].as_str()) else {
+fn acknowledge_draft(
+    root: &std::path::Path,
+    submitted: &Value,
+    project: i32,
+    room: i32,
+    draft: &str,
+    target: &str,
+    only_here: bool,
+) -> bool {
+    let (Some(source), Some(sent)) = (submitted["room"].as_i64(), submitted["text"].as_str())
+    else {
         return false;
     };
-    let Some(scope) = submitted["project"].as_i64() else { return false; };
+    let Some(scope) = submitted["project"].as_i64() else {
+        return false;
+    };
     let current = source == i64::from(room) && (source != 0 || scope == i64::from(project));
     let file = root.join(format!("draft-{scope}-{source}"));
-    let original=submitted["executor"].as_str().unwrap_or("");
-    let scoped=submitted["local_context"]==true;
-    if read_draft(&file).is_ok_and(|(local,device,restricted)| local == sent && device == original && scoped==restricted)
-        && std::fs::remove_file(&file).is_ok() {
+    let original = submitted["executor"].as_str().unwrap_or("");
+    let scoped = submitted["local_context"] == true;
+    if read_draft(&file).is_ok_and(|(local, device, restricted)| {
+        local == sent && device == original && scoped == restricted
+    }) && std::fs::remove_file(&file).is_ok()
+    {
         caret::clear(&file);
     }
-    current && draft == sent && original==target && scoped==only_here
+    current && draft == sent && original == target && scoped == only_here
 }
 fn save_offline(ui: &Chat, text: &str) {
     let path = offline_file(ui);
     let tmp = path.with_extension("tmp");
-    let failed = std::fs::write(&tmp, encode_draft(text,&ui.get_compute_target(),ui.get_only_here()))
-        .and_then(|_| std::fs::rename(tmp, path))
-        .is_err();
-    if !failed && text.is_empty(){caret::clear(&offline_file(ui));}
+    let failed = std::fs::write(
+        &tmp,
+        encode_draft(text, &ui.get_compute_target(), ui.get_only_here()),
+    )
+    .and_then(|_| std::fs::rename(tmp, path))
+    .is_err();
+    if !failed && text.is_empty() {
+        caret::clear(&offline_file(ui));
+    }
     ui.set_draft_unsaved(failed);
 }
 use pairing::input as pairing_input;
@@ -167,8 +204,10 @@ fn prepare_profile(root: &std::path::Path) -> io::Result<()> {
 }
 
 fn start_direct(ui: &Chat, events: mpsc::SyncSender<Value>) {
-    if HOME.get().is_none() && let Some(base)=Native::data_dir() {
-        let _=HOME.set(profiles::preview(base));
+    if HOME.get().is_none()
+        && let Some(base) = Native::data_dir()
+    {
+        let _ = HOME.set(profiles::preview(base));
     }
     let Some(root) = HOME.get() else {
         ui.set_storage_error("这台设备没有提供应用存储位置。请检查应用权限后重试。".into());
@@ -187,7 +226,9 @@ fn start_direct(ui: &Chat, events: mpsc::SyncSender<Value>) {
         Ok(saved) => saved,
         Err(error) => {
             let message = match error.kind() {
-                io::ErrorKind::InvalidData => "连接资料损坏或属于其他预览版。请换用当前版本的资料或空目录重试，原配对与草稿未覆盖。",
+                io::ErrorKind::InvalidData => {
+                    "连接资料损坏或属于其他预览版。请换用当前版本的资料或空目录重试，原配对与草稿未覆盖。"
+                }
                 _ => "无法读取本机连接。请检查存储和文件权限，原配对与草稿未覆盖。",
             };
             ui.set_storage_error(message.into());
@@ -210,14 +251,19 @@ fn start_direct(ui: &Chat, events: mpsc::SyncSender<Value>) {
         let _ = tx.send(profiles::Request::Invite(s.to_string()));
     });
     std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         rt.block_on(async move {
             let (saved, first) = if let Some(p) = profile {
                 replay(&events);
                 (p, None)
             } else {
                 loop {
-                    let Some(profiles::Request::Invite(input)) = rx.recv().await else {return};
+                    let Some(profiles::Request::Invite(input)) = rx.recv().await else {
+                        return;
+                    };
                     match register(root, &ids, &input).await {
                         Ok((id, p, socket)) => {
                             profiles::activate(&id);
@@ -238,7 +284,9 @@ fn start_direct(ui: &Chat, events: mpsc::SyncSender<Value>) {
                 changed = change_server(root, ids, &mut rx, &events) => changed,
             };
             clear_link();
-            if !switched { return; }
+            if !switched {
+                return;
+            }
             Native::revoke_notifications();
             // This is the last item from the old transport. The UI consumes
             // earlier receipts against the old profile before starting anew.
@@ -253,9 +301,11 @@ fn replay(events: &mpsc::SyncSender<Value>) {
         READER.lock().unwrap().load(&mut h, cached("position"));
         let current = h["active"].clone();
         let _ = events.send(h);
-        if let Some(mut index) = cached("recent-index") && index["active"] == current {
+        if let Some(mut index) = cached("recent-index")
+            && index["active"] == current
+        {
             index["passive"] = Value::Null;
-            index["offline"]=json!(true);
+            index["offline"] = json!(true);
             let _ = events.send(index);
         }
         let _ = events.send(json!({"event":"mobile_offline"}));
@@ -265,7 +315,10 @@ fn replay(events: &mpsc::SyncSender<Value>) {
 // A rejected QR/file cannot be edited. Keep a mistyped code or a retryable
 // connection intact so a network interruption never discards a valid invitation.
 fn pair_error(error: anyhow::Error) -> Value {
-    let replace = matches!(error.downcast_ref::<PairFailure>(), Some(PairFailure::Denied));
+    let replace = matches!(
+        error.downcast_ref::<PairFailure>(),
+        Some(PairFailure::Denied)
+    );
     json!({"event":"pair_error","text":error.to_string(),"replace_invite":replace})
 }
 
@@ -273,14 +326,23 @@ async fn authenticate(input: &str) -> Result<(Value, Secure)> {
     let mut info = pairing_input(input)?;
     let using_code = info.get("short").is_some();
     let started = std::time::Instant::now();
-    let socket = connect_pair(&mut info).await.map_err(|err| {
-        match err.downcast::<PairFailure>() {
-            Ok(PairFailure::Denied) if using_code => anyhow::anyhow!("连接码不正确或已失效，请核对或重新生成。"),
-            Ok(failure) => failure.into(),
-            Err(_) => anyhow::anyhow!("未连上服务端，请检查地址和网络后重试。"),
-        }
-    })?;
-    diagnostics::record("paired", None, None, Some(started.elapsed().as_millis() as u64), None);
+    let socket =
+        connect_pair(&mut info)
+            .await
+            .map_err(|err| match err.downcast::<PairFailure>() {
+                Ok(PairFailure::Denied) if using_code => {
+                    anyhow::anyhow!("连接码不正确或已失效，请核对或重新生成。")
+                }
+                Ok(failure) => failure.into(),
+                Err(_) => anyhow::anyhow!("未连上服务端，请检查地址和网络后重试。"),
+            })?;
+    diagnostics::record(
+        "paired",
+        None,
+        None,
+        Some(started.elapsed().as_millis() as u64),
+        None,
+    );
     info.as_object_mut().unwrap().remove("invite");
     Ok((info, socket))
 }
@@ -308,7 +370,8 @@ async fn change_server(
 ) -> bool {
     while let Some(request) = rx.recv().await {
         let result: Result<()> = async {
-            let storage = || anyhow::anyhow!("无法保存新连接。请检查存储或重开应用，原连接已保留。");
+            let storage =
+                || anyhow::anyhow!("无法保存新连接。请检查存储或重开应用，原连接已保留。");
             match request {
                 profiles::Request::Invite(input) => {
                     register(base, &ids, &input).await?;
@@ -319,10 +382,13 @@ async fn change_server(
                 }
             }
             Ok(())
-        }.await;
+        }
+        .await;
         match result {
             Ok(()) => return true,
-            Err(error) => {let _ = events.send(pair_error(error));}
+            Err(error) => {
+                let _ = events.send(pair_error(error));
+            }
         }
     }
     // The window was closed without selecting another profile.
@@ -335,10 +401,14 @@ fn clear_link() {
 }
 
 async fn run_connection(
-    mut profile: Value, mut first: Option<Secure>, events: &mpsc::SyncSender<Value>,
+    mut profile: Value,
+    mut first: Option<Secure>,
+    events: &mpsc::SyncSender<Value>,
 ) {
     loop {
-        if first.is_none() { Native::wait_before_connect().await; }
+        if first.is_none() {
+            Native::wait_before_connect().await;
+        }
         let mut wake = ROUTE.subscribe();
         let mut lifetime = None;
         let start = std::time::Instant::now();
@@ -348,17 +418,28 @@ async fn run_connection(
         };
         match socket {
             Ok(socket) => {
-                diagnostics::record("connected", None, None, Some(start.elapsed().as_millis() as u64), None);
+                diagnostics::record(
+                    "connected",
+                    None,
+                    None,
+                    Some(start.elapsed().as_millis() as u64),
+                    None,
+                );
                 let mut view = paused_view::PausedView::default();
                 let online = std::time::Instant::now();
-                let revoked = matches!(exchange(socket, events, &mut view, wake.clone()).await, Ok(true));
+                let revoked = matches!(
+                    exchange(socket, events, &mut view, wake.clone()).await,
+                    Ok(true)
+                );
                 lifetime = Some(online.elapsed());
                 clear_link();
                 if revoked {
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     continue;
                 }
-                if view.flush(events).is_err() {break;}
+                if view.flush(events).is_err() {
+                    break;
+                }
             }
             Err(err) => {
                 if let Some(failure) = err.downcast_ref::<PairFailure>() {
@@ -367,19 +448,26 @@ async fn run_connection(
                         PairFailure::Changed => "服务端证书变了，未发送凭据。请先核实服务端身份。",
                         PairFailure::Denied => "原配对已失效，请在服务端检查设备授权。",
                     };
-                    if events.send(json!({"event":"mobile_offline","reason":text})).is_err() {break;}
+                    if events
+                        .send(json!({"event":"mobile_offline","reason":text}))
+                        .is_err()
+                    {
+                        break;
+                    }
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     continue;
                 }
             }
         }
         diagnostics::record("offline", None, None, None, None);
-        if events.send(json!({"event":"mobile_offline"})).is_err() {break;}
+        if events.send(json!({"event":"mobile_offline"})).is_err() {
+            break;
+        }
         reconnect_after(lifetime, &mut wake).await;
     }
 }
 
-#[path="../../pairing.rs"]
+#[path = "../../pairing.rs"]
 mod secure_channel;
 use secure_channel::{PairFailure, Secure};
 async fn connect_pair(info: &mut Value) -> Result<Secure> {
@@ -395,17 +483,20 @@ async fn exchange(
     let mut lines = BufReader::new(read).lines();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let prior = cached("recent").unwrap_or_default();
-    let mut known_routes=cached("recent-index").unwrap_or_default();
+    let mut known_routes = cached("recent-index").unwrap_or_default();
     let pending = cached("pending").unwrap_or_default();
     let resume = READER.lock().unwrap().hint(&prior["active"]);
     tx.send(json!({"op":"attach","result_notice":attention::notice(),"activation":attention::pending(),"foreground":attention::front(),"background":attention::enabled(),"platform":platform::OS,"client":platform::DEVICE,"id":prior["active"],"project":prior["project"],"pending":pending["key"],"resume":resume}))?;
     *LINK.lock().unwrap() = Some(tx.clone());
     // Focus may have changed during the TLS connection.
-    tx.send(json!({"op":"presence","foreground":attention::front(),"background":attention::enabled()}))?;
+    tx.send(
+        json!({"op":"presence","foreground":attention::front(),"background":attention::enabled()}),
+    )?;
     let mut initial = true;
-    let profile=profiles::home();
-    let mut choices=std::collections::HashMap::new();
-    let mut dispatch:Option<(String,std::time::Instant)>=None;
+    let profile = profiles::home();
+    let mut choices = std::collections::HashMap::new();
+    let mut deferred = std::collections::BTreeMap::<i64, Value>::new();
+    let mut dispatch: Option<(String, std::time::Instant)> = None;
     let mut last = tokio::time::Instant::now();
     let mut check = tokio::time::interval(Duration::from_secs(5));
     loop {
@@ -476,6 +567,16 @@ async fn exchange(
                     Some("work_ack")=>{
                         if let Some(key)=v["key"].as_str(){choices.remove(key);}
                         follow::confirm(&profile,&v);
+                        if let Some(room)=v["room"].as_i64() {
+                            if v["retry_here"]==true {
+                                if let Some(action)=cached(&format!("choice-{room}")).filter(|a|a["key"]==v["key"] && a["action"]=="stop"){
+                                    deferred.insert(room,action);
+                                }
+                            }else if deferred.get(&room).is_some_and(|a|a["key"]==v["key"]) {
+                                deferred.remove(&room);
+                            }
+                        }
+                        v["retry_room"]=json!(deferred.keys().next().copied().unwrap_or(0));
                     }
                     Some("accepted")=>{
                         let _guard=LINK.lock().unwrap();
@@ -493,6 +594,9 @@ async fn exchange(
                     }
                     Some("history")=>{
                         v["reattach"]=json!(initial);
+                        if let Some(action)=v["active"].as_i64().and_then(|room|deferred.remove(&room)) {
+                            tx.send(action)?;
+                        }
                         if initial && let Some(seq)=v["generation"].as_i64()
                             && let Some(row)=v["turns"].as_array().and_then(|t|t.last()).filter(|last|last["seq"]==seq) {
                             diagnostics::tagged("attached_running",row["trace"].as_str(),Some(seq),None,None);
@@ -562,14 +666,30 @@ async fn exchange(
 
 #[test]
 fn changing_draft_scope_survives_a_late_receipt() -> io::Result<()> {
-    let root=tempfile::tempdir()?;
-    let file=root.path().join("draft-3-0");
-    let mut sent=json!({"room":0,"project":3,"text":"续写","executor":"desk"});
-    std::fs::write(&file,encode_draft("续写","desk",true))?;
-    assert!(!acknowledge_draft(root.path(),&sent,3,0,"续写","desk",true));
-    assert_eq!(read_draft(&file)?,("续写".into(),"desk".into(),true));
-    sent["local_context"]=json!(true);
-    assert!(acknowledge_draft(root.path(),&sent,3,0,"续写","desk",true));
+    let root = tempfile::tempdir()?;
+    let file = root.path().join("draft-3-0");
+    let mut sent = json!({"room":0,"project":3,"text":"续写","executor":"desk"});
+    std::fs::write(&file, encode_draft("续写", "desk", true))?;
+    assert!(!acknowledge_draft(
+        root.path(),
+        &sent,
+        3,
+        0,
+        "续写",
+        "desk",
+        true
+    ));
+    assert_eq!(read_draft(&file)?, ("续写".into(), "desk".into(), true));
+    sent["local_context"] = json!(true);
+    assert!(acknowledge_draft(
+        root.path(),
+        &sent,
+        3,
+        0,
+        "续写",
+        "desk",
+        true
+    ));
     assert!(!file.exists());
     Ok(())
 }
@@ -579,27 +699,59 @@ fn late_receipt_only_clears_its_own_unchanged_draft() -> io::Result<()> {
     let home = dir.path();
     let sent = json!({"room":7,"project":2,"text":"第一条"});
     let file = home.join("draft-2-7");
-    std::fs::write(&file, encode_draft("第二条","",false))?;
-    assert!(!acknowledge_draft(home, &sent, 2, 7, "第二条","",false));
+    std::fs::write(&file, encode_draft("第二条", "", false))?;
+    assert!(!acknowledge_draft(home, &sent, 2, 7, "第二条", "", false));
     assert_eq!(read_draft(&file)?.0, "第二条");
-    std::fs::write(&file, encode_draft("第一条","",false))?;
-    assert!(!acknowledge_draft(home, &sent, 2, 7, "尚未存盘","",false));
+    std::fs::write(&file, encode_draft("第一条", "", false))?;
+    assert!(!acknowledge_draft(home, &sent, 2, 7, "尚未存盘", "", false));
     assert!(!file.exists());
-    assert!(!acknowledge_draft(home, &sent, 2, 8, "第一条","",false));
-    std::fs::write(&file, encode_draft("第一条","",false))?;
-    assert!(acknowledge_draft(home, &sent, 2, 7, "第一条","",false));
+    assert!(!acknowledge_draft(home, &sent, 2, 8, "第一条", "", false));
+    std::fs::write(&file, encode_draft("第一条", "", false))?;
+    assert!(acknowledge_draft(home, &sent, 2, 7, "第一条", "", false));
     assert!(!file.exists());
     let new_chat = json!({"room":0,"project":2,"text":"第一条"});
-    std::fs::write(home.join("draft-3-0"), encode_draft("第一条","",false))?;
-    assert!(!acknowledge_draft(home, &new_chat, 3, 0, "第一条","",false));
-    assert!(!acknowledge_draft(home, &json!({"room":0,"text":"第一条"}), 3, 0, "第一条","",false));
+    std::fs::write(home.join("draft-3-0"), encode_draft("第一条", "", false))?;
+    assert!(!acknowledge_draft(
+        home,
+        &new_chat,
+        3,
+        0,
+        "第一条",
+        "",
+        false
+    ));
+    assert!(!acknowledge_draft(
+        home,
+        &json!({"room":0,"text":"第一条"}),
+        3,
+        0,
+        "第一条",
+        "",
+        false
+    ));
     assert!(home.join("draft-3-0").exists());
-    let file=home.join("draft-2-7");
-    std::fs::write(&file,encode_draft("第一条","desk",false))?;
-    assert!(!acknowledge_draft(home, &sent, 2, 7, "第一条","desk",false));
-    assert_eq!(read_draft(&file)?,("第一条".into(),"desk".into(),false));
-    let routed=json!({"room":7,"project":2,"text":"第一条","executor":"desk"});
-    assert!(acknowledge_draft(home,&routed,2,7,"第一条","desk",false));
+    let file = home.join("draft-2-7");
+    std::fs::write(&file, encode_draft("第一条", "desk", false))?;
+    assert!(!acknowledge_draft(
+        home,
+        &sent,
+        2,
+        7,
+        "第一条",
+        "desk",
+        false
+    ));
+    assert_eq!(read_draft(&file)?, ("第一条".into(), "desk".into(), false));
+    let routed = json!({"room":7,"project":2,"text":"第一条","executor":"desk"});
+    assert!(acknowledge_draft(
+        home,
+        &routed,
+        2,
+        7,
+        "第一条",
+        "desk",
+        false
+    ));
     assert!(!file.exists());
     Ok(())
 }
@@ -631,17 +783,22 @@ mod route_test {
     use super::*;
     #[test]
     fn only_live_full_index_can_retire_an_old_draft() -> io::Result<()> {
-        let root=tempfile::tempdir()?;
-        let folder=root.path();
-        let old=json!({"rooms":[{"id":42,"project":6},{"id":31,"project":5}]});
-        let now=json!({"rooms":[{"id":42,"project":7}]});
-        for name in ["draft-6-42","draft-5-31","draft-5-0"]{std::fs::write(folder.join(name),"没发完")?;}
-        std::fs::write(folder.join("pending"),br#"{"room":31}"#)?;
-        std::fs::write(folder.join("recent"),br#"{"active":42}"#)?;
-        reconcile_local(folder,&old,&json!({"items":[]}));
+        let root = tempfile::tempdir()?;
+        let folder = root.path();
+        let old = json!({"rooms":[{"id":42,"project":6},{"id":31,"project":5}]});
+        let now = json!({"rooms":[{"id":42,"project":7}]});
+        for name in ["draft-6-42", "draft-5-31", "draft-5-0"] {
+            std::fs::write(folder.join(name), "没发完")?;
+        }
+        std::fs::write(folder.join("pending"), br#"{"room":31}"#)?;
+        std::fs::write(folder.join("recent"), br#"{"active":42}"#)?;
+        reconcile_local(folder, &old, &json!({"items":[]}));
         assert!(folder.join("draft-5-31").exists());
-        reconcile_local(folder,&old,&now);
-        assert_eq!(std::fs::read_to_string(folder.join("draft-7-42"))?,"没发完");
+        reconcile_local(folder, &old, &now);
+        assert_eq!(
+            std::fs::read_to_string(folder.join("draft-7-42"))?,
+            "没发完"
+        );
         assert!(!folder.join("draft-5-31").exists() && !folder.join("pending").exists());
         assert!(folder.join("draft-5-0").exists() && folder.join("recent").exists());
         Ok(())
@@ -654,15 +811,28 @@ mod pair_roundtrip {
 
     #[test]
     fn qr_decodes_to_the_original_invitation() {
-        let line = format!("pa1 example.test:3210 {} {}", "1".repeat(64), "b".repeat(32));
+        let line = format!(
+            "pa1 example.test:3210 {} {}",
+            "1".repeat(64),
+            "b".repeat(32)
+        );
         let qr = qrcode::QrCode::new(&line).unwrap();
-        let side = (qr.width()+8)*5;
-        let mut image = rqrr::PreparedImage::prepare_from_greyscale(side,side,|x,y|{
-            let (x,y)=(x/5,y/5);
-            if x>=4 && y>=4 && x<qr.width()+4 && y<qr.width()+4 && qr[(x-4,y-4)]==qrcode::Color::Dark {0} else {255}
+        let side = (qr.width() + 8) * 5;
+        let mut image = rqrr::PreparedImage::prepare_from_greyscale(side, side, |x, y| {
+            let (x, y) = (x / 5, y / 5);
+            if x >= 4
+                && y >= 4
+                && x < qr.width() + 4
+                && y < qr.width() + 4
+                && qr[(x - 4, y - 4)] == qrcode::Color::Dark
+            {
+                0
+            } else {
+                255
+            }
         });
-        let (_,decoded)=image.detect_grids()[0].decode().unwrap();
-        assert_eq!(decoded,line);
+        let (_, decoded) = image.detect_grids()[0].decode().unwrap();
+        assert_eq!(decoded, line);
         assert!(invitation(&decoded).is_ok());
         assert!(invitation("https://example.test").is_err());
         assert!(pairing_input("short:localhost:0|12345678901").is_err());
@@ -673,13 +843,23 @@ mod pair_roundtrip {
     async fn first_phone(folder: &std::path::Path, address: &str) -> Result<()> {
         let pixels = std::fs::read(folder.join("terminal.gray"))?;
         let side = pixels.len().isqrt();
-        ensure!(side > 0 && side * side == pixels.len(), "truncated terminal");
-        let mut image = rqrr::PreparedImage::prepare_from_greyscale(side*5,side*5,|x,y|{
-            pixels[(y/5)*side+x/5]
+        ensure!(
+            side > 0 && side * side == pixels.len(),
+            "truncated terminal"
+        );
+        let mut image = rqrr::PreparedImage::prepare_from_greyscale(side * 5, side * 5, |x, y| {
+            pixels[(y / 5) * side + x / 5]
         });
-        let (_, line) = image.detect_grids().first().context("no QR detected")?.decode()?;
+        let (_, line) = image
+            .detect_grids()
+            .first()
+            .context("no QR detected")?
+            .decode()?;
         let mut scan = invitation(&line)?;
-        ensure!(scan["address"] == address.replace("127.0.0.1:", "phone.invalid:"), "wrong address");
+        ensure!(
+            scan["address"] == address.replace("127.0.0.1:", "phone.invalid:"),
+            "wrong address"
+        );
         scan["address"] = json!(address);
         let digits = std::fs::read_to_string(folder.join("terminal.code"))?;
         let mut code = pairing_input(&format!("short:{address}|{digits}"))?;
@@ -689,73 +869,100 @@ mod pair_roundtrip {
         ensure!(connect_pair(&mut replay).await.is_err(), "QR used twice");
         drop(connect_pair(&mut code).await?);
         let mut again = pairing_input(&format!("short:{address}|{digits}"))?;
-        ensure!(connect_pair(&mut again).await.is_err(), "manual code used twice");
+        ensure!(
+            connect_pair(&mut again).await.is_err(),
+            "manual code used twice"
+        );
         Ok(())
     }
 
     #[test]
     #[ignore = "Requires PA_PAIR_TEST_FILE from a disposable loopback service"]
     fn invite_modes_share_one_grant() -> Result<()> {
-        let line=std::fs::read_to_string(std::env::var("PA_PAIR_TEST_FILE")?)?;
-        let mut owner=invitation(&line)?;
-        let address=owner["address"].as_str().unwrap().to_string();
-        ensure!(address.starts_with("127.0.0.1:"),"test server only");
-        tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
-            if let Some(folder) = std::env::var_os("PA_TERMINAL_TEST") {
-                first_phone(std::path::Path::new(&folder), &address).await?;
-            }
-            let mut socket=connect_pair(&mut owner).await?;
-            let commands = [
-                json!({"op":"attach","client":"desktop","platform":"windows"}),
-                json!({"op":"peers","action":"watch"}),
-                json!({"op":"peers","action":"invite","value":address})
-            ];
-            for cmd in commands { socket.write_all(format!("{cmd}\n").as_bytes()).await?; }
-            socket.flush().await?;
-            let mut lines=BufReader::new(socket).lines();
-            let issued=tokio::time::timeout(Duration::from_secs(8),async{
-                while let Some(line)=lines.next_line().await?{
-                    let event:Value=serde_json::from_str(&line)?;
-                    if event["event"]=="ticket"{return Ok(event)}
+        let line = std::fs::read_to_string(std::env::var("PA_PAIR_TEST_FILE")?)?;
+        let mut owner = invitation(&line)?;
+        let address = owner["address"].as_str().unwrap().to_string();
+        ensure!(address.starts_with("127.0.0.1:"), "test server only");
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                if let Some(folder) = std::env::var_os("PA_TERMINAL_TEST") {
+                    first_phone(std::path::Path::new(&folder), &address).await?;
                 }
-                anyhow::bail!("missing ticket")
-            }).await??;
-            let digits=issued["short"].as_str().context("code")?;
-            let mut wrong=digits.to_owned();
-            wrong.replace_range(10..,if digits.ends_with('1'){"2"}else{"1"});
-            let base = tempfile::tempdir()?;
-            let home = base.path();
-            owner.as_object_mut().unwrap().remove("invite");
-            let (initial, dir) = profiles::prepare(home)?;
-            profiles::save_connection(dir.path(), &mut owner)?;
-            std::fs::write(dir.path().join("draft-0-0"), encode_draft("原连接","",false))?;
-            profiles::select(home, &[], &initial)?;
-            let original = dir.keep();
-            let prior = profiles::list(home)?;
-            let denial = register(home, &prior, &format!("short:{address}|{wrong}")).await.err().unwrap();
-            assert_eq!(pair_error(denial)["replace_invite"], false);
-            assert_eq!(profiles::list(home)?, prior);
-            assert_eq!(profiles::for_poll(home, &prior[0])?, owner);
-            let (id, mut input, socket) = register(home, &prior, &format!("short:{address}|{digits}")).await?;
-            drop(socket);
-            assert_eq!(profiles::for_poll(home, &id)?, input);
-            assert!(!profiles::selected(home, &prior[0]));
-            assert!(!profiles::directory(home, &id).join("draft-0-0").exists());
-            profiles::select(home, &profiles::list(home)?, &prior[0])?;
-            assert_eq!(read_draft(&original.join("draft-0-0"))?.0, "原连接");
-            let mut replay=pairing_input(&format!("short:{address}|{digits}"))?;
-            let mut qr=invitation(issued["value"].as_str().unwrap())?;
-            assert!(input["short"].is_null() && input.get("invite").is_none());
-            assert!(input["pin"]==qr["pin"]);
-            drop(connect_pair(&mut input).await?);
-            assert!(connect_pair(&mut replay).await.is_err());
-            assert!(connect_pair(&mut qr).await.is_err());
-            let denial = authenticate(issued["value"].as_str().unwrap()).await.err().unwrap();
-            assert_eq!(pair_error(denial)["replace_invite"], true);
-            assert_eq!(pair_error(anyhow::anyhow!("offline"))["replace_invite"], false);
-            assert_eq!(pair_error(PairFailure::Changed.into())["replace_invite"], false);
-            Ok(())
-        })
+                let mut socket = connect_pair(&mut owner).await?;
+                let commands = [
+                    json!({"op":"attach","client":"desktop","platform":"windows"}),
+                    json!({"op":"peers","action":"watch"}),
+                    json!({"op":"peers","action":"invite","value":address}),
+                ];
+                for cmd in commands {
+                    socket.write_all(format!("{cmd}\n").as_bytes()).await?;
+                }
+                socket.flush().await?;
+                let mut lines = BufReader::new(socket).lines();
+                let issued = tokio::time::timeout(Duration::from_secs(8), async {
+                    while let Some(line) = lines.next_line().await? {
+                        let event: Value = serde_json::from_str(&line)?;
+                        if event["event"] == "ticket" {
+                            return Ok(event);
+                        }
+                    }
+                    anyhow::bail!("missing ticket")
+                })
+                .await??;
+                let digits = issued["short"].as_str().context("code")?;
+                let mut wrong = digits.to_owned();
+                wrong.replace_range(10.., if digits.ends_with('1') { "2" } else { "1" });
+                let base = tempfile::tempdir()?;
+                let home = base.path();
+                owner.as_object_mut().unwrap().remove("invite");
+                let (initial, dir) = profiles::prepare(home)?;
+                profiles::save_connection(dir.path(), &mut owner)?;
+                std::fs::write(
+                    dir.path().join("draft-0-0"),
+                    encode_draft("原连接", "", false),
+                )?;
+                profiles::select(home, &[], &initial)?;
+                let original = dir.keep();
+                let prior = profiles::list(home)?;
+                let denial = register(home, &prior, &format!("short:{address}|{wrong}"))
+                    .await
+                    .err()
+                    .unwrap();
+                assert_eq!(pair_error(denial)["replace_invite"], false);
+                assert_eq!(profiles::list(home)?, prior);
+                assert_eq!(profiles::for_poll(home, &prior[0])?, owner);
+                let (id, mut input, socket) =
+                    register(home, &prior, &format!("short:{address}|{digits}")).await?;
+                drop(socket);
+                assert_eq!(profiles::for_poll(home, &id)?, input);
+                assert!(!profiles::selected(home, &prior[0]));
+                assert!(!profiles::directory(home, &id).join("draft-0-0").exists());
+                profiles::select(home, &profiles::list(home)?, &prior[0])?;
+                assert_eq!(read_draft(&original.join("draft-0-0"))?.0, "原连接");
+                let mut replay = pairing_input(&format!("short:{address}|{digits}"))?;
+                let mut qr = invitation(issued["value"].as_str().unwrap())?;
+                assert!(input["short"].is_null() && input.get("invite").is_none());
+                assert!(input["pin"] == qr["pin"]);
+                drop(connect_pair(&mut input).await?);
+                assert!(connect_pair(&mut replay).await.is_err());
+                assert!(connect_pair(&mut qr).await.is_err());
+                let denial = authenticate(issued["value"].as_str().unwrap())
+                    .await
+                    .err()
+                    .unwrap();
+                assert_eq!(pair_error(denial)["replace_invite"], true);
+                assert_eq!(
+                    pair_error(anyhow::anyhow!("offline"))["replace_invite"],
+                    false
+                );
+                assert_eq!(
+                    pair_error(PairFailure::Changed.into())["replace_invite"],
+                    false
+                );
+                Ok(())
+            })
     }
 }
 
@@ -775,8 +982,14 @@ mod reconnect_tests {
                 tokio::time::timeout(fast, reconnect_after(Some(RETRY), &mut retry))
                     .await
                     .expect("known connection");
-                assert!(tokio::time::timeout(Duration::from_millis(10), reconnect_after(None, &mut retry))
-                    .await.is_err());
+                assert!(
+                    tokio::time::timeout(
+                        Duration::from_millis(10),
+                        reconnect_after(None, &mut retry)
+                    )
+                    .await
+                    .is_err()
+                );
                 let mut current = retry.clone();
                 tx.send_replace(());
                 current.changed().await.unwrap();

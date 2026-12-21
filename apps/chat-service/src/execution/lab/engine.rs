@@ -37,13 +37,19 @@ impl Drop for Trial {
 }
 
 fn active_run(db: &Connection, id: i64) -> Result<bool> {
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM lab_active a WHERE a.id=?1 AND NOT EXISTS(
+    let exp = db
+        .query_row(
+            "SELECT a.experiment FROM lab_active a WHERE a.id=?1 AND NOT EXISTS(
        SELECT 1 FROM run_routes rt WHERE rt.run=-a.id AND rt.device!='' AND NOT EXISTS(
-         SELECT 1 FROM dispatchable WHERE run=-a.id)))",
-        [id],
-        |r| r.get(0),
-    )?)
+         SELECT 1 FROM dispatchable WHERE run=-a.id))",
+            [id],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?;
+    match exp {
+        Some(exp) => crate::changes::automatic_ok(db, exp, false),
+        None => Ok(false),
+    }
 }
 pub(in crate::execution) fn check(db: &Connection, id: i64) -> Result<()> {
     ensure!(id < 0 && active_run(db, -id)?, "experiment closed");
@@ -177,6 +183,9 @@ fn start(
         return Ok(None);
     }
     let plan: Value = serde_json::from_str(&raw)?;
+    if turn == 0 && !crate::changes::automatic_ok(db, experiment, true)? {
+        return Ok(None);
+    }
     if !crate::changes::check(db, turn, plan["bench"]["tool"] == "serial")? {
         skip(db, experiment, "依据有变动，已暂停。请回原对话查看更正")?;
         return Ok(None);
@@ -358,7 +367,8 @@ fn finish(
     let source = tx.query_row("SELECT turn FROM experiments WHERE id=?", [exp], |r| {
         r.get::<_, i64>(0)
     })?;
-    let changed = !crate::changes::check(&tx, source, t.plan["bench"]["tool"] == "serial")?;
+    let changed = !crate::changes::check(&tx, source, t.plan["bench"]["tool"] == "serial")?
+        || source == 0 && !crate::changes::automatic_ok(&tx, exp, true)?;
     let valid = active_run(&tx, id)?;
     let mut reason = t.reason;
     if changed {
@@ -432,7 +442,7 @@ fn finish(
             params![state, elapsed, note, id],
         )?;
         let next = if state == "yield" { "queued" } else { "paused" };
-        if status == "running" {
+        if status == "running" && !(changed && source == 0) {
             tx.execute(
                 "UPDATE experiments SET state=?,reason=?,rev=rev+1,touched=unixepoch() WHERE id=?",
                 params![next, why, exp],
@@ -515,4 +525,46 @@ impl Runner {
             }
         }
     }
+}
+
+#[test]
+fn result_in_the_gap_before_refresh_cannot_advance_an_automatic_trial() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut s = crate::Store::open(d.path())?;
+    let plan = super::tests::sample();
+    s.db.execute(
+        "INSERT INTO experiments(project,turn,key,plan,origin,background,state)
+        VALUES(0,0,'test',?,'auto',0,'running')",
+        [plan.to_string()],
+    )?;
+    s.db.execute(
+        "INSERT INTO trials(experiment,step,state) VALUES(1,1,'running')",
+        [],
+    )?;
+    assert!(active_run(&s.db, 1)?);
+    let trial = Trial {
+        id: 1,
+        experiment: 1,
+        step: 1,
+        project: 0,
+        plan,
+        background: false,
+        cancel: Arc::new(AtomicBool::new(false)),
+        recv: mpsc::channel().1,
+        start: Instant::now(),
+        reason: None,
+    };
+    s.begin("pause", "暂停整个项目的所有任务")?;
+    let body = json!({"score":0.01,"state":0.01,"note":"改善","artifact":"达标"}).to_string();
+    assert!(plan::assess(&trial.plan, 1, None, 0, &body).is_ok());
+    assert!(!finish(
+        &s.db,
+        &trial,
+        Duration::from_millis(10),
+        Ok((true, body))
+    )?);
+    assert!(s.db.query_row("SELECT state='paused' AND best IS NULL AND completed=0 AND control=2
+        AND (SELECT state='stopped' AND score IS NULL FROM trials WHERE id=1) FROM experiments WHERE id=1",
+        [],|r|r.get::<_,bool>(0))?);
+    Ok(())
 }

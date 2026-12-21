@@ -62,7 +62,8 @@ struct Assessment {
 fn active(db: &Connection) -> Result<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM turns WHERE state='running')
-        OR EXISTS(SELECT 1 FROM work_steps WHERE mode='normal' AND ended IS NULL)
+        OR EXISTS(SELECT 1 FROM work_steps s WHERE s.mode='normal' AND s.ended IS NULL
+          AND (s.state!='queued' OR NOT EXISTS(SELECT 1 FROM work_obsolete WHERE id=s.id)))
         OR EXISTS(SELECT 1 FROM margin_posts WHERE state='running')
         OR EXISTS(SELECT 1 FROM experiments WHERE state IN ('running','queued') AND background=0)
         OR EXISTS(SELECT 1 FROM quota_calls WHERE state='sent' AND mode='ordinary')",
@@ -86,7 +87,7 @@ fn estimate(
     category: &str,
     bytes: i64,
     at: i64,
-) -> Result<(i64, f64, f64)> {
+) -> Result<(i64, f64)> {
     let threshold = if bytes <= 4096 {
         0
     } else {
@@ -112,6 +113,10 @@ fn estimate(
         ],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+    Ok((count, peak.ceil() + 2.))
+}
+
+fn ordinary_peak(db: &Connection, b: &Book, w: &Window, at: i64) -> Result<f64> {
     // High-water usage of normal work in comparable reset-length periods.
     let high: f64 = db.query_row(
         "SELECT coalesce(max(consumption),0) FROM (
@@ -129,7 +134,7 @@ fn estimate(
         ],
         |r| r.get(0),
     )?;
-    Ok((count, peak.ceil() + 2., high.ceil()))
+    Ok(high.ceil())
 }
 fn in_flight(db: &Connection, b: &Book, w: &Window) -> Result<f64> {
     // An in-flight call may cross a reset or be billed to a new group.
@@ -139,55 +144,96 @@ fn in_flight(db: &Connection, b: &Book, w: &Window) -> Result<f64> {
          WHERE c.account=?1 AND c.state!='settled'",
          params![b.account,w.limit,w.label,w.minutes,w.reset],|r|r.get(0))?)
 }
-fn assess(db: &Connection, category: &str, bytes: i64, at: i64) -> Result<Assessment> {
-    let b = current(db)?;
-    let (beat, busy, resource, blocked, reason): (i64, bool, bool, i64, String) = db.query_row(
-        "SELECT beat,busy,resource_ok,blocked,reason FROM quota_runtime WHERE id=1",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-    )?;
-    let mut why = if let Err(e) = b.eligible(at, AGE) {
-        if !reason.is_empty() { reason } else { e.into() }
-    } else if !(0..=20).contains(&at.saturating_sub(beat)) {
-        UNKNOWN.into()
-    } else if blocked > 0 {
-        ACCOUNT_PAUSE.into()
-    } else if busy || active(db)? {
-        "先处理你交办的工作".into()
-    } else {
-        String::new()
-    };
-    let (floor, _) = policy(db, &b)?;
-    let queued: i64 = db.query_row("SELECT count(*) FROM waiting", [], |r| r.get(0))?;
-    let mut rows = vec![];
-    for w in &b.windows {
-        let (samples, bound, high) = estimate(db, &b, w, category, bytes, at)?;
-        let held = in_flight(db, &b, w)?;
-        let reserve = high.max(floor as f64).max(queued as f64 * bound).min(100.);
-        let free = 100. - w.used - reserve - held - GUARD;
-        if why.is_empty() {
-            if samples < OBSERVATIONS {
-                why = COLD.into()
-            } else if free < bound {
-                why = "余量已留给日常工作".into()
-            }
+// Reuse the same account, foreground state, high-water mark and unsettled
+// charges for a scheduling pass. Dispatch always takes a fresh transaction.
+struct Forecast {
+    book: Book,
+    at: i64,
+    reason: String,
+    resource: bool,
+    floor: i64,
+    queued: i64,
+    reserves: Vec<(f64, f64)>,
+}
+impl Forecast {
+    fn snapshot(db: &Connection, at: i64, preflight: bool) -> Result<Option<Self>> {
+        let b = current(db)?;
+        let (beat, busy, resource, blocked, reason): (i64, bool, bool, i64, String) = db
+            .query_row(
+                "SELECT beat,busy,resource_ok,blocked,reason FROM quota_runtime WHERE id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
+        let why = if let Err(e) = b.eligible(at, AGE) {
+            if !reason.is_empty() { reason } else { e.into() }
+        } else if !(0..=20).contains(&at.saturating_sub(beat)) {
+            UNKNOWN.into()
+        } else if blocked > 0 {
+            ACCOUNT_PAUSE.into()
+        } else if busy || active(db)? {
+            "先处理你交办的工作".into()
+        } else {
+            String::new()
+        };
+        if preflight && (!why.is_empty() || !resource || !execution::spare_ready(db)) {
+            return Ok(None);
         }
-        rows.push(json!({"limit":w.limit,"name":w.label,"minutes":w.minutes,"reset":w.reset,
+        let (floor, _) = policy(db, &b)?;
+        let queued: i64 = db.query_row("SELECT count(*) FROM waiting", [], |r| r.get(0))?;
+        let mut reserves = Vec::new();
+        for w in &b.windows {
+            reserves.push((ordinary_peak(db, &b, w, at)?, in_flight(db, &b, w)?));
+        }
+        Ok(Some(Self {
+            book: b,
+            at,
+            reason: why,
+            resource,
+            floor,
+            queued,
+            reserves,
+        }))
+    }
+    fn assess(&self, db: &Connection, category: &str, bytes: i64) -> Result<Assessment> {
+        let b = &self.book;
+        let mut why = self.reason.clone();
+        let mut rows = vec![];
+        for (w, &(high, held)) in b.windows.iter().zip(&self.reserves) {
+            let (samples, bound) = estimate(db, b, w, category, bytes, self.at)?;
+            let reserve = high
+                .max(self.floor as f64)
+                .max(self.queued as f64 * bound)
+                .min(100.);
+            let free = 100. - w.used - reserve - held - GUARD;
+            if why.is_empty() {
+                if samples < OBSERVATIONS {
+                    why = COLD.into()
+                } else if free < bound {
+                    why = "余量已留给日常工作".into()
+                }
+            }
+            rows.push(json!({"limit":w.limit,"name":w.label,"minutes":w.minutes,"reset":w.reset,
             "used":w.used,"observed":w.observed,"reserve":reserve,"held":held,"guard":GUARD,
             "samples":samples,"expected":(samples>=OBSERVATIONS).then_some(bound),"free":(samples>=OBSERVATIONS).then_some(free.max(0.))}));
+        }
+        if rows.is_empty() && why.is_empty() {
+            why = UNKNOWN.into();
+        }
+        if !self.resource && why.is_empty() {
+            why = "尚未确认主服务空闲且磁盘充足".into();
+        }
+        Ok(Assessment {
+            book: b.clone(),
+            allowed: why.is_empty(),
+            reason: why,
+            rows,
+        })
     }
-    if rows.is_empty() && why.is_empty() {
-        why = UNKNOWN.into();
-    }
-    if !resource && why.is_empty() {
-        why = "尚未确认主服务空闲且磁盘充足".into();
-    }
-    Ok(Assessment {
-        book: b,
-        allowed: why.is_empty(),
-        reason: why,
-        rows,
-    })
+}
+fn assess(db: &Connection, category: &str, bytes: i64, at: i64) -> Result<Assessment> {
+    Forecast::snapshot(db, at, false)?
+        .context("quota snapshot")?
+        .assess(db, category, bytes)
 }
 
 struct Call<'a> {
@@ -367,6 +413,7 @@ fn publish_book(db: &Connection, prev: &Book, b: &Book, at: i64, full: bool) -> 
         }
     }
     if full {
+        tx.execute("DELETE FROM review_progress WHERE account!=?", [&b.account])?;
         reconcile(&tx, b, at)?;
     }
     tx.execute(
@@ -410,7 +457,13 @@ fn preference(db: &Connection, v: &Value) -> Result<bool> {
     Ok(true)
 }
 pub(crate) fn details(db: &Connection) -> Result<Value> {
-    let mut q = assess(db, "review", 0, now())?;
+    let bytes = db.query_row(
+        "SELECT coalesce(max(s.input_bytes),0) FROM work_steps s JOIN work_allowed a ON a.id=s.id
+        WHERE s.mode='spare' AND s.state='queued' AND s.retry_at<=unixepoch()",
+        [],
+        |r| r.get::<_, i64>(0),
+    )?;
+    let mut q = assess(db, "review", bytes, now())?;
     for w in &mut q.rows {
         for (src, dst) in [("observed", "read_time"), ("reset", "reset_time")] {
             let time: Option<String> = db.query_row(
@@ -461,12 +514,43 @@ pub(crate) fn details(db: &Connection) -> Result<Value> {
         projects[p.to_string()] = json!(status);
     }
     Ok(
-        json!({"windows":q.rows,"reason":q.reason,"ready":q.allowed,"floor":floor,"revision":rev,"scope":scope,"projects":projects}),
+        json!({"check_bytes":bytes,"windows":q.rows,"reason":q.reason,"ready":q.allowed,"floor":floor,"revision":rev,"scope":scope,"projects":projects}),
     )
 }
 
-pub(crate) fn check_ready(db: &Connection, size: usize) -> Result<bool> {
-    Ok(assess(db, "review", size as i64, now())?.allowed && execution::spare_ready(db))
+pub(crate) struct Batch {
+    forecast: Forecast,
+    decisions: std::collections::HashMap<usize, String>,
+}
+impl Batch {
+    pub(crate) fn open(db: &Connection) -> Result<Option<Self>> {
+        let Some(forecast) = Forecast::snapshot(db, now(), true)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            forecast,
+            decisions: Default::default(),
+        }))
+    }
+    pub(crate) fn ready(&mut self, db: &Connection, id: i64, size: usize) -> Result<bool> {
+        let band = size.max(4096).next_power_of_two();
+        if !self.decisions.contains_key(&band) {
+            let q = self.forecast.assess(db, "review", size as i64)?;
+            self.decisions.insert(band, q.reason);
+        }
+        let reason = &self.decisions[&band];
+        let label = if reason.is_empty() {
+            String::new()
+        } else {
+            format!("本次核对输入 {size} 字节，{reason}")
+        };
+        db.execute(
+            "UPDATE work_steps SET reason=?1,input_bytes=?2 WHERE id=?3 AND state='queued'
+           AND (reason!=?1 OR input_bytes!=?2)",
+            params![label, size as i64, id],
+        )?;
+        Ok(reason.is_empty())
+    }
 }
 pub(crate) fn issue(tx: &Transaction<'_>, id: i64, size: usize, spare: bool) -> Result<bool> {
     let ticket = format!("check/{id}");

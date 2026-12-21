@@ -53,7 +53,7 @@ fn status(v: &Value) -> &'static str {
         "unknown" => "结果待核实",
         "timeout" => "超时",
         "error" => "程序报错",
-        "invalid" => "输出格式有误",
+        "invalid" => "没有有效观测",
         "stopped" => "已停止",
         "failed" => "未取到结果",
         "yield" => "已为交办任务让路",

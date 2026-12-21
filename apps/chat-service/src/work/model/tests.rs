@@ -278,7 +278,7 @@ fn a_short_check_can_pass_a_cold_long_request_without_changing_their_order_of_pr
     change(&s.db, &watch)?;
     schedule(&s.db)?;
     let choose = |idle, bytes| -> Result<_> {
-        Ok(candidate(&s.db, idle, &mut 0, |size| Ok(size <= bytes))?
+        Ok(candidate(&s.db, idle, &mut 0, |_, size| Ok(size <= bytes))?
             .map(|(c, _)| (c.room, c.spare)))
     };
     assert_eq!(choose(false, 800)?, None);
@@ -328,10 +328,10 @@ fn more_than_one_slice_of_waiting_checks_does_not_starve_the_tail() -> Result<()
         schedule(&s.db)?;
     }
     let mut after = 0;
-    assert!(candidate(&s.db, true, &mut after, |size| Ok(size < 800))?.is_none());
+    assert!(candidate(&s.db, true, &mut after, |_, size| Ok(size < 800))?.is_none());
     assert!(after > 0);
     assert_eq!(
-        candidate(&s.db, true, &mut after, |size| Ok(size < 800))?
+        candidate(&s.db, true, &mut after, |_, size| Ok(size < 800))?
             .unwrap()
             .0
             .room,
@@ -457,7 +457,7 @@ fn watched_supplement_quotes_only_sent_text_and_stops_on_revocation() -> Result<
         params![prompt, reply, seen],
     )?;
     schedule(&s.db)?;
-    let (mut c, input) = candidate(&s.db, true, &mut 0, |_| Ok(true))?.unwrap();
+    let (mut c, input) = candidate(&s.db, true, &mut 0, |_, _| Ok(true))?.unwrap();
     assert!(c.spare);
     let first: Value = serde_json::from_str(&input)?;
     assert_eq!(first["next"], 1);
@@ -479,5 +479,186 @@ fn watched_supplement_quotes_only_sent_text_and_stops_on_revocation() -> Result<
     assert!(!c.allowed(&s.db)?);
     assert!(c.more(&s.db, &json!({"cursor":1})).is_err());
     assert!(pages::page(&s.db, c.id, 1).is_err());
+    Ok(())
+}
+
+#[test]
+fn pending_checks_merge_every_intervening_supplement_and_keep_its_provenance() -> Result<()> {
+    for long in [false, true] {
+        let (_tmp, mut s, room, _) = watch(false)?;
+        schedule(&s.db)?;
+        let budget = supplement(&mut s)?;
+        s.db.execute(
+            "UPDATE turns SET prompt=?1,reply='仅考虑方案 A' WHERE seq=?2",
+            params![
+                format!(
+                    "预算 2000 元{}中间段末尾",
+                    if long {
+                        "远".repeat(8000)
+                    } else {
+                        String::new()
+                    }
+                ),
+                budget
+            ],
+        )?;
+        let fov = supplement(&mut s)?;
+        s.db.execute(
+            "UPDATE turns SET prompt='视场角 60 度',reply='确认视场' WHERE seq=?",
+            [fov],
+        )?;
+        schedule(&s.db)?;
+        assert_eq!(pending(&s.db)?, [fov]);
+        let (c, first) = candidate(&s.db, true, &mut 0, |_, _| Ok(true))?.unwrap();
+        assert!(
+            first.contains("预算 2000 元") && first.contains("视场角 60 度"),
+            "{first}"
+        );
+        assert_eq!(c.reading.unread > 0, long);
+        assert!(c.quoted(&s.db, "预算 2000 元")?);
+        assert_eq!(c.quoted(&s.db, "中间段末尾")?, !long);
+        if long {
+            let (page, n) = pages::page(&s.db, c.id, 1)?;
+            assert!(page.contains("中间段末尾") && page.contains("仅考虑方案 A"));
+            assert_eq!(n, 0);
+        }
+        s.db.execute(
+            "UPDATE work_steps SET state='running',attempt=1,issued=unixepoch() WHERE id=?",
+            [c.id],
+        )?;
+        assert!(c.allowed(&s.db)?);
+        let mut session = Session::new(s, mpsc::channel().1);
+        c.finish(
+            &mut session,
+            "complete",
+            r#"{"quote":"预算 2000 元","result":"需要按预算筛选"}"#,
+        )?;
+        let db = &session.db.db;
+        assert_eq!(status(db, room)?["has_result"], true);
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM work_references", [], |r| r
+                .get::<_, i64>(0))?,
+            3
+        );
+        db.execute("INSERT INTO stale_personal VALUES(?)", [budget])?;
+        assert!(db.query_row("SELECT EXISTS(SELECT 1 FROM stale_personal WHERE turn=(SELECT output FROM work_steps WHERE output IS NOT NULL))",[],|r|r.get::<_,bool>(0))?);
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_output_is_not_evidence_of_an_empty_review() -> Result<()> {
+    for (answer, state) in [
+        ("{}", "done"),
+        ("not json", "failed"),
+        (r#"{"quote":"虚构的引用","result":"猜测"}"#, "failed"),
+    ] {
+        let (_d, s, room, _) = watch(false)?;
+        schedule(&s.db)?;
+        let (c, _) = candidate(&s.db, true, &mut 0, |_, _| Ok(true))?.unwrap();
+        s.db.execute(
+            "UPDATE work_steps SET state='running',attempt=1,issued=unixepoch()",
+            [],
+        )?;
+        let mut session = Session::new(s, mpsc::channel().1);
+        c.finish(&mut session, "complete", answer)?;
+        let db = &session.db.db;
+        let v = status(db, room)?;
+        assert_eq!(v["state"], state);
+        assert_eq!(v["has_result"], false);
+        assert!(db.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM discovery_results)",
+            [],
+            |r| r.get::<_, bool>(0)
+        )?);
+        schedule(db)?;
+        assert!(pending(db)?.is_empty());
+        db.execute(
+            "INSERT INTO waiting(room,body) VALUES(?,'汇报进度')",
+            [room],
+        )?;
+        let id = db.last_insert_rowid();
+        assert!(speech::reply(db, room, "desk", "q", "汇报进度", id)?);
+        let response: String = db.query_row(
+            "SELECT reply FROM turns WHERE room=? ORDER BY seq DESC LIMIT 1",
+            [room],
+            |r| r.get(0),
+        )?;
+        assert!(!response.contains("查看结果"), "{response}");
+        assert_eq!(response.contains("未通过"), state == "failed");
+    }
+    Ok(())
+}
+
+#[test]
+fn repeated_failure_before_sending_is_bounded_per_subject_and_new_basis_recovers() -> Result<()> {
+    let (_tmp, s, room, _) = watch(false)?;
+    schedule(&s.db)?;
+    let mut session = Session::new(s, mpsc::channel().1);
+    for i in 1..=3 {
+        let db = &session.db.db;
+        db.execute("UPDATE work_steps SET retry_at=0", [])?;
+        let (c, _) = candidate(db, true, &mut 0, |_, _| Ok(true))?.unwrap();
+        db.execute(
+            "UPDATE work_steps SET state='running',attempt=attempt+1",
+            [],
+        )?;
+        c.finish(&mut session, "failed", "")?;
+        let db = &session.db.db;
+        schedule(db)?;
+        assert!(candidate(db, true, &mut 0, |_, _| Ok(true))?.is_none());
+        assert_eq!(
+            status(db, room)?["state"],
+            if i < 3 { "queued" } else { "failed" }
+        );
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM work_steps", [], |r| r
+                .get::<_, i64>(0))?,
+            1
+        );
+    }
+    let next = supplement(&mut session.db)?;
+    schedule(&session.db.db)?;
+    assert_eq!(pending(&session.db.db)?, [next]);
+    Ok(())
+}
+
+#[test]
+fn a_spare_check_cannot_take_the_last_foreground_slot() -> Result<()> {
+    let (d, s, room, _) = watch(false)?;
+    let mut session = Session::new(s, mpsc::channel().1);
+    for id in 1..=7 {
+        assert!(session.margins.spare_slot());
+        session.start_check(
+            Check {
+                id,
+                room,
+                device: "desk".into(),
+                spare: true,
+                attempt: 1,
+                reading: Default::default(),
+            },
+            String::new(),
+            d.path(),
+        )?;
+    }
+    assert!(!session.margins.spare_slot());
+    assert!(session.margins.slot());
+    change(
+        &session.db.db,
+        &Change {
+            device: "desk",
+            request: "owner",
+            room,
+            item: 1,
+            expected: 2,
+            step: 0,
+            action: "assign",
+            scope: "先看这个",
+        },
+    )?;
+    session.next_check(d.path())?;
+    assert!(!session.margins.slot());
+    assert_eq!(status(&session.db.db, room)?["state"], "running");
     Ok(())
 }

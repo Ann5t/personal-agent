@@ -2,7 +2,7 @@ use super::*;
 use crate::{Store, discovery, execution::Pool};
 use std::time::{Duration, Instant};
 
-fn sample() -> Value {
+pub(super) fn sample() -> Value {
     json!({"title":"幂级数逼近","question":"能否将误差降到 0.02 以下？","metric":"误差",
            "direction":"min","rounds":8,"patience":2,"target":0.02,"seconds":12,
            "inputs":[],"fixed":false,
@@ -736,6 +736,268 @@ fn route_evidence_reads_this_chats_verified_receipt_and_keeps_the_real_origin() 
     )?;
     for request in [&detail, &args] {
         assert_eq!(read(request).unwrap_err().to_string(), "bad receipt");
+    }
+    Ok(())
+}
+
+#[test]
+fn automatic_experiment_obeys_project_and_topic_stops() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut s = Store::open(d.path())?;
+    s.project_select(-1, "项目甲")?;
+    let p = s.project;
+    discovery::authorize(&s.db, p, true)?;
+    s.db.execute("INSERT INTO lab_access VALUES(?,1,1)", [p])?;
+    assert!(automatic(&s.db, p, &sample())?);
+    s.project_select(-1, "项目乙")?;
+    let t = s.begin("other", "暂停所有任务")?;
+    s.finish(t, "好", "complete")?;
+    let mut seen = -1;
+    crate::changes::refresh(&s.db, &mut seen)?;
+    s.project_select(p, "")?;
+    assert_eq!(act(&s, 1, 1, "detail")["page"]["state"], "queued");
+    let t = s.begin("control", "不要暂停所有任务。现在进度怎么样？")?;
+    s.finish(t, "好", "complete")?;
+    assert!(crate::changes::automatic_ok(&s.db, 1, false)?);
+    s.db.execute_batch("UPDATE experiments SET state='running';INSERT INTO trials(experiment,step,state) VALUES(1,1,'running');")?;
+    let t = s.begin("control", "暂停所有任务")?;
+    assert!(engine::check(&s.db, -1).is_err());
+    crate::changes::refresh(&s.db, &mut seen)?;
+    assert_eq!(act(&s, 1, 1, "detail")["page"]["state"], "paused");
+    s.finish(t, "好", "complete")?;
+    s.db.execute("UPDATE trials SET state='stopped'", [])?;
+    assert!(act(&s, 1, 1, "resume")["failure"].is_string());
+    assert_eq!(act(&s, 1, 2, "resume")["page"]["state"], "queued");
+    s.db.execute(
+        "INSERT INTO waiting(room,body) VALUES(?,'暂停幂级数逼近')",
+        [s.active],
+    )?;
+    assert!(!crate::changes::automatic_ok(&s.db, 1, false)?);
+    assert!(act(&s, 1, 3, "take")["failure"].is_string());
+    assert_eq!(act(&s, 1, 4, "detail")["page"]["state"], "paused");
+    Ok(())
+}
+
+#[test]
+fn accepting_one_of_two_proposals_still_requires_a_separate_approval() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut s = Store::open(d.path())?;
+    let t = s.begin("two", "比较两种方式")?;
+    for name in ["光路甲", "光路乙"] {
+        let mut p = sample();
+        p["title"] = name.into();
+        p["question"] = format!("试算{name}").into();
+        review(&s.db, s.active, t, &p)?;
+    }
+    s.finish(t, "拟定方案", "complete")?;
+    let room = s.active;
+    let graph = |a: Value| crate::history_graph::command(&s.db, 0, room, &a);
+    let page = graph(json!({"id":room,"seq":t}));
+    let node = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "proposal" && r["experiment"] == 1)
+        .unwrap()["node"]
+        .clone();
+    let adopted =
+        graph(json!({"id":room,"seq":t,"action":"adopt","node":node,"revision":page["revision"]}));
+    assert_eq!(adopted["ok"], true, "{adopted}");
+    for id in [1, 2] {
+        assert_eq!(act(&s, id, 1, "detail")["page"]["state"], "proposal");
+        let result = act(&s, id, 1, "start");
+        assert_eq!(result["page"]["state"], "queued", "{result}");
+    }
+    let page = graph(json!({"id":room,"seq":t}));
+    let split =
+        graph(json!({"id":room,"seq":t,"action":"split","node":node,"revision":page["revision"]}));
+    assert_eq!(split["ok"], true, "{split}");
+    assert!(!crate::changes::check(&s.db, t, false)?);
+    Ok(())
+}
+
+#[test]
+fn interrupted_rounds_and_invalid_observations_cannot_be_used_as_measurements() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut s = Store::open(root.path())?;
+    let id = trial_with_receipt(&mut s, "no score")?;
+    let original = s.active;
+    s.db.execute("UPDATE trials SET state='invalid' WHERE id=?", [id])?;
+    s.db.execute("UPDATE experiments SET state='running' WHERE id=1", [])?;
+    s.db.execute(
+        "INSERT INTO trials(experiment,step,state) VALUES(1,2,'running')",
+        [],
+    )?;
+    let interrupted = s.db.last_insert_rowid();
+    evidence::prepare(&s.db, interrupted, 1, 0, &sample(), "print(2)", true)?;
+    Runner::default().suspend(&s.db);
+    drop(s);
+    let mut s = Store::open(root.path())?;
+    s.navigate(original)?;
+    let turn = s.begin("subject", "复查这轮")?;
+    let read = |v: Value| crate::routes::call(&s.db, original, turn, &v);
+    let page = read(json!({"action":"trials"}))?;
+    let unknown = &page["trials"][0];
+    assert_eq!(unknown["state"], "unknown");
+    assert_eq!(unknown["experimentState"], "paused");
+    assert!(!unknown["reason"].as_str().unwrap().is_empty());
+    assert_eq!(unknown["hasReceipt"], false);
+    assert_eq!(unknown["validObservation"], false);
+    let detail = read(json!({"action":"trials","trialId":interrupted}))?;
+    assert!(detail["untrustedOutput"].is_null());
+    let invalid = &page["trials"][1];
+    assert_eq!(invalid["runFinished"], true);
+    assert_eq!(invalid["validObservation"], false);
+    assert_eq!(invalid["state"], "invalid");
+    let mut args = json!({"action":"record","goal":"复查误差","test":{"form":"field","source":"trial",
+        "trial":id,"version":"A","conditions":"台架","cohort":"样本 9","finding":"未返回",
+        "missing":"观测","risk":"缺读数","next":"查原因"}});
+    read(args.clone())?;
+    let note = read(json!({"action":"read"}))?["notes"][0].clone();
+    assert_eq!(note["allowed"], json!([1, 4]));
+    assert_eq!(note["document"]["source"]["validObservation"], false);
+    args["test"]["trial"] = json!(interrupted);
+    assert!(read(args).is_err());
+    s.db.execute(
+        "UPDATE trial_receipts SET program='print(0)' WHERE trial=?",
+        [id],
+    )?;
+    assert!(read(json!({"action":"trials","trialId":id})).is_err());
+    Ok(())
+}
+
+#[test]
+fn experiment_receipt_input_metadata_follows_actual_version_and_current_access() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut s = Store::open(root.path())?;
+    s.project_select(-1, "镜片")?;
+    let file = s.upload("厚度.txt", true)?;
+    s.db.execute(
+        "INSERT INTO uploads VALUES(?,'one',?)",
+        params![file, key("0.1")],
+    )?;
+    s.append(file, b"0.1")?;
+    s.finish_upload(file, 3)?;
+    let mut plan = sample();
+    plan["inputs"] = json!([file]);
+    let exp = propose_one(&mut s, &plan)?;
+    s.db.execute(
+        "INSERT INTO trials(experiment,step,state) VALUES(?,1,'ok')",
+        [exp],
+    )?;
+    let id = s.db.last_insert_rowid();
+    evidence::prepare(&s.db, id, exp, s.project, &plan, "print(1)", true)?;
+    evidence::arrived(&s.db, id, true, "private result")?;
+    let turn = s.begin("subject", "复查")?;
+    let read = |v: Value| crate::routes::call(&s.db, s.active, turn, &v);
+    let first = read(json!({"action":"trials"}))?;
+    let item = &first["trials"][0];
+    assert_eq!(item["inputs"][0]["id"], file);
+    assert_eq!(item["inputs"][0]["digest"], key("0.1"));
+    assert_eq!(item["inputs"][0]["version"], 1);
+    assert_eq!(item["programDigest"], key("print(1)"));
+    assert_eq!(item["environment"]["route"], "host");
+    assert!(item["environment"]["installation"].is_null());
+    assert!(!item.to_string().contains("print(1)"));
+    s.db.execute("UPDATE change_steps SET isolated=1 WHERE turn=?", [turn])?;
+    let denied = read(json!({"action":"trials"}))?;
+    assert!(denied["trials"][0]["unavailable"].is_string());
+    assert!(!denied.to_string().contains("厚度"));
+    assert!(read(json!({"action":"trials","trialId":id})).is_err());
+    s.finish(turn, "完成", "complete")?;
+    let other = s.upload("厚度.txt", true)?;
+    s.db.execute(
+        "INSERT INTO uploads VALUES(?,'other',?)",
+        params![other, key("0.2")],
+    )?;
+    s.append(other, b"0.2")?;
+    s.finish_upload(other, 3)?;
+    s.db.execute(
+        "UPDATE assets SET kind='text' WHERE id IN (?,?)",
+        [file, other],
+    )?;
+    assert!(s.pin_material(s.active, other, 2, true)?);
+    let turn = s.begin("subject", "现在锁定第二版")?;
+    let query = json!({"action":"trials","trialId":id});
+    assert!(crate::routes::call(&s.db, s.active, turn, &query).is_err());
+    s.finish(turn, "已核对", "complete")?;
+    assert!(s.pin_material(s.active, file, 3, true)?);
+    let turn = s.begin("subject", "重新锁定第一版")?;
+    let restored = crate::routes::call(&s.db, s.active, turn, &query)?;
+    assert_eq!(restored["receipt"]["inputs"][0]["version"], 1);
+    assert_eq!(restored["untrustedOutput"], "private result");
+    Ok(())
+}
+
+#[test]
+fn following_a_notice_returns_only_the_owner_to_the_matching_experiment() -> Result<()> {
+    use crate::{Event, Session};
+    use std::sync::mpsc;
+    for auto in [false, true] {
+        let root = tempfile::tempdir()?;
+        let mut s = Store::open(root.path())?;
+        s.project_select(-1, "光学设计")?;
+        let project = s.project;
+        let exp = propose_one(&mut s, &sample())?;
+        let original = if auto { 0 } else { s.active };
+        if auto {
+            s.db.execute("UPDATE experiments SET turn=0 WHERE id=?", [exp])?;
+        }
+        s.db.execute(
+            "UPDATE experiments SET best=0.01,best_step=1,completed=1,state='target' WHERE id=?",
+            [exp],
+        )?;
+        s.db.execute(
+            "INSERT INTO trials(experiment,step,state) VALUES(?,1,'ok')",
+            [exp],
+        )?;
+        let id = s.db.last_insert_rowid();
+        evidence::prepare(&s.db, id, exp, project, &sample(), "print(2)", true)?;
+        evidence::arrived(&s.db, id, true, "private output")?;
+        assert!(control::completed(&s.db, project, exp, auto, "target")?);
+        let room = s.db.query_row(
+            "SELECT room FROM discoveries WHERE fingerprint=?",
+            [format!("lab/{exp}")],
+            |r| r.get::<_, i64>(0),
+        )?;
+        s.navigate(room)?;
+        let turn = s.begin(&s.thread()?.unwrap(), "核对你发的发现")?;
+        let page = crate::routes::call(&s.db, room, turn, &json!({"action":"trials"}))?;
+        assert_eq!(page["notification"]["experiment"], exp);
+        assert_eq!(page["trials"], json!([]));
+        assert!(
+            crate::routes::call(&s.db, room, turn, &json!({"action":"trials","trialId":id}))
+                .is_err()
+        );
+        s.finish(turn, "请转至原实验", "complete")?;
+        let (tx, rx) = mpsc::channel();
+        let (out, lines) = mpsc::sync_channel(64);
+        tx.send(Event::Join(1, out))?;
+        for v in [
+            json!({"op":"attach","device":"a".repeat(32),"id":room,"paired":true,"foreground":true}),
+            json!({"op":"lab_origin","id":room,"text":exp.to_string()}),
+        ] {
+            tx.send(Event::Ui(1, v))?;
+        }
+        drop(tx);
+        let mut session = Session::new(s, rx);
+        session.serve(root.path())?;
+        let messages = lines
+            .try_iter()
+            .map(|s| serde_json::from_str::<Value>(&s).unwrap())
+            .collect::<Vec<_>>();
+        assert!(messages.iter().any(|v| v["event"] == "history"
+            && v["lab_link"]["room"] == original
+            && v["lab_link"]["experiment"] == exp));
+        assert!(messages.iter().any(|v| v["event"] == "open_experiment"
+            && v["project"] == project
+            && v["active"] == original
+            && v["experiment"] == exp));
+        session
+            .db
+            .db
+            .execute("DELETE FROM experiments WHERE id=?", [exp])?;
+        assert!(crate::routes::notice_link(&session.db.db, room)?.is_none());
     }
     Ok(())
 }

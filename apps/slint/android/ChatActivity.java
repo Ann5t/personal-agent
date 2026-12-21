@@ -97,6 +97,8 @@ public final class ChatActivity extends Reader {
         catch(RuntimeException unavailable){return false;}
     }
     @Override public void onCreate(Bundle state){
+        // NativeActivity starts the client. Restore the posted route before its first attach.
+        Alerts.restore(this);
         super.onCreate(state);
         applyTheme(getResources().getConfiguration());
         Alerts.route(this,getIntent());

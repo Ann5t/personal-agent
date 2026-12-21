@@ -175,7 +175,7 @@ def prepare_copy(db, *, restored=False):
         for table in ("discovery_receipts", "push_dispatch", "drafts_owner", "automatic_workers",
                       "executor_bindings", "enrolled", "executors", "devices", "seen", "actions",
                       "bindings", "work_actions", "quota_runtime", "quota_policy", "quota_workers",
-                      "quota_holds", "quota_calls", "quota_samples", "quota_deferred"):
+                      "quota_holds", "quota_calls", "quota_samples", "quota_deferred", "review_progress"):
             db.execute(f"delete from {table}")
         db.execute("insert into quota_runtime(id) values(1)")
         pause_background_work(db)

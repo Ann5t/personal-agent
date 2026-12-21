@@ -87,6 +87,11 @@ def turn(send, receive, text, *, model=MODEL, effort="low", observe=None):
                 ("outputTokens", "output_tokens")) if type(last.get(field)) is int}
 
 
+def input_text(prompt, data):
+    """The exact UTF-8 text used for the turn and its local size estimate."""
+    return prompt + "\n" + json.dumps(data, ensure_ascii=False)
+
+
 def ask(prompt, data, *, model=MODEL, effort="low", home=None, observe=None):
     env = {k: v for k, v in os.environ.items() if k not in (
         "MINERU_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN",
@@ -109,7 +114,7 @@ def ask(prompt, data, *, model=MODEL, effort="low", home=None, observe=None):
         deadline = threading.Timer(300, proc.kill)
         deadline.start()
         try:
-            return turn(send, receive, prompt + "\n" + json.dumps(data, ensure_ascii=False),
+            return turn(send, receive, input_text(prompt, data),
                         model=model, effort=effort, observe=observe)
         finally:
             # Signal EOF first. CLI launchers can own a child still using cwd

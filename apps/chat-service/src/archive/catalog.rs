@@ -117,7 +117,7 @@ pub(super) fn detail(db: &Connection, id: i64, offset: i64) -> Result<Value> {
     ensure!((0..=4194304).contains(&offset), "range");
     let mut record=db.query_row(
  "SELECT source,kind,uid,title,substr(body,?2+1,?3),length(body),label,stamp,role,state,
- chat,project,node,parent,original,digest,size,selected,hint FROM old_history WHERE id=?1",
+ chat,project,node,parent,original,digest,size,coalesce((SELECT selected FROM old_heads WHERE id=?1),selected),hint FROM old_history WHERE id=?1",
  params![id,offset,SEGMENT],|r|{
   let s=|i|r.get::<_,String>(i);
   Ok(json!({"mode":"read","id":id,"source":s(0)?,"kind":s(1)?,"uid":s(2)?,"title":s(3)?,
@@ -217,7 +217,7 @@ pub(super) fn detail(db: &Connection, id: i64, offset: i64) -> Result<Value> {
 
 pub(super) fn stamp(db: &Connection, source: &str) -> Result<String> {
     let (latest, total): (i64, i64) = db.query_row(
-        "SELECT coalesce((SELECT max(id) FROM old_packs WHERE source=?1 AND phase='ready'),0),
+        "SELECT coalesce((SELECT count(*) FROM old_packs WHERE source=?1 AND phase='ready'),0),
         (SELECT count(*) FROM old_removed WHERE source=?1)",
         [source],
         |r| Ok((r.get(0)?, r.get(1)?)),
@@ -257,7 +257,7 @@ pub(super) fn forget(db: &Connection, id: i64, v: &Value) -> Result<Value> {
     );
     ensure!(
         !tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM old_packs WHERE source=? AND phase='review')",
+            "SELECT EXISTS(SELECT 1 FROM old_packs WHERE source=? AND phase IN ('read','review'))",
             [&source],
             |r| r.get::<_, bool>(0)
         )?,

@@ -477,10 +477,13 @@ mod tests {
         )?;
         s.db.execute("INSERT INTO bindings VALUES(?,'cloud')", [room])?;
         s.db.execute(
-            "INSERT INTO material_spans VALUES(?,?,1,1)",
+            "INSERT INTO material_spans(turn,asset,first,last) VALUES(?,?,1,1)",
             [first, shared],
         )?;
-        s.db.execute("INSERT INTO material_spans VALUES(?,?,1,1)", [first, local])?;
+        s.db.execute(
+            "INSERT INTO material_spans(turn,asset,first,last) VALUES(?,?,1,1)",
+            [first, local],
+        )?;
         let new = s.relocate(room, old, "new:天气")?;
         assert_eq!(
             s.db.query_row("SELECT count(*) FROM projects", [], |r| r.get::<_, i64>(0))?,

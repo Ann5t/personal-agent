@@ -153,6 +153,10 @@ impl Store {
                 };
                 if let Some(seq) = turn {
                     crate::changes::check_input(&self.db, seq, asset)?;
+                    self.db.execute(
+                        "INSERT OR IGNORE INTO material_spans VALUES(?1,?2,?3,?3,'figure')",
+                        params![seq, asset, i64::try_from(number)?],
+                    )?;
                 }
                 return Ok(vec![
                     text(&format!("Embedded figure {number}, asset {asset}")),
@@ -171,7 +175,7 @@ impl Store {
                 if let Some(seq) = turn {
                     crate::changes::check_input(&self.db, seq, asset)?;
                     self.db.execute(
-                        "INSERT OR IGNORE INTO material_spans VALUES(?1,?2,?3,?3)",
+                        "INSERT OR IGNORE INTO material_spans(turn,asset,first,last) VALUES(?1,?2,?3,?3)",
                         params![seq, asset, page],
                     )?;
                 }
@@ -226,6 +230,10 @@ impl Store {
                 region.write_to(&mut png, image::ImageFormat::Png)?;
                 if let Some(seq) = turn {
                     crate::changes::check_input(&self.db, seq, asset)?;
+                    self.db.execute(
+                        "INSERT OR IGNORE INTO material_spans VALUES(?1,?2,?3,?3,'tile')",
+                        params![seq, asset, start],
+                    )?;
                 }
                 return Ok(vec![
                     text(&format!(
@@ -337,7 +345,7 @@ impl Store {
                     )
                 };
                 self.db.execute(
-                    "INSERT OR IGNORE INTO material_spans VALUES(?1,?2,?3,?4)",
+                    "INSERT OR IGNORE INTO material_spans(turn,asset,first,last) VALUES(?1,?2,?3,?4)",
                     params![seq, id, first, last],
                 )?;
             }

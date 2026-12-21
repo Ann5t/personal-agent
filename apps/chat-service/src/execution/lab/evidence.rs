@@ -121,24 +121,18 @@ fn environment(db: &Connection, id: i64) -> Result<Value> {
 }
 
 fn inputs(db: &Connection, exp: i64, project: i64) -> Result<Vec<Value>> {
-    let mut rows = db
-        .prepare(
-            "SELECT asset,title,bytes,digest FROM lab_inputs WHERE experiment=? ORDER BY asset",
-        )?
-        .query_map([exp], |r| {
-            Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,
-            "bytes":r.get::<_,i64>(2)?,"digest":r.get::<_,String>(3)?}))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if !rows.is_empty() && project > 0 {
-        let versions = crate::versions::catalog(db, project)?;
-        for row in &mut rows {
-            if let Some(v) = row["id"].as_i64().and_then(|k| versions.get(&k)) {
-                row["version"] = v["number"].clone();
-            }
-        }
-    }
-    Ok(rows)
+    let mut q = db.prepare_cached(
+        "SELECT l.asset,l.title,l.bytes,l.digest,m.number FROM lab_inputs l
+         JOIN assets a ON a.id=l.asset AND a.project=?2
+         LEFT JOIN version_members m ON m.asset=l.asset
+         WHERE l.experiment=?1 ORDER BY l.asset",
+    )?;
+    Ok(q.query_map([exp, project], |r| {
+        Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,
+                "bytes":r.get::<_,i64>(2)?,"digest":r.get::<_,String>(3)?,
+                "version":r.get::<_,Option<i64>>(4)?}))
+    })?
+    .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 // This insert shares the transaction that selects the destination. No task

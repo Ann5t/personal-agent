@@ -76,7 +76,11 @@ fn grant(db: &Connection, project: i64) -> Result<Value> {
 
 fn source_ok(db: &Connection, exp: i64) -> Result<bool> {
     Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM experiments e WHERE e.id=? AND (e.turn=0 OR EXISTS(
+        "SELECT EXISTS(SELECT 1 FROM experiments e WHERE e.id=? AND NOT EXISTS(
+            SELECT 1 FROM lab_sources s WHERE s.experiment=e.id AND NOT EXISTS(
+               SELECT 1 FROM history_turns h JOIN rooms r ON r.id=h.room WHERE h.seq=s.turn
+               AND h.project=e.project AND h.state='complete' AND NOT h.stale AND r.folder='inbox'))
+           AND (e.turn=0 OR EXISTS(
           SELECT 1 FROM turns t JOIN rooms r ON t.room=r.id AND t.seq=e.turn
           WHERE t.state='complete' AND r.folder='inbox' AND r.project=e.project)))",
         [exp],
@@ -351,6 +355,21 @@ fn request(db: &Connection, project: i64, paired: bool, v: &Value) -> Result<Val
     let action = v["action"].as_str().context("action")?;
     let tx = db.unchecked_transaction()?;
     ensure!(projects::active(&tx, project)?, "scope");
+    if matches!(
+        action,
+        "start" | "resume" | "take" | "return" | "detail" | "poll"
+    ) && let Ok(id) = select_id(v)
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM experiments WHERE id=? AND project=? AND turn=0)",
+            [id, project],
+            |r| r.get::<_, bool>(0),
+        )?
+        && !crate::changes::automatic_ok(&tx, id, true)?
+        && !matches!(action, "detail" | "poll")
+    {
+        tx.commit()?;
+        anyhow::bail!("stale")
+    }
     let mut data = match action {
         "list" => list(&tx, project, v)?,
         "on" | "off" => {

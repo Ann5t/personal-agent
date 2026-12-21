@@ -80,6 +80,7 @@ struct Generation {
     saved: Option<Instant>,
     stop: Option<u64>,
 }
+#[derive(Default)]
 struct View {
     out: Option<SyncSender<String>>,
     device: String,
@@ -461,7 +462,8 @@ impl Session {
             None
         };
         let starting = self.advance.contains(&active) || (job.is_none() && self.reserved(active));
-        self.notify(json!({"event":"history","history_graph":1,"answer_seq":answer_seq,"answer_at_edge":through>0 && through==answer_seq,"result_detail":detail,"margins":margin::list(&self.db.db,active)?,"stage":stage,"activation":activation,"folder":folder,"project":self.db.project,"stopping":job.is_some_and(|g|g.stop.is_some()),"turns":turns,"jump":jump,
+        let lab_link = routes::notice_link(&self.db.db, active)?;
+        self.notify(json!({"event":"history","lab_link":lab_link,"history_graph":1,"answer_seq":answer_seq,"answer_at_edge":through>0 && through==answer_seq,"result_detail":detail,"margins":margin::list(&self.db.db,active)?,"stage":stage,"activation":activation,"folder":folder,"project":self.db.project,"stopping":job.is_some_and(|g|g.stop.is_some()),"turns":turns,"jump":jump,
       "active":active,"more":more,"newer":through>0,"writable":folder=="inbox","bookmark":offset,"anchor":anchor,"ratio":ratio,"depth":depth,"queued":queued,"queue_stamp":queue::stamp(&self.db.db,active)?,"queue_paused":queued>0 && !starting && job.is_none_or(|g|!self.chain.contains(&g.seq)),
       "generation":job.map(|g|g.seq),"refresh":!ready}))?;
         if self.views.contains_key(&self.current) {
@@ -741,7 +743,13 @@ impl Session {
                         }
                         if v["paired"] == true && v["poll_alert"] == true {
                             let response = self
-                                .poll_alert(device, v["received"].as_i64().unwrap_or(0))
+                                .poll_alert(
+                                    device,
+                                    v["received"].as_i64().unwrap_or(0),
+                                    v["result_notice"]["room"]
+                                        .as_i64()
+                                        .zip(v["result_notice"]["seq"].as_i64()),
+                                )
                                 .unwrap_or_else(|_| json!({"event":"error"}));
                             self.emit(id, response);
                             self.views.remove(&id);
@@ -1111,8 +1119,28 @@ impl Session {
                     )?;
                 }
             }
-            "navigate" | "discovery" | "project" | "open" | "rename" | "move" | "more" => {
-                if op == "navigate" {
+            "navigate" | "discovery" | "project" | "open" | "rename" | "move" | "more"
+            | "lab_origin" => {
+                let mut opened = None;
+                if op == "lab_origin" {
+                    ensure!(
+                        (self.views[&client].paired || self.listener.is_none())
+                            && id == self.db.active,
+                        "not a current notice"
+                    );
+                    let link =
+                        routes::notice_link(&self.db.db, id)?.context("missing experiment")?;
+                    let exp = arg.parse::<i64>()?;
+                    ensure!(exp > 0 && link["experiment"] == exp, "stale notice");
+                    let room = link["room"].as_i64().context("subject")?;
+                    if room > 0 {
+                        self.db.navigate(room)?;
+                    } else {
+                        self.db
+                            .project_select(link["project"].as_i64().context("project")?, "")?;
+                    }
+                    opened = Some(exp);
+                } else if op == "navigate" {
                     self.db.navigate(id)?;
                 } else if op == "discovery" {
                     ensure!(
@@ -1148,6 +1176,9 @@ impl Session {
                 }
                 self.save();
                 self.history(true)?;
+                if let Some(experiment) = opened {
+                    self.notify(json!({"event":"open_experiment","active":self.db.active,"project":self.db.project,"experiment":experiment}))?;
+                }
                 if matches!(op, "rename" | "move") || (op == "project" && id < 0) {
                     self.updated.push(id);
                 }
@@ -2144,7 +2175,9 @@ impl Session {
                 if changed {
                     self.memory_changed(room, seq)?;
                 }
-                self.updated.push(room);
+                if !self.updated.contains(&room) {
+                    self.updated.push(room);
+                }
                 if self.chain.remove(&seq) && state == "complete" && valid {
                     self.advance.push(room);
                 }

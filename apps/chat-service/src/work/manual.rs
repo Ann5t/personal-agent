@@ -9,7 +9,6 @@ pub fn inspection(db: &Connection, room: i64) -> Result<Value> {
         WHERE r.id=?1 AND r.folder='inbox' AND t.state='complete' AND t.prompt!=''
         AND NOT EXISTS(SELECT 1 FROM discoveries WHERE room=?1)
         AND NOT EXISTS(SELECT 1 FROM project_folders WHERE room=?1)
-        AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)
         ORDER BY t.seq DESC LIMIT 1",
             [room],
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
@@ -23,6 +22,10 @@ pub fn inspection(db: &Connection, room: i64) -> Result<Value> {
         v = json!({"item":source,"source":source,"project":project,"revision":0,"can_assign":true});
     }
     v["manual"] = json!(true);
+    if v["active"] != true && !super::can_inspect(db, source)? {
+        v["can_assign"] = false.into();
+        v["label"] = "这轮答复已过期或依据有变动，请先核对变动或取得新答复。".into();
+    }
     let busy = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM turns WHERE room=? AND state='running')",
         [room],

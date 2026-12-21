@@ -14,7 +14,28 @@ CREATE TABLE work_steps(
  scope TEXT NOT NULL, source_revision INTEGER NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('normal','spare')),
  state TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 0, issued INTEGER, ended INTEGER,
  created INTEGER NOT NULL DEFAULT(unixepoch()), output INTEGER, reason TEXT NOT NULL DEFAULT '',
- until_event TEXT NOT NULL DEFAULT 'one_check', charge TEXT, basis INTEGER);
+ until_event TEXT NOT NULL DEFAULT 'one_check', charge TEXT, basis INTEGER,
+ input_bytes INTEGER NOT NULL DEFAULT 0,failures INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0);
+-- The first finding and newest update live on the step. Retain intervening
+-- supplements by id and Unicode offsets, never a second copy of the text.
+CREATE TABLE work_supplements(step INTEGER,turn INTEGER,at_char INTEGER NOT NULL,until_char INTEGER NOT NULL,
+ PRIMARY KEY(step,turn)) WITHOUT ROWID;
+CREATE INDEX work_by_supplement ON work_supplements(turn,step);
+CREATE INDEX work_by_position ON work_supplements(step,until_char);
+CREATE TRIGGER work_capture AFTER INSERT ON work_steps WHEN NEW.basis IS NOT NULL BEGIN
+ INSERT INTO work_supplements
+ SELECT NEW.id,seq,finish-size,finish FROM (
+    SELECT t.seq,length(t.prompt)+length(t.reply) AS size,
+           sum(length(t.prompt)+length(t.reply)) OVER(ORDER BY t.seq) AS finish
+    FROM work_items w JOIN turns t ON t.room=w.room JOIN turn_trace u ON u.turn=t.seq
+    WHERE w.id=NEW.item AND t.seq>coalesce(w.checked,w.source) AND t.seq<NEW.basis
+        AND t.state='complete' AND t.prompt!=''
+        AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)
+        AND NOT EXISTS(SELECT 1 FROM change_steps WHERE turn=t.seq AND (late OR stale)));
+END;
+CREATE TRIGGER work_release AFTER DELETE ON work_steps BEGIN
+ DELETE FROM work_supplements WHERE step=OLD.id;
+END;
 CREATE UNIQUE INDEX work_one_active ON work_steps(item) WHERE ended IS NULL;
 CREATE INDEX work_by_item ON work_steps(item,id);
 CREATE INDEX work_waiting ON work_steps(mode,state,id) WHERE ended IS NULL;
@@ -32,12 +53,15 @@ CREATE VIEW work_visible AS
 -- Only the original finding can use its own grant alone.
 
 CREATE VIEW work_allowed AS
- SELECT s.id,s.item,s.attempt,s.mode,w.project,w.room,w.source,s.device,s.scope,s.state,s.basis
+ SELECT s.id,s.item,s.attempt,s.mode,w.project,w.room,w.source,s.device,s.scope,s.state,s.basis,s.retry_at
  FROM work_steps s JOIN work_visible w ON w.id=s.item JOIN devices d ON d.id=s.device AND d.revoked=0
  JOIN rooms r ON r.id=w.room
  WHERE s.ended IS NULL AND s.state IN ('queued','running','returning') AND
  (s.basis IS NULL OR EXISTS(SELECT 1 FROM turns t WHERE t.room=w.room AND t.seq=s.basis AND t.state='complete'
    AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=s.basis))) AND
+ NOT EXISTS(SELECT 1 FROM work_supplements e WHERE e.step=s.id AND NOT EXISTS(
+    SELECT 1 FROM turns t WHERE t.seq=e.turn AND t.room=w.room AND t.state='complete'
+     AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq))) AND
  (s.mode='normal' OR (w.watching AND EXISTS(SELECT 1 FROM follows f WHERE f.project=w.project AND f.allowed=1)
    AND (s.basis IS NULL OR s.basis=w.source OR EXISTS(SELECT 1 FROM follows f WHERE f.project=r.project AND f.allowed=1))));
 
@@ -46,6 +70,15 @@ CREATE VIEW work_blocked AS
  SELECT a.turn FROM change_steps a WHERE a.stale OR a.late OR EXISTS(
   SELECT 1 FROM change_holds h WHERE h.turn=a.turn AND h.level!='uncertain');
 
+CREATE VIEW work_obsolete AS
+ SELECT s.id FROM work_steps s JOIN work_items w ON w.id=s.item
+ WHERE s.ended IS NULL AND s.state='queued' AND (
+   EXISTS(SELECT 1 FROM change_steps WHERE turn IN (w.source,s.basis) AND (late OR stale))
+   OR EXISTS(SELECT 1 FROM stale_personal WHERE turn IN (w.source,s.basis))
+   OR (s.basis IS NOT NULL AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.seq=s.basis AND t.room=w.room))
+   OR EXISTS(SELECT 1 FROM work_supplements e WHERE e.step=s.id AND
+       (EXISTS(SELECT 1 FROM change_steps WHERE turn=e.turn AND (late OR stale))
+        OR NOT EXISTS(SELECT 1 FROM turns t WHERE t.seq=e.turn AND t.room=w.room))));
 -- Advance once an issued step ends, including recovery after a lost reply.
 -- A later manual check of an older source cannot rewind the cursor.
 CREATE TRIGGER work_consumed AFTER UPDATE OF ended ON work_steps
@@ -60,7 +93,11 @@ CREATE VIEW work_references AS
  FROM work_steps s JOIN work_items w ON s.item=w.id
  JOIN discovery_results x ON x.seq=s.output AND x.room=w.room AND x.origin='check/'||s.id
  JOIN turns dest ON dest.seq=x.seq AND dest.room=x.room
- JOIN turns t ON t.seq IN (w.source,s.basis) AND t.room=w.room AND t.seq<x.seq;
+ JOIN turns t ON t.seq IN (w.source,s.basis) AND t.room=w.room AND t.seq<x.seq
+ UNION ALL SELECT s.id,s.output,u.turn FROM work_steps s JOIN work_supplements u ON u.step=s.id
+ JOIN work_items w ON w.id=s.item JOIN turns t ON t.seq=u.turn AND t.room=w.room
+ JOIN discovery_results x ON x.seq=s.output AND x.room=w.room AND x.origin='check/'||s.id
+ WHERE u.turn<x.seq;
 CREATE TRIGGER work_link_output AFTER UPDATE OF output ON work_steps
  WHEN NEW.output IS NOT NULL BEGIN
  INSERT OR IGNORE INTO prior_reads(turn,source) SELECT turn,source FROM work_references WHERE step=NEW.id;
@@ -72,6 +109,8 @@ CREATE TRIGGER work_forget_discovery AFTER DELETE ON discoveries BEGIN
 END;
 CREATE TRIGGER work_forget_source AFTER DELETE ON turns BEGIN
  DELETE FROM work_items WHERE source=OLD.seq;
+ UPDATE work_steps SET state='interrupted',reason='补充依据已撤回',ended=unixepoch()
+ WHERE ended IS NULL AND (basis=OLD.seq OR id IN (SELECT step FROM work_supplements WHERE turn=OLD.seq));
 END;
 CREATE TRIGGER work_retire_source AFTER UPDATE OF retired ON source_news WHEN NEW.retired=1 BEGIN
  DELETE FROM work_items WHERE room=NEW.room;
@@ -89,7 +128,7 @@ CREATE TRIGGER work_move AFTER UPDATE OF folder,project ON rooms
 END;
 CREATE TRIGGER work_lost_reference AFTER INSERT ON stale_personal BEGIN
  UPDATE work_steps SET state='interrupted',reason='原依据已撤回',ended=unixepoch()
- WHERE ended IS NULL AND (basis=NEW.turn OR item IN (SELECT id FROM work_items WHERE source=NEW.turn));
+ WHERE ended IS NULL AND (basis=NEW.turn OR id IN (SELECT step FROM work_supplements WHERE turn=NEW.turn) OR item IN (SELECT id FROM work_items WHERE source=NEW.turn));
 END;
 CREATE TRIGGER work_close_project AFTER UPDATE OF folder ON project_state
  WHEN NEW.folder!='inbox' BEGIN

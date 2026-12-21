@@ -151,12 +151,19 @@ fn query(v: &Value) -> RouteCard {
             lines.push(if list.is_empty() {
                 line(
                     "本页没有可用结果",
-                    "这次只检查了这一页的前五项，可以换个关键词再试。",
+                    "没有找到可用的链接，可以换个关键词再试。",
                 )
             } else {
+                let start = n(&v["sourceOffset"]);
+                let end = start + list.len() as i32;
+                let total = n(&v["sourceCount"]).max(end);
                 line(
-                    "索引摘要",
-                    "每页只检查前五项。摘要有待核实，可以复制链接查看原文，或回到对话继续比较。",
+                    &format!("本页第 {}–{end} 条，共 {total} 条", start + 1),
+                    if total > 5 {
+                        "换组只查看已返回的内容。摘要有待核实，可复制链接查看原文。"
+                    } else {
+                        "摘要有待核实，可以复制链接查看原文，或回到对话继续比较。"
+                    },
                 )
             });
             for hit in list {
@@ -183,7 +190,12 @@ fn query(v: &Value) -> RouteCard {
         id: n(&v["id"]),
         order: n(&v["order"]),
         pending: state == "pending",
-        can_next: state == "done" && v["can_next"] == true && v["late"] != true,
+        source_offset: n(&v["sourceOffset"]),
+        source_next: n(&v["sourceNext"]),
+        can_next: state == "done"
+            && v["can_next"] == true
+            && v["late"] != true
+            && n(&v["sourceNext"]) == 0,
         header: format!(
             "{} · {} · 第 {page} 页 · {}",
             via,
@@ -321,6 +333,15 @@ fn request(ui: &Chat, mut v: Value, focus: i32, cursor: i32) {
     if !p.opened || p.room != room || p.project != project || p.cursor != cursor {
         p = Default::default();
     }
+    if v["action"] == "list"
+        && v.get("sourceId").is_none()
+        && focus > 0
+        && focus == p.selected.order
+        && p.selected.source_offset > 0
+    {
+        v["sourceId"] = json!(p.selected.id);
+        v["sourceOffset"] = json!(p.selected.source_offset);
+    }
     ui.set_route_page(RoutePage {
         opened: true,
         room,
@@ -365,6 +386,7 @@ pub fn install(ui: &Chat) {
         }
         if action == "expand" {
             p.focus = order;
+            p.page_error="".into();
             p.selected = p
                 .records
                 .iter()
@@ -380,6 +402,10 @@ pub fn install(ui: &Chat) {
                 && p.project == ui.get_project()
         };
         match action.as_str() {
+            "edit-page" if current() && p.selected.enter_page=>{
+                p.page_error="".into();
+                ui.set_route_page(p);
+            }
             "open" | "newest" => request(&ui, json!({"action":"list"}), 0, 0),
             "reload" => request(&ui, json!({"action":"list"}), p.focus, p.cursor),
             "more" => request(&ui, json!({"action":"list"}), 0, p.next),
@@ -397,12 +423,12 @@ pub fn install(ui: &Chat) {
                 let mut number = choice;
                 if let Some(value) = cmd.strip_prefix("page/") {
                     let Ok(page) = value.trim().parse::<i32>() else {
-                        p.notice = "请输入本册上的页码。".into();
+                        p.page_error = "请输入本册上的页码。".into();
                         ui.set_route_page(p);
                         return;
                     };
                     if page < 1 || page > p.selected.limit {
-                        p.notice = "页码不在本册范围内，请核对页脚。".into();
+                        p.page_error = format!("请填写本册第 1 到 {} 页，按页脚为准。",p.selected.limit).into();
                         ui.set_route_page(p);
                         return;
                     }
@@ -417,6 +443,9 @@ pub fn install(ui: &Chat) {
                     p.cursor,
                 );
             }
+            "sources" if current() && choice>=0 && p.selected.id>0 && p.selected.order==order => {
+                request(&ui,json!({"action":"list","sourceId":p.selected.id,"sourceOffset":choice}),order,p.cursor)
+            }
             "allow" | "dismiss" | "prefer" | "next_query" if current() => {
                 if let Some(r) = p.records.iter().find(|r| r.order == order) {
                     if (r.late && action == "allow") || (action == "next_query" && !r.can_next) {
@@ -425,7 +454,7 @@ pub fn install(ui: &Chat) {
                     request(
                         &ui,
                         json!({"action":action.as_str(),"id":r.id,"token":r.token.as_str(),
-                        "address":r.address.as_str(),"revision":r.version,"choice":choice}),
+                        "address":r.address.as_str(),"revision":r.version,"choice":choice,"sourceOffset":r.source_offset}),
                         order,
                         p.cursor,
                     );
@@ -442,6 +471,18 @@ mod tests {
 
     #[test]
     fn continuation_only_offered_on_a_current_receipt() {
+        let first = query(
+            &json!({"state":"done","can_next":true,"sourceNext":5,"sourceCount":10,"sources":[{}]}),
+        );
+        assert_eq!(first.source_next, 5);
+        assert!(!first.can_next);
+        let last = query(
+            &json!({"state":"done","can_next":true,"sourceOffset":5,"sourceCount":6,"sources":[{"title":"独有结果"}]}),
+        );
+        assert_eq!(last.source_offset, 5);
+        assert!(last.can_next);
+        assert!(last.lines.row_data(1).unwrap().title.contains("6–6"));
+        assert_eq!(last.lines.row_data(2).unwrap().title, "独有结果");
         let mut v = json!({"state":"done","can_next":true,"page":2});
         assert!(query(&v).can_next);
         assert!(query(&v).header.contains("第 2 页"));
@@ -478,6 +519,80 @@ mod tests {
         v["late"] = json!(false);
         assert_eq!(choices(&v), [(1, false), (2, false)]);
     }
+    #[test]
+    fn copied_measurements_show_status_and_exact_digits_even_when_late() {
+        for (choice, state) in [
+            (0, "待核对"),
+            (1, "已核对记录"),
+            (2, "用于拟合"),
+            (3, "留作复核"),
+            (4, "需要更正"),
+        ] {
+            for late in [false, true] {
+                let digits: Value = serde_json::from_str("1.1000000000000000001").unwrap();
+                let v = json!({"choice":choice,"late":late,"warning":"仅供回顾",
+                    "document":{"kind":"test","form":"field","numeric":{"value":digits,"within":false}}});
+                let detail = records::card(&v);
+                let content = detail
+                    .lines
+                    .iter()
+                    .find(|l| l.action == "复制完整记录")
+                    .unwrap()
+                    .copy;
+                assert!(content.contains(state));
+                assert_eq!(content.contains("仅供回顾"), late);
+                assert!(content.contains("1.1000000000000000001") && content.contains("超出范围"));
+            }
+        }
+    }
+    #[test]
+    fn whole_books_can_be_saved_before_start_and_during_every_step() {
+        for phase in [
+            "ready",
+            "page",
+            "formula",
+            "condition",
+            "answer",
+            "review",
+            "print",
+        ] {
+            let row = study::card(&json!({"id":3,"revision":4,
+                "document":{"kind":"guide","a":111,"b":112,"materials":[{"missing":1,"gap":"原页 2 未取得正文"}]},
+                "study":{"stage":phase,"pages":111,"edition":"a","task":"首次回答"}}));
+            let buttons = row
+                .lines
+                .iter()
+                .map(|line| line.cmd.to_string())
+                .collect::<Vec<_>>();
+            let pos = |key: &str| buttons.iter().position(|button| button == key).unwrap();
+            assert!(pos("a") < pos("b"), "{phase}");
+            if phase == "ready" {
+                assert!(pos("b") < pos("begin"));
+                assert!(row.lines.iter().any(|l| l.body.contains("原页 2")));
+            }
+            assert_eq!(row.enter_page, phase == "page");
+            if phase == "page" {
+                assert_eq!(row.limit, 111);
+            }
+        }
+    }
+
+    #[test]
+    fn isolated_and_historical_trials_do_not_offer_feedback_or_sharing() {
+        let v = json!({"id":1,"document":{"kind":"method"},"method":{
+            "active":1,"policy":"trial","project":true,"localOnly":true,
+            "exam":{"id":1,"eligible":true},"attempts":[{"state":"complete","historical":true,"used":1}]}});
+        let row = methods::card(&v);
+        assert!(row.header.contains("本对话试用中"));
+        assert!(row.lines.iter().any(|l| l.body.contains("来源对话已隔离")));
+        assert!(row.lines.iter().any(|l| l.body.contains("不计入推广依据")));
+        assert!(
+            !row.lines
+                .iter()
+                .any(|l| matches!(l.cmd.as_str(), "broaden" | "good" | "wrong" | "failed"))
+        );
+    }
+
     #[test]
     fn late_method_is_readable_without_enabling_a_trial_or_an_old_version() {
         let mut v = json!({"id":3,"late":true,"document":{"kind":"method"},

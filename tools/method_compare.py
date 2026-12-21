@@ -2,6 +2,8 @@
 import argparse
 import contextlib
 import json
+import math
+import unicodedata
 import os
 from pathlib import Path
 import platform
@@ -32,13 +34,15 @@ def recordable(data):
             {c["key"]["decision"] for c in held} == {"apply", "skip", "clarify"})
 
 
-def reserve(db, data):
+def reserve(db, data, *, check_only=False):
     known, fresh = exam.validate(data)
     with db:
         db.execute("BEGIN IMMEDIATE")
         if any(db.execute("SELECT 1 FROM method_seen WHERE digest=?", (key,)).fetchone()
                for key in fresh):
             raise ValueError("保留题的组、提问或来源曾经用过，请移入回归组")
+        if check_only:
+            return
         db.executemany("INSERT OR IGNORE INTO method_seen(digest) VALUES(?)",
                        ((key,) for key in known | fresh))
 
@@ -78,47 +82,85 @@ def save(db, stamp, result, checksum):
                  errors=result["errors"], summary=json.dumps(result["arms"], ensure_ascii=False)))
 
 
+def _name(value):
+    return (isinstance(value, str) and bool(value) and value.strip() == value
+            and all(unicodedata.category(c) != "Cc" for c in value))
+
+
 def windows(raw):
-    groups = raw.get("rateLimitsByLimitId") or {"default": raw.get("rateLimits")}
-    if not isinstance(groups, dict) or raw.get("ordinaryUsageAllowed") is not True:
+    if (not isinstance(raw, dict) or raw.get("ordinaryUsageAllowed") is not True
+            or not _name(raw.get("accountId"))):
         raise ValueError("无法确认普通套餐额度")
+    groups = raw.get("rateLimitsByLimitId")
+    if groups is None:
+        single = raw.get("rateLimits")
+        if not isinstance(single, dict) or not _name(single.get("limitId")):
+            raise ValueError("缺少额度分组")
+        groups = {single["limitId"]: single}
+    if not isinstance(groups, dict) or not groups or not all(map(_name, groups)):
+        raise ValueError("缺少额度分组")
     observed = []
+    now = time.time()
     for k, group in sorted(groups.items()):
-        if (not group or group.get("spendControlReached") is not False
-                or group.get("rateLimitReachedType")):
+        if (not isinstance(group, dict) or k == raw["accountId"]
+                or group.get("limitId") not in (None, k)
+                or group.get("spendControlReached") is not False
+                or group.get("rateLimitReachedType") is not None):
             raise ValueError("模型分组额度不明或已受限")
+        cap = group.get("individualLimit")
+        if cap is not None and (not isinstance(cap, dict) or cap.get("limit") != "unlimited"):
+            raise ValueError("消费上限待确认")
         count = len(observed)
         for slot in ("primary", "secondary"):
-            w = group.get(slot)
-            if not w:
+            if slot not in group:
+                raise ValueError("缺少用量窗口")
+            w = group[slot]
+            if w is None:
                 continue
-            p = w["usedPercent"]
-            if not (type(p) is int and 0 <= p < 100 and w["resetsAt"] > time.time()
-                    and w["windowDurationMins"] > 0):
+            if not isinstance(w, dict):
+                raise ValueError("用量窗口无效")
+            p, reset, minutes = (w.get(field) for field in
+                                 ("usedPercent", "resetsAt", "windowDurationMins"))
+            if not (type(p) in (int, float) and 0 <= p < 100 and math.isfinite(p)
+                    and type(reset) is int and now < reset < 2**63
+                    and type(minutes) is int and 0 < minutes < 2**63):
                 raise ValueError("没有可核实的有效窗口")
-            observed.append(dict(bucket=k, slot=slot, used=p, resets=w["resetsAt"],
-                                 minutes=w["windowDurationMins"]))
-        if not len(observed) > count:
+            observed.append(dict(bucket=k, slot=slot, used=p, resets=reset, minutes=minutes))
+        if len(observed) == count:
             raise ValueError("缺少用量窗口")
     return observed
 
 
-def named_calls(home):
+def named_calls(home, commit_cases=None):
     account = None
 
     def ask(packet, model, effort):
         limits = {}
 
         def observe(phase, raw):
-            nonlocal account
+            nonlocal account, commit_cases
+            checked = windows(raw)
             active = raw.get("accountId")
             if not active or (account is not None and account != active):
                 raise ValueError("会话账号已变更或无法核实")
             account = active
-            limits[phase] = windows(raw)
+            limits[phase] = checked
+            if phase == "before" and commit_cases is not None:
+                # The same account and limits have just been checked. Recheck
+                # and reserve atomically before any question leaves the host.
+                commit_cases()
+                commit_cases = None
 
-        response, usage = private_model.ask(exam.FORMAT, packet, model=model, effort=effort,
-                                             home=home, observe=observe)
+        nonlocal commit_cases
+        try:
+            response, usage = private_model.ask(exam.FORMAT, packet, model=model, effort=effort,
+                                                home=home, observe=observe)
+        except InterruptedError:
+            # If a transport dies without reporting a phase, assume exposure.
+            if commit_cases is not None:
+                commit_cases()
+                commit_cases = None
+            raise
         if set(limits) != {"before","after"}:
             raise ValueError("用量回执不完整")
         return response, dict(usage, windows=limits)
@@ -170,8 +212,10 @@ def compare(args):
 
         write(header)
         if register:
-            reserve(db, data)
-        rows = exam.run(data, args.light, args.strong, named_calls(args.home) if live else None, write)
+            reserve(db, data, check_only=True)
+        commit = (lambda: reserve(db, data)) if register else None
+        ask = named_calls(args.home, commit) if live else None
+        rows = exam.run(data, args.light, args.strong, ask, write)
         result = exam.summary(data, rows)
         checksum = exam.digest([header, rows, result])
         write(dict(result=result, errors=[r["errors"] for r in rows], checksum=checksum))

@@ -100,6 +100,7 @@ class ArchiveTests(unittest.TestCase):
         self.assertNotIn(b"HIDDEN", self.bundle.read_bytes())
         rows = self.rows()
         self.assertEqual(rows[0]["state"], "archived")
+        self.assertTrue(all(r.get("full_chat") for r in rows if r["kind"] == "chat"))
         self.assertEqual([r["text"] for r in rows if r.get("selected")], ["hello", "second", "q", "r"])
         self.assertEqual(rows[2]["parent"], "a")
         with self.assertRaises(ValueError):

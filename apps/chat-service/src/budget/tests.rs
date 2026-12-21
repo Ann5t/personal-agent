@@ -323,3 +323,97 @@ fn continuation_charges_the_same_check_and_cannot_pass_a_changed_window_or_busy_
     extend_check(&tx, 8, 45000, false)?;
     Ok(())
 }
+
+#[test]
+fn resumable_review_keeps_only_matching_private_pages_across_a_restart() -> Result<()> {
+    let (d, s) = seeded()?;
+    let t = now();
+    let book = limits(t, 10., 10.);
+    let page = "a".repeat(64);
+    let req = json!({"quota":"claim","size":100,"kind":"review","page":page});
+    let open = |db: &Connection, key: &str| -> Result<()> {
+        db.execute(
+            "INSERT INTO quota_workers(key,project,rev,asset) VALUES(?,0,1,0)",
+            [key],
+        )?;
+        Ok(())
+    };
+    enable(&s.db, &book, t)?;
+    evidence(&s.db, &book)?;
+    open(&s.db, "first")?;
+    let issued = worker::claim(&s.db, "first", 0, &req, |_| true)?;
+    assert!(issued["lease"].is_string());
+    let receipt = json!({"quota":"finish","lease":issued["lease"],"state":"spent","page":page,"decision":{"ids":[1]}});
+    assert_eq!(
+        worker::claim(&s.db, "first", 0, &receipt, |_| true)?["ok"],
+        true
+    );
+    drop(s);
+    let s = Store::open(d.path())?;
+    let db = &s.db;
+    enable(db, &book, t)?;
+    open(db, "new")?;
+    assert_eq!(
+        worker::claim(db, "new", 0, &req, |_| true)?["resume"],
+        json!({"ids":[1]})
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM quota_calls", [], |r| r
+            .get::<_, i64>(0))?,
+        1
+    );
+    let mut different = req.clone();
+    different["page"] = "b".repeat(64).into();
+    assert!(worker::claim(db, "new", 0, &different, |_| false)?["resume"].is_null());
+    let mut other = book.clone();
+    other.account = "changed".into();
+    enable(db, &other, t)?;
+    open(db, "different")?;
+    assert!(worker::claim(db, "different", 0, &req, |_| false)?["resume"].is_null());
+    enable(db, &book, t)?;
+    discovery::authorize(db, 0, false)?;
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM review_progress", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    assert!(worker::claim(db, "new", 0, &req, |_| true)?["resume"].is_null());
+    Ok(())
+}
+
+#[test]
+fn long_pending_check_reports_its_own_sample_band_and_a_paused_batch_skips_work() -> Result<()> {
+    let (_d, s) = seeded()?;
+    let db = &s.db;
+    let t = now();
+    let book = limits(t, 10., 10.);
+    enable(db, &book, t)?;
+    evidence(db, &book)?;
+    db.execute("UPDATE quota_samples SET bytes=1000", [])?;
+    db.execute("INSERT INTO devices VALUES('worker','desktop',0,0)", [])?;
+    let room = discovery::deliver(db, 0, "large", "检查", "大任务")?.unwrap();
+    db.execute("UPDATE work_items SET watching=1,watcher='worker'", [])?;
+    db.execute(
+        "INSERT INTO work_steps(item,device,scope,source_revision,mode,state,basis)
+                SELECT id,'worker','核对',revision,'spare','queued',source FROM work_items",
+        [],
+    )?;
+    assert_eq!(details(db)?["ready"], true);
+    let mut batch = Batch {
+        forecast: Forecast::snapshot(db, t, false)?.unwrap(),
+        decisions: Default::default(),
+    };
+    assert!(!batch.ready(db, 1, 9000)?);
+    assert!(!batch.ready(db, 1, 9100)?);
+    assert_eq!(batch.decisions.len(), 1);
+    let v = details(db)?;
+    assert_eq!(v["ready"], false);
+    assert_eq!(v["check_bytes"], 9100);
+    assert_eq!(v["windows"][0]["samples"], 0);
+    assert!(v["windows"][0]["free"].is_null());
+    let state = crate::work::status(db, room)?;
+    assert!(state["label"].as_str().unwrap().contains(COLD));
+    db.execute("UPDATE quota_runtime SET busy=1", [])?;
+    assert!(Batch::open(db)?.is_none());
+    Ok(())
+}

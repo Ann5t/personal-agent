@@ -53,6 +53,7 @@ CREATE VIEW change_targets AS
  UNION SELECT turn FROM experiments WHERE state IN ('proposal','queued','running','paused') AND turn>0
  UNION SELECT source FROM work_items w WHERE EXISTS(SELECT 1 FROM work_steps s
    WHERE s.item=w.id AND s.state IN ('queued','running','waiting'))
+ UNION SELECT e.turn FROM work_supplements e JOIN work_steps s ON s.id=e.step WHERE s.ended IS NULL
  UNION SELECT basis FROM work_steps WHERE ended IS NULL AND basis IS NOT NULL;
 CREATE TRIGGER changes_new_turn AFTER INSERT ON turns WHEN NEW.state='running' BEGIN
  INSERT INTO change_stream(project,room,source,kind)

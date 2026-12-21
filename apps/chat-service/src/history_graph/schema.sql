@@ -8,6 +8,7 @@ CREATE TABLE history_events(
  version INTEGER NOT NULL DEFAULT 0);
 CREATE UNIQUE INDEX history_source ON history_events(kind,ref,turn,via,version)
  WHERE kind!='review';
+CREATE INDEX history_user_order ON history_events(turn DESC,id DESC) WHERE kind='user';
 CREATE INDEX history_stage_events ON history_events(turn,id);
 CREATE INDEX history_references ON history_events(kind,ref,turn);
 CREATE INDEX history_from ON history_events(via,id,turn) WHERE via>0;

@@ -16,6 +16,47 @@ def sample():
 
 
 class Exams(unittest.TestCase):
+    def test_same_window_fixtures_as_the_service(self):
+        from unittest.mock import patch
+        cases = json.loads((Path(__file__).parent / "fixtures/ordinary-windows.json").read_text("utf8"))
+        with patch("method_compare.time.time", return_value=1800000000):
+            for case in cases:
+                with self.subTest(name=case["name"]):
+                    if case["allowed"]:
+                        self.assertTrue(compare.windows(case["raw"]))
+                    else:
+                        with self.assertRaises(ValueError):
+                            compare.windows(case["raw"])
+            example = cases[0]["raw"]
+            self.assertEqual(compare.windows(example)[0]["used"], 14.5)
+            for invalid in (float("nan"), float("inf"), -float("inf")):
+                example["rateLimits"]["primary"]["usedPercent"] = invalid
+                with self.assertRaises(ValueError):
+                    compare.windows(example)
+
+    def test_no_holdout_spent_on_denied_preflight_then_reserve_once_before_sending(self):
+        from unittest.mock import patch
+        consumed = []
+        raw = dict(accountId="demo", ordinaryUsageAllowed=True, rateLimitsByLimitId={})
+        ask = compare.named_calls(None, lambda: consumed.append(1))
+
+        def simulated(*args, observe, **kwargs):
+            observe("before", raw)
+            self.assertEqual(consumed, [1])
+            observe("after", raw)
+            return {}, {}
+
+        with patch("private_model.ask", side_effect=simulated):
+            with self.assertRaises(ValueError):
+                ask({}, "x", "low")
+            self.assertEqual(consumed, [])
+            raw["rateLimitsByLimitId"]["shared"] = dict(
+                primary=dict(usedPercent=14.5, resetsAt=4102444800, windowDurationMins=300),
+                secondary=None, spendControlReached=False)
+            ask({}, "x", "low")
+            ask({}, "x", "low")
+        self.assertEqual(consumed, [1])
+
     def test_oversized_input_is_refused_before_opening_a_report_or_contacting_a_model(self):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work)

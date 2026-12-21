@@ -2,14 +2,31 @@
 //! control path as the buttons. Quotes, opinions and mixed requests stay chat.
 use super::*;
 
+pub(super) const CLOSED: &str =
+    "跟进范围已关闭，这一步已发出，仍按原交办等待结果。你可以停止这一步。";
+
 fn command(text: &str) -> Option<&'static str> {
     let value = text
         .trim()
         .trim_end_matches(['。', '！', '!', '？', '?', '吧', '啊', '呀', '呢']);
     let value = value.strip_prefix("请").unwrap_or(value).trim();
     match value {
-        "进度" | "到哪了" | "到哪儿了" | "做到哪了" | "现在到哪了" | "进展如何" | "进度怎么样"
-        | "看一下进度" => Some("status"),
+        "进度"
+        | "到哪了"
+        | "到哪儿了"
+        | "做到哪了"
+        | "现在到哪了"
+        | "进展如何"
+        | "进度怎么样"
+        | "看一下进度"
+        | "看看进度"
+        | "汇报进度"
+        | "汇报一下进度"
+        | "进度怎么样了"
+        | "进度如何"
+        | "目前进度如何"
+        | "现在进度怎么样"
+        | "现在进度怎么样了" => Some("status"),
         _ if text.trim().ends_with(['?', '？']) => None,
         "取消跟进" | "取消关注" | "别跟进了" | "不要再跟进了" | "这条不用再跟进了" | "停止跟进" => {
             Some("unwatch")
@@ -87,7 +104,7 @@ pub(crate) fn reply(
             v["label"].as_str().unwrap_or_default(),
             if active {
                 "本次只查看进度，原安排不变。"
-            } else if v["state"] == "done" {
+            } else if v["state"] == "done" && v["has_result"] == true {
                 "上次核对已完成，可以在这条发现下查看结果。"
             } else {
                 "没有正在进行的检查。"
@@ -95,6 +112,12 @@ pub(crate) fn reply(
         )
     } else if action == "assign" && v["can_assign"] != true {
         "这条发现还有一步在进行。若要更换范围，先停止当前任务，再交办新的一步。".into()
+    } else if action == "return"
+        && v["normal"] == true
+        && v["issued"] == true
+        && v["allowed"] != true
+    {
+        CLOSED.into()
     } else if action == "return" && v["normal"] != true {
         "这条发现目前没有可交回的委托。".into()
     } else {

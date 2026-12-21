@@ -241,3 +241,19 @@ fn only_sanitized_evidence_survives_storage_and_malformed_state_stays_closed() {
     broken["windows"][0]["used"] = json!(-1);
     assert!(Book::load(&broken).eligible(NOW + 4, 60).is_err());
 }
+
+#[test]
+fn method_comparison_and_service_agree_on_ordinary_window_fixtures() {
+    let cases: Value = serde_json::from_str(include_str!(
+        "../../../../../tools/fixtures/ordinary-windows.json"
+    ))
+    .unwrap();
+    for case in cases.as_array().unwrap() {
+        assert_eq!(
+            read(&case["raw"]).eligible(NOW, 60).is_ok(),
+            case["allowed"] == true,
+            "{}",
+            case["name"]
+        );
+    }
+}

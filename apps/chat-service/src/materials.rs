@@ -507,7 +507,7 @@ impl Store {
             preview["position"] = json!(format!("内嵌图 {number} · 第 {n} 行"));
         }
         if preview.get("asset").is_some() && !self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM material_spans s JOIN turns t ON t.seq=s.turn WHERE s.turn=?1 AND t.room=?2 AND s.asset=?3 AND ?4 BETWEEN s.first AND s.last)",
+            "SELECT EXISTS(SELECT 1 FROM material_spans s JOIN turns t ON t.seq=s.turn WHERE s.turn=?1 AND t.room=?2 AND s.asset=?3 AND s.kind='position' AND ?4 BETWEEN s.first AND s.last)",
             params![seq.parse::<i64>()?,self.active,id,n],|r|r.get::<_,bool>(0))? {
             preview["warning"]=json!("本轮没有读取此位置的记录，请核对原文。");
             preview["text"]=json!(format!("本轮没有读取此位置的记录，请核对原文。\n{}",preview["text"].as_str().unwrap_or_default()));
@@ -759,6 +759,53 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn project_image_reads_have_their_own_coordinates_and_expire_with_the_original() -> Result<()> {
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(2, 2).write_to(&mut png, image::ImageFormat::Png)?;
+        let pixels = STANDARD.encode(png.get_ref());
+        let text = STANDARD.encode("first\n[图 1] sample");
+        let html = format!(
+            "<!doctype html><!--pa-mineru-v1--><img src=\"data:image/png;base64,{pixels}\"><!--pa-text:{text}-->"
+        );
+        for (name, data, kind, part) in [
+            ("image.png", png.get_ref().as_slice(), "tile", 0),
+            ("tile.png", png.get_ref().as_slice(), "tile", 1),
+            ("paper.html", html.as_bytes(), "figure", -1),
+        ] {
+            let dir = tempfile::tempdir()?;
+            let mut s = Store::open(dir.path())?;
+            s.project_select(-1, "图片")?;
+            let id = add(&s, name, true, data)?;
+            let t = s.begin("thread", "只看图")?;
+            let room = s.active;
+            let read = |part| s.read_for_turn(room, &json!({"asset":id,"part":part}), Some(t));
+            assert!(!read(if part < 0 { -2 } else { 42 }).is_ok_and(|v| v.len() == 2));
+            assert_eq!(
+                s.db.query_row("SELECT count(*) FROM material_spans", [], |r| r
+                    .get::<_, i64>(0))?,
+                0
+            );
+            assert_eq!(read(part)?[1]["type"], "inputImage");
+            assert!(s.db.query_row("SELECT EXISTS(SELECT 1 FROM material_spans WHERE turn=?1 AND asset=?2 AND kind=?3 AND first=?4 AND last=?4)
+                AND EXISTS(SELECT 1 FROM history_events WHERE turn=?1 AND kind='material' AND ref=?2)
+                AND EXISTS(SELECT 1 FROM change_inputs WHERE turn=?1 AND kind='asset' AND source=?2)",
+                params![t,id,kind,i64::from(part).abs()],|r|r.get::<_,bool>(0))?);
+            if part < 0 {
+                assert!(s.open_reference(id, &format!("@{t}:1"))?["warning"].is_string());
+            }
+            s.finish(t, "看到图片", "complete")?;
+            crate::recall::bind(&s.db, room, "remote")?;
+            s.remove_material(id, 1)?;
+            assert!(!crate::recall::valid(&s.db, room, "remote")?);
+            assert!(s.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM stale_personal WHERE turn=?)",
+                [t],
+                |r| r.get::<_, bool>(0)
+            )?);
+        }
+        Ok(())
+    }
     #[test]
     fn offline_html_keeps_images_out_of_search_and_respects_scope() -> Result<()> {
         let dir = tempfile::tempdir()?;

@@ -7,36 +7,36 @@ use std::{
     time::Duration,
 };
 
+mod allowance;
+mod archive;
+mod attention;
+mod caret;
+mod changes;
+mod compute;
 #[path = "../../diagnostics.rs"]
 mod diagnostics;
 mod files;
-mod compute;
-mod margin;
-mod archive;
+mod follow;
 mod lab;
-mod workroom;
+mod margin;
+mod origins;
 #[cfg(not(pa_mobile))]
 mod page_clip;
+mod pairing;
+mod paused_view;
+mod platform;
+mod playback;
+mod profiles;
 mod progress;
-mod follow;
-mod allowance;
-mod origins;
-mod changes;
+mod receipts;
+mod resume;
 mod routes;
 mod search;
-mod caret;
-mod receipts;
 mod settings;
-mod attention;
-mod paused_view;
-mod resume;
-mod pairing;
-mod profiles;
-mod playback;
-#[cfg(feature="surface-lab")]
+#[cfg(feature = "surface-lab")]
 mod surface_fixture;
-mod platform;
-use platform::{fonts as shared_fonts,Native,Services,Delivery};
+mod workroom;
+use platform::{Delivery, Native, Services, fonts as shared_fonts};
 mod flow;
 mod inline;
 mod links;
@@ -86,21 +86,44 @@ fn user_turn(text: &str, anchor: slint::SharedString) -> Turn {
 }
 slint::slint! { #[edition = "1.19"] import {OriginEntry,OriginPage,Chat, ScreenEdge, Peer, Message, Room,FindingWork, Asset, Note, Cue, Turn, Equation, Run, CodeBand, LayoutResult, Pick, Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow, WindowDesk, PageClip} from "src/chat.slint"; export {OriginEntry,OriginPage,Chat,ScreenEdge,Peer,Message,Room,FindingWork,Asset,Note,Cue,Turn,Equation,Run,CodeBand, LayoutResult,Pick,Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow, WindowDesk, PageClip} }
 include!("direct.rs");
-fn hit_anchor(turns:&[Turn],seq:i64,kind:i64,phrase:&str)->Option<(slint::SharedString,f32)> {
-    let prefix=format!("{seq}/");
-    let mut best=None;
-    let mut most=0;
-    for item in turns.iter().filter(|item|item.first.anchor.starts_with(&prefix)){
-        let msg=&item.first;
-        if matches!(msg.kind.as_str(),"origin"|"trace"|"calculation"|"export"|"progress") || kind==2 && msg.mine || kind==1 && !msg.mine {continue;}
-        let text=std::iter::once(msg.body.to_string()).chain(item.rest.iter().map(|r|r.body.to_string()))
-            .collect::<Vec<_>>().join("\n").to_lowercase();
-        let positions=phrase.split_whitespace().filter_map(|term|text.find(&term.to_lowercase())).collect::<Vec<_>>();
-        if best.is_none() || positions.len()>most {
-            let at=positions.iter().copied().min().unwrap_or_default();
-            let ratio=(text[..at].chars().count().saturating_sub(48) as f32 / text.chars().count().max(1) as f32).min(0.95);
-            most=positions.len();
-            best=Some((msg.anchor.clone(),ratio));
+fn hit_anchor(
+    turns: &[Turn],
+    seq: i64,
+    kind: i64,
+    phrase: &str,
+) -> Option<(slint::SharedString, f32)> {
+    let prefix = format!("{seq}/");
+    let mut best = None;
+    let mut most = 0;
+    for item in turns
+        .iter()
+        .filter(|item| item.first.anchor.starts_with(&prefix))
+    {
+        let msg = &item.first;
+        if matches!(
+            msg.kind.as_str(),
+            "origin" | "trace" | "calculation" | "export" | "progress"
+        ) || kind == 2 && msg.mine
+            || kind == 1 && !msg.mine
+        {
+            continue;
+        }
+        let text = std::iter::once(msg.body.to_string())
+            .chain(item.rest.iter().map(|r| r.body.to_string()))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .to_lowercase();
+        let positions = phrase
+            .split_whitespace()
+            .filter_map(|term| text.find(&term.to_lowercase()))
+            .collect::<Vec<_>>();
+        if best.is_none() || positions.len() > most {
+            let at = positions.iter().copied().min().unwrap_or_default();
+            let ratio = (text[..at].chars().count().saturating_sub(48) as f32
+                / text.chars().count().max(1) as f32)
+                .min(0.95);
+            most = positions.len();
+            best = Some((msg.anchor.clone(), ratio));
         }
     }
     best
@@ -123,15 +146,23 @@ fn key(room: i32, project: i32) -> i32 {
     if room == 0 { -project } else { room }
 }
 fn install_chat(ui: &Chat) -> slint::Timer {
-
     links::install(ui);
     settings::install(ui);
-    let weak=ui.as_weak();
-    ui.on_name_taken(move |name,except|{
-        let normalize=|s:&str|s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-        let key=normalize(&name);
-        !key.is_empty() && weak.upgrade().is_some_and(|ui| ui.get_rooms().iter()
-            .any(|r|r.kind==3 && r.project!=except && normalize(&r.title)==key))
+    let weak = ui.as_weak();
+    ui.on_name_taken(move |name, except| {
+        let normalize = |s: &str| {
+            s.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        };
+        let key = normalize(&name);
+        !key.is_empty()
+            && weak.upgrade().is_some_and(|ui| {
+                ui.get_rooms()
+                    .iter()
+                    .any(|r| r.kind == 3 && r.project != except && normalize(&r.title) == key)
+            })
     });
     let expanded = Rc::new(std::cell::RefCell::new(std::collections::HashSet::new()));
     let opened_projects = expanded.clone();
@@ -139,11 +170,15 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     ui.on_is_open(move |id, _revision| set.borrow().contains(&id));
     let weak = ui.as_weak();
     ui.on_expand(move |id, toggle| {
-        if id <= 0 { return; }
+        if id <= 0 {
+            return;
+        }
         {
             let mut projects = expanded.borrow_mut();
             if !projects.insert(id) {
-                if !toggle { return; }
+                if !toggle {
+                    return;
+                }
                 projects.remove(&id);
             }
         }
@@ -153,12 +188,18 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     });
     ui.set_audio_player(!direct_mode() || platform::AUDIO);
     selection::install(ui);
-    let margin_mode=margin::install(ui);
-    ui.global::<Pick>().on_search_block(|value,phrase| search::highlighted(&value,&phrase));
-    ui.global::<Pick>().on_plain_block(|text,strong| {
-        let plain=text.replace(&rich::TOKENS[..], "");
-        let mut row=message(false,&plain);
-        row.marked=if strong { format!("{}{plain}{}",rich::TOKENS[0],rich::TOKENS[1]) } else {plain}.into();
+    let margin_mode = margin::install(ui);
+    ui.global::<Pick>()
+        .on_search_block(|value, phrase| search::highlighted(&value, &phrase));
+    ui.global::<Pick>().on_plain_block(|text, strong| {
+        let plain = text.replace(&rich::TOKENS[..], "");
+        let mut row = message(false, &plain);
+        row.marked = if strong {
+            format!("{}{plain}{}", rich::TOKENS[0], rich::TOKENS[1])
+        } else {
+            plain
+        }
+        .into();
         row
     });
     flow::install(ui);
@@ -167,19 +208,19 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     origins::install(ui);
     changes::install(ui);
     routes::install(ui);
-    if cfg!(feature="surface-lab") {
-        #[cfg(feature="surface-lab")]
+    if cfg!(feature = "surface-lab") {
+        #[cfg(feature = "surface-lab")]
         surface_fixture::load(ui);
         return slint::Timer::default();
     }
     let sending = files::Upload::default();
     let drops = files::Drops::install(ui, sending.clone());
     let transfer = files::install(ui, sending.clone());
-    let window_state=workroom::install(ui, sending.clone());
+    let window_state = workroom::install(ui, sending.clone());
     #[cfg(not(pa_mobile))]
     page_clip::install(ui, sending.clone());
-    let lab_state=lab::install(ui);
-    let archive_state=archive::install(ui, sending.clone());
+    let lab_state = lab::install(ui);
+    let archive_state = archive::install(ui, sending.clone());
     let mut transfer_failed = false;
     let mut upload_interrupted = false;
     let rows = Rc::new(VecModel::default());
@@ -187,41 +228,87 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     let weak = ui.as_weak();
     let positions = Rc::new(std::cell::RefCell::new(std::collections::HashMap::new()));
     let saved = positions.clone();
-    let pending_search=Rc::new(std::cell::RefCell::new(String::new()));
-    let needle=pending_search.clone();
-    let queue=ui.as_weak();
-    ui.on_inspect_queue(move |op,pos,id,stamp,text| {
-        let Some(ui)=queue.upgrade() else {return;};
-        if !ui.get_ready() || !ui.get_connected() || ui.get_active()<=0 {return;}
-        if !write(json!({"op":op.as_str(),"id":ui.get_active(),"position":pos,"message":id,
-            "stamp":stamp.as_str(),"text":text.as_str()})) {
+    let pending_search = Rc::new(std::cell::RefCell::new(String::new()));
+    let needle = pending_search.clone();
+    let queue = ui.as_weak();
+    ui.on_inspect_queue(move |op, pos, id, stamp, text| {
+        let Some(ui) = queue.upgrade() else {
+            return;
+        };
+        if !ui.get_ready() || !ui.get_connected() || ui.get_active() <= 0 {
+            return;
+        }
+        if !write(
+            json!({"op":op.as_str(),"id":ui.get_active(),"position":pos,"message":id,
+            "stamp":stamp.as_str(),"text":text.as_str()}),
+        ) {
             ui.set_status("未连接，队列未修改。".into());
         }
     });
     ui.on_manage(move |op, id, text| {
         let Some(ui) = weak.upgrade() else { return };
-        let original=op=="original";
-        let (op,text)=if original{("locate".into(),text)}else if op=="jump" {
-            let n=text.trim().parse::<i64>().ok().filter(|n| *n>0);
-            if n.is_none() || (ui.get_paged() && n.unwrap_or_default()>i64::from(ui.get_last_part())) {
-                let msg=if ui.get_paged() {format!("请输入 1 到 {} 的页码。",ui.get_last_part())} else {"行号从 1 开始，请输入整数。".to_owned()};
+        let original = op == "original";
+        let (op, text) = if original {
+            ("locate".into(), text)
+        } else if op == "jump" {
+            let n = text.trim().parse::<i64>().ok().filter(|n| *n > 0);
+            if n.is_none()
+                || (ui.get_paged() && n.unwrap_or_default() > i64::from(ui.get_last_part()))
+            {
+                let msg = if ui.get_paged() {
+                    format!("请输入 1 到 {} 的页码。", ui.get_last_part())
+                } else {
+                    "行号从 1 开始，请输入整数。".to_owned()
+                };
                 ui.set_jump_error(msg.into());
                 return;
             }
-            ("preview".into(),text.trim().into())
-        }else{(op,text)};
-        if direct_mode() && matches!(op.as_str(),"listen"|"stop_audio"|"preview"|"trace"|"calculation"|"project"|"navigate"|"open"|"activate"|"move"|"locate"|"relocate"|"purge") {
-            let request=playback::stop(&ui);
-            if op=="stop_audio" {return}
-            if op=="listen" {
-                let sent=write(json!({"op":"listen","id":id,"text":text.as_str(),"request":request}));
-                ui.set_playing(if sent {"加载原音…"} else {"已断开"}.into());
+            ("preview".into(), text.trim().into())
+        } else {
+            (op, text)
+        };
+        if direct_mode()
+            && matches!(
+                op.as_str(),
+                "listen"
+                    | "stop_audio"
+                    | "preview"
+                    | "trace"
+                    | "calculation"
+                    | "project"
+                    | "navigate"
+                    | "lab_origin"
+                    | "open"
+                    | "activate"
+                    | "move"
+                    | "locate"
+                    | "relocate"
+                    | "purge"
+            )
+        {
+            let request = playback::stop(&ui);
+            if op == "stop_audio" {
+                return;
+            }
+            if op == "listen" {
+                let sent =
+                    write(json!({"op":"listen","id":id,"text":text.as_str(),"request":request}));
+                ui.set_playing(if sent { "加载原音…" } else { "已断开" }.into());
                 return;
             }
         }
-        if matches!(op.as_str(),"read_result"|"close_result"|"result_page"){
-            if !write(json!({"op":op.as_str(),"id":id,"text":text.as_str()})){
+        if matches!(
+            op.as_str(),
+            "open" | "activate" | "project" | "navigate" | "lab_origin" | "locate" | "close_result"
+        ) {
+            attention::cancel_request(&ui);
+        }
+        if matches!(op.as_str(), "read_result" | "close_result" | "result_page") {
+            if !write(json!({"op":op.as_str(),"id":id,"text":text.as_str()})) {
                 ui.set_status("连接已断开，请重连后再查看。".into());
+            } else if op == "read_result" {
+                ui.set_requested_result_room(id);
+                ui.set_requested_result_id(text);
             }
             return;
         }
@@ -245,9 +332,14 @@ fn install_chat(ui: &Chat) -> slint::Timer {
         {
             return;
         }
-        if matches!(op.as_str(),"preview"|"trace"|"calculation"|"compare_versions"|"compare_offer") {
+        if matches!(
+            op.as_str(),
+            "preview" | "trace" | "calculation" | "compare_versions" | "compare_offer"
+        ) {
             ui.set_ready(false);
-            if op=="compare_versions" || op=="compare_offer" {ui.set_duplicate("正在比较原文…".into());}
+            if op == "compare_versions" || op == "compare_offer" {
+                ui.set_duplicate("正在比较原文…".into());
+            }
         } else if op != "search" && op != "reorder" && op != "continue_queue" {
             saved.borrow_mut().insert(
                 key(ui.get_active(), ui.get_project()),
@@ -262,31 +354,47 @@ fn install_chat(ui: &Chat) -> slint::Timer {
             );
             ui.set_ready(false);
         }
-        let mut request=json!({"op":op.as_str(),"id":id,"text":text.as_str()});
-        if op=="activate" {request["sequence"]=json!(text.parse::<i64>().unwrap_or_default());}
-        if op=="search" && text.trim().is_empty(){
-            request["text"]=json!("");
+        let mut request = json!({"op":op.as_str(),"id":id,"text":text.as_str()});
+        if op == "activate" {
+            request["sequence"] = json!(text.parse::<i64>().unwrap_or_default());
+        }
+        if op == "search" && text.trim().is_empty() {
+            request["text"] = json!("");
             ui.set_finding(false);
         }
-        if op=="search" || op=="locate" {
-            request["trash"]=json!(!original&&ui.get_search_trash());
-            if op=="search" {request["related"]=json!(ui.get_related());}
-            if op=="locate" {
-                let seq=text.split_once(':').and_then(|(n,_)|n.parse::<i32>().ok());
-                *needle.borrow_mut()=if original||text.ends_with(":0") {
+        if op == "search" || op == "locate" {
+            request["trash"] = json!(!original && ui.get_search_trash());
+            if op == "search" {
+                request["related"] = json!(ui.get_related());
+            }
+            if op == "locate" {
+                let seq = text
+                    .split_once(':')
+                    .and_then(|(n, _)| n.parse::<i32>().ok());
+                *needle.borrow_mut() = if original || text.ends_with(":0") {
                     String::new()
                 } else {
-                    ui.get_matches().iter()
-                        .find(|hit|hit.id==id && Some(hit.rank)==seq && !hit.needle.is_empty())
-                        .map_or_else(||ui.get_looking_for().to_string(),|hit|hit.needle.to_string())
+                    ui.get_matches()
+                        .iter()
+                        .find(|hit| hit.id == id && Some(hit.rank) == seq && !hit.needle.is_empty())
+                        .map_or_else(
+                            || ui.get_looking_for().to_string(),
+                            |hit| hit.needle.to_string(),
+                        )
                 };
             }
         }
         if op == "source_link" {
-            let url=text.trim();
-            request["text"]=json!(if url.contains("://") {url.to_owned()} else {format!("https://{url}")});
+            let url = text.trim();
+            request["text"] = json!(if url.contains("://") {
+                url.to_owned()
+            } else {
+                format!("https://{url}")
+            });
         }
-        if op == "discard" {request["copies"]=json!(text.parse::<i64>().unwrap_or(1));}
+        if op == "discard" {
+            request["copies"] = json!(text.parse::<i64>().unwrap_or(1));
+        }
         if !write(request) {
             failed(&ui, "连接已断开");
         }
@@ -297,12 +405,15 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     receipts::install(ui);
     let caret_ui = ui.as_weak();
     ui.on_save_caret(move |at| {
-        if direct_mode() && let Some(ui)=caret_ui.upgrade() && !ui.get_draft_unsaved() {
-            caret::remember(&offline_file(&ui),&ui.get_draft(),at);
+        if direct_mode()
+            && let Some(ui) = caret_ui.upgrade()
+            && !ui.get_draft_unsaved()
+        {
+            caret::remember(&offline_file(&ui), &ui.get_draft(), at);
         }
     });
     let draft_ui = ui.as_weak();
-    ui.on_byte_count(|text|text.len() as i32);
+    ui.on_byte_count(|text| text.len() as i32);
     ui.on_save_draft(move |text| {
         if direct_mode()
             && let Some(ui) = draft_ui.upgrade()
@@ -315,11 +426,16 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     let reading_ui = ui.as_weak();
     ui.on_remember(move |id, y, anchor, ratio| {
         if id > 0 {
-            let bookmark = json!({"op":"bookmark","id":id,"offset":y,"anchor":anchor.as_str(),"ratio":ratio});
+            let bookmark =
+                json!({"op":"bookmark","id":id,"offset":y,"anchor":anchor.as_str(),"ratio":ratio});
             if direct_mode() {
                 let mut reader = READER.lock().unwrap();
-                let sent = reading_ui.upgrade().is_some_and(|ui| ui.get_connected()) && write(bookmark);
-                let pos = reader.moved(json!({"id":id,"bookmark":y,"anchor":anchor.as_str(),"ratio":ratio}), sent);
+                let sent =
+                    reading_ui.upgrade().is_some_and(|ui| ui.get_connected()) && write(bookmark);
+                let pos = reader.moved(
+                    json!({"id":id,"bookmark":y,"anchor":anchor.as_str(),"ratio":ratio}),
+                    sent,
+                );
                 store_snapshot("position", pos);
             } else {
                 write(bookmark);
@@ -358,7 +474,9 @@ fn install_chat(ui: &Chat) -> slint::Timer {
         let retry_ui = ui.as_weak();
         let retry_tx = tx.clone();
         ui.on_retry_storage(move || {
-            if let Some(ui) = retry_ui.upgrade() && !ui.get_storage_error().is_empty() {
+            if let Some(ui) = retry_ui.upgrade()
+                && !ui.get_storage_error().is_empty()
+            {
                 start_direct(&ui, retry_tx.clone());
             }
         });
@@ -378,9 +496,9 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     }
     let weak = ui.as_weak();
     let timer = slint::Timer::default();
-    let mut inbox=attention::Inbox::default();
+    let mut inbox = attention::Inbox::default();
     let mut answer = String::new();
-    let mut active_status=String::new();
+    let mut active_status = String::new();
     let mut live = None;
     let mut dirty = false;
     let mut complete = false;
@@ -389,9 +507,9 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     let mut initial = true;
     let mut first_receipt = None;
     let mut restore: Option<(f32, f32)> = None;
-    let mut hits=Vec::<Room>::new();
+    let mut hits = Vec::<Room>::new();
     let mut seek: Option<(slint::SharedString, f32)> = None;
-    let mut preview:Option<files::Preview>=None;
+    let mut preview: Option<files::Preview> = None;
     timer.start(
         slint::TimerMode::Repeated,
         Duration::from_millis(32),
@@ -414,7 +532,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                 let text = v["text"].as_str().unwrap_or_default();
                 let room = v["room"].as_i64().unwrap_or_default() as i32;
                 let event = v["event"].as_str();
-                if room != 0 && room != ui.get_active() && !matches!(event,Some("reorganized"|"work_ack")) {
+                if room != 0 && room != ui.get_active() && !matches!(event,Some("reorganized"|"work_ack"|"result_detail")) {
                     continue;
                 }
                 if ui.get_previewing() && preview.as_ref().is_some_and(|p|p.obsolete(&v)) {
@@ -424,6 +542,10 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                 match event {
                     Some("workroom")=>workroom::receive(&ui,&v,&window_state),
                     Some("lab"|"lab_changed")=>lab::receive(&ui,&v,&lab_state),
+                    Some("open_experiment") if v["active"]==ui.get_active() && v["project"]==ui.get_project()
+                        && ui.get_connected() && v["experiment"].as_i64().is_some_and(|n|n>0 && i32::try_from(n).is_ok())=>{
+                        ui.global::<LabDesk>().invoke_action("from-source".into(),json_i32(&v["experiment"]));
+                    }
                     Some("archive"|"archive_done"|"archive_removed")=>archive::receive(&ui,&v,&archive_state),
                     Some("margin")=>margin::receive(&ui,&v,&margin_mode.borrow()),
                     Some("margins")=>margin::update(&ui,&v["items"],v["changed"].as_i64().unwrap_or_default() as i32),
@@ -461,6 +583,10 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         let count=v["count"].as_i64().unwrap_or_default() as i32;
                         let ack=match v["action"].as_str() {
                             Some("queue_edit")=>"修改已保存，队列仍暂停。",
+                            Some("queue_cancel") if v["returned"].as_u64().unwrap_or(0)>0=>{
+                                ui.set_file_notice("已撤销。恢复的附件已退回本机草稿，发送前请核对。".into());
+                                "已撤销，附件已退回本机草稿。"
+                            }
                             Some("queue_cancel")=>"已撤销一条指令，队列仍暂停。",
                             _=>"",
                         };
@@ -636,6 +762,11 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         opened_projects.borrow_mut().clear();
                         inbox = attention::Inbox::default();
                         attention::clear_pending();
+                        ui.set_requested_result_room(0);
+                        ui.set_result_room(0);
+                        ui.set_result_body("".into());
+                        ui.set_result_title("".into());
+                        ui.set_linked_experiment(0);
                         ui.set_active(0);
                         ui.set_generation(0);
                         ui.set_queued(0);
@@ -1017,6 +1148,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         let continuing = receipts::continue_editing(&ui, first_receipt.take(), &v);
                         initial = false;
                         ui.set_active(active);
+                        ui.set_linked_experiment(json_i32(&v["lab_link"]["experiment"]));
+                        ui.set_lab_has_room(v["lab_link"]["room"].as_i64().is_some_and(|id|id>0));
                         ui.set_project(v["project"].as_i64().unwrap_or_default() as i32);
                         // A second snapshot of the same page must not reset the
                         // editor, its selection, or an edit which failed to persist.

@@ -433,7 +433,7 @@ fn immutable_inputs_and_actual_runs_disappear_when_original_is_removed() -> Resu
     let seq = chat(&mut s, "run", "量测", "回答")?;
     s.db.execute("INSERT INTO assets(id,project,name,kind) VALUES(61,?1,'原件.csv','text'),(62,?1,'原件.csv','text')",[s.project])?;
     s.db.execute(
-        "INSERT INTO material_spans VALUES(?1,61,1,3),(?1,61,4,5),(?1,62,2,3)",
+        "INSERT INTO material_spans(turn,asset,first,last) VALUES(?1,61,1,3),(?1,61,4,5),(?1,62,2,3)",
         [seq],
     )?;
     s.db.execute("INSERT INTO calculations(turn,request,program,file_name,state) VALUES(?,'req','print(2)','','running')",[seq])?;
@@ -532,5 +532,40 @@ fn withdrawn_correction_never_resurrects_a_decision_or_leaks_from_old_summaries(
         )?,
         0
     );
+    Ok(())
+}
+
+#[test]
+fn owner_source_page_starts_at_the_newest_visible_messages_without_sorting_history() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut s = Store::open(dir.path())?;
+    chat(&mut s, "subject", "第一条", "收到")?;
+    let room = s.active;
+    let grow = |size: i64| -> Result<()> {
+        s.db.execute("WITH RECURSIVE many(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM many WHERE i<?2)
+            INSERT INTO turns(room,prompt,reply,state) SELECT ?1,'消息 ' || i,'回复','complete' FROM many",
+            [room,size])?;
+        Ok(())
+    };
+    let page = |n: i64| -> Result<(Vec<i64>, i32)> {
+        let mut q = s.db.prepare(browse::CHOICES)?;
+        let ids = q
+            .query_map([room, 0, i64::MAX, 9, n], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(q.get_status(rusqlite::StatementStatus::Sort), 0);
+        Ok((ids, q.get_status(rusqlite::StatementStatus::VmStep)))
+    };
+    grow(40)?;
+    let (_, small) = page(0)?;
+    grow(5000)?;
+    let (a, big) = page(0)?;
+    let (b, _) = page(9)?;
+    assert!(big < small * 2, "steps {small} -> {big}");
+    assert_eq!(a.len(), 9);
+    assert_eq!(b.len(), 9);
+    assert_eq!(a[8], b[0] + 1);
+    assert_eq!(a[0], 5041);
+    s.db.execute("INSERT INTO stale_personal VALUES(?)", [a[0]])?;
+    assert_eq!(page(0)?.0[0], a[1]);
     Ok(())
 }

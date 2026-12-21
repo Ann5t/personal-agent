@@ -15,11 +15,13 @@ fn elapsed(v: &Value) -> String {
     format!("{:.1} 秒", v.as_i64().unwrap_or_default() as f64 / 1000.0)
 }
 
-fn overview(lines: &mut Vec<RouteLine>, d: &Value) {
-    lines.push(line("打印整套资料","在浏览器打开导出的 HTML。选择 A4、原尺寸，关闭浏览器页眉和页脚。打印前请核对原件中的图表、公式和转写。"));
+fn downloads(lines: &mut Vec<RouteLine>, d: &Value) {
     for (tag, name) in [("a", "原序版"), ("b", "导读版")] {
         lines.push(button(tag, &format!("保存{name} · {} 页", d[tag]), 0));
     }
+}
+
+fn overview(lines: &mut Vec<RouteLine>, d: &Value) {
     let mut list = vec![];
     for f in d["materials"].as_array().into_iter().flatten() {
         let version = f["version"]
@@ -35,7 +37,7 @@ fn overview(lines: &mut Vec<RouteLine>, d: &Value) {
             f["total"]
         );
         if n(&f["missing"]) > 0 {
-            item.push_str(&format!(" · {} 页没有正文，另带原件", f["missing"]));
+            item.push_str(&format!("\n{}", t(&f["gap"])));
         }
         list.push(item);
     }
@@ -162,6 +164,11 @@ pub(super) fn card(v: &Value) -> RouteCard {
             }
         }
         lines.push(button("seen", "这道题做过，排除这组", 0));
+        lines.push(line(
+            "重新保存整册",
+            "换设备后也能保存。计时继续，已记录的答案不变。",
+        ));
+        downloads(&mut lines, d);
         format!(
             "{} · 第 {} / {} 题",
             edition(t(&s["edition"])),
@@ -172,9 +179,11 @@ pub(super) fn card(v: &Value) -> RouteCard {
         if phase == "review" {
             review(&mut lines, s);
         }
+        lines.push(line("打印整套资料","在浏览器打开导出的 HTML。选择 A4、原尺寸，关闭浏览器页眉和页脚。打印前请核对原件中的图表、公式和转写。"));
+        downloads(&mut lines, d);
         if phase == "ready" {
             lines.push(line(&format!("第 {} / {} 题 · 准备好 {}",s["index"],s["count"],edition(t(&s["edition"]))),
-                "拿好整册再开始。每一步只记录第一次回答，全部做完才显示参考选项。计时包含中途离开。做过的题请标记，整组将不参加比较。"));
+                "先保存或打印两册，拿好指定版本再开始。每一步只记录第一次回答，全部做完才显示参考选项。计时包含中途离开。做过的题请标记，整组将不参加比较。"));
             lines.push(button("begin", "开始这道题", 0));
         }
         overview(&mut lines, d);

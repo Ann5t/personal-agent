@@ -13,6 +13,7 @@ mod owner;
 mod tests;
 pub use context::prime;
 pub use guard::{allowed, check, refresh};
+pub(crate) use guard::{automatic_ok, current};
 pub use model::{RULES, call, spec};
 pub use owner::{command, status};
 
@@ -135,6 +136,14 @@ fn annotate_at(
             d["state"] = json!("adopted");
         }
         reviews.push(d);
+    }
+    if db
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM change_steps WHERE turn=? AND late)")?
+        .query_row([source], |r| r.get::<_, bool>(0))?
+    {
+        item["late"] = json!(true);
+        item["warning"] =
+            json!("Produced against an earlier revision. The answer is not the current decision.");
     }
     if !reviews.is_empty() {
         item["reviews"] = json!(reviews);

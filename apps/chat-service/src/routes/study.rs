@@ -42,6 +42,17 @@ fn anchor(v: &Value) -> Result<Anchor> {
         v["part"].as_i64().context("part")?,
     ))
 }
+fn receipt(id: i64, doc: &Value) -> Value {
+    let gaps = doc["materials"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["missing"].as_u64().is_some_and(|n| n > 0))
+        .map(|r| json!({"asset":r["asset"],"missing":r["missing"],"gap":r["gap"]}))
+        .collect::<Vec<_>>();
+    json!({"recorded":true,"id":id,"print":doc["judgement"],"selectedPartsOnly":doc["partial"],"gaps":gaps,
+        "caution":"These are text layouts. Tell the user about any gaps. Check diagrams, equations, transcripts and the proposed key separately."})
+}
 pub(super) fn create(
     db: &Connection,
     room: i64,
@@ -60,7 +71,10 @@ pub(super) fn create(
         )
         .optional()?;
     if let Some(id) = existing {
-        return Ok(json!({"id":id,"recorded":true}));
+        let raw = db.query_row("SELECT document FROM route_notes WHERE id=?", [id], |r| {
+            r.get::<_, String>(0)
+        })?;
+        return Ok(receipt(id, &serde_json::from_str(&raw)?));
     }
     let feedback = if v["feedback"].as_str().is_some_and(|s| !s.trim().is_empty()) {
         let q = text(v, "feedback", 600)?;
@@ -101,10 +115,7 @@ pub(super) fn create(
             params![note, s.asset, s.sha],
         )?;
     }
-    Ok(
-        json!({"recorded":true,"id":note,"print":doc["judgement"],"selectedPartsOnly":incomplete,
-        "caution":"These are text layouts. Check diagrams, equations, transcripts and the proposed key separately."}),
-    )
+    Ok(receipt(note, &doc))
 }
 
 pub(super) fn command(

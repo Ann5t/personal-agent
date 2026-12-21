@@ -55,6 +55,7 @@ pub fn schema(db: &Connection) -> Result<()> {
         id INTEGER PRIMARY KEY AUTOINCREMENT, turn INTEGER NOT NULL, request TEXT NOT NULL,
         program TEXT NOT NULL, file_name TEXT NOT NULL, state TEXT NOT NULL, elapsed_ms INTEGER,
         asset INTEGER, UNIQUE(turn,request));
+     CREATE INDEX running_calculations ON calculations(id,turn) WHERE state='running';
      CREATE TABLE calculation_inputs(
         run INTEGER NOT NULL,asset INTEGER NOT NULL,PRIMARY KEY(run,asset)) WITHOUT ROWID;
      CREATE INDEX by_calculation_source ON calculation_inputs(asset);

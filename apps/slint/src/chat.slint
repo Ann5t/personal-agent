@@ -128,6 +128,10 @@ export component Chat inherits Window {
       && (root.sidebar || (!root.short-input && !root.previewing && !root.show-assistant));
  }
  in property<bool> opening-reply;
+ in property<int> linked-experiment;
+ in property<bool> lab-has-room;
+ in-out property<int> requested-result-room;
+ in-out property<string> requested-result-id;
  in-out property<int> result-room;
  in property<string> result-id;
  in property<string> result-title;
@@ -452,6 +456,7 @@ export component Chat inherits Window {
  in property<[Room]> inbox;
  in property<[Room]> watched-items;
  in property<FindingWork> current-work;
+ in-out property<int> retry-stop-room;
  in property<int> quota-floor;
  in property<int> quota-revision;
  in property<string> quota-label;
@@ -566,6 +571,7 @@ export component Chat inherits Window {
     if root.route-page.opened {route-pane.back();return true;}
     if root.origin-page.opened {origin-pane.back();return true;}
     if root.work-sheet.item>0 {root.close-work();return true;}
+    if root.requested-result-room>0 {root.manage("close_result",root.requested-result-room,root.requested-result-id);return true;}
     if root.result-room>0 {root.dismiss-result();return true;}
     if PageClip.opened {PageClip.clear();editor.focus();return true;}
     if WindowDesk.opened {work-pane.back();return true;}
@@ -1043,7 +1049,7 @@ export component Chat inherits Window {
      if !root.library && root.active>0 && root.current-work.item>0 && root.active==root.current-work.room:Tool {
         label:root.current-work.waiting?"待确认":root.current-work.normal?"已交办":root.current-work.manual?"核对":root.current-work.watching?"已关注":"跟进";
         selected:root.current-work.watching || root.current-work.active;
-        go=>{root.arrange(root.current-work,root.current-work.manual && !root.current-work.active?"assign":"panel");}
+        go=>{root.arrange(root.current-work,root.current-work.manual && root.current-work.can-assign && !root.current-work.active?"assign":"panel");}
      }
      if !Pick.selected && (!root.follow || root.newer) && !root.library:Tool {
         visible:root.newer || view.content-height + view.content-y > view.visible-height + 2px;
@@ -1434,6 +1440,17 @@ export component Chat inherits Window {
         font-size:13px;color:root.material-hint.missing>0?Ink.warning:Ink.dim;overflow:elide;vertical-alignment:center;horizontal-stretch:1;}
       Tool {label:root.material-hint.missing>0?"核对资料":"要存入项目吗？";muted:true;enabled:root.ready;
         go=>{root.overview=false;root.reviewing=root.material-hint.missing>0;root.library=true;}}
+    }
+    if !root.library && root.linked-experiment>0 && root.active>0:HorizontalLayout {
+      padding-left:root.compose-inner;padding-right:root.compose-inner;spacing:6px;
+      Text {text:"实验 "+root.linked-experiment+" · 查看各轮记录";font-size:14px;wrap:word-wrap;
+        color:Ink.dim;vertical-alignment:center;horizontal-stretch:1;}
+      Tool {label:root.lab-has-room?"回原对话核对":"查看原实验";enabled:root.ready && root.connected;
+        go=>{root.clear-nav();Pick.clear-range();root.manage("lab_origin",root.active,""+root.linked-experiment);}}
+    }
+    if root.retry-stop-room>0:HorizontalLayout {
+      Text {text:"有一步停止尚未确认";color:Ink.warning;wrap:word-wrap;vertical-alignment:center;horizontal-stretch:1;}
+      Tool {label:"回原对话重试";enabled:root.ready && root.connected;go=>{root.open-chat(root.retry-stop-room);}}
     }
     if root.file-notice!="":HorizontalLayout {
       Text {text:root.file-notice;wrap:word-wrap;color:Ink.warning;vertical-alignment:center;horizontal-stretch:1;}

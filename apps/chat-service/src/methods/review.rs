@@ -68,6 +68,7 @@ pub fn owner(db: &Connection, room: i64, project: i64, device: &str, v: &Value) 
             selection = 1;
         }
         "broaden" => {
+            ensure!(!crate::changes::local_room(&tx, room)?, "local method");
             ensure!(!late_method(&tx, id)?, "historical method");
             let proof = exams::evidence(&tx, id)?;
             ensure!(
@@ -103,6 +104,14 @@ pub fn owner(db: &Connection, room: i64, project: i64, device: &str, v: &Value) 
         }
         "good" | "failed" | "wrong" | "missed" => {
             let turn = v["turn"].as_i64().context("turn")?;
+            ensure!(
+                !tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM change_steps WHERE turn=? AND (late OR stale))",
+                    [turn],
+                    |r| r.get::<_, bool>(0)
+                )?,
+                "historical use"
+            );
             if cmd == "missed" {
                 tx.execute("INSERT OR IGNORE INTO method_turns(turn,note,revision,hint)
                     SELECT t.seq,n.id,?3,'本人补记，原先未提示' FROM turns t JOIN route_notes n ON n.room=t.room
@@ -172,18 +181,20 @@ fn attempts(db: &Connection, id: i64, project: i64) -> Result<Vec<Value>> {
     let mut stmt=db.prepare("SELECT u.turn,u.hint,u.opened,u.applied,u.skipped,u.decision,u.effect,
         substr(t.prompt,1,160),coalesce((SELECT feedback FROM method_reviews v WHERE v.note=u.note AND v.turn=t.seq
         ORDER BY revision DESC LIMIT 1),''),t.state,usage.tokens,usage.partial,
-        (SELECT max(elapsed) FROM task_steps x WHERE x.turn=u.turn)
+        (SELECT max(elapsed) FROM task_steps x WHERE x.turn=u.turn),
+        EXISTS(SELECT 1 FROM change_steps s WHERE s.turn=u.turn AND (s.late OR s.stale))
         FROM method_turns u JOIN turns t ON t.seq=u.turn JOIN rooms r ON r.id=t.room
         LEFT JOIN task_usage usage ON usage.turn=t.seq WHERE u.note=? AND r.project=? AND r.folder='inbox'
         AND NOT EXISTS(SELECT 1 FROM project_folders WHERE room=r.id)
         AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)
+        AND (r.id=(SELECT room FROM route_notes WHERE id=u.note) OR r.id NOT IN (SELECT room FROM local_context))
         ORDER BY u.turn DESC LIMIT 6")?;
     let rows=stmt.query_map([id,project],|r|Ok(json!({
         "turn":r.get::<_,i64>(0)?,"hint":r.get::<_,String>(1)?,"opened":r.get::<_,Option<i64>>(2)?,
         "used":r.get::<_,Option<i64>>(3)?,"skipped":r.get::<_,Option<i64>>(4)?,"reason":r.get::<_,Option<String>>(5)?,
         "effect":r.get::<_,Option<String>>(6)?,"question":r.get::<_,String>(7)?,"feedback":feedback_label(&r.get::<_,String>(8)?),
         "state":r.get::<_,String>(9)?,"tokens":r.get::<_,Option<i64>>(10)?,"partial":r.get::<_,Option<bool>>(11)?,
-        "elapsed":r.get::<_,Option<i64>>(12)?
+        "elapsed":r.get::<_,Option<i64>>(12)?,"historical":r.get::<_,bool>(13)?
     })))?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
@@ -210,6 +221,7 @@ pub fn attach(db: &Connection, page: &mut Value) -> Result<()> {
                 meta["previousLate"] = json!(true);
             }
             meta["exam"] = exams::evidence(db, id)?;
+            meta["localOnly"] = json!(meta["exam"]["localOnly"] == true);
             if meta["policy"] == "project"
                 && meta["active"] == id
                 && meta["exam"]["eligible"] != true
@@ -221,6 +233,7 @@ pub fn attach(db: &Connection, page: &mut Value) -> Result<()> {
                 JOIN route_notes n ON n.room=t.room WHERE n.id=? AND t.seq>n.turn AND t.state='complete' AND length(t.prompt)>0
                 AND t.seq=(SELECT max(seq) FROM turns WHERE room=t.room AND state='complete')
                 AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)
+                AND NOT EXISTS(SELECT 1 FROM change_steps s WHERE s.turn=t.seq AND (s.stale OR s.late))
                 AND NOT EXISTS(SELECT 1 FROM method_turns u WHERE u.turn=t.seq AND u.note=n.id)
                 ORDER BY t.seq DESC LIMIT 1",[id],|r|Ok(json!({"turn":r.get::<_,i64>(0)?,"question":r.get::<_,String>(1)?})))
                 .optional()?.unwrap_or_default();

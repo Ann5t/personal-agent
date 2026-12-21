@@ -637,3 +637,60 @@ fn a_blocked_suggestion_is_not_reported_as_a_successful_write() -> Result<()> {
     assert_eq!(changes::status(&s.db.db, 1)?["count"], 1);
     Ok(())
 }
+
+#[test]
+fn method_completion_refreshes_each_expanded_conversation_only_once() -> Result<()> {
+    let mut h = Harness::new()?;
+    let s = &mut h.service.db;
+    let first = s.begin("source", "第一次装还不知道怎么开通知")?;
+    let room = s.active;
+    crate::methods::call(&s.db, room, first, &crate::methods::test_method())?;
+    s.finish(first, "先试试", "complete")?;
+    for i in 1..=32 {
+        let seq = s.begin("source", &format!("练习 {i}"))?;
+        s.finish(seq, "保留在展开的历史中", "complete")?;
+    }
+    for device in [1, 2] {
+        h.attach(device, room);
+        h.ui(device, json!({"op":"more","id":room}));
+    }
+    h.ui(
+        1,
+        json!({"op":"send","id":room,"key":"a","text":"试用这套方法"}),
+    );
+    h.connected(1, "fresh");
+    h.started(2, "new");
+    h.complete("fresh", "new", "completed");
+    let peers = std::mem::take(&mut h.output);
+    h.run()?;
+    for rx in peers {
+        let events = rx
+            .try_iter()
+            .map(|v| serde_json::from_str::<Value>(&v).unwrap())
+            .collect::<Vec<_>>();
+        let begin = events
+            .iter()
+            .position(|v| v["event"] == "routes_changed")
+            .with_context(|| {
+                format!(
+                    "missing update {:?}",
+                    events
+                        .iter()
+                        .map(|v| (&v["event"], &v["text"], &v["generation"]))
+                        .collect::<Vec<_>>()
+                )
+            })?;
+        let end = &events[begin..];
+        for key in ["routes_changed", "history", "index", "library"] {
+            assert_eq!(
+                end.iter().filter(|v| v["event"] == key).count(),
+                1,
+                "{key}: {:?}",
+                end.iter().map(|v| &v["event"]).collect::<Vec<_>>()
+            );
+        }
+        let history = end.iter().find(|v| v["event"] == "history").unwrap();
+        assert!(history["turns"].as_array().unwrap().len() > 30);
+    }
+    Ok(())
+}

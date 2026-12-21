@@ -247,9 +247,7 @@ impl Registry {
     pub fn refresh(&self) {
         self.changed.store(true, Ordering::Release);
     }
-    pub fn targets(&self, db: &Connection) -> Result<Vec<Value>> {
-        let mut q = db.prepare(
-            "SELECT e.device,n.label,e.arch,e.version,d.revoked,
+    const TARGETS: &str = "SELECT e.device,n.label,e.arch,e.version,d.revoked,
              EXISTS(SELECT 1 FROM automatic_workers w WHERE w.device=e.device),
              b.stamp,b.python,d.last_attach,unixepoch(),
              (SELECT c.turn FROM calculations c JOIN run_routes r ON r.run=c.id
@@ -257,8 +255,9 @@ impl Registry {
               UNION ALL SELECT a.turn FROM lab_active a JOIN run_routes r ON r.run=-a.id
                 WHERE r.device=e.device AND r.stamp=b.stamp LIMIT 1)
              FROM executors e JOIN enrolled n ON n.id=e.device JOIN devices d ON d.id=e.device
-             LEFT JOIN executor_bindings b ON b.device=e.device ORDER BY n.label,e.device",
-        )?;
+             LEFT JOIN executor_bindings b ON b.device=e.device ORDER BY n.label,e.device";
+    pub fn targets(&self, db: &Connection) -> Result<Vec<Value>> {
+        let mut q = db.prepare_cached(Self::TARGETS)?;
         Ok(q.query_map([], |r| {
             let id: String = r.get(0)?;
             let disabled: bool = r.get(4)?;

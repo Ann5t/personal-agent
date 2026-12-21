@@ -47,6 +47,11 @@ fn uses(lines: &mut Vec<RouteLine>, m: &Value, active: bool) {
             .unwrap_or_else(|| "用量未知".into());
         body.push_str(&format!("\n整次回答　{elapsed} · {tokens}"));
         let seq = n(&a["turn"]);
+        if a["historical"] == true {
+            body.push_str("\n这次答复基于旧条件，仅供回顾，反馈不计入推广依据。");
+            lines.push(line(&format!("消息 {seq} · {stage}"), &body));
+            continue;
+        }
         lines.push(line(&format!("消息 {seq} · {stage}"), &body));
         if a["state"] != "complete" {
             continue;
@@ -150,6 +155,15 @@ fn exam(lines: &mut Vec<RouteLine>, m: &Value, active: bool) {
         return;
     }
     let e = &m["exam"];
+    if m["localOnly"] == true {
+        lines.push(line(
+            "只用本对话",
+            "来源对话已隔离。可在这里试用和复核，其他对话看不到这套做法。",
+        ));
+        if n(&e["id"]) == 0 {
+            return;
+        }
+    }
     if n(&e["id"]) == 0 {
         lines.push(line("还没有独立对照","项目推广需要本人试用反馈和未练过的新题。服务端用 method_compare.py 对照，示例成绩无效。"));
         return;
@@ -223,7 +237,7 @@ fn exam(lines: &mut Vec<RouteLine>, m: &Value, active: bool) {
     if !rows.is_empty() {
         lines.push(line("正确数、耗时和令牌", &rows.join("\n")));
     }
-    if active && e["eligible"] == true && m["policy"] == "trial" {
+    if active && m["localOnly"] != true && e["eligible"] == true && m["policy"] == "trial" {
         lines.push(button("broaden", "允许同项目对话查阅", n(&e["id"])));
     }
     let checksum = t(&e["receipt"]);
@@ -244,7 +258,7 @@ pub(super) fn card(v: &Value) -> RouteCard {
         "条件已变 · 仅供回顾"
     } else if m.is_null() {
         "暂不可用"
-    } else if active && m["policy"] == "project" && m["limited"] != true {
+    } else if active && m["policy"] == "project" && m["limited"] != true && m["localOnly"] != true {
         "在项目中提示"
     } else if active {
         "本对话试用中"

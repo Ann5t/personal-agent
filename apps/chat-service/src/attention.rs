@@ -269,7 +269,12 @@ impl Session {
     }
     // The platform scheduler only receives routing IDs. It is not a UI
     // session and must never reset the active conversation or pull its text.
-    pub(super) fn poll_alert(&self, device: &str, received: i64) -> Result<Value> {
+    pub(super) fn poll_alert(
+        &self,
+        device: &str,
+        received: i64,
+        notice: Option<(i64, i64)>,
+    ) -> Result<Value> {
         let outstanding = self
             .db
             .db
@@ -291,7 +296,8 @@ impl Session {
         {
             return Ok(message);
         }
-        Ok(json!({"event":"quiet","pending":outstanding}))
+        let state = discovery::results::state(&self.db.db, notice)?;
+        Ok(json!({"event":"quiet","pending":outstanding,"result_notice":state}))
     }
 }
 
@@ -467,6 +473,69 @@ mod tests {
             s.db.db
                 .query_row("SELECT count(*) FROM seen", [], |r| r.get::<_, i64>(0))?,
             0
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_result_can_be_read_and_closed_without_navigating_away_from_the_reply() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let reply = store.begin("first", "A")?;
+        let room = store.active;
+        store.finish(reply, "答复", "complete")?;
+        let finding = discovery::deliver(&store.db, 0, "topic", "B", "发现")?.unwrap();
+        assert!(discovery::results::publish(
+            &store.db, finding, "step", "跟进"
+        )?);
+        let result = discovery::results::list(&store.db, finding)?[0]["seq"]
+            .as_i64()
+            .unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut session = Session::new(store, rx);
+        let device = "a".repeat(32);
+        let card = Some((finding, result));
+        assert_eq!(
+            session.poll_alert(&device, result, card)?["result_notice"]["unread"],
+            true
+        );
+        let (out, lines) = mpsc::sync_channel(64);
+        tx.send(Event::Join(1, out))?;
+        for v in [
+            json!({"op":"attach","device":device,"id":room,"paired":true,"foreground":true,
+                "result_notice":{"room":finding,"seq":result}}),
+            json!({"op":"read_result","id":finding,"text":result.to_string()}),
+            json!({"op":"observed","id":finding,"sequence":result}),
+            json!({"op":"close_result","id":finding,"text":result.to_string()}),
+            json!({"op":"observed","id":room,"sequence":reply}),
+        ] {
+            tx.send(Event::Ui(1, v))?;
+        }
+        drop(tx);
+        session.serve(dir.path())?;
+        let messages = lines
+            .try_iter()
+            .map(|s| serde_json::from_str::<Value>(&s).unwrap())
+            .collect::<Vec<_>>();
+        assert!(
+            messages
+                .iter()
+                .any(|v| v["result_notice"]["unread"] == true)
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|v| v["event"] == "result_detail" && v["detail"]["text"] == "跟进")
+        );
+        assert!(session.views[&1].result.is_none());
+        assert!(session.db.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM seen WHERE room=? AND seq=?)",
+            [room, reply],
+            |r| r.get::<_, bool>(0)
+        )?);
+        assert_eq!(
+            session.poll_alert(&device, result, card)?["result_notice"]["unread"],
+            false
         );
         Ok(())
     }

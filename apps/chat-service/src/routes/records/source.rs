@@ -41,26 +41,20 @@ pub(crate) fn bind(db: &Connection, room: i64, turn: i64, s: &Value) -> Result<V
         }
         Some("trial") => {
             let id = s["trial"].as_i64().context("trial")?;
-            let mut record=db.query_row("SELECT t.experiment,t.step,e.turn,r.snapshot,r.program_digest,r.output_digest,r.success FROM trials t
-                 JOIN trial_receipts r ON r.trial=t.id JOIN experiments e ON t.experiment=e.id
-                 JOIN turns origin ON origin.seq=e.turn JOIN rooms room ON room.id=origin.room AND e.project=room.project
-                 WHERE t.id=? AND origin.room=? AND r.received IS NOT NULL
-                 AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=e.turn)",
-                 [id,room],|r|Ok(json!({"experiment":r.get::<_,i64>(0)?,"step":r.get::<_,i64>(1)?,"turn":r.get::<_,i64>(2)?,
-                    "raw":r.get::<_,String>(3)?,"program":r.get::<_,String>(4)?,"digest":r.get::<_,String>(5)?,"runFinished":r.get::<_,bool>(6)?})))?;
-            crate::execution::lab::raw_receipt(db, id)?;
-            let snap: Value = serde_json::from_str(record["raw"].as_str().context("raw")?)?;
-            record.as_object_mut().unwrap().remove("raw");
-            let protocol = &snap["protocol"];
-            record["trial"] = json!(id);
-            record["kind"] = protocol["origin"].clone();
-            record["label"] = protocol["label"].clone();
-            record["limit"] = if record["runFinished"] == true {
+            let item = trial_page(db, room, turn, id, 0)?;
+            let receipt = &item["receipt"];
+            ensure!(item["untrustedOutput"].is_string(), "unavailable receipt");
+            let protocol = &receipt["protocol"];
+            let mut record = json!({"experiment":receipt["experiment"],"step":receipt["step"],"turn":receipt["turn"],
+                "program":receipt["programDigest"],"digest":receipt["digest"],"runFinished":receipt["runFinished"],
+                "validObservation":receipt["validObservation"],"state":receipt["state"],
+                "trial":id,"kind":protocol["origin"],"label":protocol["label"],"environment":receipt["environment"]});
+            record["limit"] = if record["validObservation"] == true {
                 protocol["limit"].clone()
             } else {
-                json!("这轮执行没有成功，只保留故障记录。")
+                record["label"] = json!("故障记录 · 非有效观测");
+                json!("本轮没有有效观测，只供排查，不能用作拟合或复核样本。")
             };
-            record["environment"] = snap["environment"].clone();
             record
         }
         Some("proposal") => {
@@ -70,7 +64,12 @@ pub(crate) fn bind(db: &Connection, room: i64, turn: i64, s: &Value) -> Result<V
     })
 }
 
-pub(in crate::routes) fn receipts(db: &Connection, room: i64, v: &Value) -> Result<Value> {
+pub(in crate::routes) fn receipts(
+    db: &Connection,
+    room: i64,
+    turn: i64,
+    v: &Value,
+) -> Result<Value> {
     let cursor = v
         .get("cursor")
         .map_or(Some(0), Value::as_i64)
@@ -84,29 +83,104 @@ pub(in crate::routes) fn receipts(db: &Connection, room: i64, v: &Value) -> Resu
             .context("invalid trial id")?,
         (Some(_), Some(_)) => anyhow::bail!("ambiguous trial id"),
     };
-    let mut stmt=db.prepare("SELECT t.id,t.experiment,t.step,r.success,
-            json_extract(r.snapshot,'$.goal'),json_extract(r.snapshot,'$.protocol'),r.output_digest
-        FROM trials t JOIN trial_receipts r ON r.trial=t.id JOIN experiments e ON t.experiment=e.id
+    trial_page(db, room, turn, trial, cursor)
+}
+
+// The independent notification is a pointer, not access to the original
+// conversation. Only the person at the client can follow this link.
+pub(crate) fn notice_link(db: &Connection, room: i64) -> Result<Option<Value>> {
+    Ok(db.prepare_cached("SELECT e.id,e.project,coalesce(t.room,0)
+        FROM discoveries d JOIN readable_findings f ON f.room=d.room
+        JOIN experiments e ON e.id=CAST(substr(d.fingerprint,5) AS INTEGER)
+           AND d.fingerprint='lab/' || e.id AND e.project=d.project
+        LEFT JOIN turns t ON t.seq=e.turn LEFT JOIN rooms r ON r.id=t.room
+        WHERE d.room=? AND (e.turn=0 OR (r.folder='inbox' AND r.project=e.project
+            AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=e.turn)
+            AND NOT EXISTS(SELECT 1 FROM change_steps WHERE turn=e.turn AND stale)))")?
+        .query_row([room],|r|Ok(json!({"experiment":r.get::<_,i64>(0)?,"project":r.get::<_,i64>(1)?,"room":r.get::<_,i64>(2)?}))).optional()?)
+}
+
+fn available(db: &Connection, room: i64, turn: i64, inputs: &Value) -> Result<bool> {
+    for input in inputs.as_array().into_iter().flatten() {
+        let id = input["id"].as_i64().context("receipt input")?;
+        if !db.query_row("SELECT EXISTS(SELECT 1 FROM assets a JOIN uploads u ON u.asset=a.id
+            WHERE a.id=? AND u.digest=? AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=a.turn))",
+            params![id,input["digest"].as_str().context("digest")?],|r|r.get::<_,bool>(0))?
+            || crate::execution::input_len(db,room,id).is_err()
+            || crate::changes::check_input(db,turn,id).is_err(){return Ok(false);}
+    }
+    Ok(true)
+}
+
+fn trial_page(db: &Connection, room: i64, turn: i64, trial: i64, cursor: i64) -> Result<Value> {
+    let mut stmt=db.prepare_cached("SELECT t.id,t.experiment,t.step,t.state,e.turn,e.state,e.reason,
+            r.snapshot,r.program_digest,r.output_digest,r.success,r.received,
+            EXISTS(SELECT 1 FROM change_steps WHERE turn=e.turn AND late)
+        FROM experiments e JOIN trials t ON t.experiment=e.id LEFT JOIN trial_receipts r ON r.trial=t.id
         JOIN turns origin ON origin.seq=e.turn JOIN rooms room ON room.id=origin.room AND e.project=room.project
-        WHERE origin.room=?1 AND r.received IS NOT NULL AND
+        WHERE origin.room=?1 AND room.folder='inbox' AND
         ((?2=0 AND (?3=0 OR t.id<?3)) OR t.id=?2)
         AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=e.turn)
+        AND NOT EXISTS(SELECT 1 FROM change_steps WHERE turn=e.turn AND stale)
         ORDER BY t.id DESC LIMIT 7")?;
     let mut rows = stmt.query([room, trial, cursor])?;
     let mut items = vec![];
     let mut next = None;
     while let Some(row) = rows.next()? {
         if items.len() == 6 {
-            next = Some(items.last().map(|i: &Value| i["trial"].clone()));
+            next = items.last().map(|i: &Value| i["trial"].clone());
             break;
         }
         let id = row.get::<_, i64>(0)?;
-        let protocol: Value = serde_json::from_str(&row.get::<_, String>(5)?)?;
-        let item = json!({"trial":id,"experiment":row.get::<_,i64>(1)?,"step":row.get::<_,i64>(2)?,
-            "runFinished":row.get::<_,bool>(3)?,"goal":row.get::<_,String>(4)?,"protocol":protocol,
-            "digest":row.get::<_,String>(6)?});
+        let state = row.get::<_, String>(3)?;
+        let snapshot = row.get::<_, Option<String>>(7)?;
+        let received = row.get::<_, Option<i64>>(11)?;
+        let success = row.get::<_, Option<bool>>(10)?;
+        let late = row.get::<_, bool>(12)?;
+        let mut item = json!({"trial":id,"experiment":row.get::<_,i64>(1)?,"step":row.get::<_,i64>(2)?,
+            "state":state,"turn":row.get::<_,i64>(4)?,"experimentState":row.get::<_,String>(5)?,
+            "hasReceipt":received.is_some(),"received":received,"runFinished":success,"late":late,
+            "validObservation":state=="ok" && received.is_some() && success==Some(true) && !late});
+        let snap: Value = snapshot
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?
+            .unwrap_or_default();
+        let visible = available(db, room, turn, &snap["inputs"])?;
+        if visible {
+            item["reason"] = json!(row.get::<_, String>(6)?);
+            if snapshot.is_some() {
+                for key in [
+                    "goal",
+                    "protocol",
+                    "inputs",
+                    "tool",
+                    "adapter",
+                    "service",
+                    "metric",
+                    "threshold",
+                ] {
+                    item[key] = snap[key].clone();
+                }
+                let env = &snap["environment"];
+                item["environment"] = json!({"os":env["os"],"arch":env["arch"],"route":env["route"],"version":env["version"],"python":env["python"]});
+                item["programDigest"] = json!(row.get::<_, String>(8)?);
+                item["analysisDigest"] = snap["analysis_digest"].clone();
+                item["digest"] = json!(row.get::<_, Option<String>>(9)?);
+            }
+        } else {
+            item["unavailable"] = json!("Input no longer available in this conversation.");
+            item["validObservation"] = json!(false);
+        }
         if trial > 0 {
+            ensure!(visible, "inputs unavailable");
+            if received.is_none() {
+                ensure!(cursor == 0, "invalid output cursor");
+                return Ok(json!({"receipt":item,"next":null}));
+            }
+            crate::execution::lab::verify_program(db, id)?;
             let raw = crate::execution::lab::raw_receipt(db, id)?;
+            item["integrityChecked"] = json!(true);
             let at = usize::try_from(cursor)?;
             ensure!(
                 at <= raw.len() && raw.is_char_boundary(at),
@@ -119,5 +193,10 @@ pub(in crate::routes) fn receipts(db: &Connection, room: i64, v: &Value) -> Resu
         items.push(item);
     }
     ensure!(trial == 0, "unknown receipt");
-    Ok(json!({"trials":items,"next":next.flatten()}))
+    let mut page = json!({"trials":items,"next":next});
+    if let Some(link) = notice_link(db, room)? {
+        page["notification"] = json!({"experiment":link["experiment"],"scope":if link["room"]==0 {"project"} else {"original_chat"},
+            "hint":"These results belong to another scope. Use the experiment link in the notification. No access to its raw data here."});
+    }
+    Ok(page)
 }

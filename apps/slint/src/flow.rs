@@ -486,6 +486,27 @@ fn layout(
     }
 }
 
+// Downsample coverage before software rendering so thin strokes survive.
+fn resample(pic: &slint::Image, w: f32, h: f32) -> slint::Image {
+    let Some(buf) = pic.to_rgba8() else {
+        return pic.clone();
+    };
+    let Some(img) = image::RgbaImage::from_raw(buf.width(), buf.height(), buf.as_bytes().to_vec())
+    else {
+        return pic.clone();
+    };
+    let small = image::imageops::resize(
+        &img,
+        (w.round() as u32).max(1),
+        (h.round() as u32).max(1),
+        image::imageops::FilterType::Lanczos3,
+    );
+    let mut pixels =
+        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(small.width(), small.height());
+    pixels.make_mut_bytes().copy_from_slice(small.as_raw());
+    slint::Image::from_rgba8(pixels)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -651,25 +672,4 @@ mod tests {
             assert_eq!(src, copy);
         }
     }
-}
-
-// Downsample coverage before software rendering so thin strokes survive.
-fn resample(pic: &slint::Image, w: f32, h: f32) -> slint::Image {
-    let Some(buf) = pic.to_rgba8() else {
-        return pic.clone();
-    };
-    let Some(img) = image::RgbaImage::from_raw(buf.width(), buf.height(), buf.as_bytes().to_vec())
-    else {
-        return pic.clone();
-    };
-    let small = image::imageops::resize(
-        &img,
-        (w.round() as u32).max(1),
-        (h.round() as u32).max(1),
-        image::imageops::FilterType::Lanczos3,
-    );
-    let mut pixels =
-        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(small.width(), small.height());
-    pixels.make_mut_bytes().copy_from_slice(small.as_raw());
-    slint::Image::from_rgba8(pixels)
 }

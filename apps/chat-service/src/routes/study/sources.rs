@@ -92,10 +92,34 @@ pub(super) fn collect(db: &Connection, room: i64, turn: i64, v: &Value) -> Resul
             "incomplete range"
         );
         let partial = first > 1 || last < total;
-        let missing = if partial {
-            0
+        // Only the first/last volume can claim the document boundaries.
+        let start = if first == 1 {
+            1
         } else {
-            (pages.max(0) as usize).saturating_sub(included.len())
+            passages[0].page.max(1)
+        };
+        let end = if last == total {
+            pages
+        } else {
+            passages.last().unwrap().page.min(pages)
+        };
+        let missing = if end >= start {
+            let covered = included.iter().filter(|&&p| p >= start && p <= end).count();
+            usize::try_from(end - start + 1)?.saturating_sub(covered)
+        } else {
+            0
+        };
+        let gap = if missing > 0 {
+            let sample = (start..=end)
+                .filter(|n| !included.contains(n))
+                .take(8)
+                .map(|p| p.to_string())
+                .collect::<Vec<_>>()
+                .join("、");
+            let more = if missing > 8 { " 等" } else { "" };
+            format!("原页 {sample}{more}，共 {missing} 页未取得正文，请另带原件。")
+        } else {
+            String::new()
         };
         let title = if let Some(n) = version {
             format!("{name} · v{n}")
@@ -103,7 +127,7 @@ pub(super) fn collect(db: &Connection, room: i64, turn: i64, v: &Value) -> Resul
             name.clone()
         };
         let reference = json!({"asset":asset,"name":name,"version":version,"digest":sha,
-            "first":first,"last":last,"total":total,"pages":pages,"missing":missing});
+            "first":first,"last":last,"total":total,"pages":pages,"missing":missing,"gap":gap});
         sources.push(Source {
             asset,
             sha,

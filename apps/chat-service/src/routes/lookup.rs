@@ -37,7 +37,9 @@ pub fn suggest(db: &Connection, s: Suggestion<'_>) -> Result<Value> {
         } else {
             Value::Null
         };
-        return Ok(json!({"id":id,"state":state,"sources":records}));
+        let mut receipt = json!({"id":id,"state":state,"sources":records});
+        review::batch(&mut receipt, 0)?;
+        return Ok(receipt);
     }
     ensure!(
         db.query_row(

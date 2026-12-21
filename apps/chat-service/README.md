@@ -5,18 +5,18 @@
 开发测试优先在 WSL 独立登录，避免测试线程出现在 Windows 日常 Codex。Linux 需有完整的 Codex CLI 及同版本配套工具 codex-code-mode-host，放在 ~/.local/share/pa-test/bin 或 Linux PATH。PowerShell 里从仓库根目录运行以下命令，已有本版独立登录时跳过 login。
 
 ```powershell
-wsl -e sh -lc 'umask 077; mkdir -p ~/.local/share/pa-test/0.18.0-preview.1/login; export PATH="$HOME/.local/share/pa-test/bin:$PATH"; CODEX_HOME="$HOME/.local/share/pa-test/0.18.0-preview.1/login" codex login --device-auth'
+wsl -e sh -lc 'umask 077; mkdir -p ~/.local/share/pa-test/0.18.0-preview.2/login; export PATH="$HOME/.local/share/pa-test/bin:$PATH"; CODEX_HOME="$HOME/.local/share/pa-test/0.18.0-preview.2/login" codex login --device-auth'
 wsl -e sh -lc 'CARGO_TARGET_DIR=/tmp/pa-chat-check cargo build --offline --locked -p agent-chat-service'
 cargo build --locked --manifest-path apps/slint/Cargo.toml --target-dir target/slint
 python tools/run_chat.py --wsl /tmp/pa-chat-check/debug/agent-chat-service
 ```
 
-该方式用 Windows Slint 经标准输入输出连接 Linux 服务端，开发库在 `~/.local/share/pa-test/0.18.0-preview.1/data`。可用 `--wsl-dir` 指定 Linux 根目录，下面按版本创建 `data`。不同环境登录相同账号仍可能共享账号用量。不要复制日常登录文件。
+该方式用 Windows Slint 经标准输入输出连接 Linux 服务端，开发库在 `~/.local/share/pa-test/0.18.0-preview.2/data`。可用 `--wsl-dir` 指定 Linux 根目录，下面按版本创建 `data`。不同环境登录相同账号仍可能共享账号用量。不要复制日常登录文件。
 
 也可以完全在 Windows 本地运行。启动器把 CODEX_HOME 指向本版开发目录下的 model。预览版换版后用新目录登录。登录文件不得随数据导出。PowerShell 下运行
 
 ```powershell
-$env:CODEX_HOME = Join-Path (Resolve-Path ..) 'PersonalAgent-Dev/0.18.0-preview.1/model'
+$env:CODEX_HOME = Join-Path (Resolve-Path ..) 'PersonalAgent-Dev/0.18.0-preview.2/model'
 New-Item -ItemType Directory -Force $env:CODEX_HOME
 codex login
 Remove-Item Env:CODEX_HOME
@@ -25,7 +25,7 @@ cargo build --locked --manifest-path apps/slint/Cargo.toml --target-dir target/s
 python tools/run_chat.py
 ```
 
-关闭窗口只断开本次接入。重新运行最后一行继续。开发数据默认保存在仓库同级 `PersonalAgent-Dev/0.18.0-preview.1/data` 中。可用 `--data-dir` 指定根目录，启动器会在其中按版本分别创建 `model` 与 `data`。SQLite 含明文消息，请勿同步或提交。Codex 还会单独保留线程，续聊依赖对应的本机 Codex 环境。仅用于个人单账号开发，切换账号需切换数据目录。不要删除正在使用的数据库或锁文件。
+关闭窗口只断开本次接入。重新运行最后一行继续。开发数据默认保存在仓库同级 `PersonalAgent-Dev/0.18.0-preview.2/data` 中。可用 `--data-dir` 指定根目录，启动器会在其中按版本分别创建 `model` 与 `data`。SQLite 含明文消息，请勿同步或提交。Codex 还会单独保留线程，续聊依赖对应的本机 Codex 环境。仅用于个人单账号开发，切换账号需切换数据目录。不要删除正在使用的数据库或锁文件。
 
 Python 启动器分别启动 Slint 和临时标准流转发进程。Rust 服务端在同一数据目录下只启动一个常驻进程，独占 SQLite 写入并管理 Codex app-server。它使用本机回环随机端口，连接凭据存放在数据目录的 owner.addr。保护整个目录，不要对外开放端口或共享该文件。运行中更换二进制不会更新已启动的服务端。开发时先确认任务全部结束，关闭客户端后再停止对应目录的 --serve 进程。模型采用临时工作目录和只读配置，未验收完整隔离。
 
@@ -33,7 +33,7 @@ Enter 发送，Shift+Enter 换行。创建对话后首次发送才落库，草�
 
 ## SSH 开发连接
 
-在已有可信 SSH 配置、已核验主机密钥且可非交互登录的环境中，运行 python tools/run_chat.py --ssh 主机别名。远端 Linux 用户的非交互 PATH 需包含 agent-chat-service 和已用 ChatGPT 登录的 codex。在远端用独立账户，先按上面的登录示例把 `CODEX_HOME` 设为 `$HOME/.local/share/pa-test/0.18.0-preview.1/login` 再登录。远端开发库位于 `~/.local/share/pa-test/0.18.0-preview.1/data`。每次重连先核对服务版本，再发送设备标识。客户端不传本机登录文件或本机聊天库。SSH 失败时检查启动终端。不要把服务端标准输出用于日志。
+在已有可信 SSH 配置、已核验主机密钥且可非交互登录的环境中，运行 python tools/run_chat.py --ssh 主机别名。远端 Linux 用户的非交互 PATH 需包含 agent-chat-service 和已用 ChatGPT 登录的 codex。在远端用独立账户，先按上面的登录示例把 `CODEX_HOME` 设为 `$HOME/.local/share/pa-test/0.18.0-preview.2/login` 再登录。远端开发库位于 `~/.local/share/pa-test/0.18.0-preview.2/data`。每次重连先核对服务版本，再发送设备标识。客户端不传本机登录文件或本机聊天库。SSH 失败时检查启动终端。不要把服务端标准输出用于日志。
 
 ### 多端接续开发验收
 

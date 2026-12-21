@@ -1,14 +1,9 @@
 use super::*;
 
 fn number(v: &Value) -> String {
-    match v.as_f64() {
-        Some(f) if f != 0.0 && !(1e-7..1e11).contains(&f.abs()) => format!("{f:e}"),
-        Some(f) => format!("{f:.10}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_string(),
-        None => "待核对".into(),
-    }
+    v.as_number()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "待核对".into())
 }
 
 fn fields(doc: &Value, keys: &[(&str, &str)]) -> String {
@@ -44,6 +39,9 @@ fn source(src: &Value) -> String {
             src["experiment"], src["step"], src["trial"]
         ),
     };
+    if src["validObservation"] == false {
+        text.push_str("无有效观测，不能作为样本。\n");
+    }
     text.push_str(t(&src["limit"]));
     text
 }
@@ -194,6 +192,23 @@ pub(super) fn card(v: &Value) -> RouteCard {
             ..line("文件或输出的 SHA-256", hash)
         });
     }
+    let choice = n(&v["choice"]);
+    let state = match choice {
+        1 => "已核对记录",
+        2 => "用于拟合",
+        3 => "留作复核",
+        4 => "需要更正",
+        _ => "待核对",
+    };
+    lines.push(line("记录用途", state));
+    if v["late"] == true {
+        lines.push(line(
+            "只供回顾",
+            v["warning"]
+                .as_str()
+                .unwrap_or("条件已变，这份记录仅供回顾。"),
+        ));
+    }
     let plain = format!(
         "{} · {}\n{}\n{}\n独立复核仍待确认。",
         kind,
@@ -219,14 +234,6 @@ pub(super) fn card(v: &Value) -> RouteCard {
             &format!("这份数据或同组样本已有其他用途，不能再标成“{}”。", t(why)),
         ));
     }
-    let choice = n(&v["choice"]);
-    let state = match choice {
-        1 => "已核对记录",
-        2 => "用于拟合",
-        3 => "留作复核",
-        4 => "需要更正",
-        _ => "待核对",
-    };
     for (i, name, detail) in [
         (1, "已核对记录", "仅确认记录内容。独立复核仍待完成。"),
         (
@@ -241,11 +248,12 @@ pub(super) fn card(v: &Value) -> RouteCard {
         ),
         (4, "需要更正", "保留原记录。回到对话说明差异，可另记一版。"),
     ] {
-        if v["allowed"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|v| *v == i)
+        if v["late"] != true
+            && v["allowed"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|v| *v == i)
             || choice == i
         {
             lines.push(RouteLine {

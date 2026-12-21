@@ -463,3 +463,82 @@ fn switching_branches_does_not_reopen_an_earlier_copy_or_attach_sibling_files() 
     );
     Ok(())
 }
+
+#[test]
+fn return_to_a_known_path_after_an_intervening_import() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let s = Store::open(dir.path())?;
+    let db = &s.db;
+    let mut a = fixture();
+    a[2]["full_chat"] = true.into();
+    a[5]["node"] = "b".into();
+    a[6]["node"] = "a".into();
+    a.push(json!({"kind":"file","id":"onlyB","chat":"c","node":"b","title":"b.txt","digest":sha(RAW),"bytes":RAW.len()}));
+    approved(db, "pc", stage(db, "pc", &bundle(&a, "one", RAW)?)?)?;
+    let id = lookup(db, "c");
+    let room_a = activate::apply(db, id, "with", &token(db, "c"))?["room"].clone();
+    let mut b = a.clone();
+    b[5]["selected"] = true.into();
+    b[6]["selected"] = false.into();
+    let second = stage(db, "pc", &bundle(&b, "one", RAW)?)?;
+    approved(db, "pc", second)?;
+    let room_b = activate::apply(db, id, "with", &token(db, "c"))?["room"].clone();
+    assert_ne!(room_b, room_a);
+    a.remove(5); // B no longer in this export.
+    a.push(json!({"kind":"message","id":"a2","role":"user","chat":"c","selected":true,"text":"A2","order":3}));
+    let pack = bundle(&a, "one", RAW)?;
+    let pending = stage(db, "pc", &pack)?;
+    assert_eq!(catalog::detail(db, id, 0)?["available"], 2);
+    discard(db, "pc", pending)?;
+    assert_eq!(count(db, "old_incoming"), 0);
+    approved(db, "pc", stage(db, "pc", &pack)?)?;
+    approved(db, "pc", second)?; // Replayed approval cannot roll back choices.
+    assert_eq!(catalog::detail(db, id, 0)?["available"], 1);
+    assert_eq!(count(db, "old_current WHERE uid='n' AND selected"), 0);
+    assert_eq!(count(db, "old_current WHERE uid='l' AND selected"), 1);
+    assert_eq!(count(db, "old_history WHERE uid='l'"), 2);
+    let last = activate::apply(db, id, "with", &token(db, "c"))?;
+    assert_ne!(last["room"], room_b);
+    assert_eq!(last["files"], 0);
+    assert_eq!(count(db, "turns WHERE reply='old answer'"), 1);
+    assert_eq!(count(db, "turns WHERE reply='final'"), 2);
+    assert_eq!(count(db, "turns WHERE prompt='A2'"), 1);
+    assert_eq!(
+        activate::apply(db, id, "with", &token(db, "c"))?["room"],
+        last["room"]
+    );
+    Ok(())
+}
+
+#[test]
+fn only_refresh_file_copies_when_their_available_set_changes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let s = Store::open(dir.path())?;
+    let db = &s.db;
+    approved(db, "pc", stage(db, "pc", &bundle(&fixture(), "one", RAW)?)?)?;
+    let id = lookup(db, "c");
+    let plain = activate::apply(db, id, "chat", &token(db, "c"))?;
+    let mut before = activate::apply(db, id, "with", &token(db, "c"))?;
+    let mut row = json!({"kind":"file","id":"new","project":"a","chat":"c","title":"notes.txt","digest":sha(RAW),"bytes":RAW.len()});
+    for chat in ["c", "", "private"] {
+        row["chat"] = chat.into();
+        approved(
+            db,
+            "pc",
+            stage(db, "pc", &bundle(std::slice::from_ref(&row), "one", RAW)?)?,
+        )?;
+        let after = activate::apply(db, id, "with", &token(db, "c"))?;
+        assert_ne!(after["room"], before["room"]);
+        assert_eq!(
+            activate::apply(db, id, "chat", &token(db, "c"))?["room"],
+            plain["room"]
+        );
+        assert_eq!(
+            activate::apply(db, id, "with", &token(db, "c"))?["room"],
+            after["room"]
+        );
+        before = after;
+    }
+    assert_eq!(count(db, "rooms WHERE folder='inbox'"), 5);
+    Ok(())
+}

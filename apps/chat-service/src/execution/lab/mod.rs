@@ -4,6 +4,9 @@ mod control;
 mod engine;
 pub(super) mod evidence;
 pub(crate) use evidence::raw as raw_receipt;
+pub(crate) fn verify_program(db: &Connection, id: i64) -> Result<()> {
+    evidence::program(db, id).map(drop)
+}
 mod plan;
 pub(super) mod space;
 #[cfg(test)]
@@ -24,7 +27,9 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         key TEXT NOT NULL UNIQUE,plan TEXT NOT NULL,origin TEXT NOT NULL,background INTEGER NOT NULL,
         state TEXT NOT NULL,rev INTEGER NOT NULL DEFAULT 1,control INTEGER NOT NULL DEFAULT 1,completed INTEGER NOT NULL DEFAULT 0,
         best REAL,best_step INTEGER NOT NULL DEFAULT 0,reason TEXT NOT NULL DEFAULT '',
-        touched INTEGER NOT NULL DEFAULT (unixepoch()),seen INTEGER NOT NULL DEFAULT 0);
+        touched INTEGER NOT NULL DEFAULT (unixepoch()),seen INTEGER NOT NULL DEFAULT 0,checked INTEGER NOT NULL DEFAULT 0);
+     CREATE TABLE lab_sources(experiment INTEGER, turn INTEGER, PRIMARY KEY(experiment,turn)) WITHOUT ROWID;
+     CREATE INDEX lab_origin ON lab_sources(turn);
      CREATE INDEX lab_scope ON experiments(project,id);
      CREATE INDEX lab_ready ON experiments(state,background,touched);
      CREATE INDEX lab_turn ON experiments(turn);
@@ -46,6 +51,7 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
      CREATE TRIGGER forget_lab AFTER DELETE ON experiments BEGIN
         UPDATE turns SET reply='这份实验记录已删除。'
          WHERE seq IN (SELECT initial FROM discoveries WHERE fingerprint='lab/' || old.id);
+        DELETE FROM lab_sources WHERE experiment=old.id;
         DELETE FROM lab_inputs WHERE experiment=old.id;
         DELETE FROM trials WHERE experiment=old.id;
      END;
@@ -55,6 +61,7 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
      END;
      CREATE TRIGGER forget_lab_source AFTER DELETE ON turns BEGIN
         DELETE FROM experiments WHERE turn=old.seq;
+        DELETE FROM experiments WHERE id IN (SELECT experiment FROM lab_sources WHERE turn=old.seq);
      END;
      CREATE TRIGGER forget_lab_file AFTER DELETE ON assets BEGIN
         DELETE FROM experiments WHERE id IN (SELECT experiment FROM lab_inputs WHERE asset=old.id);
@@ -66,7 +73,8 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
      CREATE TRIGGER suspend_lab_on_move AFTER UPDATE OF project,folder ON rooms
           WHEN new.project!=old.project OR new.folder!='inbox' BEGIN
         UPDATE experiments SET state='paused',reason='原对话已移动或归档',rev=rev+1,control=control+1 WHERE state IN ('queued','running')
-          AND turn IN (SELECT seq FROM turns WHERE room=old.id);
+          AND (turn IN (SELECT seq FROM turns WHERE room=old.id)
+              OR id IN (SELECT experiment FROM lab_sources WHERE turn IN (SELECT seq FROM turns WHERE room=old.id)));
      END;
      CREATE TRIGGER suspend_lab_project AFTER UPDATE OF folder ON project_state WHEN new.folder!='inbox' BEGIN
         UPDATE experiments SET state='paused',reason='项目已归档',rev=rev+1,control=control+1 WHERE state IN ('queued','running') AND project=new.project;
@@ -139,8 +147,8 @@ pub(crate) fn automatic(db: &Connection, project: i64, plan: &Value) -> Result<b
         "research/{project}/{}",
         key(plan["question"].as_str().unwrap_or_default().trim())
     );
-    Ok(db.execute("INSERT OR IGNORE INTO experiments(project,turn,key,plan,origin,background,state)
-      SELECT ?1,0,?2,?3,'auto',1,'queued'
+    Ok(db.execute("INSERT OR IGNORE INTO experiments(project,turn,key,plan,origin,background,state,checked)
+      SELECT ?1,0,?2,?3,'auto',1,'queued',(SELECT revision FROM changes_latest)
       WHERE NOT EXISTS(SELECT 1 FROM experiments WHERE project=?1 AND background=1 AND state IN ('running','queued'))",
       params![project,identity,plan.to_string()])?==1)
 }

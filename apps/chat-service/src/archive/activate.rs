@@ -15,7 +15,7 @@ fn linked(db: &Connection, source: &str, kind: &str, uid: &str) -> Result<Option
 }
 fn remember(db: &Connection, source: &str, kind: &str, uid: &str, dest: i64) -> Result<()> {
     db.execute(
-        "INSERT INTO old_links VALUES(?,?,?,?)",
+        "INSERT INTO old_links(source,kind,uid,dest) VALUES(?,?,?,?)",
         params![source, kind, uid, dest],
     )?;
     Ok(())
@@ -107,6 +107,30 @@ fn copy_thread(db: &Connection, src: &str, chat: &str, p: &str, room: i64) -> Re
     Ok(last)
 }
 
+const BRANCH_FILES: &str = "SELECT title,digest,size,chat,uid,id FROM old_branch_files WHERE source=?1
+ AND digest!='' AND ((?2!='' AND project=?2 AND chat='') OR (?3!='' AND chat=?3 AND (project=?2 OR project='')))
+ ORDER BY id";
+
+// Each id denotes an immutable revision, including the file digest, owner and node.
+// Hash the exact same ordered set used for copying, without loading file bodies.
+fn signature(db: &Connection, src: &str, p: &str, chat: &str, with_files: bool) -> Result<String> {
+    let mut hash = Sha256::new();
+    hash.update(p.as_bytes());
+    hash.update([0]);
+    let mut q=db.prepare("SELECT id FROM old_current WHERE kind='message' AND source=? AND chat=? AND selected ORDER BY ordinal,id")?;
+    for id in q.query_map([src, chat], |r| r.get::<_, i64>(0))? {
+        hash.update(id?.to_be_bytes());
+    }
+    if with_files {
+        hash.update([0]);
+        let mut q = db.prepare(BRANCH_FILES)?;
+        for id in q.query_map(params![src, p, chat], |r| r.get::<_, i64>(5))? {
+            hash.update(id?.to_be_bytes());
+        }
+    }
+    Ok(hex(&hash.finalize()))
+}
+
 fn files(
     db: &Connection,
     src: &str,
@@ -116,9 +140,7 @@ fn files(
     room: i64,
     last: i64,
 ) -> Result<usize> {
-    let mut q=db.prepare("SELECT title,digest,size,chat,uid FROM old_branch_files WHERE source=?1
- AND digest!='' AND ((?2!='' AND project=?2 AND chat='') OR (?3!='' AND chat=?3 AND (project=?2 OR project='')))
- ORDER BY id")?;
+    let mut q = db.prepare(BRANCH_FILES)?;
     let mut entries = q.query(params![src, p, chat])?;
     let mut copied = 0;
     while let Some(r) = entries.next()? {
@@ -287,6 +309,17 @@ pub(super) fn apply(db: &Connection, id: i64, action: &str, v: &Value) -> Result
     } else {
         d["project"].as_str().unwrap_or_default()
     };
+    let signature = if is_project {
+        String::new()
+    } else {
+        let sig = signature(&tx, src, p, uid, with_files)?;
+        // Preserve the copied room. Only the shortcut expires.
+        tx.execute(
+            "DELETE FROM old_links WHERE source=? AND kind=? AND uid=? AND signature!=?",
+            params![src, action, uid, sig],
+        )?;
+        sig
+    };
     let existing = linked(&tx, src, action, uid)?;
     if let Some(room) = existing
         && !is_project
@@ -309,6 +342,10 @@ pub(super) fn apply(db: &Connection, id: i64, action: &str, v: &Value) -> Result
         let id = room(&tx, dest, &title, false)?;
         let seq = copy_thread(&tx, src, uid, p, id)?;
         remember(&tx, src, action, uid, id)?;
+        tx.execute(
+            "UPDATE old_links SET signature=? WHERE source=? AND kind=? AND uid=?",
+            params![signature, src, action, uid],
+        )?;
         (id, seq, uid)
     };
     let copied = if with_files {

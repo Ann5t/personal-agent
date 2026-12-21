@@ -10,7 +10,7 @@ CREATE TABLE quota_policy(
  account TEXT PRIMARY KEY, floor INTEGER NOT NULL CHECK(floor BETWEEN 0 AND 100),revision INTEGER NOT NULL);
 CREATE TABLE quota_workers(
  key TEXT PRIMARY KEY,project INTEGER NOT NULL,rev INTEGER NOT NULL,asset INTEGER NOT NULL,
- opened INTEGER NOT NULL DEFAULT(unixepoch()));
+ opened INTEGER NOT NULL DEFAULT(unixepoch()),started INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE quota_calls(
  ticket TEXT PRIMARY KEY,owner TEXT NOT NULL,mode TEXT NOT NULL,category TEXT NOT NULL,
  bytes INTEGER NOT NULL,state TEXT NOT NULL,account TEXT NOT NULL,opened INTEGER NOT NULL,
@@ -29,6 +29,27 @@ CREATE TABLE quota_samples(
  observed INTEGER NOT NULL,ordinary INTEGER NOT NULL,
  PRIMARY KEY(ticket,bucket,label,length)) WITHOUT ROWID;
 CREATE INDEX quota_recent ON quota_samples(account,bucket,length,observed);
+-- Private, temporary checkpoints. Only verified local decisions are reusable,
+-- never actions or network results. A revision or account change invalidates them.
+CREATE TABLE review_progress(
+ project INTEGER,asset INTEGER,rev INTEGER NOT NULL,account TEXT NOT NULL,page TEXT,
+ decision TEXT NOT NULL,owner TEXT NOT NULL,started INTEGER NOT NULL,
+ PRIMARY KEY(project,asset,page)) WITHOUT ROWID;
+CREATE TRIGGER progress_revoke AFTER UPDATE OF revision,allowed ON follows BEGIN
+ DELETE FROM review_progress WHERE project=NEW.project;
+END;
+CREATE TRIGGER progress_forget AFTER DELETE ON follows BEGIN
+ DELETE FROM review_progress WHERE project=OLD.project;
+END;
+CREATE TRIGGER progress_completed AFTER UPDATE OF state ON source_tasks WHEN NEW.state NOT IN ('review','stalled') BEGIN
+ DELETE FROM review_progress WHERE asset=OLD.asset;
+END;
+CREATE TRIGGER progress_removed AFTER DELETE ON turns BEGIN
+ DELETE FROM review_progress WHERE project=(SELECT project FROM rooms WHERE id=OLD.room);
+END;
+CREATE TRIGGER progress_file AFTER DELETE ON assets BEGIN
+ DELETE FROM review_progress WHERE project=OLD.project OR asset=OLD.id;
+END;
 CREATE TABLE quota_deferred(
  project INTEGER NOT NULL,asset INTEGER NOT NULL,reason TEXT NOT NULL,
  category TEXT NOT NULL,bytes INTEGER NOT NULL,rev INTEGER NOT NULL,
@@ -38,6 +59,7 @@ CREATE TRIGGER quota_remove_file AFTER DELETE ON assets BEGIN
 END;
 CREATE TRIGGER quota_remove_project AFTER DELETE ON projects BEGIN
  DELETE FROM quota_deferred WHERE project=OLD.id;
+ DELETE FROM review_progress WHERE project=OLD.id;
 END;
 CREATE TRIGGER quota_change_grant AFTER UPDATE OF allowed ON follows BEGIN
  DELETE FROM quota_deferred WHERE project=NEW.project;

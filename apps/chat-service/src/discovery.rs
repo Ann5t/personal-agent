@@ -179,6 +179,14 @@ fn publish(db: &mut Connection, project: i64, expected: &str, out: &Value) -> Re
     {
         return Ok(false);
     }
+    tx.execute(
+        "DELETE FROM review_progress WHERE project=? AND asset=0",
+        [project],
+    )?;
+    tx.execute(
+        "DELETE FROM quota_deferred WHERE project=? AND asset=0",
+        [project],
+    )?;
     let mut changed = out["lookup"] == "pending";
     let items = out["items"].as_array().context("items")?;
     // A proposal is speculative only up to delivery. Do not turn a
@@ -186,7 +194,25 @@ fn publish(db: &mut Connection, project: i64, expected: &str, out: &Value) -> Re
     if items.is_empty()
         && let Some(plan) = out.get("experiment")
     {
-        changed |= crate::execution::lab::automatic(&tx, project, plan)?;
+        let evidence = out["evidence"]
+            .as_array()
+            .filter(|entries| !entries.is_empty())
+            .context("evidence")?;
+        if crate::execution::lab::automatic(&tx, project, plan)? {
+            let exp = tx.last_insert_rowid();
+            for entry in evidence {
+                let seq = entry[0].as_i64().context("source")?;
+                ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM history_turns h JOIN turns t ON t.seq=h.seq
+                    JOIN rooms r ON r.id=t.room WHERE h.seq=?1 AND h.project=?2 AND h.origin=h.project
+                    AND r.folder='inbox' AND h.state='complete' AND t.prompt!='' AND NOT h.stale)",
+                    [seq,project],|r|r.get::<_,bool>(0))?,"source");
+                tx.execute("INSERT OR IGNORE INTO lab_sources VALUES(?,?)", [exp, seq])?;
+            }
+            let start = out["started_at_event"].as_i64().context("start")?;
+            tx.execute("UPDATE experiments SET checked=? WHERE id=?", [start, exp])?;
+            crate::changes::automatic_ok(&tx, exp, true)?;
+            changed = true;
+        }
     }
     for item in items {
         let title = item["title"].as_str().context("title")?;
@@ -250,6 +276,11 @@ fn pass(db: &mut Connection, project: i64, worker: &str, before: &str) -> Result
     {
         return Ok(Pass::Quiet);
     }
+    let started_at_event = db.query_row(
+        "SELECT coalesce(min(started),?2) FROM review_progress WHERE project=?1 AND asset=0",
+        params![project, crate::changes::current(db)?],
+        |r| r.get::<_, i64>(0),
+    )?;
     let history = feedback::inbox(db, project)?;
     let mut command =
         Command::new(std::env::var_os("PA_DISCOVERY_PYTHON").unwrap_or_else(|| "python".into()));
@@ -285,7 +316,9 @@ fn pass(db: &mut Connection, project: i64, worker: &str, before: &str) -> Result
         return Ok(Pass::Quiet);
     }
     ensure!(output.status.success(), "discovery failed");
-    let report: Value = serde_json::from_slice(&output.stdout)?;
+    let mut report: Value = serde_json::from_slice(&output.stdout)?;
+    ensure!(report.is_object(), "report");
+    report["started_at_event"] = json!(started_at_event);
     record_usage("discovery_usage", &report["usage"]);
     if report["paused"] == "quota" {
         return Ok(Pass::Quiet);

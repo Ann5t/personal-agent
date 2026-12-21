@@ -196,10 +196,10 @@ class Writer:
             obj[k] = redact(value)
             if obj[k] != value:
                 self.skipped["redacted_fields"] += 1
-        for k in ("selected", "bytes", "order"):
+        for k in ("selected", "full_chat", "bytes", "order"):
             if k in fields:
                 x = fields[k]
-                require(isinstance(x, bool) if k == "selected" else type(x) is int and 0 <= x < 2**63,
+                require(isinstance(x, bool) if k in ("selected", "full_chat") else type(x) is int and 0 <= x < 2**63,
                         "Invalid selection, length or order")
                 obj[k] = x
         raw = encoded(obj)
@@ -237,7 +237,7 @@ class Writer:
         project = data.get("project_id") or data.get("gizmo_id") or ""
         archived = data.get("is_archived") or data.get("archived")
         self.record("chat", cid, title=title, at=created, project=project,
-                    state="archived" if archived else "active")
+                    state="archived" if archived else "active", full_chat=True)
         chosen = set()
         leaf = str(data.get("current_node") or "")
         if leaf and leaf not in mapping:

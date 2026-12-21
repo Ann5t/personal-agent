@@ -116,7 +116,8 @@ impl Session {
             params![room, v["text"].as_str()],
         )?;
         let message = tx.last_insert_rowid();
-        let plain = target.is_none() && v["op"] == "send";
+        let plain =
+            matches!(&target, None | Some(execution::remote::Target::Auto(_))) && v["op"] == "send";
         if let Some(t) = target {
             t.queue(&tx, message)?;
         }

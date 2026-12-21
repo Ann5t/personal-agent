@@ -161,7 +161,7 @@ pub fn sources(provider: &str, data: &Value) -> Result<Vec<Value>> {
         .as_array()
         .context("unexpected response")?
         .iter()
-        .take(5)
+        .take(if provider == "web" { usize::MAX } else { 5 })
     {
         let (title, url, body) = match provider {
             "github" => (

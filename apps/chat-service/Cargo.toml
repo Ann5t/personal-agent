@@ -1,6 +1,6 @@
 [package]
 name = "agent-chat-service"
-version = "0.18.0-preview.1"
+version = "0.18.0-preview.2"
 edition.workspace = true
 rust-version.workspace = true
 publish = false
@@ -18,7 +18,8 @@ anyhow.workspace = true
 reqwest.workspace = true
 zeroize.workspace = true
 rusqlite.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["arbitrary_precision"] }
+num-bigint = "0.4"
 tempfile = "3"
 base64.workspace = true
 lopdf = { version="0.40", default-features=false }

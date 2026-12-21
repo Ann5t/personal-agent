@@ -16,6 +16,8 @@ UPDATE work_items SET revision=revision+1
  WHERE id IN (SELECT item FROM work_steps WHERE ended IS NULL AND (state!='queued' OR issued IS NOT NULL));
 UPDATE work_steps SET state='interrupted',reason='服务曾中断，先核对上次进展，不会自动重跑',ended=unixepoch()
  WHERE ended IS NULL AND (state!='queued' OR issued IS NOT NULL);
+UPDATE work_steps SET state='interrupted',reason='依据已撤回或答复已过期，请取得新答复',ended=unixepoch()
+ WHERE id IN (SELECT id FROM work_obsolete);
 UPDATE public_checks SET state='unknown' WHERE state='sent';
 UPDATE public_checks SET state='withdrawn' WHERE state='approved';
 

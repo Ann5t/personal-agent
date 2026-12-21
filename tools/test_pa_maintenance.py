@@ -5,6 +5,8 @@ from pathlib import Path
 import contextlib
 import sqlite3
 import shutil
+import socket
+import time
 import tempfile
 from unittest.mock import patch
 import unittest
@@ -133,6 +135,20 @@ class Recovery(unittest.TestCase):
     def assert_cleared(self, db, *tables):
         for name in tables:
             self.assertIsNone(db.execute(f"select 1 from {name} limit 1").fetchone(), name)
+
+    def test_failed_listener_never_announces_a_ready_service(self):
+        with socket.socket() as occupied:
+            occupied.bind(("127.0.0.1", 0))
+            occupied.listen()
+            address = "127.0.0.1:" + str(occupied.getsockname()[1])
+            data = self.base / "data"
+            self.assertFalse((data / "owner.addr").exists())
+            failed = subprocess.run([self.binary, "--listen", data, address], cwd=self.root,
+                                    env=dict(HOME=str(self.root), CODEX_HOME=str(self.root), PATH=str(self.root)),
+                                    capture_output=True, timeout=10)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertTrue((data / "server.der").is_file())
+            self.assertFalse((data / "owner.addr").exists())
 
     def test_backup_is_inert_and_only_the_reviewed_directory_can_install(self):
         self.backup()
@@ -271,6 +287,59 @@ class Recovery(unittest.TestCase):
                                  "^restored-[A-F0-9]{32}$")
         with pa.database(self.path) as db:
             self.assertEqual(db.execute("select count(*) from assets").fetchone(), (5,))
+
+    def test_cancel_after_restore_returns_files_to_the_cancelling_device(self):
+        self.seed("""
+            INSERT INTO assets(id,project,room,name,kind) VALUES(1,1,1,'图纸','text');
+            INSERT INTO parts(asset,data) VALUES(1,x'41');
+            INSERT INTO drafts_owner VALUES(1,'private-phone');
+            INSERT INTO waiting(id,room,body) VALUES(1,1,'上一条');
+            INSERT INTO reply_files VALUES(1,1);
+        """)
+        self.backup()
+        pa.restore(self.snap, self.target)
+        pa.review_restore(self.base, self.target, pa.review_restore(self.base, self.target)["code"])
+        data = self.target / "data"
+        isolated = dict(HOME=str(self.root), CODEX_HOME=str(self.root), PATH=str(self.root),
+                        TMPDIR=str(self.root), LANG="C.UTF-8")
+        with contextlib.ExitStack() as stack:
+            server = stack.enter_context(subprocess.Popen(
+                [self.binary, "--serve", data], cwd=self.root, env=isolated, stdout=subprocess.DEVNULL))
+            stack.callback(lambda: server.poll() is None and server.terminate())
+            until = time.monotonic() + 15
+            while not (data / "owner.addr").exists():
+                self.assertIsNone(server.poll())
+                self.assertLess(time.monotonic(), until)
+                time.sleep(.04)
+            port, version, secret = (data / "owner.addr").read_text().split()
+            self.assertEqual(version, pa.VERSION)
+            conn = stack.enter_context(socket.create_connection(("127.0.0.1", int(port)), timeout=10))
+            conn.sendall(secret.encode())
+            self.assertEqual(conn.recv(1), b"\1")
+            stream = stack.enter_context(conn.makefile("rb"))
+
+            def send(op, **fields):
+                conn.sendall(json.dumps(dict(op=op, id=1, project=1, **fields)).encode() + b"\n")
+
+            def queue_reply():
+                for line in stream:
+                    row = json.loads(line)
+                    self.assertNotIn(row["event"], ("error", "fatal", "queue_error"))
+                    if row["event"] == "queue_item":
+                        return row
+                self.fail("No queue reply")
+
+            send("attach", device="new-device", foreground=True)
+            send("queue_view", position=0)
+            head = queue_reply()
+            self.assertEqual(head["text"], "上一条")
+            send("queue_cancel", position=0, stamp=head["stamp"], message=1)
+            self.assertEqual(queue_reply()["returned"], 1)
+        self.start(self.target)
+        with pa.database(data / pa.DB, True) as db:
+            self.assertEqual(db.execute("select * from drafts_owner").fetchall(), [(1, "new-device")])
+            self.assertEqual(db.execute("select turn from assets where id=1").fetchone(), (None,))
+            self.assert_cleared(db, "reply_files", "waiting")
 
     def test_no_stale_model_files_incomplete_imports_or_automatic_requests(self):
         history = self.base / "codex/sessions/2026/12/21"

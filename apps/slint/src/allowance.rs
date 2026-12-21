@@ -52,6 +52,12 @@ pub fn update(ui: &Chat, v: &Value) {
     ui.set_quota_revision(v["revision"].as_i64().unwrap_or_default() as i32);
     ui.set_quota_scope(v["scope"].as_str().unwrap_or_default().into());
     let reason = v["reason"].as_str().unwrap_or("余量待确认");
+    let bytes = v["check_bytes"].as_i64().unwrap_or_default();
+    let target = if bytes > 0 {
+        format!("排队中最长的核对输入为 {bytes} 字节。")
+    } else {
+        "按小型请求估算。".into()
+    };
     ui.set_quota_label(if v["ready"] == true {
         "每次跟进前重新核对可用余量".into()
     } else {
@@ -63,7 +69,7 @@ pub fn update(ui: &Chat, v: &Value) {
         .flatten()
         .map(describe)
         .collect::<Vec<_>>();
-    ui.set_quota_detail(rows.join("\n\n").into());
+    ui.set_quota_detail(format!("{target}\n{}", rows.join("\n\n")).into());
     let mut scopes = ui.get_scopes().iter().collect::<Vec<_>>();
     for row in &mut scopes {
         if !ui.get_configured() {

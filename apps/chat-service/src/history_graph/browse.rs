@@ -2,6 +2,13 @@
 //! Joining two stages leaves the model's previous account of them intact.
 use super::*;
 
+// Start at the newest owner message. Validate each node through the
+// current view, including the project and corrections, before the limit.
+pub(super) const CHOICES: &str = "SELECT c.seq,c.room,c.node,e.created
+    FROM history_events e INDEXED BY history_user_order CROSS JOIN history_current c ON c.node=e.id
+    WHERE e.kind='user' AND e.id<=?3 AND ?1>0 AND c.project=?2 AND c.kind='user'
+    AND c.split=0 AND c.correction=0 ORDER BY e.turn DESC,e.id DESC LIMIT ?4 OFFSET ?5";
+
 impl Scope {
     pub(super) fn writable(&self, db: &Connection, seq: i64) -> Result<bool> {
         Ok(db
@@ -61,12 +68,7 @@ impl Scope {
                 GROUP BY t.seq ORDER BY t.seq DESC LIMIT ?4 OFFSET ?5")?
         } else {
             ensure!(self.at == self.latest, "old source chooser");
-            db.prepare_cached(
-                "SELECT n.seq,n.room,n.node,n.created FROM history_current c
-                JOIN history_nodes n ON n.node=c.node WHERE c.project=?2 AND c.kind='user'
-                AND c.split=0 AND c.correction=0 AND (?1>0 AND n.node<=?3)
-                ORDER BY n.seq DESC LIMIT ?4 OFFSET ?5",
-            )?
+            db.prepare_cached(CHOICES)?
         };
         let mut rows = q.query([self.room, self.project, self.at, PAGE + 1, after])?;
         let mut items = vec![];

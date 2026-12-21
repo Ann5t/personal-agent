@@ -6,7 +6,7 @@ mod gateway;
 mod lookup;
 mod model;
 mod records;
-pub(crate) use records::bind as bind_source;
+pub(crate) use records::{bind as bind_source, notice_link};
 mod review;
 mod study;
 pub(crate) use study::spec as guide_spec;
@@ -29,6 +29,7 @@ pub use lookup::{Worker, from_watch};
 #[cfg(test)]
 use lookup::{authorize, run};
 pub use model::{RULES, call, spec};
+#[cfg(test)]
 use review::page;
 pub use review::{command, context, summary};
 

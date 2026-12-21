@@ -194,14 +194,6 @@ pub fn read(db: &Connection, room: i64, current: i64, args: &Value) -> Result<Ve
                 }
             }
             crate::changes::annotate(&tx, current, id, this_room, &mut item)?;
-            if tx
-                .prepare_cached("SELECT EXISTS(SELECT 1 FROM change_steps WHERE turn=? AND late)")?
-                .query_row([id], |r| r.get::<_, bool>(0))?
-            {
-                item["warning"] = json!(
-                    "Produced against an earlier revision. The answer is not the current decision."
-                );
-            }
             used.push(id);
             items.push(item);
         }

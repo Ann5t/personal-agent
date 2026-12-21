@@ -61,7 +61,7 @@ export component FindingPanel inherits Rectangle {
                             go=>{root.choose("watch","");}
                         }
                         if root.item.can-assign:Tool {wide:true;label:"现在交办";go=>{root.specify();}}
-                        if !root.item.manual && root.item.normal && !root.item.stopping:Tool {
+                        if !root.item.manual && root.item.normal && !root.item.stopping && (!root.item.issued || root.item.allowed):Tool {
                             label:"交回空闲跟进，保留关注";wide:true;selected:true;go=>{root.choose("return","");}
                         }
                         if root.item.watching && !root.item.stopping:Tool {
@@ -74,7 +74,7 @@ export component FindingPanel inherits Rectangle {
                             label:"停止任务";wide:true;go=>{root.choose("stop","");}
                         }
                         if !root.item.manual && !root.item.allowed:Text {
-                            text:"跟进范围尚未开放。关注会保留，开放前不会自动调查。";
+                            text:root.item.normal && root.item.issued?"跟进范围已关闭，这一步已发出，仍按原交办等待结果。你可以停止这一步。":"跟进范围尚未开放。关注会保留，开放前不会自动调查。";
                             color:Ink.dim;font-size:13px;wrap:word-wrap;
                         }
                     }

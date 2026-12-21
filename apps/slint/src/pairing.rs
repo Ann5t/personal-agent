@@ -6,9 +6,9 @@ const INVALID_INVITE: &str = "邀请不完整，请重新打开邀请文件或�
 const INVALID_CODE: &str = "连接码应为 11 位数字。";
 #[path = "../../pair_endpoint.rs"]
 mod address;
-use address::{endpoint, normalize, INVALID_ADDRESS};
 #[cfg(test)]
 use address::INVALID_PORT;
+use address::{INVALID_ADDRESS, endpoint, normalize};
 
 enum Grant<'a> {
     Code(String),
@@ -68,7 +68,11 @@ pub(super) fn local_endpoint(raw: &str) -> bool {
 /// are checked separately so a same-machine desktop connection still works.
 pub(super) fn invite_endpoint(raw: &str) -> Result<String, &'static str> {
     let address = endpoint(raw).map_err(|why| {
-        if why == INVALID_ADDRESS { "请用冒号分隔地址和端口，如 192.168.1.20:38126。" } else { why }
+        if why == INVALID_ADDRESS {
+            "请用冒号分隔地址和端口，如 192.168.1.20:38126。"
+        } else {
+            why
+        }
     })?;
     if local_endpoint(&address) {
         return Err("请填写新设备能访问的地址，本机地址不能直接用于另一台设备。");
@@ -119,8 +123,15 @@ mod tests {
 
     #[test]
     fn distinguish_host_only_invites_from_device_addresses() {
-        assert_eq!(invite_endpoint(" １９２。１６８．１。２０：３８１２６ ").unwrap(), "192.168.1.20:38126");
-        assert!(invite_endpoint("10.0.2.2;39437").unwrap_err().contains("冒号"));
+        assert_eq!(
+            invite_endpoint(" １９２。１６８．１。２０：３８１２６ ").unwrap(),
+            "192.168.1.20:38126"
+        );
+        assert!(
+            invite_endpoint("10.0.2.2;39437")
+                .unwrap_err()
+                .contains("冒号")
+        );
         assert_eq!(invite_endpoint("host:99999").unwrap_err(), INVALID_PORT);
         for local in [
             "127.0.0.1:3",
@@ -233,6 +244,43 @@ mod layout_tests {
                 ("activate".to_string(), 7, "32".to_string())
             ]
         );
+    }
+    #[test]
+    fn only_the_requested_result_can_overlay_an_unrelated_or_blank_room() {
+        let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(win))).unwrap();
+        let ui = crate::platform::open().unwrap();
+        let mut inbox = crate::attention::Inbox::default();
+        for active in [0, 4] {
+            ui.set_active(active);
+            ui.set_requested_result_room(8);
+            ui.set_requested_result_id("27".into());
+            let reply = |s| {
+                serde_json::json!({"event":"result_detail","room":8,"seq":s,
+                "detail":{"room":8,"seq":s,"text":"目标回复","unread":true}})
+            };
+            inbox.receive_result(&ui, &reply(26));
+            assert_eq!(ui.get_result_room(), 0);
+            inbox.receive_result(&ui, &reply(27));
+            assert_eq!(ui.get_result_room(), 8);
+            assert_eq!(ui.get_active(), active);
+            assert_eq!(ui.get_result_body(), "目标回复");
+            inbox.disconnected();
+            inbox.index(
+                &ui,
+                &serde_json::json!({"capabilities":{"result_pages":1},
+                "open_result":{"room":8,"seq":27,"available":true,"unread":false}}),
+            );
+            assert_eq!(ui.get_result_room(), 8);
+            assert!(ui.invoke_back());
+            inbox.receive_result(&ui, &reply(27));
+            assert_eq!(ui.get_result_room(), 0);
+            ui.set_requested_result_room(8);
+            crate::attention::cancel_request(&ui);
+            inbox.receive_result(&ui, &reply(27));
+            assert_eq!(ui.get_result_room(), 0);
+            assert_eq!(ui.get_active(), active);
+        }
     }
     #[test]
     fn an_ordinary_alert_replaces_a_result_overlay() {
@@ -552,6 +600,31 @@ mod layout_tests {
     }
 
     #[test]
+    fn revising_a_bad_study_page_clears_only_the_page_warning() {
+        let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(win))).unwrap();
+        let ui = crate::platform::open().unwrap();
+        crate::routes::install(&ui);
+        ui.set_route_page(crate::RoutePage {
+            opened: true,
+            focus: 4,
+            notice: "已保存".into(),
+            selected: crate::RouteCard {
+                study: true,
+                enter_page: true,
+                limit: 111,
+                order: 4,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        ui.invoke_route_action("study-page/999".into(), 4, 0);
+        assert!(ui.get_route_page().page_error.contains("111"));
+        ui.invoke_route_action("edit-page".into(), 4, 0);
+        assert!(ui.get_route_page().page_error.is_empty());
+        assert_eq!(ui.get_route_page().notice, "已保存");
+    }
+    #[test]
     fn mobile_study_keyboard_stays_numeric_in_landscape() {
         check_overlay_keyboard(true);
     }
@@ -594,7 +667,9 @@ mod layout_tests {
             folder: "inbox".into(),
             ..Default::default()
         };
-        ui.set_rooms(slint::ModelRc::new(slint::VecModel::from(vec![project.clone()])));
+        ui.set_rooms(slint::ModelRc::new(slint::VecModel::from(vec![
+            project.clone(),
+        ])));
         ui.set_active_project(project);
         ui.set_project(2);
         ui.show().unwrap();

@@ -18,7 +18,7 @@ fn sample() -> Result<(tempfile::TempDir, Store, i64)> {
     Ok((temp, s, result["id"].as_i64().unwrap()))
 }
 
-fn definition() -> Value {
+pub(crate) fn definition() -> Value {
     json!({"action":"offer","name":"首次使用通知","when":"新安装后收不到消息时",
         "signals":["通知","收不到",".apk","Android","adb install"],"principle":"安装与许可是两个状态",
         "steps":["在新安装状态检查入口","拒绝后从设置重试","远端触发并核对送达位置"],
@@ -428,8 +428,31 @@ fn project_hints_require_matched_holdouts_real_feedback_and_the_exact_review() -
     };
     let first = exam(&s, 1)?;
     assert!(choose(&s, "broaden", 1, first).is_err());
+    s.db.execute("UPDATE change_steps SET late=1 WHERE turn=?", [turn])?;
+    assert!(choose(&s, "good", 1, turn).is_err());
+    s.db.execute("UPDATE change_steps SET late=0 WHERE turn=?", [turn])?;
     choose(&s, "good", 1, turn)?;
     let second = exam(&s, 2)?;
+    s.db.execute("UPDATE change_steps SET late=1 WHERE turn=?", [turn])?;
+    let historical = exams::evidence(&s.db, id)?;
+    assert_eq!(historical["qualified"], true);
+    assert_eq!(historical["feedback"], false);
+    assert!(choose(&s, "broaden", 2, second).is_err());
+    let mut panel = json!({"notes":[{"id":id,"document":{"kind":"method"}}]});
+    attach(&s.db, &mut panel)?;
+    assert_eq!(
+        panel["notes"][0]["method"]["attempts"][0]["historical"],
+        true
+    );
+    s.db.execute("UPDATE change_steps SET late=0 WHERE turn=?", [turn])?;
+    s.db.execute("INSERT INTO local_context VALUES(?)", [room])?;
+    assert!(choose(&s, "broaden", 2, second).is_err());
+    attach(&s.db, &mut panel)?;
+    let meta = &panel["notes"][0]["method"];
+    assert_eq!(meta["localOnly"], true);
+    assert_eq!(meta["policy"], "trial");
+    assert_eq!(meta["exam"]["eligible"], false);
+    s.db.execute("DELETE FROM local_context WHERE room=?", [room])?;
     assert!(choose(&s, "broaden", 2, first).is_err());
     choose(&s, "broaden", 2, second)?;
     s.manage("open", 0, "")?;

@@ -24,7 +24,7 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
  CREATE TABLE old_packs(
  id INTEGER PRIMARY KEY AUTOINCREMENT,device TEXT NOT NULL,sha TEXT NOT NULL,
  phase TEXT NOT NULL DEFAULT 'parts', source TEXT NOT NULL DEFAULT '',
- label TEXT NOT NULL DEFAULT '', report TEXT NOT NULL DEFAULT '{}',
+ label TEXT NOT NULL DEFAULT '', records TEXT NOT NULL DEFAULT '', report TEXT NOT NULL DEFAULT '{}',
  UNIQUE(device,sha));
  CREATE INDEX old_states ON old_packs(source,phase);
  CREATE TABLE old_parts(pack INTEGER,idx INTEGER PRIMARY KEY,data BLOB NOT NULL);
@@ -45,8 +45,13 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
  CREATE INDEX old_project ON old_data(source,project,kind);
  CREATE INDEX old_latest ON old_data(source,kind,uid,id);
  CREATE INDEX old_records ON old_data(kind,id);
+ -- A known revision can be chosen again. Keep review choices independent of storage order.
+ CREATE TABLE old_incoming(pack INTEGER,kind TEXT,uid TEXT,record INTEGER NOT NULL,full_chat INTEGER NOT NULL,
+ PRIMARY KEY(pack,kind,uid)) WITHOUT ROWID;
+ CREATE TABLE old_heads(id INTEGER PRIMARY KEY, selected INTEGER NOT NULL);
+ CREATE TRIGGER old_drop_head AFTER DELETE ON old_data BEGIN DELETE FROM old_heads WHERE id=old.id; END;
  CREATE TABLE old_removed(source TEXT,kind TEXT,uid TEXT,PRIMARY KEY(source,kind,uid)) WITHOUT ROWID;
- CREATE TABLE old_links(source TEXT,kind TEXT,uid TEXT,dest INTEGER NOT NULL,
+ CREATE TABLE old_links(source TEXT,kind TEXT,uid TEXT,dest INTEGER NOT NULL,signature TEXT NOT NULL DEFAULT '',
  PRIMARY KEY(source,kind,uid)) WITHOUT ROWID;
  CREATE INDEX old_destinations ON old_links(kind,dest);
  CREATE TABLE old_copies(asset INTEGER PRIMARY KEY, source TEXT NOT NULL,uid TEXT NOT NULL);
@@ -64,14 +69,16 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
  DELETE FROM old_links WHERE kind='project' AND dest=old.id;
  END;
  CREATE TRIGGER old_clear AFTER DELETE ON old_packs BEGIN
+ DELETE FROM old_incoming WHERE pack=old.id;
  DELETE FROM old_data WHERE pack=old.id;
  DELETE FROM old_parts WHERE pack=old.id;
  END;
  CREATE VIEW old_history AS
  SELECT d.*,p.label FROM old_data d JOIN old_packs p ON p.id=d.pack WHERE p.phase='ready';
  CREATE VIEW old_current AS
- SELECT h.* FROM old_history h WHERE NOT EXISTS (
- SELECT 1 FROM old_history n WHERE n.source=h.source AND n.kind=h.kind AND n.uid=h.uid AND n.id>h.id);
+ SELECT h.id,h.pack,h.source,h.kind,h.uid,h.revision,h.project,h.chat,h.ordinal,c.selected,
+ h.title,h.body,h.stamp,h.role,h.state,h.node,h.parent,h.original,h.digest,h.size,h.hint,h.label
+ FROM old_history h JOIN old_heads c ON c.id=h.id;
  CREATE VIEW old_branch_files AS
  SELECT f.* FROM old_current f WHERE f.kind='file' AND
  (f.chat='' OR f.node='' OR EXISTS(SELECT 1 FROM old_current m WHERE m.source=f.source
@@ -85,6 +92,7 @@ pub(super) fn recover(db: &Connection) -> Result<()> {
     db.execute_batch(
         "
  -- A process interruption is resumable from the acknowledged input.
+ DELETE FROM old_incoming WHERE pack IN (SELECT id FROM old_packs WHERE phase='read');
  DELETE FROM old_data WHERE pack IN (SELECT id FROM old_packs WHERE phase='read');
  UPDATE old_packs SET phase='parts',source='',label='',report='{}' WHERE phase='read';
  ",
@@ -157,17 +165,42 @@ fn status(db: &Connection, device: &str, id: i64) -> Result<Value> {
 
 fn approved(db: &Connection, device: &str, id: i64) -> Result<Value> {
     let tx = db.unchecked_transaction()?;
-    // Keep earlier local conversations, but do not reopen one as if it still
-    // contained the selected branch. Duplicate rows never reach this pack.
-    tx.execute(
-        "DELETE FROM old_links WHERE kind IN ('chat','with')
-         AND source=(SELECT source FROM old_packs WHERE id=?1 AND device=?2 AND phase='review')
-         AND uid IN (SELECT d.chat FROM old_data d WHERE d.pack=?1 AND d.kind='message'
-           AND (d.selected OR EXISTS(SELECT 1 FROM old_current m WHERE m.source=d.source
-             AND m.kind='message' AND m.uid=d.uid AND m.selected)))",
-        params![id, device],
-    )?;
     ensure!(tx.execute("UPDATE old_packs SET phase='ready' WHERE id=? AND device=? AND phase IN ('review','ready')",params![id,device])?==1,"pending");
+    // Replaying a previously approved bundle from another device must not roll
+    // back later edits. An incremental inventory never revives a duplicate.
+    tx.execute("DELETE FROM old_incoming WHERE pack=?1 AND record IN (
+        SELECT d.id FROM old_data d JOIN old_incoming i ON i.record=d.id
+        WHERE i.pack=?1 AND NOT i.full_chat AND d.pack!=?1 AND NOT (d.kind='message' AND EXISTS(
+          SELECT 1 FROM old_incoming c WHERE c.pack=?1 AND c.kind='chat' AND c.uid=d.chat AND c.full_chat)))",
+        [id])?;
+    tx.execute(
+        "DELETE FROM old_incoming WHERE pack=?1 AND EXISTS(
+        SELECT 1 FROM old_packs a JOIN old_packs b ON a.source=b.source AND a.records=b.records
+        WHERE a.id=?1 AND b.id!=?1 AND b.phase='ready')",
+        [id],
+    )?;
+    // A complete conversation replaces its selected path, not its history. Incremental
+    // inventories have no full_chat marker and affect only named records.
+    tx.execute(
+        "UPDATE old_heads SET selected=0 WHERE id IN (
+      SELECT m.id FROM old_incoming i JOIN old_data c ON c.id=i.record
+      JOIN old_data m ON m.source=c.source AND m.kind='message' AND m.chat=c.uid
+      WHERE i.pack=? AND i.full_chat)",
+        [id],
+    )?;
+    tx.execute(
+        "DELETE FROM old_heads WHERE id IN (
+      SELECT prev.id FROM old_incoming i JOIN old_data d ON d.id=i.record
+      JOIN old_data prev ON prev.source=d.source AND prev.kind=d.kind AND prev.uid=d.uid
+      WHERE i.pack=?)",
+        [id],
+    )?;
+    tx.execute(
+        "INSERT INTO old_heads SELECT d.id,d.selected FROM old_incoming i
+        JOIN old_data d ON d.id=i.record WHERE i.pack=?",
+        [id],
+    )?;
+    tx.execute("DELETE FROM old_incoming WHERE pack=?", [id])?;
     tx.commit()?;
     status(db, device, id)
 }
@@ -214,7 +247,8 @@ impl Session {
             let joined = self.archive_job.take().unwrap().join();
             let db = &self.db.db;
             db.execute_batch(
-                "DELETE FROM old_data WHERE pack IN (SELECT id FROM old_packs WHERE phase='read');
+                "DELETE FROM old_incoming WHERE pack IN (SELECT id FROM old_packs WHERE phase='read');
+ DELETE FROM old_data WHERE pack IN (SELECT id FROM old_packs WHERE phase='read');
     UPDATE old_packs SET phase='parts',source='',label='',report='{}' WHERE phase='read';",
             )?;
             if let Ok(id) = joined

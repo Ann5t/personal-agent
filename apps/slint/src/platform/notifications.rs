@@ -2,6 +2,16 @@
 //! A partial event without the room list is not a reason to clear it.
 use serde_json::Value;
 
+#[cfg(any(target_os = "android", test))]
+pub(super) fn retired_result(index: &Value, room: i64, sequence: i64) -> bool {
+    let state = &index["result_notice"];
+    index["rooms"].is_array()
+        && room > 0
+        && sequence > 0
+        && state["room"] == room
+        && state["seq"] == sequence
+        && state["unread"] == false
+}
 pub(super) fn retired(index: &Value, sequence: i64) -> bool {
     if index["result_notice"]["seq"] == sequence && index["rooms"].is_array() {
         return sequence > 0 && index["result_notice"]["unread"] == false;
@@ -70,6 +80,18 @@ mod tests {
         assert!(retired(&feed, 7));
         feed["rooms"][0]["folder"] = json!("trash");
         assert!(retired(&feed, 4));
+    }
+
+    #[test]
+    fn an_unexpanded_or_unrelated_page_does_not_retract_an_android_result() {
+        let mut index = json!({"rooms":[{"id":6,"folder":"inbox","result_unread":9}]});
+        assert!(!retired_result(&index, 6, 12));
+        index["result_notice"] = json!({"room":8,"seq":12,"unread":false});
+        assert!(!retired_result(&index, 6, 12));
+        index["result_notice"] = json!({"room":6,"seq":12,"unread":true});
+        assert!(!retired_result(&index, 6, 12));
+        index["result_notice"]["unread"] = json!(false);
+        assert!(retired_result(&index, 6, 12));
     }
 
     #[test]

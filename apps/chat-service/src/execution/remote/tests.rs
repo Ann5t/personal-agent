@@ -689,3 +689,48 @@ fn selected_host_persists_on_the_queue_and_stale_versions_never_dispatch() -> Re
     ));
     Ok(())
 }
+
+#[test]
+fn idle_targets_skip_finished_history_and_respect_binding_changes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let s = Store::open(dir.path())?;
+    let db = &s.db;
+    let hub = Registry::default();
+    assert!(register(db, "desk", "实验室", "x86_64", "1")?);
+    let steps = || -> Result<i32> {
+        let mut q = db.prepare(Registry::TARGETS)?;
+        assert!(q.query([])?.next()?.is_some());
+        Ok(q.get_status(rusqlite::StatementStatus::VmStep))
+    };
+    let small = steps()?;
+    db.execute(
+        "WITH RECURSIVE many(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM many WHERE i<5000)
+        INSERT INTO calculations(turn,request,program,file_name,state)
+        SELECT i,'one','','','complete' FROM many",
+        [],
+    )?;
+    let large = steps()?;
+    assert!(large < small + 20, "steps {small} -> {large}");
+    let plan = db
+        .prepare(&format!("EXPLAIN QUERY PLAN {}", Registry::TARGETS))?
+        .query_map([], |r| r.get::<_, String>(3))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert!(
+        plan.iter().any(|l| l.contains("running_calculations")),
+        "{plan:?}"
+    );
+    assert!(hub.targets(db)?[0]["active_turn"].is_null());
+    db.execute("UPDATE calculations SET state='running' WHERE id=256", [])?;
+    assert!(hub.targets(db)?[0]["active_turn"].is_null());
+    db.execute(
+        "INSERT INTO run_routes VALUES(256,'desk','','x86_64','','',?)",
+        [stamp(db, "desk")?],
+    )?;
+    assert_eq!(hub.targets(db)?[0]["active_turn"], 256);
+    db.execute(
+        "UPDATE executor_bindings SET stamp='another' WHERE device='desk'",
+        [],
+    )?;
+    assert!(hub.targets(db)?[0]["active_turn"].is_null());
+    Ok(())
+}

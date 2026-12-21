@@ -26,7 +26,7 @@ pub fn status(db: &Connection, room: i64) -> Result<Value> {
 pub(super) fn statuses(db: &Connection, room: Option<i64>) -> Result<HashMap<i64, Value>> {
     let mut q=db.prepare_cached("SELECT w.id,w.revision,w.watching,w.project,w.source,
       s.id,s.state,s.mode,substr(s.scope,1,160),s.ended,s.reason,
-      EXISTS(SELECT 1 FROM follows f WHERE f.project=w.project AND f.allowed=1), w.room
+      EXISTS(SELECT 1 FROM follows f WHERE f.project=w.project AND f.allowed=1), w.room, s.issued IS NOT NULL,s.output IS NOT NULL
       FROM work_visible w
       LEFT JOIN work_steps s ON s.id=(SELECT id FROM work_steps WHERE item=w.id ORDER BY id DESC LIMIT 1)
       WHERE w.room IN (SELECT ?1 WHERE ?1 IS NOT NULL UNION ALL SELECT room FROM discoveries WHERE ?1 IS NULL)
@@ -43,10 +43,19 @@ pub(super) fn statuses(db: &Connection, room: Option<i64>) -> Result<HashMap<i64
          "project":r.get::<_,i64>(3)?,"source":r.get::<_,i64>(4)?,
          "step":r.get::<_,Option<i64>>(5)?.unwrap_or(0),"state":r.get::<_,Option<String>>(6)?.unwrap_or_default(),
          "mode":r.get::<_,Option<String>>(7)?.unwrap_or_default(),"scope":r.get::<_,Option<String>>(8)?.unwrap_or_default(),
-         "ended":r.get::<_,Option<i64>>(9)?,"reason":r.get::<_,Option<String>>(10)?.unwrap_or_default(),"allowed":r.get::<_,bool>(11)?});
+         "ended":r.get::<_,Option<i64>>(9)?,"reason":r.get::<_,Option<String>>(10)?.unwrap_or_default(),"allowed":r.get::<_,bool>(11)?,"issued":r.get::<_,bool>(13)?,"has_result":r.get::<_,bool>(14)?});
         map.insert(room, label(v));
     }
     Ok(map)
+}
+
+fn can_inspect(db: &Connection, source: i64) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM work_blocked WHERE turn=?1)
+        AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=?1)",
+        [source],
+        |r| r.get(0),
+    )?)
 }
 
 fn label(mut v: Value) -> Value {
@@ -60,6 +69,9 @@ fn label(mut v: Value) -> Value {
         "stopping" => "正在停止，保留已完成的工作".to_string(),
         "returning" => "已交回，等在途结果，不会重发".to_string(),
         "running" if normal => format!("正在交办 · {scope}"),
+        "queued" if !normal && v["reason"].as_str().is_some_and(|r| !r.is_empty()) => {
+            v["reason"].as_str().unwrap().to_owned()
+        }
         "queued" if normal => format!("已交办，待处理 · {scope}"),
         "running" => "正在用余量跟进".into(),
         "done" | "partial" => v["reason"].as_str().unwrap_or_default().to_owned(),
@@ -171,6 +183,13 @@ fn change(tx: &Connection, c: &Change<'_>) -> Result<bool> {
         }
         "assign" => {
             ensure!(current.is_none() || !normal && !sent, "busy");
+            let source = tx.query_row("SELECT source FROM work_items WHERE id=?", [item], |r| {
+                r.get::<_, i64>(0)
+            })?;
+            ensure!(
+                can_inspect(tx, source)? && crate::changes::check(tx, source, false)?,
+                "changed"
+            );
             if let Some(id) = current {
                 stop(tx, id, false)?;
             }
@@ -192,8 +211,11 @@ fn change(tx: &Connection, c: &Change<'_>) -> Result<bool> {
                 active.as_ref().is_some_and(|r| r.2 != "stopping"),
                 "stopped"
             );
+            // Without follow access a conversion would silently invalidate an
+            // already issued reply. Leave the original assignment untouched.
+            ensure!(!sent || tx.query_row("SELECT EXISTS(SELECT 1 FROM work_items w JOIN follows f ON f.project=w.project WHERE w.id=? AND f.allowed)",[item],|r|r.get::<_,bool>(0))?,"closed");
             watch = true;
-            tx.execute("UPDATE work_steps SET mode='spare',device=?,state=CASE WHEN issued IS NULL THEN 'queued' ELSE 'returning' END,
+            tx.execute("UPDATE work_steps SET mode='spare',device=CASE WHEN issued IS NULL THEN ? ELSE device END,state=CASE WHEN issued IS NULL THEN 'queued' ELSE 'returning' END,
               attempt=attempt+(issued IS NULL) WHERE id=?",params![device,step])?;
         }
         _ => bail!("stale step"),
@@ -235,8 +257,15 @@ impl Session {
         if v["manual"] == true {
             let ok = manual(&self.db, room, v).is_ok();
             let latest = inspection(&self.db.db, room)?;
+            let retry = !ok
+                && v["action"] == "stop"
+                && room != self.db.active
+                && latest["active"] == true
+                && latest["source"] == v["source"]
+                && latest["step"] == v["step"]
+                && latest["item"] == v["item"];
             self.notify(
-                json!({"event":"work_ack","room":room,"key":v["key"],"ok":ok,"work":latest}),
+                json!({"event":"work_ack","room":room,"key":v["key"],"ok":ok,"work":latest,"retry_here":retry}),
             )?;
             self.updated.push(room);
             return Ok(());
@@ -257,14 +286,19 @@ impl Session {
             [room],
             |r| r.get(0),
         )?;
-        let ok = finding && change(&tx, &c).is_ok();
+        let outcome = finding.then(|| change(&tx, &c));
+        let closed = matches!(&outcome,Some(Err(e)) if e.to_string()=="closed");
+        let ok = matches!(outcome, Some(Ok(_)));
         if ok {
             tx.commit()?
         } else {
             tx.rollback()?
         }
         let latest = status(&self.db.db, room)?;
-        self.notify(json!({"event":"work_ack","room":room,"key":v["key"],"ok":ok,"work":latest}))?;
+        self.notify(
+            json!({"event":"work_ack","room":room,"key":v["key"],"ok":ok,"work":latest,
+            "notice": if closed {speech::CLOSED} else {""}}),
+        )?;
         self.updated.push(room);
         Ok(())
     }

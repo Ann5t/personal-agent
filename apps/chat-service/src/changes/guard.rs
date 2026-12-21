@@ -2,7 +2,7 @@
 //! put a step on hold. A guess can never clear an existing hold or add scope.
 use super::*;
 
-pub(super) fn current(db: &Connection) -> Result<i64> {
+pub(crate) fn current(db: &Connection) -> Result<i64> {
     Ok(db
         .prepare_cached("SELECT revision FROM changes_latest")?
         .query_row([], |r| r.get(0))?)
@@ -193,6 +193,8 @@ fn clause_impact(task: &str, m: &str, raw: &str, topic: &str) -> Option<&'static
             "所有工作",
             "全部工作",
             "所有任务",
+            "所有实验",
+            "全部实验",
             "全部任务",
             "everything",
             "all tasks",
@@ -269,10 +271,11 @@ fn evaluate(
             }
             let live = db
                 .prepare_cached(
-                    "SELECT EXISTS(SELECT 1 FROM history_current n WHERE n.revision=?1
-                AND (n.split OR n.correction!=0 OR n.adopted))",
+                    "SELECT EXISTS(SELECT 1 FROM history_reviews r JOIN history_current n
+                 ON n.node=r.node AND n.revision=r.id WHERE r.id=?1
+                 AND (n.split OR n.correction!=0 OR (n.adopted AND NOT (n.seq=?2 AND n.kind='proposal'))))",
                 )?
-                .query_row([e.reference], |r| r.get::<_, bool>(0))?;
+                .query_row([e.reference,turn], |r| r.get::<_, bool>(0))?;
             Ok(live.then_some("revised"))
         }
         "selection" if (e.room == 0 || e.room == room) && new_file(db, turn, e.reference)? => {
@@ -385,6 +388,13 @@ fn refresh_once(db: &Connection, seen: &mut i64) -> Result<Vec<i64>> {
         let steps = stmt
             .query_map([latest], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut automatic=tx.prepare_cached("SELECT id FROM experiments WHERE turn=0 AND state IN ('queued','running') AND checked<?")?;
+        let experiments = automatic
+            .query_map([latest], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for id in experiments {
+            automatic_ok(&tx, id, true)?;
+        }
         for (turn, room) in steps {
             if advance(&tx, turn, latest)? {
                 list.push(room)
@@ -416,4 +426,50 @@ pub fn allowed(db: &Connection, turn: i64, critical: bool) -> Result<bool> {
        (a.stale OR EXISTS(SELECT 1 FROM change_holds h WHERE h.turn=a.turn AND (h.level!='uncertain' OR ?2))))")?
        .query_row(params![turn,critical],|r|r.get::<_,bool>(0))?;
     Ok(!held && !scan(db, turn, current(db)?, Some(critical))?)
+}
+
+// Automatic trials have no chat turn. Track each experiment independently so
+// that neither its project nor its evidence can leak to another turn=0 plan.
+pub(crate) fn automatic_ok(db: &Connection, experiment: i64, save: bool) -> Result<bool> {
+    let to = current(db)?;
+    let source=db.prepare_cached("SELECT checked,project,coalesce(json_extract(plan,'$.title'),'')||' '||coalesce(json_extract(plan,'$.question'),'')
+        FROM experiments WHERE id=? AND turn=0 AND checked<? AND state IN ('queued','running','paused')")?
+        .query_row([experiment,to], |r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?))).optional()?;
+    let Some((from, project, title)) = source else {
+        return Ok(true);
+    };
+    let mut q=db.prepare_cached("SELECT event,source,kind,ref,room FROM change_stream
+       WHERE project=?1 AND event>?2 AND event<=?3 AND
+        (kind IN ('message','queued') OR (kind IN ('review','preference') AND EXISTS(
+          SELECT 1 FROM lab_sources s WHERE s.experiment=?4 AND s.turn=change_stream.source))) ORDER BY event")?;
+    let mut events = q.query([project, from, to, experiment])?;
+    let mut ok = true;
+    while let Some(r) = events.next()? {
+        let e = Event {
+            id: r.get(0)?,
+            source: r.get(1)?,
+            kind: r.get(2)?,
+            reference: r.get(3)?,
+            room: r.get(4)?,
+        };
+        // A queued instruction has source=0. Give it a distinct consumer.
+        let consumer = if e.kind == "review" {
+            e.source
+        } else {
+            -experiment
+        };
+        let level = evaluate(db, consumer, 0, &title, &e, false)?;
+        if matches!(level, Some("hold" | "revised" | "question")) || e.kind == "preference" {
+            ok = false;
+            break;
+        }
+    }
+    if save {
+        db.prepare_cached("UPDATE experiments SET checked=? WHERE id=? AND checked=?")?
+            .execute([to, experiment, from])?;
+        if !ok {
+            db.execute("UPDATE experiments SET state='paused',reason='项目要求或实验依据有变动，请核对后再继续',control=control+1,rev=rev+1 WHERE id=?",[experiment])?;
+        }
+    }
+    Ok(ok)
 }

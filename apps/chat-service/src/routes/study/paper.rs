@@ -123,8 +123,10 @@ impl Layout {
     // clip a passage, including long identifiers and text without word breaks.
     fn paragraph(&mut self, mode: &str, body: &str, anchor: Option<Anchor>) -> Result<()> {
         // Match held questions before wrapping and escaping change the printed text.
-        self.visible.push_str(&normalized(body));
-        self.visible.push('\n');
+        if anchor.is_none() {
+            self.visible.push_str(&normalized(body));
+            self.visible.push('\n');
+        }
         let mut empty = false;
         for line in body.trim_matches(['\r', '\n']).lines() {
             let clean = line
@@ -159,6 +161,12 @@ impl Layout {
     }
 
     fn add(&mut self, s: &Source) -> Result<()> {
+        // Index chunks are not question boundaries. Keep each original whole,
+        // with headings and generated notes in separate searchable sections.
+        for p in &s.passages {
+            self.visible.push_str(&normalized(&p.body));
+        }
+        self.visible.push('\n');
         let mut page = -1;
         for p in &s.passages {
             let at = if p.page > 0 {
@@ -258,7 +266,7 @@ pub(super) fn render(
         if s.missing > 0 {
             plan.paragraph(
                 "hint",
-                &format!("有 {} 页未取得正文，须另带原件。", s.missing),
+                r["gap"].as_str().context("missing page details")?,
                 None,
             )?;
         }

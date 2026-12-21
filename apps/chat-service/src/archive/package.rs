@@ -16,6 +16,7 @@ pub(super) fn run(path: &Path, id: i64) {
     if let Err(err) = read(&db, id) {
         let failed = || -> Result<()> {
             let tx = db.unchecked_transaction()?;
+            tx.execute("DELETE FROM old_incoming WHERE pack=?", [id])?;
             tx.execute("DELETE FROM old_data WHERE pack=?", [id])?;
             let hint = match err.to_string().as_str() {
                 "pending" => "同一来源有一份待核对的迁入包。请先完成或取消它。",
@@ -193,6 +194,9 @@ impl Stats {
         let n=db.prepare_cached("INSERT OR IGNORE INTO old_data
   (pack,source,kind,uid,revision,project,chat,ordinal,selected,title,body,stamp,role,state,node,parent,original,digest,size,hint)
   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?.execute(params![id,src,kind,uid,rev,project,chat,ordinal,selected,title,body,field("at")?,role,field("state")?,field("node")?,field("parent")?,field("source_id")?,digest,size as i64,clue])?;
+        db.prepare_cached("INSERT OR REPLACE INTO old_incoming(pack,kind,uid,record,full_chat)
+          SELECT ?1,kind,uid,id,?6 FROM old_data WHERE source=?2 AND kind=?3 AND uid=?4 AND revision=?5")?
+          .execute(params![id,src,kind,uid,rev,kind=="chat" && row["full_chat"]==true])?;
         if n == 0 {
             self.duplicates += 1
         } else {
@@ -319,6 +323,7 @@ fn read(db: &Connection, id: i64) -> Result<()> {
     let account = label(&meta, "account")?;
     let src = sha(json!([provider, account]).to_string().as_bytes());
     let name = format!("{provider} · {account}");
+    let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
     ensure!(
         !db.query_row(
             "SELECT EXISTS(SELECT 1 FROM old_removed WHERE source=? AND kind='source')",
@@ -329,16 +334,17 @@ fn read(db: &Connection, id: i64) -> Result<()> {
     );
     ensure!(
         !db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM old_packs WHERE source=? AND phase='review')",
+            "SELECT EXISTS(SELECT 1 FROM old_packs WHERE source=? AND phase IN ('read','review'))",
             [&src],
             |r| r.get::<_, bool>(0)
         )?,
         "pending"
     );
     db.execute(
-        "UPDATE old_packs SET source=?,label=? WHERE id=?",
-        params![src, name, id],
+        "UPDATE old_packs SET source=?,label=?,records=? WHERE id=?",
+        params![src, name, plain(&meta, "records_sha256", 64)?, id],
     )?;
+    tx.commit()?;
     let stats = records(db, id, &src, &mut zip, &meta)?;
     ensure!(zip.len() == stats.objects.len() + 2, "entries");
     for (sha, size) in &stats.objects {

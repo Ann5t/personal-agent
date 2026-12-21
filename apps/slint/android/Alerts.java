@@ -33,10 +33,10 @@ public final class Alerts extends JobService {
                     String path=new File(app.getFilesDir(),"direct").getAbsolutePath();
                     trace("recovery poll");
                     String scope=profile(path);
-                    String payload=check(path,scope,0);
+                    String payload=poll(app,path,scope,0);
                     if(!foreground && ok(app)){
                         long ack=display(app,payload);
-                        if(ack>0)check(path,scope,ack);
+                        if(ack>0)poll(app,path,scope,ack);
                     }
                     timer.post(()->{
                         if(retry==this){delay=Math.min(delay*2,300000);timer.postDelayed(this,delay);}
@@ -49,14 +49,27 @@ public final class Alerts extends JobService {
     private static native void received(long seq,String scope);
     private static native void open(long room,long seq);
     private static native String profile(String home);
-    private static native String check(String home,String scope,long received);
+    private static native String check(String home,String scope,long received,long room,long seq);
+    private static native void restoreRoute(String profile,long resultRoom,long seq);
+    static synchronized void restore(Context c){
+        SharedPreferences p=prefs(c);
+        if(!p.contains("nonce"))return;
+        String scope=current(c);
+        if(!sameConnection(c,scope)){clear(c);return;}
+        restoreRoute(scope,p.getBoolean("result",false)?p.getLong("room",0):0,p.getLong("seq",0));
+    }
+    private static String poll(Context c,String home,String scope,long received){
+        SharedPreferences p=prefs(c);
+        boolean result=sameConnection(c,scope) && p.getBoolean("result",false);
+        return check(home,scope,received,result?p.getLong("room",0):0,result?p.getLong("seq",0):0);
+    }
     private static String current(Context c){
         return profile(new File(c.getFilesDir(),"direct").getAbsolutePath());
     }
     private static boolean sameConnection(Context c,String scope){
         return !scope.isEmpty() && scope.equals(prefs(c).getString("profile",""));
     }
-    private static native void state(boolean active,boolean enabled,long last);
+    private static native void state(boolean active,boolean enabled);
     private static final String CHANNEL="work";
     private static final int CARD=301, JOB=302, ASK=526;
     private static boolean listening;
@@ -74,7 +87,8 @@ public final class Alerts extends JobService {
     }
     private static void clear(Context c){
         notices(c).cancel(CARD);
-        prefs(c).edit().remove("room").remove("seq").remove("nonce").remove("profile").apply();
+        prefs(c).edit().remove("room").remove("seq").remove("nonce").remove("profile").remove("result").apply();
+        restoreRoute("",0,0);
     }
     private static synchronized long display(Context c,String value){
         try{
@@ -83,7 +97,7 @@ public final class Alerts extends JobService {
             String scope=v.optString("profile","");
             // A queued withdrawal belongs to the pairing that posted the card.
             if(op.equals("clear")){
-                if(sameConnection(c,scope))clear(c);
+                if(sameConnection(c,scope) && (!v.has("sequence") || v.optLong("sequence") == prefs(c).getLong("seq",0)))clear(c);
                 return 0;
             }
             if(scope.isEmpty() || !scope.equals(current(c)))return 0;
@@ -91,7 +105,12 @@ public final class Alerts extends JobService {
             if(op.equals("offline"))trace("poll offline");
             if(op.equals("error"))trace("poll rejected");
             if(op.equals("quiet")){
-                if(v.optLong("pending",0)!=prefs(c).getLong("seq",0))clear(c);
+                SharedPreferences p=prefs(c);
+                if(p.getBoolean("result",false)){
+                    JSONObject status=v.optJSONObject("result_notice");
+                    if(status!=null && status.optLong("room")==p.getLong("room",0)
+                       && status.optLong("seq")==p.getLong("seq",0) && !status.optBoolean("unread",true))clear(c);
+                }else if(v.optLong("pending",0)!=p.getLong("seq",0))clear(c);
                 return 0;
             }
             if(op.equals("revoked")){
@@ -115,7 +134,10 @@ public final class Alerts extends JobService {
                 .setContentIntent(start).setAutoCancel(true).setOnlyAlertOnce(true).build();
             notices(c).notify(CARD,notice);
             trace("notification submitted");
-            prefs(c).edit().putString("profile",scope).putLong("room",room).putLong("seq",seq).putString("nonce",nonce).apply();
+            boolean result="result".equals(v.optString("kind"));
+            prefs(c).edit().putString("profile",scope).putLong("room",room).putLong("seq",seq)
+                .putBoolean("result",result).putString("nonce",nonce).apply();
+            restoreRoute(scope,result?room:0,seq);
             return seq;
         }catch(Exception denied){trace("display failed "+denied.getClass().getSimpleName());return 0;}
     }
@@ -136,7 +158,7 @@ public final class Alerts extends JobService {
         boolean yes=ok(c);
         monitor(c,yes && !active);
         if(prefs(c).contains("nonce") && !sameConnection(c,current(c)))clear(c);
-        state(active,yes,prefs(c).getLong("seq",0));
+        state(active,yes);
         if(!listening && yes){
             listening=true;
             Thread thread=new Thread(()->{
@@ -255,10 +277,10 @@ public final class Alerts extends JobService {
             try{
                 String path=new File(getFilesDir(),"direct").getAbsolutePath();
                 String scope=profile(path);
-                String data=check(path,scope,0);
+                String data=poll(this,path,scope,0);
                 if(live.get(id)!=job || foreground || !ok(this))return;
                 long ack=display(this,data);
-                if(ack>0 && live.get(id)==job)check(path,scope,ack);
+                if(ack>0 && live.get(id)==job)poll(this,path,scope,ack);
             }finally{
                 timer.post(()->{
                     if(live.remove(id,job))jobFinished(job,false);

@@ -2,9 +2,10 @@
 //! are proposals. Only a service receipt identifies how a run was made.
 use super::*;
 use sha2::{Digest, Sha256};
+mod decimal;
 mod source;
-pub(crate) use source::bind;
 pub(super) use source::receipts;
+pub(crate) use source::{bind, notice_link};
 
 const SHARED: &[&str] = &[
     "version",
@@ -67,24 +68,20 @@ fn numeric(test: &Value) -> Result<Value> {
     let mut out = json!({});
     for key in ["value", "target", "tolerance"] {
         if let Some(value) = test.get(key) {
-            let n = value
-                .as_f64()
-                .filter(|n| n.is_finite())
-                .context("not a number")?;
-            ensure!(key != "tolerance" || n >= 0.0, "absolute tolerance");
-            out[key] = json!(n);
+            decimal::validate(value, key == "tolerance")?;
+            out[key] = value.clone();
         }
     }
     if !out["value"].is_null() || !out["target"].is_null() || !out["tolerance"].is_null() {
         text(test, "metric", 200)?;
         text(test, "unit", 60)?;
     }
-    if let (Some(a), Some(b)) = (out["value"].as_f64(), out["target"].as_f64()) {
-        let delta = a - b;
-        ensure!(delta.is_finite(), "overflow");
-        out["error"] = json!(delta);
-        if let Some(limit) = out["tolerance"].as_f64() {
-            out["within"] = json!(delta.abs() <= limit);
+    if out["value"].is_number() && out["target"].is_number() {
+        let (error, within) =
+            decimal::difference(&out["value"], &out["target"], out.get("tolerance"))?;
+        out["error"] = error;
+        if let Some(ok) = within {
+            out["within"] = json!(ok);
         }
     }
     Ok(out)
@@ -148,7 +145,7 @@ pub(super) fn draft(db: &Connection, room: i64, turn: i64, v: &Value) -> Result<
 fn prior(db: &Connection, id: i64, room: i64) -> Result<Option<Value>> {
     let raw=db.query_row("SELECT n.document FROM route_notes n JOIN rooms r ON r.id=n.room AND r.project=n.project
         WHERE n.id=? AND n.room=? AND json_extract(n.document,'$.form')='field'
-        AND NOT EXISTS(SELECT 1 FROM change_steps s WHERE s.turn=n.turn AND s.stale)
+        AND NOT EXISTS(SELECT 1 FROM change_steps s WHERE s.turn=n.turn AND (s.stale OR s.late))
         AND coalesce((SELECT preference FROM route_choices WHERE note=n.id ORDER BY rev DESC LIMIT 1),0)!=4",
         [id,room],|r|r.get::<_,String>(0)).optional()?;
     Ok(raw.map(|s| serde_json::from_str(&s)).transpose()?)
@@ -156,7 +153,7 @@ fn prior(db: &Connection, id: i64, room: i64) -> Result<Option<Value>> {
 
 fn compare(db: &Connection, room: i64, id: i64, current: &Value) -> Result<Value> {
     let Some(old) = prior(db, id, room)? else {
-        return Ok(json!({"aligned":false,"why":["原记录不可用或需要更正"]}));
+        return Ok(json!({"aligned":false,"why":["原记录不可用、条件已变或需要更正"]}));
     };
     let mut why = vec![];
     for (key, label) in [
@@ -172,9 +169,9 @@ fn compare(db: &Connection, room: i64, id: i64, current: &Value) -> Result<Value
             why.push(label);
         }
     }
-    let a = current["numeric"]["value"].as_f64();
-    let b = old["numeric"]["value"].as_f64();
-    let delta = a.zip(b).map(|(a, b)| a - b).filter(|x| x.is_finite());
+    let a = &current["numeric"]["value"];
+    let b = &old["numeric"]["value"];
+    let delta = decimal::difference(a, b, None).ok().map(|d| d.0);
     if delta.is_none() {
         why.push("原值");
     }
@@ -221,7 +218,7 @@ fn tokens(doc: &Value, purpose: i64, group_scope: i64) -> Option<Vec<[u8; 32]>> 
         return None;
     }
     let digest = doc["source"]["digest"].as_str()?;
-    if doc["source"]["runFinished"] == false {
+    if doc["source"]["runFinished"] == false || doc["source"]["validObservation"] == false {
         return None;
     }
     if kind == "report" && doc["numeric"]["value"].is_null() {

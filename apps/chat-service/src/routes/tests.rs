@@ -1077,3 +1077,253 @@ fn revocation_stops_approved_continuations_and_repeated_receipts() -> Result<()>
     assert_eq!(page(db, 1, 0, 0)?["checks"].as_array().unwrap().len(), 2);
     Ok(())
 }
+
+#[test]
+fn a_late_observation_is_no_longer_a_baseline_even_after_restart() -> Result<()> {
+    let (root, mut s, first) = case()?;
+    let mut v = specimen();
+    let base = call(&s.db, 1, first, &v)?["id"].clone();
+    s.finish(first, "旧条件", "complete")?;
+    let second = s.begin("private-room", "界面越看越烦。新读数")?;
+    v["test"]["baseline"] = base;
+    v["test"]["value"] = json!(3.1);
+    call(&s.db, 1, second, &v)?;
+    assert_eq!(
+        page(&s.db, 1, 0, 0)?["notes"][0]["document"]["comparison"]["delta"],
+        0.3
+    );
+    s.finish(second, "已记录", "complete")?;
+    s.db.execute("UPDATE change_steps SET late=1 WHERE turn=?", [first])?;
+    drop(s);
+    let mut s = Store::open(root.path())?;
+    s.manage("open", 1, "")?;
+    let c = page(&s.db, 1, 0, 0)?["notes"][0]["document"]["comparison"].clone();
+    assert_eq!(c["aligned"], false);
+    assert!(c["delta"].is_null());
+    let third = s.begin("private-room", "界面越看越烦。继续")?;
+    assert!(call(&s.db, 1, third, &v).is_err());
+    Ok(())
+}
+
+#[test]
+fn measurements_keep_exact_decimal_limits_through_a_database_read() -> Result<()> {
+    let (_root, s, turn) = case()?;
+    for (value, target, limit, error, ok) in [
+        ("1.1", "1", "0.1", "0.1", true),
+        ("0.9", "1", "0.1", "-0.1", true),
+        ("-1.1", "-1", "0.1", "-0.1", true),
+        (
+            "1.1000000000000000001",
+            "1",
+            "0.1",
+            "0.1000000000000000001",
+            false,
+        ),
+        (
+            "0.8999999999999999999",
+            "1",
+            "0.1",
+            "-0.1000000000000000001",
+            false,
+        ),
+        ("3e-8", "2e-8", "1e-8", "0.00000001", true),
+        ("1.1000001", "1.1", "0", "0.0000001", false),
+        ("9007199254740993", "9007199254740992", "0", "1", false),
+        ("3e3", "2e3", "1e3", "1000", true),
+        ("2e3", "4e3", "1e3", "-2000", false),
+        ("1.1e3", "1.1e3", "1e2", "0", true),
+    ] {
+        let mut v = specimen();
+        for (key, raw) in [("value", value), ("target", target), ("tolerance", limit)] {
+            v["test"][key] = serde_json::from_str(raw)?;
+        }
+        call(&s.db, 1, turn, &v)?;
+        let n = page(&s.db, 1, 0, 0)?["notes"][0]["document"]["numeric"].clone();
+        assert_eq!(n["within"], ok, "{value} {n}");
+        assert_eq!(
+            n["error"],
+            serde_json::from_str::<Value>(error)?,
+            "{value} {n}"
+        );
+        assert_eq!(n["value"], v["test"]["value"]);
+    }
+    Ok(())
+}
+
+#[test]
+fn study_question_spanning_real_index_chunks_is_seen_but_unrelated_originals_stay_separate()
+-> Result<()> {
+    let (_root, s, turn) = case()?;
+    let db = &s.db;
+    let mut v = papers(db, turn)?;
+    v["notes"] = json!([]);
+    v["pairs"] = json!([study_pair(1)]);
+    db.execute("UPDATE assets SET kind='processing',pages=0 WHERE id=1", [])?;
+    let raw = format!("{}请问以下哪种材料最合适？", "字".repeat(1598));
+    crate::ingest::source_text(db, 1, &raw)?;
+    let tail = db.query_row(
+        "SELECT body FROM passages WHERE asset=1 AND part=2",
+        [],
+        |r| r.get::<_, String>(0),
+    )?;
+    assert_eq!(tail, "以下哪种材料最合适？");
+    v["pairs"][0]["questions"][0]["task"] = json!("请问 以下哪种材料最合适？");
+    assert_eq!(
+        call(db, 1, turn, &v).unwrap_err().to_string(),
+        "question in materials"
+    );
+    v["pairs"][0]["questions"][0]["task"] = json!("请问以下哪种材料最便宜？");
+    assert_eq!(call(db, 1, turn, &v)?["recorded"], true);
+    db.execute("INSERT INTO assets(id,room,turn,project,kind,name,pages,sections) VALUES(2,1,?,0,'processing','乙.txt',0,0)",[turn])?;
+    db.execute("INSERT INTO uploads VALUES(2,'desk',?)", ["8".repeat(64)])?;
+    crate::ingest::source_text(db, 2, "需先测量哪个角度？")?;
+    v["materials"] = json!([{"asset":1},{"asset":2}]);
+    v["pairs"][0]["questions"][0]["task"] = json!("最合适？需先测量哪个角度？");
+    assert_eq!(call(db, 1, turn, &v)?["recorded"], true);
+    Ok(())
+}
+
+#[test]
+fn study_volume_reports_only_missing_original_pages_inside_its_boundaries() -> Result<()> {
+    let (_root, s, turn) = case()?;
+    let db = &s.db;
+    let mut v = papers(db, turn)?;
+    db.execute("DELETE FROM passages WHERE part>3", [])?;
+    db.execute("UPDATE assets SET pages=4,sections=3 WHERE id=1", [])?;
+    db.execute("UPDATE passages SET page=part+1 WHERE part>1", [])?;
+    v["notes"] = json!([]);
+    v["pairs"] = json!([]);
+    v["materials"] = json!([{"asset":1,"first":1,"last":2}]);
+    let ack = call(db, 1, turn, &v)?;
+    assert_eq!(ack["gaps"][0]["missing"], 1);
+    assert_eq!(call(db, 1, turn, &v)?, ack);
+    assert!(ack["gaps"][0]["gap"].as_str().unwrap().contains("原页 2"));
+    let loaded = page(db, 1, 0, 0)?;
+    let original = &loaded["notes"][0]["document"]["materials"][0];
+    assert_eq!(original["missing"], 1);
+    assert_eq!(original["gap"], ack["gaps"][0]["gap"]);
+    v["materials"] = json!([{"asset":1,"first":2,"last":3}]);
+    assert_eq!(call(db, 1, turn, &v)?["gaps"], json!([]));
+    db.execute("UPDATE assets SET pages=6 WHERE id=1", [])?;
+    db.execute("UPDATE passages SET page=page+1", [])?;
+    for (first, last, missing) in [(1, 1, 1), (2, 2, 0), (3, 3, 1), (1, 3, 3)] {
+        v["materials"] = json!([{"asset":1,"first":first,"last":last}]);
+        let reply = call(db, 1, turn, &v)?;
+        assert_eq!(
+            reply["gaps"][0]["missing"].as_i64().unwrap_or(0),
+            missing,
+            "{reply}"
+        );
+    }
+    s.finish(turn, "分册", "complete")?;
+    for cmd in ["a", "b"] {
+        let response = study_owner(&s, &json!({"id":ack["id"],"cmd":cmd}));
+        let html = response["download"]["html"].as_str().unwrap();
+        assert!(html.contains("原页 2，共 1 页未取得正文"));
+    }
+    Ok(())
+}
+
+#[test]
+fn study_saving_either_book_from_another_device_does_not_answer_or_restart_the_question()
+-> Result<()> {
+    let (_root, s, turn) = case()?;
+    let id = call(&s.db, 1, turn, &papers(&s.db, turn)?)?["id"].clone();
+    s.finish(turn, "请查阅", "complete")?;
+    let started = study_owner(&s, &json!({"id":id,"cmd":"begin","revision":0}));
+    for cmd in ["a", "b"] {
+        let request = json!({"action":"study","room":1,"project":0,"cmd":cmd,"id":id});
+        let peer = command(&mut Worker::default(), &s.db, 1, 0, "phone", &request);
+        assert_eq!(peer["ok"], true);
+        assert!(peer["download"]["pages"].as_i64().unwrap() >= 100);
+        assert_eq!(peer["notes"][0]["study"], started["notes"][0]["study"]);
+        assert_eq!(peer["notes"][0]["revision"], 1);
+    }
+    let page = |n| study_owner(&s, &json!({"id":id,"cmd":"page","choice":n,"revision":1}));
+    assert_eq!(page(999)["ok"], false);
+    assert_eq!(page(47)["ok"], true);
+    assert_eq!(page(52)["ok"], false);
+    Ok(())
+}
+
+#[test]
+fn web_receipt_keeps_the_sixth_hit_local() -> Result<()> {
+    // The optional gateway is a process setting. Isolate it from parallel tests.
+    const ORIGIN: &str = "https://search.example.org";
+    if std::env::var("PA_SEARXNG_ORIGIN").as_deref() != Ok(ORIGIN) {
+        let child = std::process::Command::new(std::env::current_exe()?)
+            .args(["web_receipt_keeps_the_sixth_hit_local", "--nocapture"])
+            .env("PA_SEARXNG_ORIGIN", ORIGIN)
+            .output()?;
+        assert!(
+            child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
+        return Ok(());
+    }
+    let (_root, mut s, turn) = case()?;
+    call(
+        &s.db,
+        1,
+        turn,
+        &json!({"action":"suggest","provider":"web","query":"optical research","reason":"比较资料"}),
+    )?;
+    s.finish(turn, "等确认", "complete")?;
+    let mut request = page(&s.db, 1, 0, 0)?["checks"][0].clone();
+    let id = request["id"].clone();
+    request["action"] = json!("allow");
+    let job = authorize(&s.db, 1, 0, "desk", &request)?;
+    let hits = (1..=10)
+        .map(|i| {
+            json!({"title":if i==6 {"唯一线索"}else{"索引"},
+        "url":format!("{ORIGIN}/page/{i}"),"content":"摘要"})
+        })
+        .collect::<Vec<_>>();
+    run(&s.db, job, |_| Ok(json!({"results":hits})))?;
+    let first = page(&s.db, 1, 0, 0)?["checks"][0].clone();
+    assert_eq!(first["sourceCount"], 10, "{first}");
+    assert_eq!(first["sourceNext"], 5);
+    assert_eq!(first["sources"].as_array().unwrap().len(), 5);
+    assert!(!first.to_string().contains("唯一线索"));
+    assert_eq!(first["can_next"], false);
+    let mut worker = Worker::default();
+    request["project"] = json!(0);
+    request["action"] = json!("next_query");
+    assert_eq!(
+        command(&mut worker, &s.db, 1, 0, "desk", &request)["ok"],
+        false
+    );
+    let mut local = json!({"action":"list","room":1,"project":0,"sourceId":id,"sourceOffset":5});
+    let shown = command(&mut worker, &s.db, 1, 0, "phone", &local);
+    assert_eq!(shown["ok"], true, "{shown}");
+    let last = &shown["checks"][0];
+    assert_eq!(last["sourceOffset"], 5);
+    assert_eq!(last["sources"][0]["title"], "唯一线索");
+    assert_eq!(last["sources"][4]["url"], format!("{ORIGIN}/page/10"));
+    assert!(last["sourceNext"].is_null());
+    assert_eq!(last["can_next"], true);
+    let t = s.begin("private-room", "继续核对")?;
+    local["action"] = json!("read");
+    let copy = call(&s.db, 1, t, &local)?;
+    assert_eq!(copy["checks"][0]["sources"], last["sources"]);
+    assert!(copy["checks"][0].get("address").is_none() && copy["checks"][0].get("token").is_none());
+    for bad in [json!(-5), json!(1), json!(10), Value::Null] {
+        local["sourceOffset"] = bad;
+        assert!(call(&s.db, 1, t, &local).is_err());
+    }
+    local["sourceId"] = json!(999);
+    local["sourceOffset"] = json!(5);
+    assert!(call(&s.db, 1, t, &local).is_err());
+    s.finish(t, "已从本地查看", "complete")?;
+    assert_eq!(page(&s.db, 1, 0, 0)?["checks"].as_array().unwrap().len(), 1);
+    request["sourceOffset"] = json!(5);
+    let shown = command(&mut worker, &s.db, 1, 0, "desk", &request);
+    let next = &shown["checks"][0];
+    assert_eq!(next["state"], "pending", "{shown}");
+    assert!(next["address"].as_str().unwrap().ends_with("pageno=2"));
+    assert_ne!(next["token"], request["token"]);
+    assert!(!worker.busy());
+    Ok(())
+}

@@ -40,6 +40,9 @@ pub fn pending() -> BTreeSet<i64> {
         .collect()
 }
 pub fn confirm(home: &Path, v: &Value) {
+    if v["retry_here"] == true {
+        return;
+    }
     let Some(id) = v["room"].as_i64().filter(|i| *i > 0) else {
         return;
     };
@@ -79,6 +82,7 @@ pub fn from_row(r: &Value, waiting: &BTreeSet<i64>) -> FindingWork {
         normal: work["normal"] == true,
         stopping: work["state"] == "stopping",
         allowed: work["allowed"] == true,
+        issued: work["issued"] == true,
         waiting: waiting.contains(&room),
     }
 }
@@ -123,6 +127,13 @@ pub fn install(ui: &Chat) {
 }
 pub fn receive(ui: &Chat, v: &Value) {
     let selected = v["room"] == ui.get_work_sheet().room;
+    if let Some(next) = v["retry_room"].as_i64() {
+        ui.set_retry_stop_room(next as i32);
+    }
+    if v["retry_here"] == true {
+        alert(ui, "停止尚未确认。回到原对话时会重新核对这一步。");
+        return;
+    }
     if v["ok"] == true {
         if selected {
             ui.set_work_sheet(Default::default());
@@ -130,7 +141,13 @@ pub fn receive(ui: &Chat, v: &Value) {
         }
         alert(ui, "");
     } else {
-        alert(ui, "原文或安排已变，未执行上次操作。请核对最新状态。");
+        alert(
+            ui,
+            v["notice"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("原文或安排已变，未执行上次操作。请核对最新状态。"),
+        );
     }
 }
 #[cfg(test)]
@@ -150,7 +167,12 @@ mod tests {
         )?;
         confirm(a.path(), &json!({"room":4,"key":"old"}));
         assert_eq!(requests(a.path()), vec![request.clone()]);
-        confirm(a.path(), &json!({"room":4,"key":"new"}));
+        confirm(
+            a.path(),
+            &json!({"room":4,"key":"new","ok":false,"retry_here":true}),
+        );
+        assert_eq!(requests(a.path()), vec![request.clone()]);
+        confirm(a.path(), &json!({"room":4,"key":"new","ok":true}));
         assert!(requests(a.path()).is_empty());
         assert_eq!(requests(b.path()), vec![request]);
         Ok(())

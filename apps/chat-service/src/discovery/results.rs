@@ -8,14 +8,46 @@ pub fn schema(db: &Connection) -> Result<()> {
           seq INTEGER PRIMARY KEY,room INTEGER NOT NULL,origin TEXT NOT NULL,
           created INTEGER NOT NULL DEFAULT(unixepoch()),read_at INTEGER,UNIQUE(room,origin));
         CREATE INDEX finding_results ON discovery_results(room,seq);
-        CREATE VIEW readable_results AS
-          SELECT x.* FROM discovery_results x JOIN rooms r ON r.id=x.room
-          JOIN discoveries d ON d.room=x.room JOIN turns t ON t.seq=x.seq AND t.room=x.room
-          WHERE r.folder='inbox' AND NOT EXISTS(SELECT 1 FROM source_news n WHERE n.room=x.room AND n.retired=1)
+        CREATE TABLE result_totals(room INTEGER PRIMARY KEY,entries INTEGER NOT NULL,
+          unread INTEGER NOT NULL,latest INTEGER NOT NULL);
+        CREATE VIEW readable_findings AS
+          SELECT d.room FROM discoveries d JOIN rooms r ON r.id=d.room
+          WHERE r.folder='inbox' AND NOT EXISTS(SELECT 1 FROM source_news n WHERE n.room=d.room AND n.retired=1)
           AND NOT EXISTS(SELECT 1 FROM project_state p WHERE p.project=d.project AND p.folder!='inbox');
+        CREATE VIEW readable_results AS
+          SELECT x.* FROM discovery_results x JOIN readable_findings f ON f.room=x.room
+          JOIN turns t ON t.seq=x.seq AND t.room=x.room;
+        CREATE TRIGGER add_result AFTER INSERT ON discovery_results BEGIN
+          SELECT RAISE(ABORT,'missing result turn') WHERE NOT EXISTS(
+            SELECT 1 FROM turns WHERE seq=NEW.seq AND room=NEW.room);
+          INSERT INTO result_totals VALUES(NEW.room,1,NEW.read_at IS NULL,NEW.seq)
+          ON CONFLICT(room) DO UPDATE SET entries=entries+1,unread=unread+excluded.unread,
+            latest=max(latest,excluded.latest);
+        END;
+        CREATE TRIGGER mark_result AFTER UPDATE OF read_at ON discovery_results
+        WHEN EXISTS(SELECT 1 FROM turns WHERE seq=NEW.seq AND room=NEW.room) BEGIN
+          UPDATE result_totals SET unread=unread+(NEW.read_at IS NULL)-(OLD.read_at IS NULL)
+            WHERE room=NEW.room;
+        END;
+        CREATE TRIGGER subtract_result AFTER DELETE ON discovery_results
+        WHEN EXISTS(SELECT 1 FROM turns WHERE seq=OLD.seq AND room=OLD.room) BEGIN
+          DELETE FROM result_totals WHERE room=OLD.room AND entries=1;
+          UPDATE result_totals SET entries=entries-1,unread=unread-(OLD.read_at IS NULL),
+            latest=CASE WHEN latest!=OLD.seq THEN latest ELSE
+              (SELECT x.seq FROM discovery_results x JOIN turns t ON t.seq=x.seq AND t.room=x.room
+               WHERE x.room=OLD.room ORDER BY x.seq DESC LIMIT 1) END
+            WHERE room=OLD.room;
+        END;
+        CREATE TRIGGER moved_result AFTER UPDATE OF room ON turns
+        WHEN OLD.room!=NEW.room AND EXISTS(SELECT 1 FROM discovery_results WHERE seq=NEW.seq) BEGIN
+          DELETE FROM result_totals WHERE room=(SELECT room FROM discovery_results WHERE seq=NEW.seq);
+          INSERT INTO result_totals SELECT x.room,count(*),sum(x.read_at IS NULL),max(x.seq)
+            FROM discovery_results x JOIN turns t ON t.seq=x.seq AND t.room=x.room
+            WHERE x.room=(SELECT room FROM discovery_results WHERE seq=NEW.seq) GROUP BY x.room;
+        END;
         CREATE TRIGGER result_seen AFTER UPDATE OF read_at ON discovery_results
         WHEN NEW.read_at IS NOT NULL BEGIN DELETE FROM attention WHERE seq=NEW.seq; END;
-        CREATE TRIGGER forget_discovery_result AFTER DELETE ON turns BEGIN
+        CREATE TRIGGER forget_discovery_result BEFORE DELETE ON turns BEGIN
           DELETE FROM discovery_results WHERE seq=OLD.seq;
           DELETE FROM attention WHERE seq=OLD.seq;
         END;
@@ -61,11 +93,10 @@ pub struct Totals {
     unread: i64,
     latest: i64,
 }
+const TOTALS_SQL: &str = "SELECT x.room,x.entries,x.unread,x.latest
+        FROM result_totals x JOIN readable_findings f ON f.room=x.room";
 pub fn totals(db: &Connection) -> Result<HashMap<i64, Totals>> {
-    let mut q = db.prepare_cached(
-        "SELECT room,count(*),sum(read_at IS NULL),max(seq)
-        FROM readable_results GROUP BY room",
-    )?;
+    let mut q = db.prepare_cached(TOTALS_SQL)?;
     Ok(q.query_map([], |row| {
         Ok((
             row.get(0)?,
@@ -152,6 +183,53 @@ pub fn detail(db: &Connection, open: Option<(i64, i64)>) -> Result<Option<Value>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn totals_follow_valid_turns_and_each_page_has_constant_history_cost() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let tx = store.db.transaction()?;
+        let room = discovery::deliver(&tx, 0, "demo", "跟进", "消息")?.unwrap();
+        let steps = || -> Result<i32> {
+            let mut q = tx.prepare(TOTALS_SQL)?;
+            assert_eq!(q.query([])?.next()?.unwrap().get::<_, i64>(0)?, room);
+            Ok(q.get_status(rusqlite::StatementStatus::VmStep))
+        };
+        let check = |expected: Option<(i64, i64, i64)>| -> Result<()> {
+            let actual = totals(&tx)?
+                .remove(&room)
+                .map(|v| (v.count, v.unread, v.latest));
+            assert_eq!(actual, expected);
+            Ok(())
+        };
+        assert!(publish(&tx, room, "one", "初版")?);
+        let first = steps()?;
+        for i in 2..=1001 {
+            assert!(publish(&tx, room, &format!("run/{i}"), "完毕")?);
+        }
+        assert!(steps()? <= first + 5);
+        let last = totals(&tx)?[&room].latest;
+        check(Some((1001, 1001, last)))?;
+        for _ in 0..2 {
+            tx.execute(
+                "UPDATE discovery_results SET read_at=unixepoch() WHERE seq=?",
+                [last],
+            )?;
+        }
+        check(Some((1001, 1000, last)))?;
+        tx.execute("UPDATE rooms SET folder='archive' WHERE id=?", [room])?;
+        check(None)?;
+        tx.execute("UPDATE rooms SET folder='inbox' WHERE id=?", [room])?;
+        check(Some((1001, 1000, last)))?;
+        tx.execute("UPDATE turns SET room=0 WHERE seq=?", [last])?;
+        check(Some((1000, 1000, last - 1)))?;
+        tx.execute("UPDATE turns SET room=? WHERE seq=?", [room, last])?;
+        check(Some((1001, 1000, last)))?;
+        tx.execute("DELETE FROM turns WHERE seq=?", [last])?;
+        check(Some((1000, 1000, last - 1)))?;
+        tx.execute("DELETE FROM turns WHERE room=?", [room])?;
+        check(None)
+    }
 
     fn events(n: i64, act: impl FnOnce(i64, i64, &mut Vec<Value>)) -> Result<Vec<Value>> {
         let dir = tempfile::tempdir()?;

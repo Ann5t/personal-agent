@@ -211,7 +211,6 @@ fn serve(dir: &Path, address: Option<&str>) -> Result<()> {
         env!("CARGO_PKG_VERSION"),
         secret
     )?;
-    addr.persist(dir.join("owner.addr"))?;
     let (tx, rx) = mpsc::sync_channel(128);
     let incoming = tx.clone();
     thread::spawn(move || {
@@ -231,6 +230,9 @@ fn serve(dir: &Path, address: Option<&str>) -> Result<()> {
             session.runs.workers.clone(),
         )?);
     }
+    // Clients may request an invitation as soon as the local endpoint
+    // appears. The certificate and the requested listener must be ready first.
+    addr.persist(dir.join("owner.addr"))?;
     let model = Command::new("codex")
         .args(["app-server", "--stdio"])
         .current_dir(work.path())

@@ -10,6 +10,52 @@ def reader(ids, query):
 
 
 class WorkerTest(unittest.TestCase):
+    def test_charge_exact_turn_text_including_policy_newline_and_unicode(self):
+        from explore import ask, POLICY
+        from memory_discovery import metered
+        from private_model import input_text
+        for edge in (4096, 8192):
+            for extra in (0, 1):
+                payload = {"question": "额度🎵\n"}
+                prefix = "a" * (edge + extra - len(input_text(POLICY, payload).encode()))
+                broker = Mock(side_effect=[{"lease": "test"}, {"ok": True}])
+                with patch("private_model.ask", return_value=({}, {})) as model:
+                    metered(broker, ask, prefix, payload, False)
+                sent = input_text(*model.call_args.args)
+                self.assertEqual(len(sent.encode()), edge + extra)
+                self.assertEqual(broker.call_args_list[0].args[0]["size"], len(sent.encode()))
+                self.assertNotIn("额度", str(broker.call_args_list[0]))
+        local = Mock(return_value=({}, [], {}))
+        broker = Mock(side_effect=[{"lease": "test"}, {"ok": True}])
+        metered(broker, local, "原文", payload, False)
+        self.assertEqual(broker.call_args_list[0].args[0]["size"], len(input_text("原文", payload).encode()))
+
+    def test_single_call_allowances_resume_at_the_unread_step(self):
+        from memory_discovery import metered, NoAllowance
+        model = Mock(side_effect=[({"ids": [1]}, [], {}),
+                    ({"search": False, "next": NEXT, "evidence": [{"id": 1, "quote": "private feedback"}]}, [], {})])
+        cache = {}
+        def attempt():
+            free = True
+            def broker(request):
+                nonlocal free
+                key = request["page"]
+                if request["quota"] == "finish":
+                    cache[key] = request["decision"]
+                    return {"ok": True}
+                if key in cache:
+                    return {"resume": cache[key]}
+                if not free:
+                    return {}
+                free = False
+                return {"lease": "one"}
+            return run(reader, [], lambda *args: metered(broker, model, *args))
+        with self.assertRaises(NoAllowance):
+            attempt()
+        self.assertEqual(attempt()["items"], [])
+        self.assertEqual(model.call_count, 2)
+        self.assertIn("private feedback", str(model.call_args_list[1]))
+
     def test_unsolicited_query_waits_for_owner_even_if_shaped_like_public_terms(self):
         ref = dict(id=1, quote="private feedback")
         worker = Mock(side_effect=[(dict(ids=[1]), [], {}),
@@ -117,6 +163,7 @@ class WorkerTest(unittest.TestCase):
         self.assertNotIn("experiment", explore(False))
         self.assertNotIn("experiment", explore(True, False))
         self.assertEqual(explore(True)["experiment"], dict(title="限定实验"))
+        self.assertEqual(explore(True)["evidence"][0][0], 1)
 
     def test_external_action_in_private_planning_aborts_the_pass(self):
         with self.assertRaises(ValueError):

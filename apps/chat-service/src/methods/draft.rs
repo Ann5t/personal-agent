@@ -74,6 +74,7 @@ pub(super) fn offer(
         card[k] = json!(text(v, k, 600)?);
     }
     let source = crate::routes::bind_source(db, room, turn, v)?;
+    ensure!(source["validObservation"] != false, "invalid observation");
     let parent = v["replaces"].as_i64().filter(|p| *p > 0);
     let fingerprint = hash(&card.to_string());
     let mut family = None;

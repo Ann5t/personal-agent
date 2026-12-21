@@ -97,6 +97,7 @@ def run(reader, delivered, call=ask, *, feedback=(), already_delivered=None, loo
     if not outcome["items"]:
         if isinstance(experiment, dict):
             outcome["experiment"] = experiment
+            outcome["evidence"] = evidence
         # A timer alone cannot create new private evidence. A material or
         # history change, or a newly approved lookup, wakes a service review.
         if not lookup:
