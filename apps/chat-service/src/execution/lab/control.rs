@@ -324,32 +324,23 @@ fn detail(db: &Connection, project: i64, v: &Value) -> Result<Value> {
         .collect::<rusqlite::Result<Vec<Value>>>()?;
     result["inputs"] = json!(inputs);
     let mut info = trial(db, id, v)?;
-    if v["action"] == "program"
-        && let Some(id) = info["id"].as_i64()
-        && let Some(program) = super::evidence::program(db, id)?
-    {
-        info["source"] = json!(program);
-    } else if v["action"] == "program" {
-        let step = info["step"].as_i64().unwrap_or(1);
-        let (state, best) = if step == 1 {
-            (Value::Null, None)
+    if v["action"] == "program" {
+        // An unstarted plan can be previewed. A trial can only show the exact
+        // program recorded when it started, even if the plan has since changed.
+        let source = if let Some(trial) = info["id"].as_i64() {
+            super::evidence::program(db, trial)?
         } else {
-            let carry: String = db.query_row(
-                "SELECT carry FROM trials WHERE experiment=? AND step=? AND state='ok'",
-                [id, step - 1],
-                |r| r.get(0),
-            )?;
-            let sql = if result["plan"]["direction"] == "min" {
-                "SELECT min(score) FROM trials WHERE experiment=? AND step<? AND state='ok'"
-            } else {
-                "SELECT max(score) FROM trials WHERE experiment=? AND step<? AND state='ok'"
-            };
-            (
-                serde_json::from_str(&carry)?,
-                db.query_row(sql, [id, step], |r| r.get(0))?,
-            )
+            ensure!(
+                !db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM trials WHERE experiment=?)",
+                    [id],
+                    |r| r.get::<_, bool>(0)
+                )?,
+                "stale"
+            );
+            plan::program(&result["plan"], 1, &Value::Null, None)?
         };
-        info["source"] = json!(plan::program(&result["plan"], step, &state, best)?);
+        info["source"] = json!(source);
     }
     result["trial"] = info;
     Ok(result)

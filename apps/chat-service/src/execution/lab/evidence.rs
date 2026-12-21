@@ -83,11 +83,11 @@ pub(super) fn protocol(plan: &Value) -> Value {
 pub(super) fn schema(db: &Connection) -> Result<()> {
     db.execute_batch(
         "
-        CREATE TABLE IF NOT EXISTS trial_receipts(
+        CREATE TABLE trial_receipts(
             trial INTEGER PRIMARY KEY, snapshot TEXT NOT NULL, program TEXT NOT NULL,
             program_digest TEXT NOT NULL, output BLOB, output_digest TEXT, success INTEGER,
             received INTEGER);
-        CREATE TRIGGER IF NOT EXISTS forget_trial_receipt AFTER DELETE ON trials BEGIN
+        CREATE TRIGGER forget_trial_receipt AFTER DELETE ON trials BEGIN
             DELETE FROM trial_receipts WHERE trial=old.id;
         END;",
     )?;
@@ -214,19 +214,14 @@ pub(super) fn summary(db: &Connection, id: i64) -> Result<Value> {
     Ok(status)
 }
 
-pub(super) fn program(db: &Connection, id: i64) -> Result<Option<String>> {
-    let row = db
-        .query_row(
-            "SELECT program,program_digest FROM trial_receipts WHERE trial=?",
-            [id],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-        )
-        .optional()?;
-    row.map(|(s, digest)| {
-        ensure!(key(&s) == digest, "bad receipt");
-        Ok(s)
-    })
-    .transpose()
+pub(super) fn program(db: &Connection, id: i64) -> Result<String> {
+    let (source, digest): (String, String) = db.query_row(
+        "SELECT program,program_digest FROM trial_receipts WHERE trial=?",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    ensure!(key(&source) == digest, "bad receipt");
+    Ok(source)
 }
 
 pub(crate) fn raw(db: &Connection, id: i64) -> Result<String> {

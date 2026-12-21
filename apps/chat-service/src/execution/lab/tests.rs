@@ -362,7 +362,7 @@ fn auto_plans_are_never_dispatched_during_owner_work_and_can_be_revoked() -> Res
 }
 
 #[test]
-fn program_for_replay_uses_only_the_state_before_that_round() -> Result<()> {
+fn only_an_unstarted_proposal_can_generate_a_program_for_preview() -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut s = Store::open(d.path())?;
     let exp = propose_one(&mut s, &sample())?;
@@ -389,9 +389,12 @@ fn program_for_replay_uses_only_the_state_before_that_round() -> Result<()> {
     assert_eq!(page("detail", "earlier", 3)["state"], "timeout");
     assert_eq!(page("detail", "later", 3)["step"], 3);
     assert_eq!(page("artifact", "best", 4)["content"], "best");
-    let replay = page("program", "", 3);
-    let line = replay["source"].as_str().unwrap().lines().nth(1).unwrap();
-    assert!(line.contains("[2,10]") && !line.contains("[2,4]") && !line.contains("[1,8]"));
+    assert!(page("program", "", 3).is_null(), "missing receipt");
+    assert!(page("program", "earlier", 1).is_null(), "past first trial");
+    let program = plan::program(&sample(), 2, &json!([2, 10]), Some(5.0))?;
+    evidence::prepare(&s.db, 3, exp, 0, &sample(), &program, true)?;
+    s.db.execute("UPDATE trials SET carry='[99,99]' WHERE id=1", [])?;
+    assert_eq!(page("program", "", 3)["source"], program);
     assert!(page("artifact", "", 5).is_null());
     Ok(())
 }
@@ -536,13 +539,14 @@ fn evidence_is_a_receipt_not_an_assertion_in_the_plan_or_result() -> Result<()> 
     v["protocol"]["origin"] = json!("physical");
     v["protocol"]["independent"] = json!(true);
     assert!(plan::validate(&v, false).is_err());
-    // Legacy programs remain readable, without fabricated observations.
+    // Neither an output nor a plan can stand in for a missing receipt.
     s.db.execute(
         "INSERT INTO trials(experiment,step,state,artifact) VALUES(?,1,'ok','实物达标')",
         [exp],
     )?;
     let lab = act(&s, exp, 1, "detail");
     assert_eq!(lab["page"]["trial"]["evidence"]["recorded"], false);
+    assert!(act(&s, exp, 1, "program")["failure"].is_string());
     assert!(act(&s, exp, 1, "raw")["failure"].is_string());
     Ok(())
 }

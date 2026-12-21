@@ -233,7 +233,7 @@ export component LabPanel inherits Rectangle {
                     }
                     HorizontalLayout {
                         height:Ink.target;
-                        if !LabDesk.capture:Tool {label:"查看程序";enabled:root.active;go=>{root.view("program");}}
+                        if !LabDesk.capture && (!LabDesk.has-trial || LabDesk.recorded):Tool {label:LabDesk.has-trial ? "查看程序" : "预览程序";enabled:root.active;go=>{root.view("program");}}
                         if LabDesk.can-delete:Tool {label:"删除实验";muted:true;enabled:root.active;go=>{LabDesk.action("delete",0);}}
                         Rectangle {horizontal-stretch:1;}
                     }

@@ -14,20 +14,18 @@ fn value(v: &Value) -> String {
 
 pub(super) fn limits(v: &Value) -> String {
     let t = &v["trial"];
-    let snap = &t["evidence"]["snapshot"]["protocol"];
-    let p = if snap.is_object() {
-        snap
+    let p = if t["id"].is_number() {
+        if t["evidence"]["recorded"] != true {
+            return "本轮缺少执行记录，无法核对当时的程序和原始输出。".into();
+        }
+        &t["evidence"]["snapshot"]["protocol"]
     } else {
         &v["protocol"]
     };
     if !p.is_object() {
         return String::new();
     }
-    let mut line = format!("{} · 未独立复核\n{}", s(&p["label"]), s(&p["limit"]));
-    if t["id"].is_number() && t["evidence"]["recorded"] != true {
-        line += "\n未保存本轮完整回执。程序根据旧记录还原，原始输出可能缺失。";
-    }
-    line
+    format!("{} · 未独立复核\n{}", s(&p["label"]), s(&p["limit"]))
 }
 
 pub(super) fn constraints(p: &Value) -> String {
@@ -160,6 +158,15 @@ pub(super) fn report(v: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn missing_receipt_cannot_borrow_the_plans_claim() {
+        let mut v = json!({"protocol":{"label":"模拟","limit":"仅限示例"}});
+        assert!(limits(&v).contains("仅限示例"));
+        v["trial"] = json!({"id":3,"evidence":{"recorded":false}});
+        assert!(limits(&v).contains("缺少执行记录"));
+        assert!(!report(&v).contains("仅限示例"));
+    }
+
     #[test]
     fn report_keeps_unknowns_and_does_not_promote_a_synthetic_claim() {
         let v = json!({"plan":{"title":"测试","question":"q","rounds":2,"patience":2,"seconds":5},
