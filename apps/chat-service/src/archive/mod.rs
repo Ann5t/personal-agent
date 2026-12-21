@@ -1,6 +1,7 @@
 //! User-selected history archives. Staging, private history and the live workspace
 //! are separate. No archive record is an instruction, a grant or a model call.
 use super::{Session, Store, ingest};
+use crate::store::sha256_hex as sha;
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -94,9 +95,6 @@ fn valid_sha(s: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-fn sha(s: &[u8]) -> String {
-    hex(&Sha256::digest(s))
-}
 fn hex(buf: &[u8]) -> String {
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }

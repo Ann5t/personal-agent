@@ -1,3 +1,4 @@
+use crate::store::{device_ok, immediate};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -35,21 +36,6 @@ pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch(include_str!("routes/schema.sql"))?;
     db.execute_batch(include_str!("routes/study/schema.sql"))?;
     Ok(())
-}
-
-pub(crate) fn immediate(db: &Connection) -> Result<rusqlite::Transaction<'_>> {
-    Ok(rusqlite::Transaction::new_unchecked(
-        db,
-        rusqlite::TransactionBehavior::Immediate,
-    )?)
-}
-
-pub(crate) fn device_ok(db: &Connection, device: &str) -> Result<bool> {
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM devices WHERE id=? AND revoked=0)",
-        [device],
-        |r| r.get(0),
-    )?)
 }
 
 pub(crate) fn text<'a>(v: &'a Value, name: &str, limit: usize) -> Result<&'a str> {

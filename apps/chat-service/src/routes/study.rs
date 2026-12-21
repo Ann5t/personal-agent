@@ -1,7 +1,7 @@
 //! A frozen pair of print layouts and a separate, single-attempt paper test.
 //! The route note is an index only. It never contains the key or future tasks.
 use super::*;
-use sha2::{Digest, Sha256};
+use crate::store::sha256_text as digest;
 use std::collections::{HashMap, HashSet};
 mod paper;
 mod quiz;
@@ -34,13 +34,6 @@ fn anchor(v: &Value) -> Result<Anchor> {
         v["part"].as_i64().context("part")?,
     ))
 }
-fn digest(data: &str) -> String {
-    Sha256::digest(data.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 pub(super) fn create(
     db: &Connection,
     room: i64,

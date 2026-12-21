@@ -3,6 +3,33 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::{fs::File, path::Path};
 
+pub(crate) fn immediate(db: &Connection) -> Result<rusqlite::Transaction<'_>> {
+    Ok(rusqlite::Transaction::new_unchecked(
+        db,
+        rusqlite::TransactionBehavior::Immediate,
+    )?)
+}
+
+pub(crate) fn device_ok(db: &Connection, device: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM devices WHERE id=? AND revoked=0)",
+        [device],
+        |r| r.get(0),
+    )?)
+}
+
+pub(crate) fn sha256_text(s: &str) -> String {
+    sha256_hex(s.as_bytes())
+}
+
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 struct StoreLock(File);
 impl Drop for StoreLock {
     fn drop(&mut self) {

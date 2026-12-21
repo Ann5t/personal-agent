@@ -63,7 +63,7 @@ impl Check {
             ("interrupted", "原许可或资料已变，未采用在途结果")
         } else if state == "complete" && !answer.trim().is_empty() {
             let text = if self.spare {
-                corroborate(&tx, self.id, answer)?
+                format_result_with_matching_quote(&tx, self.id, answer)?
             } else {
                 Some(answer.trim().to_owned())
             };
@@ -117,9 +117,11 @@ impl Check {
     }
 }
 
-/// A background observation must point at actual text, even when the
-/// proposed conclusion sounds convincing. A quotation is not a proof.
-fn corroborate(db: &Connection, id: i64, answer: &str) -> Result<Option<String>> {
+fn format_result_with_matching_quote(
+    db: &Connection,
+    id: i64,
+    answer: &str,
+) -> Result<Option<String>> {
     let Ok(v) = serde_json::from_str::<Value>(answer) else {
         return Ok(None);
     };
@@ -186,13 +188,13 @@ impl Session {
             self.next_idle_check = Instant::now() + Duration::from_secs(5);
             schedule(db)?;
         }
-        let candidate=db.query_row("SELECT a.id,a.device,a.room,a.scope,a.attempt+1,substr(t.reply,1,20000),
+        let candidate=db.prepare_cached("SELECT a.id,a.device,a.room,a.scope,a.attempt+1,substr(t.reply,1,20000),
             a.mode='spare',substr(t.prompt,1,8000),substr(b.prompt,1,8000),substr(b.reply,1,20000)
             FROM work_allowed a JOIN turns t ON a.source=t.seq LEFT JOIN turns b ON b.seq=a.basis AND b.seq!=t.seq
             WHERE (a.mode='normal' OR ?) AND a.state='queued'
               AND NOT EXISTS(SELECT 1 FROM change_holds h WHERE h.turn=a.source AND h.level!='uncertain')
               AND NOT EXISTS(SELECT 1 FROM change_steps m WHERE m.turn=a.source AND m.stale)
-            ORDER BY a.mode,a.attempt,a.id LIMIT 1",[idle],
+            ORDER BY a.mode,a.attempt,a.id LIMIT 1")?.query_row([idle],
             |r|Ok((Check{id:r.get(0)?,device:r.get(1)?,room:r.get(2)?,attempt:r.get(4)?,spare:r.get(6)?},
                 r.get::<_,String>(3)?,r.get::<_,String>(5)?,r.get::<_,String>(7)?,r.get::<_,Option<String>>(8)?,r.get::<_,Option<String>>(9)?))).optional()?;
         let Some((check, scope, source, question, more, reply)) = candidate else {

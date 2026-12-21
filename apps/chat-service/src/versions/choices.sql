@@ -10,7 +10,6 @@ CREATE TRIGGER IF NOT EXISTS move_pin_room AFTER UPDATE OF project ON rooms
  DELETE FROM material_pins WHERE room=OLD.id;
 END;
 
--- Dismissals are scoped to content in this project, not the filename or device.
 CREATE TABLE IF NOT EXISTS material_choices(
  revision INTEGER PRIMARY KEY AUTOINCREMENT, project INTEGER NOT NULL,
  digest TEXT NOT NULL, muted INTEGER NOT NULL, UNIQUE(project,digest));

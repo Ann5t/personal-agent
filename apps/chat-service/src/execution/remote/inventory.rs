@@ -26,10 +26,7 @@ fn host_version(python: Option<&str>, tools: Value) -> String {
         python,
         tools
     ]);
-    Sha256::digest(data.to_string().as_bytes())[..16]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    super::permit::hex(&Sha256::digest(data.to_string().as_bytes())[..16])
 }
 
 pub(super) fn current(stamp: &str) -> bool {

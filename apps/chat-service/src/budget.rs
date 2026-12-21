@@ -2,9 +2,9 @@
 //! requests stay independent of estimated subscription headroom.
 #[cfg(test)]
 use crate::discovery;
-use crate::{Session, execution};
+use crate::{Session, execution, store::immediate};
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows::{Book, Window};
@@ -35,12 +35,6 @@ fn now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64
-}
-fn immediate(db: &Connection) -> Result<Transaction<'_>> {
-    Ok(Transaction::new_unchecked(
-        db,
-        TransactionBehavior::Immediate,
-    )?)
 }
 fn current(db: &Connection) -> Result<Book> {
     let raw: String = db.query_row("SELECT book FROM quota_runtime WHERE id=1", [], |r| {

@@ -1733,30 +1733,36 @@ impl Session {
             let p = &m["params"];
             if matches!(
                 p["tool"].as_str(),
-                Some("plan_route" | "study_guide" | "method_book")
+                Some("plan_route" | "study_guide" | "method_book" | "check_changes")
             ) {
                 let job = p["threadId"]
                     .as_str()
                     .and_then(|id| self.jobs.get(id))
                     .filter(|g| p["turnId"] == g.turn && g.stop.is_none())
                     .map(|g| (g.room, g.seq));
+                let tool = p["tool"].as_str();
                 let answer = job.and_then(|(room, seq)| {
-                    if p["tool"] == "method_book" {
-                        return methods::call(&self.db.db, room, seq, &p["arguments"]).ok();
+                    let args = &p["arguments"];
+                    let db = &self.db.db;
+                    match tool {
+                        Some("check_changes") => changes::call(db, room, seq, args).ok(),
+                        Some("method_book") => methods::call(db, room, seq, args).ok(),
+                        Some("study_guide") => {
+                            let mut args = args.clone();
+                            args.as_object_mut()?
+                                .insert("action".into(), json!("guide"));
+                            routes::call(db, room, seq, &args).ok()
+                        }
+                        _ => routes::call(db, room, seq, args).ok(),
                     }
-                    let mut args = p["arguments"].clone();
-                    if p["tool"] == "study_guide" {
-                        args.as_object_mut()?
-                            .insert("action".into(), json!("guide"));
-                    }
-                    routes::call(&self.db.db, room, seq, &args).ok()
                 });
                 if let Some((room, seq)) = job
                     && answer.is_some()
+                    && tool != Some("check_changes")
                 {
                     self.stage(
                         seq,
-                        match p["tool"].as_str() {
+                        match tool {
                             Some("method_book") => "method",
                             Some("study_guide") => "guide",
                             _ => "route",
@@ -1769,25 +1775,11 @@ impl Session {
                 }
                 let ok = answer.is_some();
                 let body=answer.map(|value|value.to_string()).unwrap_or_else(||
-                    match p["tool"].as_str(){
+                    match tool {
+                        Some("check_changes") => "Unavailable. Do not infer the source or resume a blocked step.",
                         Some("study_guide")=>"No book saved. Use text-indexed materials and valid part numbers, quote only the current prompt, keep questions distinct, or split long material into named volumes with first/last.",
                         Some("method_book")=>"No change. Check the source and current scope. Read before use. Only owners enable a trial. Candidates can be inspected without using them.",
                         _=>"No record or external action. Check fields, scope, changes and existing evidence."}.into());
-                return send(
-                    &mut self.model,
-                    json!({"id":m["id"],"result":{"success":ok,"contentItems":[{"type":"inputText","text":body}]}}),
-                );
-            }
-            if p["tool"] == "check_changes" {
-                let result = p["threadId"]
-                    .as_str()
-                    .and_then(|id| self.jobs.get(id))
-                    .filter(|g| p["turnId"] == g.turn && g.stop.is_none())
-                    .and_then(|g| changes::call(&self.db.db, g.room, g.seq, &p["arguments"]).ok());
-                let ok = result.is_some();
-                let body = result.map(|v| v.to_string()).unwrap_or_else(|| {
-                    "Unavailable. Do not infer the source or resume a blocked step.".into()
-                });
                 return send(
                     &mut self.model,
                     json!({"id":m["id"],"result":{"success":ok,"contentItems":[{"type":"inputText","text":body}]}}),

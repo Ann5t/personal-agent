@@ -1,11 +1,5 @@
 use super::*;
-
-fn digest(data: &[u8]) -> String {
-    Sha256::digest(data)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
+use crate::store::sha256_hex as digest;
 
 pub(crate) fn bind(db: &Connection, room: i64, turn: i64, s: &Value) -> Result<Value> {
     Ok(match s["source"].as_str() {

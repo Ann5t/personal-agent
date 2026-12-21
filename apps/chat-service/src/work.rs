@@ -124,14 +124,7 @@ fn change(tx: &Connection, c: &Change<'_>) -> Result<bool> {
             && !scope.contains('\0'),
         "request"
     );
-    ensure!(
-        tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM devices WHERE id=? AND revoked=0)",
-            [device],
-            |r| r.get::<_, bool>(0)
-        )?,
-        "device"
-    );
+    ensure!(crate::store::device_ok(tx, device)?, "device");
     let signature = base64::Engine::encode(
         &base64::engine::general_purpose::URL_SAFE_NO_PAD,
         Sha256::digest(json!([room, item, expected, step, action, scope]).to_string()),

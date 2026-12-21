@@ -1,9 +1,9 @@
 //! User-scoped professional methods. Descriptions never grant capabilities.
-use crate::routes::{device_ok, immediate, origin, text};
+use crate::routes::{origin, text};
+use crate::store::{device_ok, immediate, sha256_text as hash};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 mod draft;
 mod exams;
 mod recall;
@@ -25,11 +25,4 @@ pub fn schema(db: &Connection) -> Result<()> {
         (env!("CARGO_PKG_VERSION"), crate::MODEL),
     )?;
     Ok(())
-}
-
-fn hash(s: &str) -> String {
-    Sha256::digest(s.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }

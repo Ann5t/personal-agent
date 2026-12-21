@@ -218,8 +218,6 @@ fn summary(db: &Connection, id: i64, src: &str, d: &Value) -> Result<Value> {
             && matches!(d["kind"].as_str(), Some("memory" | "task" | "project")),
         "scope"
     );
-    // The link identifies this revision and this assistant turn, even after
-    // the user adds more turns. A newer revision never overwrites a local copy.
     let key = id.to_string();
     if let Some(seq) = linked(db, src, "summary", &key)? {
         let (room, dest): (i64, i64) = db
@@ -244,7 +242,6 @@ fn summary(db: &Connection, id: i64, src: &str, d: &Value) -> Result<Value> {
     let dest = project(db, src, p)?;
     let heading = d["title"].as_str().unwrap_or("");
     let room = room(db, dest, &title(heading, "交接摘要"), false)?;
-    // The detail page is paged. Copy the complete record, never its preview.
     let (source, at, body): (String, String, String) = db.query_row(
         "SELECT label,stamp,body FROM old_current WHERE id=? AND source=?",
         params![id, src],

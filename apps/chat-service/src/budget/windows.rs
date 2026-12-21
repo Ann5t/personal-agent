@@ -1,7 +1,7 @@
 //! Only an account/rateLimits/read result can authorize ordinary usage.
 //! Rolling notifications can reduce headroom, never restore it. Times are Unix seconds.
+use crate::store::sha256_text as account;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 #[cfg(test)]
 mod tests;
@@ -39,13 +39,6 @@ pub(super) struct Window {
 fn name(v: &Value) -> Option<&str> {
     v.as_str()
         .filter(|s| !s.is_empty() && s.trim() == *s && !s.contains(char::is_control))
-}
-
-fn account(id: &str) -> String {
-    Sha256::digest(id.as_bytes())
-        .iter()
-        .map(|v| format!("{v:02x}"))
-        .collect()
 }
 
 fn percent(v: &Value) -> Option<f64> {
