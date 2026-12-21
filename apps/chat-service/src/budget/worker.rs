@@ -39,16 +39,20 @@ pub(crate) fn material_ready(db: &Connection, asset: i64) -> Result<bool> {
         [asset],
         |r| r.get(0),
     )?;
-    worker_ready(db, project, asset)
+    quota_ready(db, project, asset)
 }
 
 pub(crate) fn worker_ready(db: &Connection, project: i64, asset: i64) -> Result<bool> {
+    Ok(quota_ready(db, project, asset)? && execution::spare_ready(db))
+}
+
+fn quota_ready(db: &Connection, project: i64, asset: i64) -> Result<bool> {
     let Some((kind,bytes))=db.query_row(
         "SELECT coalesce(d.category,'review'),coalesce(d.bytes,0)
          FROM follows f LEFT JOIN quota_deferred d ON d.project=f.project AND d.asset=? AND f.revision=d.rev
          WHERE f.project=? AND f.allowed=1 AND (d.checked IS NULL OR d.checked<=unixepoch()-10)",
         params![asset,project],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?))).optional()? else{return Ok(false)};
-    Ok(assess(db, &kind, bytes, now())?.allowed && execution::spare_ready(db))
+    Ok(assess(db, &kind, bytes, now())?.allowed)
 }
 
 pub(crate) fn worker_op(path: &Path, project: i64, v: &Value) -> Result<Value> {

@@ -13,6 +13,7 @@ use std::{
 
 pub fn init(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS source_tasks(asset INTEGER PRIMARY KEY,source TEXT NOT NULL,state TEXT NOT NULL,notes TEXT NOT NULL DEFAULT '[]');
+ CREATE INDEX IF NOT EXISTS source_task_queue ON source_tasks(state,asset);
  CREATE TABLE IF NOT EXISTS review_pages(asset INTEGER PRIMARY KEY, started INTEGER NOT NULL, checked TEXT NOT NULL);
  CREATE TRIGGER IF NOT EXISTS clear_review AFTER UPDATE OF state ON source_tasks
  WHEN NEW.state NOT IN ('review','stalled') BEGIN DELETE FROM review_pages WHERE asset=OLD.asset; END;
@@ -73,22 +74,37 @@ pub fn start(path: PathBuf, done: mpsc::Sender<()>) -> Result<mpsc::Sender<()>> 
     db.busy_timeout(Duration::from_secs(5))?;
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
+        let mut after = 0;
         while rx.recv().is_ok() {
-            while let Ok((id, source, state)) = next_task(&db) {
-                // A chat turn can start during a multi-page review. Leave
-                // extraction available and do not start another model request.
-                if state == "review"
-                    && (foreground(&db).unwrap_or(true)
-                        || !crate::budget::material_ready(&db, id).unwrap_or(false))
-                {
+            loop {
+                let mut idle = None;
+                let task = select_task(&db, &mut after, |id| {
+                    *idle.get_or_insert_with(|| {
+                        !foreground(&db).unwrap_or(true) && crate::execution::spare_ready(&db)
+                    }) && crate::budget::material_ready(&db, id).unwrap_or(false)
+                });
+                let Ok(Some((id, source, state))) = task else {
+                    if !db
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM source_tasks WHERE state='review')",
+                            [],
+                            |r| r.get::<_, bool>(0),
+                        )
+                        .unwrap_or(false)
+                    {
+                        break;
+                    }
+                    // A queued upload wakes extraction immediately. Allow a
+                    // full pass with no ready reviews to cool down.
+                    let seconds = if after == 0 { 10 } else { 2 };
                     if matches!(
-                        rx.recv_timeout(Duration::from_secs(2)),
+                        rx.recv_timeout(Duration::from_secs(seconds)),
                         Err(mpsc::RecvTimeoutError::Disconnected)
                     ) {
                         return;
                     }
                     continue;
-                }
+                };
                 if process(&db, id, &source, &state).is_err()
                     && mark_failure(&db, id, &state).is_err()
                 {
@@ -110,14 +126,41 @@ fn foreground(db: &Connection) -> rusqlite::Result<bool> {
     )
 }
 
-fn next_task(db: &Connection) -> rusqlite::Result<(i64, String, String)> {
-    db.query_row(
-        "SELECT s.asset,s.source,s.state FROM source_tasks s LEFT JOIN quota_deferred d ON d.asset=s.asset
-         WHERE s.state IN ('extract','review')
-         ORDER BY s.state,coalesce(d.checked,0),s.asset LIMIT 1",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )
+const REVIEW_BATCH: i64 = 8;
+type Task = (i64, String, String);
+
+fn select_task(
+    db: &Connection,
+    after: &mut i64,
+    mut ready: impl FnMut(i64) -> bool,
+) -> rusqlite::Result<Option<Task>> {
+    let extract = db
+        .prepare_cached(
+            "SELECT asset,source,state FROM source_tasks WHERE state='extract' ORDER BY asset LIMIT 1",
+        )?
+        .query_row([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .optional()?;
+    if extract.is_some() {
+        return Ok(extract);
+    }
+    // Resume past blocked reviews without changing their last claim time.
+    let mut q = db.prepare_cached(
+        "SELECT asset,source,state FROM source_tasks
+         WHERE state='review' AND asset>? ORDER BY asset LIMIT ?",
+    )?;
+    let mut rows = q.query(params![*after, REVIEW_BATCH])?;
+    for _ in 0..REVIEW_BATCH {
+        let Some(row) = rows.next()? else {
+            *after = 0;
+            break;
+        };
+        let id = row.get(0)?;
+        *after = id;
+        if ready(id) {
+            return Ok(Some((id, row.get(1)?, row.get(2)?)));
+        }
+    }
+    Ok(None)
 }
 fn mark_failure(db: &Connection, id: i64, state: &str) -> Result<()> {
     let tx = db.unchecked_transaction()?;
@@ -342,6 +385,114 @@ pub fn clip(path: PathBuf, id: i64, seconds: u32) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn next_task(db: &Connection) -> Result<Task> {
+        select_task(db, &mut 0, |_| true)?.context("no queued source")
+    }
+
+    #[test]
+    fn a_deferred_large_review_does_not_block_a_ready_small_review() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = crate::store::Store::open(dir.path())?;
+        s.project_select(-1, "课程")?;
+        crate::discovery::authorize(&s.db, s.project, true)?;
+        let upload = |name: &str, text: &str| -> Result<i64> {
+            let id = s.upload(name, true)?;
+            s.append(id, text.as_bytes())?;
+            s.finish_upload(id, text.len() as i64)?;
+            crate::ingest::build(&s.db, id)?;
+            Ok(id)
+        };
+        let large = upload("讲义.txt", &"正文".repeat(4000))?;
+        let small = upload("提纲.txt", "本周计划")?;
+        let audio = s.upload("录音.wav", true)?;
+        s.append(audio, b"audio")?;
+        s.finish_upload(audio, 5)?;
+        let db = &s.db;
+        for (asset, bytes, age) in [(large, 24000, 30), (small, 512, 20)] {
+            db.execute(
+                "INSERT INTO quota_deferred(project,asset,reason,category,bytes,rev,checked)
+                 SELECT project,?,'等待样本','review',?,revision,unixepoch()-?
+                 FROM follows WHERE project=?",
+                params![asset, bytes, age, s.project],
+            )?;
+        }
+        let at: i64 = db.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
+        let account = "a".repeat(64);
+        let book = serde_json::json!({
+            "account":account,"observed":at,"requested":at,"epoch":1,
+            "conflict":false,"pending":false,"wait":null,
+            "windows":[{"limit":"codex","label":"primary","minutes":120,
+                "reset":at+6000,"used":2,"observed":at}]
+        });
+        db.execute(
+            "UPDATE quota_runtime SET book=?,beat=?,busy=0,resource_ok=1",
+            params![book.to_string(), at],
+        )?;
+        for i in 1..=3 {
+            db.execute(
+                "INSERT INTO quota_samples VALUES(?,?,'codex','primary',120,'review',512,1,?,1)",
+                params![i, account, at],
+            )?;
+        }
+        let choose = |after: &mut i64| {
+            select_task(db, after, |id| {
+                crate::budget::material_ready(db, id).unwrap()
+            })
+        };
+        let mut after = 0;
+        assert_eq!(
+            choose(&mut after)?,
+            Some((audio, "audio".into(), "extract".into()))
+        );
+        db.execute("DELETE FROM source_tasks WHERE asset=?", [audio])?;
+        assert_eq!(choose(&mut after)?.unwrap().0, small);
+        db.execute(
+            "UPDATE source_tasks SET state='done' WHERE asset=?",
+            [small],
+        )?;
+        assert!(choose(&mut after)?.is_none());
+        assert!(choose(&mut after)?.is_none());
+        db.execute("UPDATE quota_samples SET bytes=24000", [])?;
+        assert_eq!(choose(&mut after)?.unwrap().0, large);
+        db.execute("UPDATE quota_deferred SET checked=unixepoch()", [])?;
+        assert!(choose(&mut 0)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn blocked_review_batches_resume_at_the_tail_and_yield_to_extraction() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE assets(id INTEGER PRIMARY KEY);")?;
+        init(&db)?;
+        let tail = REVIEW_BATCH * 2 + 1;
+        for id in 1..=tail {
+            db.execute(
+                "INSERT INTO source_tasks VALUES(?,'document','review','[]')",
+                [id],
+            )?;
+        }
+        let mut after = 0;
+        let mut visited = vec![];
+        let mut ready = |id| {
+            visited.push(id);
+            id == tail
+        };
+        assert!(select_task(&db, &mut after, &mut ready)?.is_none());
+        assert_eq!(after, REVIEW_BATCH);
+        enqueue(&db, tail + 1, "audio")?;
+        assert_eq!(
+            select_task(&db, &mut after, &mut ready)?.unwrap().0,
+            tail + 1
+        );
+        assert_eq!(after, REVIEW_BATCH);
+        db.execute("DELETE FROM source_tasks WHERE asset=?", [tail + 1])?;
+        assert!(select_task(&db, &mut after, &mut ready)?.is_none());
+        assert_eq!(select_task(&db, &mut after, &mut ready)?.unwrap().0, tail);
+        assert_eq!(visited, (1..=tail).collect::<Vec<_>>());
+        Ok(())
+    }
+
     #[test]
     fn checkpoints_cannot_outlive_their_source_or_grant() -> Result<()> {
         let dir = tempfile::tempdir()?;
