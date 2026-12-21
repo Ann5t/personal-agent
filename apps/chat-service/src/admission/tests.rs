@@ -432,3 +432,98 @@ fn restart_after_dispatch_does_not_run_the_same_question_twice() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn a_local_receipt_cannot_hide_the_model_context_from_forget() -> Result<()> {
+    let mut h = Harness::new()?;
+    let db = &h.service.db.db;
+    let room = discovery::deliver(db, 0, "review", "复习", "有一道例题")?.unwrap();
+    discovery::authorize(db, 0, true)?;
+    h.attach(1, room);
+    let preference = "我平时希望先讲原理。";
+    h.ui(
+        1,
+        json!({"op":"send","id":room,"text":preference,"key":"a"}),
+    );
+    h.connected(1, "model");
+    h.started(2, "first");
+    h.model(json!({"method":"item/tool/call","id":"remember","params":{
+        "threadId":"model","turnId":"first","tool":"personal_memory",
+        "arguments":{"action":"remember","topic":"回答顺序","kind":"preference","quote":preference,"replaces":0}
+    }}));
+    h.complete("model", "first", "completed");
+    h.ui(
+        1,
+        json!({"op":"send","id":room,"text":"替我跟进","key":"b"}),
+    );
+    h.ui(
+        1,
+        json!({"op":"send","id":room,"text":"按我的习惯解释一下","key":"c"}),
+    );
+    h.started(3, "second");
+    h.complete("model", "second", "completed");
+    drop(h.input);
+    h.service.serve(h.temporary.path())?;
+    let db = &h.service.db.db;
+    let (first, entry): (i64, i64) =
+        db.query_row("SELECT source,entry FROM personal_sources", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    let latest = recall::bridge(db, room)?.unwrap().0;
+    assert_eq!(latest, first + 2);
+    assert_eq!(work::status(db, room)?["watch"], true);
+    assert_eq!(
+        db.query_row(
+            "SELECT source FROM context_links WHERE turn=?",
+            [latest],
+            |r| r.get::<_, i64>(0)
+        )?,
+        first
+    );
+    personal::forget(db, room, first, entry)?;
+    drop(h.service);
+    let reopened = Store::open(h.temporary.path())?;
+    assert!(!recall::valid(&reopened.db, room, "model")?);
+    // The local confirmation is unrelated to the retracted preference.
+    assert_eq!(recall::bridge(&reopened.db, room)?.unwrap().0, first + 1);
+    Ok(())
+}
+
+#[test]
+fn a_retracted_finding_is_not_injected_into_new_or_continued_answers() -> Result<()> {
+    for already_seen in [true, false] {
+        let mut h = Harness::new()?;
+        let wire = Requests::default();
+        h.service.model = Box::new(wire.clone());
+        let db = &h.service.db.db;
+        let room = discovery::deliver(db, 0, "note", "试验", "撤销的旧资料四号")?.unwrap();
+        let initial: i64 = db.query_row(
+            "SELECT initial FROM discoveries WHERE room=?",
+            [room],
+            |r| r.get(0),
+        )?;
+        if !already_seen {
+            db.execute("INSERT INTO stale_personal VALUES(?)", [initial])?;
+        }
+        h.attach(1, room);
+        h.ui(
+            1,
+            json!({"op":"send","id":room,"text":"怎么看？","key":"k"}),
+        );
+        h.connected(1, "fresh");
+        h.started(2, "check");
+        h.complete("fresh", "check", "completed");
+        let s = h.run()?;
+        assert_eq!(
+            String::from_utf8(wire.0.borrow().clone())?.contains("撤销的旧资料四号"),
+            already_seen
+        );
+        if already_seen {
+            assert!(recall::bridge(&s.db.db, room)?.is_some());
+            s.db.db
+                .execute("INSERT INTO stale_personal VALUES(?)", [initial])?;
+            assert!(recall::bridge(&s.db.db, room)?.is_none());
+        }
+    }
+    Ok(())
+}

@@ -120,7 +120,8 @@ struct Session {
     views: HashMap<usize, View>,
     current: usize,
     deferred: VecDeque<Event>,
-    live: HashMap<i64, String>,
+    // The last acknowledged model turn can differ from the newest local receipt.
+    live: HashMap<i64, (String, i64)>,
     updated: Vec<i64>,
     advance: Vec<i64>,
     // Only a turn explicitly entrusted with queued instructions may drain them.
