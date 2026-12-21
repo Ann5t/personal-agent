@@ -1,7 +1,7 @@
 //! One local directory per pairing. Room ids and even host:port can be
 //! identical after a restore. Only a user action can change the selection.
 use crate::{Chat, HOME, prepare_profile};
-use serde_json::Value;
+use serde_json::{Value, json};
 use slint::VecModel;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::sync::RwLock;
 
 const INDEX: &str = "profiles.json";
+const PREVIEW: &str = env!("CARGO_PKG_VERSION");
 
 static ACTIVE: RwLock<String> = RwLock::new(String::new());
 
@@ -22,7 +23,7 @@ fn invalid() -> io::Error {
 }
 
 pub fn preview(base: impl AsRef<Path>) -> PathBuf {
-    base.as_ref().join(env!("CARGO_PKG_VERSION"))
+    base.as_ref().join(PREVIEW)
 }
 
 pub fn directory(base: &Path, id: &str) -> PathBuf {
@@ -44,18 +45,27 @@ pub fn home() -> PathBuf {
     directory(HOME.get().unwrap(), &current())
 }
 
-pub fn list(base: &Path) -> io::Result<Vec<String>> {
-    let bytes = match std::fs::read(base.join(INDEX)) {
-        Ok(bytes) => bytes,
+// The directory name alone cannot identify files copied from another preview.
+fn read_record(path: PathBuf) -> io::Result<Value> {
+    let record: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    if record["preview"] != PREVIEW {
+        return Err(invalid());
+    }
+    Ok(record)
+}
+
+fn read_index(base: &Path) -> io::Result<Vec<String>> {
+    let mut index = match read_record(base.join(INDEX)) {
+        Ok(index) => index,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
     };
-    let ids: Vec<String> = serde_json::from_slice(&bytes)?;
+    let ids: Vec<String> = serde_json::from_value(index["profiles"].take())?;
     let mut seen = std::collections::HashSet::new();
     if ids.is_empty()
-        || ids.iter().any(|id| {
-            !valid_id(id) || !seen.insert(id.to_ascii_lowercase())
-        })
+        || ids
+            .iter()
+            .any(|id| !valid_id(id) || !seen.insert(id.to_ascii_lowercase()))
     {
         return Err(invalid());
     }
@@ -63,7 +73,7 @@ pub fn list(base: &Path) -> io::Result<Vec<String>> {
 }
 
 fn credentials(dir: &Path) -> io::Result<Value> {
-    let v: Value = serde_json::from_slice(&std::fs::read(dir.join("connection"))?)?;
+    let v = read_record(dir.join("connection"))?;
     let valid_hex = |v: &Value| {
         v.as_str()
             .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -85,18 +95,27 @@ pub fn label(profile: &Value) -> String {
     format!("{address}  ·  证书 {}", pin.get(..8).unwrap_or_default())
 }
 
+fn read_selection(base: &Path) -> io::Result<(Vec<String>, Option<Value>)> {
+    let ids = read_index(base)?;
+    let profile = ids
+        .first()
+        .map(|id| credentials(&directory(base, id)))
+        .transpose()?;
+    Ok((ids, profile))
+}
+
+pub fn list(base: &Path) -> io::Result<Vec<String>> {
+    read_selection(base).map(|(ids, _)| ids)
+}
+
 pub fn load(ui: &Chat, base: &Path) -> io::Result<(Vec<String>, Option<Value>)> {
-    let ids = list(base)?;
-    let profile = if let Some(id) = ids.first() {
-        let dir = directory(base, id);
-        let p = credentials(&dir)?;
-        prepare_profile(&dir)?;
+    let (ids, profile) = read_selection(base)?;
+    if let Some(id) = ids.first() {
+        prepare_profile(&directory(base, id))?;
         activate(id);
-        Some(p)
     } else {
         activate("");
-        None
-    };
+    }
     let saved = ids
         .iter()
         .skip(1)
@@ -122,10 +141,17 @@ pub fn save(dir: &Path, name: &str, value: &Value) -> io::Result<()> {
     Ok(())
 }
 
+pub fn save_connection(dir: &Path, info: &mut Value) -> io::Result<()> {
+    info["preview"] = json!(PREVIEW);
+    save(dir, "connection", info)
+}
+
 // Publish one pointer only after the new credentials are safe. Until then
 // the running client, offline drafts and any OS polls stay on the old profile.
 pub fn select(base: &Path, ids: &[String], id: &str) -> io::Result<()> {
-    if !valid_id(id) { return Err(invalid()); }
+    if !valid_id(id) {
+        return Err(invalid());
+    }
     let guard = std::fs::File::options()
         .create(true)
         .truncate(false)
@@ -135,13 +161,16 @@ pub fn select(base: &Path, ids: &[String], id: &str) -> io::Result<()> {
     if list(base)? != ids {
         return Err(io::ErrorKind::WouldBlock.into());
     }
+    if ids.first().is_some_and(|current| current == id) {
+        return Ok(());
+    }
     let dir = directory(base, id);
     credentials(&dir)?;
     prepare_profile(&dir)?;
     let mut next = ids.to_vec();
     next.retain(|x| x != id);
     next.insert(0, id.to_owned());
-    save(base, INDEX, &serde_json::json!(next))
+    save(base, INDEX, &json!({"preview":PREVIEW,"profiles":next}))
 }
 
 pub fn prepare(base: &Path) -> io::Result<(String, tempfile::TempDir)> {
@@ -156,27 +185,27 @@ pub fn prepare(base: &Path) -> io::Result<(String, tempfile::TempDir)> {
 
 // A cold start can receive a notification before the window is ready.
 // Check the durable selection, even when a server reuses the same sequence.
-#[cfg(any(target_os = "android", target_env = "ohos", test))]
+#[cfg(any(target_env = "ohos", test))]
 pub fn selected(base: &Path, expected: &str) -> bool {
-    !expected.is_empty() && list(base).is_ok_and(|ids| ids.first().is_some_and(|id| id == expected))
+    for_poll(base, expected).is_ok()
 }
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", target_env = "ohos", test))]
 pub fn for_poll(base: &Path, expected: &str) -> io::Result<Value> {
-    if !selected(base, expected) {
-        return Err(invalid());
-    }
-    credentials(&directory(base, expected))
+    let (ids, profile) = read_selection(base)?;
+    profile
+        .filter(|_| ids.first().is_some_and(|id| id == expected))
+        .ok_or_else(invalid)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn install(dir: &Path, key: &str) -> io::Result<()> {
-        let info = json!({"address":"127.0.0.1:1234","pin":key.repeat(64),"token":key.repeat(64)});
-        save(dir, "connection", &info)?;
+        let mut info =
+            json!({"address":"127.0.0.1:1234","pin":key.repeat(64),"token":key.repeat(64)});
+        save_connection(dir, &mut info)?;
         save(
             dir,
             "recent",
@@ -217,7 +246,70 @@ mod tests {
     }
 
     #[test]
-    fn same_address_and_ids_never_transfer_drafts_receipts_or_notification_routes() -> io::Result<()> {
+    fn copied_index_cannot_replay_or_replace_offline_history() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let base = preview(root.path());
+        std::fs::create_dir(&base)?;
+        let id = first_profile(&base)?;
+        let dir = directory(&base, &id);
+        let history = std::fs::read(dir.join("recent"))?;
+        let ids = list(&base)?;
+        for index in [
+            json!(ids),
+            json!({"profiles":ids}),
+            json!({"preview":"another-preview","profiles":ids}),
+        ] {
+            save(&base, INDEX, &index)?;
+            let before = std::fs::read(base.join(INDEX))?;
+            assert!(read_selection(&base).is_err());
+            assert!(!selected(&base, &id));
+            assert!(for_poll(&base, &id).is_err());
+            assert!(select(&base, &ids, &id).is_err());
+            assert_eq!(std::fs::read(base.join(INDEX))?, before);
+            assert_eq!(std::fs::read(dir.join("recent"))?, history);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn copied_connection_cannot_replay_poll_or_replace_a_valid_selection() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let base = root.path();
+        let id = first_profile(base)?;
+        let dir = directory(base, &id);
+        let ids = list(base)?;
+        let original = for_poll(base, &id)?;
+        let mut info = original.clone();
+        let index = std::fs::read(base.join(INDEX))?;
+        info.as_object_mut().unwrap().remove("preview");
+        save(&dir, "connection", &info)?;
+        assert!(read_selection(base).is_err());
+        assert!(for_poll(base, &id).is_err());
+        info["preview"] = json!("another-preview");
+        save(&dir, "connection", &info)?;
+        assert!(read_selection(base).is_err());
+        assert!(!selected(base, &id));
+        assert!(for_poll(base, &id).is_err());
+        assert_eq!(std::fs::read(base.join(INDEX))?, index);
+
+        let (other, fresh) = prepare(base)?;
+        install(fresh.path(), "b")?;
+        assert!(select(base, &ids, &other).is_err());
+        assert_eq!(std::fs::read(base.join(INDEX))?, index);
+        save(&dir, "connection", &original)?;
+        select(base, &ids, &other)?;
+        let current = list(base)?;
+        save(&dir, "connection", &info)?;
+        assert!(select(base, &current, &id).is_err());
+        assert_eq!(list(base)?, current);
+        assert_eq!(for_poll(base, &other)?["token"], "b".repeat(64));
+        assert_eq!(std::fs::read_to_string(dir.join("draft-1-3"))?, "a");
+        Ok(())
+    }
+
+    #[test]
+    fn same_address_and_ids_never_transfer_drafts_receipts_or_notification_routes() -> io::Result<()>
+    {
         let temp = tempfile::tempdir()?;
         let base = temp.path();
         let first = first_profile(base)?;
@@ -262,10 +354,9 @@ mod tests {
         assert!(for_poll(base, "original").is_err());
 
         let (id, new) = prepare(base)?;
-        save(
+        save_connection(
             new.path(),
-            "connection",
-            &json!({"address":"127.0.0.1:1234","pin":"b".repeat(64),"token":"b".repeat(64)}),
+            &mut json!({"address":"127.0.0.1:1234","pin":"b".repeat(64),"token":"b".repeat(64)}),
         )?;
         select(base, &[], &id)?;
         let path = new.keep();
@@ -313,7 +404,7 @@ mod tests {
             json!(["original"]),
             json!(42),
         ] {
-            save(base, INDEX, &value)?;
+            save(base, INDEX, &json!({"preview":PREVIEW,"profiles":value}))?;
             assert!(list(base).is_err());
             assert!(for_poll(base, &first).is_err());
             assert!(for_poll(base, "../outside").is_err());

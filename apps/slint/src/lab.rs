@@ -547,6 +547,7 @@ fn save(ui: &Chat, state: &State) -> bool {
         state.id,
         num(&state.page["trial"]["step"]).max(1),
         match ui.global::<LabDesk>().get_tab() {
+            2 if !state.page["trial"]["id"].is_number() => "preview",
             2 => "source",
             4 => "evidence",
             5 => "raw",
@@ -609,7 +610,9 @@ pub fn install(ui: &Chat) -> Panel {
                 a.set_tab(1);
                 a.set_content("".into());
                 state.content.clear();
-                schedule(&mut state);
+                // Keep the displayed copy stable while reading, then catch
+                // up even if the proposal was started on another device.
+                state.poll = Some(Instant::now());
                 return;
             }
             if state.id == 0 {
@@ -722,6 +725,8 @@ pub fn receive(ui: &Chat, v: &Value, state: &Panel) {
                 a.set_content("".into());
                 reset_list(ui, &mut w);
                 a.set_notice("这项实验已在另一台设备删除。".into());
+            } else if a.get_tab() == 2 && !a.get_has_trial() && v["id"] == w.id {
+                a.set_notice("实验状态已变化。这里仍是原方案，返回可看最新记录。".into());
             } else if a.get_tab() < 2
                 && a.get_confirm().is_empty()
                 && (w.id == 0 || v["id"] == w.id)

@@ -183,9 +183,16 @@ fn start_direct(ui: &Chat, events: mpsc::SyncSender<Value>) {
         ui.set_storage_error(message.into());
         return;
     }
-    let Ok((mut ids, profile)) = profiles::load(ui, root) else {
-        ui.set_storage_error("无法读取本机连接。请检查存储和文件权限，原配对与草稿未覆盖。".into());
-        return;
+    let (mut ids, profile) = match profiles::load(ui, root) {
+        Ok(saved) => saved,
+        Err(error) => {
+            let message = match error.kind() {
+                io::ErrorKind::InvalidData => "连接资料损坏或属于其他预览版。请换用当前版本的资料或空目录重试，原配对与草稿未覆盖。",
+                _ => "无法读取本机连接。请检查存储和文件权限，原配对与草稿未覆盖。",
+            };
+            ui.set_storage_error(message.into());
+            return;
+        }
     };
     ui.set_storage_error("".into());
     diagnostics::init(root);
@@ -285,8 +292,8 @@ async fn register(
 ) -> Result<(String, Value, Secure)> {
     let (id, dir) = profiles::prepare(base)
         .map_err(|_| anyhow::anyhow!("本机无法保存配对，请检查存储后重试。"))?;
-    let (info, socket) = authenticate(input).await?;
-    profiles::save(dir.path(), "connection", &info)
+    let (mut info, socket) = authenticate(input).await?;
+    profiles::save_connection(dir.path(), &mut info)
         .and_then(|()| profiles::select(base, ids, &id))
         .map_err(|_| anyhow::anyhow!("未能保存配对。请检查存储，重开应用后换一份新邀请。"))?;
     let _ = dir.keep();
@@ -720,7 +727,7 @@ mod pair_roundtrip {
             let home = base.path();
             owner.as_object_mut().unwrap().remove("invite");
             let (initial, dir) = profiles::prepare(home)?;
-            profiles::save(dir.path(), "connection", &owner)?;
+            profiles::save_connection(dir.path(), &mut owner)?;
             std::fs::write(dir.path().join("draft-0-0"), encode_draft("原连接","",false))?;
             profiles::select(home, &[], &initial)?;
             let original = dir.keep();

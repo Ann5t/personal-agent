@@ -132,7 +132,7 @@ export component LabPanel inherits Rectangle {
             if !root.list:Tool {compact:true;label:"返回";icon:@image-url("icons/back.svg");go=>{root.back();}}
             Text {text:root.ask ? root.doing : root.list ? root.scope+" · 实验" : root.detail ? "实验记录" :
                        root.section==4 ? "本轮依据" : root.section==5 ? "原始输出" :
-                       root.section==2 ? (LabDesk.tool ? "仿真程序" : "本轮程序") : LabDesk.tool ? "完整输出" : "本轮产物";
+                       root.section==2 ? (!LabDesk.has-trial ? "方案预览" : LabDesk.tool ? "本轮仿真程序" : "本轮程序") : LabDesk.tool ? "完整输出" : "本轮产物";
                 font-size:17px;font-weight:600;color:Ink.text;horizontal-stretch:1;min-width:0px;overflow:elide;vertical-alignment:center;}
             if root.list || root.detail:Tool {muted:true;label:"刷新";enabled:root.active;go=>{LabDesk.action("refresh",0);}}
             Tool {compact:true;muted:true;icon:@image-url("icons/close.svg");label:"关闭实验";go=>{LabDesk.action("close",0);}}
