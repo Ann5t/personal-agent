@@ -88,11 +88,18 @@ pub fn call(db: &Connection, room: i64, turn: i64, v: &Value) -> Result<Value> {
         )?,
         "ended"
     );
-    let answer = match v["action"].as_str() {
-        Some("guide") => {
-            ensure!(crate::changes::check(&tx, turn, true)?, "check changes");
-            study::create(&tx, room, project, turn, v)?
-        }
+    let action = v["action"].as_str();
+    // A strict check may make an unresolved change visible to the owner.
+    // Commit just that prompt, before any proposal or input binding is written.
+    if matches!(action, Some("guide" | "suggest" | "record" | "compare"))
+        && !crate::changes::check(&tx, turn, true)?
+    {
+        tx.commit()?;
+        return Ok(json!({"blocked":true,"recorded":false,
+            "reason":"Conditions changed. Read check_changes and wait for owner review before retrying."}));
+    }
+    let answer = match action {
+        Some("guide") => study::create(&tx, room, project, turn, v)?,
         Some("trials") => records::receipts(&tx, room, v)?,
         Some("read") => {
             let mut p = page(&tx, room, project, v["cursor"].as_i64().unwrap_or_default())?;
@@ -111,24 +118,20 @@ pub fn call(db: &Connection, room: i64, turn: i64, v: &Value) -> Result<Value> {
             }
             p
         }
-        Some("suggest") => {
-            ensure!(crate::changes::check(&tx, turn, true)?, "check changes");
-            lookup::suggest(
-                &tx,
-                lookup::Suggestion {
-                    room,
-                    turn,
-                    watch: None,
-                    provider: text(v, "provider", 12)?,
-                    term: text(v, "query", 120)?,
-                    reason: text(v, "reason", 400)?,
-                },
-            )?
-        }
+        Some("suggest") => lookup::suggest(
+            &tx,
+            lookup::Suggestion {
+                room,
+                turn,
+                watch: None,
+                provider: text(v, "provider", 12)?,
+                term: text(v, "query", 120)?,
+                reason: text(v, "reason", 400)?,
+            },
+        )?,
         Some("compare" | "record") => {
             let record = v["action"] == "record";
             let doc = if record {
-                ensure!(crate::changes::check(&tx, turn, true)?, "check changes");
                 records::draft(&tx, room, turn, v)?
             } else {
                 comparison(v)?

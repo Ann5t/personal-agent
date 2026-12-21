@@ -239,7 +239,10 @@ pub(super) fn card(v: &Value) -> RouteCard {
     let d = &v["document"];
     let current = n(&v["id"]);
     let active = m["active"] == current;
-    let status = if m.is_null() {
+    let late = v["late"] == true;
+    let status = if late {
+        "条件已变 · 仅供回顾"
+    } else if m.is_null() {
         "暂不可用"
     } else if active && m["policy"] == "project" && m["limited"] != true {
         "在项目中提示"
@@ -256,16 +259,16 @@ pub(super) fn card(v: &Value) -> RouteCard {
             "使用范围",
             "方法只供参考。试用不代表已经验证，没有运行设备、外发或购买权限。",
         ));
-        if !active || m["policy"] == "project" {
+        if !late && (!active || m["policy"] == "project") {
             lines.push(button("trial", "只在本对话试用", 0));
         }
         if active || m["policy"] == "candidate" {
             lines.push(button("pause", "暂停这套做法", 0));
         }
-        if n(&m["previous"]) > 0 && (active || n(&m["active"]) == 0) {
+        if m["previousLate"] != true && n(&m["previous"]) > 0 && (active || n(&m["active"]) == 0) {
             lines.push(button("restore", "恢复先前试用版", 0));
         }
-        exam(&mut lines, m, active);
+        exam(&mut lines, m, active && !late);
         uses(&mut lines, m, active);
         explain(&mut lines, m);
     } else {

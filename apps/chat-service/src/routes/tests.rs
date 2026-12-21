@@ -80,13 +80,17 @@ fn address_is_canonical_and_results_do_not_control_destinations() -> Result<()> 
     Ok(())
 }
 
+fn comparison_example() -> Result<Value> {
+    Ok(serde_json::from_str(
+        r#"{"action":"compare","goal":"放宽公差后，还能看清边缘细节吗？","facts":"样片图 v2 只有中心测试结果。供应方没有公开分档报价。","principle":"装调偏差会改变边缘表现，先看可调空间。","assumptions":"只有样片，未验证批次差异。","options":[{"name":"沿用精度","effect":"中心达到样片目标，边缘待测","money":"待含税报价","time":"交期待问","allowance":"一次仿真","devices":"原支架","human":"复核基准","risk":"调节余量窄","undo":"可换回原件"},{"name":"放宽精度并加调节","effect":"若调节可补偿，则加工要求降低","money":"待分档报价","time":"多一次装调","allowance":"扫描偏差","devices":"调节架","human":"校正一次","risk":"偏心未必可补偿","undo":"可撤调节件"}],"judgement":"先比较可补偿范围，报价未知时暂不下单。","missing":"供应方分档报价和边缘误差","trial":"同一组偏差下比较两套结构。","stop":"超过调节行程就停止。","relay":"请帮我确认图 v2 两档精度各自的价格、周期和最小起订量，只传这一页。","inquiry":"您好，我在做样机可行性评估。想咨询图 v2 上两档精度各做 1 件的含税报价、交期与有效期。暂不承诺下单。"}"#,
+    )?)
+}
+
 #[test]
 fn route_versions_preserve_owner_preference_and_two_unsent_drafts() -> Result<()> {
     let (_root, s, turn) = case()?;
     let db = &s.db;
-    let mut example: Value = serde_json::from_str(
-        r#"{"action":"compare","goal":"放宽公差后，还能看清边缘细节吗？","facts":"样片图 v2 只有中心测试结果。供应方没有公开分档报价。","principle":"装调偏差会改变边缘表现，先看可调空间。","assumptions":"只有样片，未验证批次差异。","options":[{"name":"沿用精度","effect":"中心达到样片目标，边缘待测","money":"待含税报价","time":"交期待问","allowance":"一次仿真","devices":"原支架","human":"复核基准","risk":"调节余量窄","undo":"可换回原件"},{"name":"放宽精度并加调节","effect":"若调节可补偿，则加工要求降低","money":"待分档报价","time":"多一次装调","allowance":"扫描偏差","devices":"调节架","human":"校正一次","risk":"偏心未必可补偿","undo":"可撤调节件"}],"judgement":"先比较可补偿范围，报价未知时暂不下单。","missing":"供应方分档报价和边缘误差","trial":"同一组偏差下比较两套结构。","stop":"超过调节行程就停止。","relay":"请帮我确认图 v2 两档精度各自的价格、周期和最小起订量，只传这一页。","inquiry":"您好，我在做样机可行性评估。想咨询图 v2 上两档精度各做 1 件的含税报价、交期与有效期。暂不承诺下单。"}"#,
-    )?;
+    let mut example = comparison_example()?;
     let first = call(db, 1, turn, &example)?;
     assert_eq!(first["sent"], false);
     example["facts"] = json!("图 v3 改了加工精度，旧报价不适用");
@@ -118,6 +122,242 @@ fn route_versions_preserve_owner_preference_and_two_unsent_drafts() -> Result<()
     assert!(result["checks"].as_array().unwrap().is_empty());
     db.execute("INSERT OR IGNORE INTO stale_personal VALUES(?)", [turn])?;
     assert!(page(db, 1, 0, 0)?["notes"].as_array().unwrap().is_empty());
+    Ok(())
+}
+
+fn unrelated_message(s: &mut Store) -> Result<i64> {
+    s.manage("open", 0, "")?;
+    let source = s.begin("another", "明天有一节课。")?;
+    s.finish(source, "知道了", "complete")?;
+    Ok(source)
+}
+
+fn dismiss_question(db: &Connection, turn: i64, source: i64) -> Result<()> {
+    let shown = crate::changes::command(db, 1, 0, &json!({"id":1,"action":"show"}));
+    assert_eq!(shown["status"]["count"], 1, "{shown}");
+    assert_eq!(shown["entry"]["turn"], turn);
+    assert_eq!(shown["entry"]["source"], source);
+    assert_eq!(shown["entry"]["can_dismiss"], true);
+    let reply = crate::changes::command(
+        db,
+        1,
+        0,
+        &json!({"id":1,"action":"dismiss","change":shown["entry"]["event"],
+            "turn":turn,"stamp":shown["status"]["stamp"]}),
+    );
+    assert_eq!(reply["status"]["count"], 0);
+    assert!(crate::changes::allowed(db, turn, true)?);
+    Ok(())
+}
+
+#[test]
+fn strict_preference_preserves_a_question_and_retries_the_same_revision() -> Result<()> {
+    let (_root, mut s, turn) = case()?;
+    let id = call(&s.db, 1, turn, &comparison_example()?)?["id"].clone();
+    s.finish(turn, "只是建议", "complete")?;
+    let source = unrelated_message(&mut s)?;
+    let db = &s.db;
+    let vote = json!({"room":1,"project":0,"action":"prefer","id":id,"revision":0,"choice":2});
+    let mut worker = Worker::default();
+    let before = crate::changes::status(db, 1)?;
+    let reply = command(&mut worker, db, 1, 0, "desk", &vote);
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["notes"][0]["revision"], 0);
+    assert_eq!(reply["notes"][0]["choice"], 0);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM route_preferences", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    assert_ne!(crate::changes::status(db, 1)?["stamp"], before["stamp"]);
+    assert_eq!(reply["blocked"], true);
+    assert_eq!(reply["recorded"], false);
+    assert!(reply["reason"].is_string());
+    dismiss_question(db, turn, source)?;
+    let after = command(&mut worker, db, 1, 0, "phone", &vote);
+    assert_eq!(after["ok"], true);
+    assert_eq!(after["notes"][0]["choice"], 2);
+    assert_eq!(after["notes"][0]["revision"], 1);
+    let stale = command(&mut worker, db, 1, 0, "desk", &vote);
+    assert_eq!(stale["ok"], false);
+    assert!(stale.get("blocked").is_none());
+    Ok(())
+}
+
+#[test]
+fn late_preference_can_be_withdrawn_without_clearing_the_hold() -> Result<()> {
+    let (_root, mut s, turn) = case()?;
+    let id = call(&s.db, 1, turn, &comparison_example()?)?["id"].clone();
+    let vote = |revision: i64, choice: i64| json!({"room":1,"project":0,"action":"prefer","id":id,"revision":revision,"choice":choice});
+    let mut worker = Worker::default();
+    assert_eq!(
+        command(&mut worker, &s.db, 1, 0, "desk", &vote(0, 2))["ok"],
+        true
+    );
+    s.manage("open", 0, "")?;
+    let source = s.begin("another", "界面全部停")?;
+    s.finish(source, "暂停", "complete")?;
+    let db = &s.db;
+    assert!(!crate::changes::check(db, turn, false)?);
+    db.execute("UPDATE change_steps SET late=1 WHERE turn=?", [turn])?;
+    s.finish(turn, "旧结果", "complete")?;
+    let withdrawn = command(&mut worker, db, 1, 0, "phone", &vote(1, 0));
+    assert_eq!(withdrawn["ok"], true);
+    assert_eq!(withdrawn["notes"][0]["choice"], 0);
+    assert_eq!(withdrawn["notes"][0]["late"], true);
+    assert!(!crate::changes::allowed(db, turn, false)?);
+    dismiss_question(db, turn, source)?;
+    let stale = command(&mut worker, db, 1, 0, "desk", &vote(2, 1));
+    assert_eq!(stale["ok"], false);
+    assert_eq!(stale["notes"][0]["revision"], 2);
+    Ok(())
+}
+
+#[test]
+fn strict_route_writes_preserve_questions_without_partial_records() -> Result<()> {
+    for action in ["guide", "suggest", "record", "compare"] {
+        let (_root, mut s, turn) = case()?;
+        let args = match action {
+            "guide" => papers(&s.db, turn)?,
+            "suggest" => {
+                json!({"action":"suggest","provider":"github","query":"optics","reason":"查已有工具"})
+            }
+            "record" => specimen(),
+            _ => comparison_example()?,
+        };
+        let source = unrelated_message(&mut s)?;
+        let db = &s.db;
+        assert!(crate::changes::check(db, turn, false)?);
+        let result = call(db, 1, turn, &args);
+        assert_eq!(
+            crate::changes::status(db, 1)?["count"],
+            1,
+            "{action}: {result:?}"
+        );
+        let blocked = result?;
+        assert_eq!(blocked["blocked"], true);
+        assert_eq!(blocked["recorded"], false);
+        assert!(
+            blocked["reason"]
+                .as_str()
+                .unwrap()
+                .contains("check_changes")
+        );
+        assert!(blocked["id"].is_null());
+        assert_eq!(
+            db.query_row(
+                "SELECT (SELECT count(*) FROM route_index)+(SELECT count(*) FROM study_books)
+            +(SELECT count(*) FROM change_inputs WHERE turn=? AND kind='asset')",
+                [turn],
+                |r| r.get::<_, i64>(0)
+            )?,
+            0
+        );
+        let changes =
+            crate::changes::call(db, 1, turn, &json!({"action":"read","target":0,"cursor":0}))?;
+        assert_eq!(changes["blocked"], true);
+        dismiss_question(db, turn, source)?;
+        let saved = call(db, 1, turn, &args)?;
+        assert!(saved["id"].is_i64(), "{action}: {saved}");
+        assert_eq!(call(db, 1, turn, &args)?["id"], saved["id"]);
+    }
+    Ok(())
+}
+
+#[test]
+fn late_checks_allow_dismissal_but_never_send_or_adopt_a_result() -> Result<()> {
+    for phase in ["pending", "approved", "sent"] {
+        let (_root, s, turn) = case()?;
+        let db = &s.db;
+        call(
+            db,
+            1,
+            turn,
+            &json!({"action":"suggest","provider":"github","query":"optics","reason":"旧依据"}),
+        )?;
+        let mut request = page(db, 1, 0, 0)?["checks"][0].clone();
+        request["action"] = json!("allow");
+        let late = || -> Result<()> {
+            db.execute("UPDATE change_steps SET late=1 WHERE turn=?", [turn])?;
+            s.finish(turn, "原先的结果", "complete")
+        };
+        if phase == "pending" {
+            late()?;
+            assert!(authorize(db, 1, 0, "desk", &request).is_err());
+            request["action"] = json!("dismiss");
+            request["project"] = json!(0);
+            let reply = command(&mut Worker::default(), db, 1, 0, "phone", &request);
+            assert_eq!(reply["ok"], true);
+            assert_eq!(reply["checks"][0]["state"], "refused");
+            continue;
+        }
+        let job = authorize(db, 1, 0, "desk", &request)?;
+        if phase == "approved" {
+            late()?;
+        }
+        let mut sends = 0;
+        run(db, job, |_| {
+            sends += 1;
+            late()?;
+            Ok(json!({"items":[]}))
+        })?;
+        assert_eq!(sends, i32::from(phase == "sent"));
+        let check = page(db, 1, 0, 0)?["checks"][0].clone();
+        assert_eq!(
+            check["state"],
+            if phase == "sent" { "late" } else { "withdrawn" }
+        );
+        assert!(check["sources"].is_null());
+    }
+    Ok(())
+}
+
+#[test]
+fn late_routes_are_warned_on_read_and_skipped_when_rebuilding_context() -> Result<()> {
+    let (root, mut s, first) = case()?;
+    let mut example = comparison_example()?;
+    example["goal"] = json!("仍适用的方向");
+    call(&s.db, 1, first, &example)?;
+    s.finish(first, "先保留", "complete")?;
+    let turn = s.begin("private-room", "继续比较界面")?;
+    for i in 1..=3 {
+        example["goal"] = json!(format!("过时方向{i}"));
+        call(&s.db, 1, turn, &example)?;
+    }
+    call(
+        &s.db,
+        1,
+        turn,
+        &json!({"action":"suggest","provider":"github","query":"outdated","reason":"原先的目标"}),
+    )?;
+    s.manage("open", 0, "")?;
+    let source = s.begin("another", "界面全部停")?;
+    s.finish(source, "暂停", "complete")?;
+    assert!(!crate::changes::check(&s.db, turn, false)?);
+    s.db.execute("UPDATE change_steps SET late=1 WHERE turn=?", [turn])?;
+    s.finish(turn, "按旧要求提出", "complete")?;
+    drop(s);
+    let mut s = Store::open(root.path())?;
+    s.manage("open", 1, "")?;
+    let next = s.begin("private-room", "重新梳理依据")?;
+    let summary = context(&s.db, 1)?.unwrap().to_string();
+    assert!(!summary.contains("过时方向"), "{summary}");
+    assert!(summary.contains("仍适用的方向"), "{summary}");
+    let read = call(&s.db, 1, next, &json!({"action":"read"}))?;
+    assert_eq!(read["notes"].as_array().unwrap().len(), 3);
+    for item in [&read["notes"][0], &read["checks"][0]] {
+        assert_eq!(item["late"], true);
+        assert!(item["warning"].is_string());
+    }
+    assert!(read["checks"][0].get("token").is_none());
+    let older = call(
+        &s.db,
+        1,
+        next,
+        &json!({"action":"read","cursor":read["next"]}),
+    )?;
+    assert_eq!(older["notes"][0]["turn"], first);
+    assert_ne!(older["notes"][0]["late"], true);
     Ok(())
 }
 
@@ -158,6 +398,11 @@ fn watch_can_only_suggest_and_an_approved_query_contains_no_quote_or_contact() -
         from_watch(db, "registered", 0, &args)?["sources"][0]["title"],
         "Abstract"
     );
+    // A historical query must not feed a later background decision.
+    db.execute("UPDATE change_steps SET late=1 WHERE turn=?", [turn])?;
+    let known = from_watch(db, "registered", 0, &json!({"list":true}))?;
+    assert!(known["checks"].as_array().unwrap().is_empty());
+    assert!(from_watch(db, "registered", 0, &args).is_err());
     Ok(())
 }
 

@@ -527,3 +527,50 @@ fn a_retracted_finding_is_not_injected_into_new_or_continued_answers() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn a_blocked_suggestion_is_not_reported_as_a_successful_write() -> Result<()> {
+    let mut h = Harness::new()?;
+    let wire = Requests::default();
+    h.service.model = Box::new(wire.clone());
+    for (owner, text, name) in [(1, "比较方案", "first"), (2, "我下午有一场讲座", "second")]
+    {
+        h.attach(owner, 0);
+        h.ui(owner, json!({"op":"send","id":0,"key":name,"text":text}));
+        h.connected(2 * owner as u64 - 1, name);
+        h.started(2 * owner as u64, name);
+    }
+    for (id, tool, args) in [
+        (
+            "propose",
+            "plan_route",
+            json!({"action":"suggest","provider":"github","query":"optics","reason":"比较已有功能"}),
+        ),
+        (
+            "inspect",
+            "check_changes",
+            json!({"action":"read","target":0,"cursor":0}),
+        ),
+    ] {
+        h.model(json!({"id":id,"method":"item/tool/call","params":{"threadId":"first","turnId":"first","tool":tool,"arguments":args}}));
+    }
+    h.complete("first", "first", "completed");
+    h.complete("second", "second", "completed");
+    let s = h.run()?;
+    let parts = wire
+        .0
+        .borrow()
+        .split(|&b| b == b'\n')
+        .filter(|s| !s.is_empty())
+        .map(serde_json::from_slice::<Value>)
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    for (id, ok) in [("propose", false), ("inspect", true)] {
+        let answer = &parts.iter().find(|p| p["id"] == id).unwrap()["result"];
+        let body: Value =
+            serde_json::from_str(answer["contentItems"][0]["text"].as_str().unwrap())?;
+        assert_eq!(body["blocked"], true, "{body}");
+        assert_eq!(answer["success"], ok);
+    }
+    assert_eq!(changes::status(&s.db.db, 1)?["count"], 1);
+    Ok(())
+}

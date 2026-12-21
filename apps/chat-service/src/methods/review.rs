@@ -60,6 +60,7 @@ pub fn owner(db: &Connection, room: i64, project: i64, device: &str, v: &Value) 
     let mut selection = 0;
     match cmd {
         "trial" => {
+            ensure!(!late_method(&tx, id)?, "historical method");
             ensure!(active != id || scope != "trial", "already trying");
             prior = if active != id { active } else { previous };
             next = id;
@@ -67,6 +68,7 @@ pub fn owner(db: &Connection, room: i64, project: i64, device: &str, v: &Value) 
             selection = 1;
         }
         "broaden" => {
+            ensure!(!late_method(&tx, id)?, "historical method");
             let proof = exams::evidence(&tx, id)?;
             ensure!(
                 project > 0
@@ -90,6 +92,7 @@ pub fn owner(db: &Connection, room: i64, project: i64, device: &str, v: &Value) 
             selection = 2;
         }
         "restore" => {
+            ensure!(!late_method(&tx, previous)?, "historical method");
             ensure!((id==active || active==0) && previous>0 && tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM available_methods WHERE id=? AND family=? AND room=?)",
                 [previous,family,room],|r|r.get::<_,bool>(0))?,"no earlier choice");
@@ -201,6 +204,11 @@ pub fn attach(db: &Connection, page: &mut Value) -> Result<()> {
             n["revision"] = meta["revision"].clone();
             meta["card"] = serde_json::from_str(&body)?;
             meta["project"] = json!(project > 0);
+            if let Some(previous) = meta["previous"].as_i64().filter(|id| *id > 0)
+                && late_method(db, previous)?
+            {
+                meta["previousLate"] = json!(true);
+            }
             meta["exam"] = exams::evidence(db, id)?;
             if meta["policy"] == "project"
                 && meta["active"] == id

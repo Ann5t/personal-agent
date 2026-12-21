@@ -79,6 +79,7 @@ pub(super) fn offer(
     let mut family = None;
     let mut number = 1;
     if let Some(previous) = parent {
+        ensure!(!late_method(db, previous)?, "historical method");
         let key = db.query_row(
             "SELECT family FROM available_methods WHERE id=? AND project=? AND room=?",
             [previous, project, room],

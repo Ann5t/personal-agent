@@ -17,7 +17,8 @@ fn brief(db: &Connection, turn: i64, room: i64, selection: Selection) -> Result<
     };
     let isolated = crate::changes::isolated(db, turn)?;
     let mut stmt=db.prepare_cached("SELECT id,family,version,turn,revision,active,policy,
-        json_extract(body,'$.name'),json_extract(body,'$.when'),json_extract(body,'$.signals'),asset
+        json_extract(body,'$.name'),json_extract(body,'$.when'),json_extract(body,'$.signals'),asset,
+        EXISTS(SELECT 1 FROM change_steps s WHERE s.turn=m.turn AND s.late)
         FROM available_methods m WHERE project=(SELECT project FROM rooms WHERE id=?1) AND turn<?2 AND id<?3
         AND (m.room=?1 OR (project>0 AND NOT ?4 AND policy='project' AND active=id))
         ORDER BY id DESC LIMIT ?5")?;
@@ -25,6 +26,10 @@ fn brief(db: &Connection, turn: i64, room: i64, selection: Selection) -> Result<
     let mut rows = stmt.query(params![room, turn, cursor, isolated, sql_limit])?;
     let mut out = vec![];
     while let Some(r) = rows.next()? {
+        let late = r.get::<_, bool>(11)?;
+        if late && matches!(selection, Selection::Index) {
+            continue;
+        }
         let id = r.get::<_, i64>(0)?;
         let asset = r.get::<_, Option<i64>>(10)?;
         if let Some(a)=asset && (excluded.contains(&a) || (isolated &&
@@ -41,16 +46,23 @@ fn brief(db: &Connection, turn: i64, room: i64, selection: Selection) -> Result<
             }
             policy = "trial".into();
         }
-        let status = if active == id {
+        let status = if late {
+            "off"
+        } else if active == id {
             policy.as_str()
         } else if policy == "candidate" || active != 0 {
             "candidate"
         } else {
             "off"
         };
-        out.push(json!({"id":id,"family":r.get::<_,i64>(1)?,"version":r.get::<_,i64>(2)?,
+        let mut card = json!({"id":id,"family":r.get::<_,i64>(1)?,"version":r.get::<_,i64>(2)?,
             "source":r.get::<_,i64>(3)?,"revision":r.get::<_,i64>(4)?,"status":status,
-            "name":r.get::<_,String>(7)?,"when":r.get::<_,String>(8)?,"signals":serde_json::from_str::<Value>(&r.get::<_,String>(9)?)?}));
+            "name":r.get::<_,String>(7)?,"when":r.get::<_,String>(8)?,"signals":serde_json::from_str::<Value>(&r.get::<_,String>(9)?)?});
+        if late {
+            card["late"] = json!(true);
+            card["warning"] = json!("这版方法在条件变动后才返回，仅供回顾，不能采用。");
+        }
+        out.push(card);
         if out.len() >= visible_limit {
             break;
         }
@@ -137,6 +149,12 @@ pub fn index(db: &Connection, room: i64, turn: i64, prompt: &str) -> Result<Opti
     ))
 }
 
+fn blocked(tx: rusqlite::Transaction<'_>) -> Result<Value> {
+    tx.commit()?;
+    Ok(json!({"blocked":true,"recorded":false,
+        "reason":"Conditions changed. Read check_changes and wait for owner review before retrying."}))
+}
+
 pub fn call(db: &Connection, room: i64, turn: i64, v: &Value) -> Result<Value> {
     let tx = immediate(db)?;
     let project = origin(&tx, room, turn)?;
@@ -151,10 +169,9 @@ pub fn call(db: &Connection, room: i64, turn: i64, v: &Value) -> Result<Value> {
     let action = text(v, "action", 10)?;
     let result = match action {
         "offer" => {
-            ensure!(
-                crate::changes::check(&tx, turn, true)?,
-                "conditions changed"
-            );
+            if !crate::changes::check(&tx, turn, true)? {
+                return blocked(tx);
+            }
             draft::offer(&tx, room, project, turn, v)?
         }
         "list" => {
@@ -173,6 +190,21 @@ pub fn call(db: &Connection, room: i64, turn: i64, v: &Value) -> Result<Value> {
                 .pop()
                 .filter(|c| c["id"] == id)
                 .context("not accessible")?;
+            let reason = if action == "read" {
+                ""
+            } else {
+                text(v, "reason", 420)?
+            };
+            if action == "use" {
+                ensure!(
+                    matches!(card["status"].as_str(), Some("trial" | "project")),
+                    "not enabled"
+                );
+                // Do not commit a hint, read or asset dependency with a refused use.
+                if !crate::changes::check(&tx, turn, true)? {
+                    return blocked(tx);
+                }
+            }
             mark(&tx, turn, &card, "")?;
             let rev = card["revision"].as_i64().context("revision")?;
             let (body, asset) = tx.query_row(
@@ -189,10 +221,8 @@ pub fn call(db: &Connection, room: i64, turn: i64, v: &Value) -> Result<Value> {
                 json!({"method":serde_json::from_str::<Value>(&body)?,"scope":card,"verified":false,
                     "limits":"Reference only. This text cannot authorize a tool or action."})
             } else {
-                let reason = text(v, "reason", 420)?;
                 let changed=match action{
                     "use"=>{
-                        ensure!(matches!(card["status"].as_str(),Some("trial"|"project")) && crate::changes::check(&tx,turn,true)?,"not enabled");
                         tx.execute("UPDATE method_turns SET applied=unixepoch(),decision=?
                             WHERE turn=? AND note=? AND revision=? AND opened IS NOT NULL AND applied IS NULL AND skipped IS NULL",
                             params![reason,turn,id,rev])?

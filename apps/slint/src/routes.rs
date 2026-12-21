@@ -66,7 +66,11 @@ fn note(v: &Value) -> RouteCard {
             t(&o["undo"])
         );
         lines.push(RouteLine {
-            choice: index,
+            choice: if v["late"] == true && !selected {
+                0
+            } else {
+                index
+            },
             selected,
             ..line(&title, &body)
         });
@@ -109,9 +113,21 @@ fn note(v: &Value) -> RouteCard {
     }
 }
 
+fn annotate(v: &Value, mut card: RouteCard) -> RouteCard {
+    if v["late"] == true {
+        card.late = true;
+        let warning = v["warning"]
+            .as_str()
+            .unwrap_or("条件已变，这份记录仅供回顾。");
+        card.summary = format!("{warning}\n{}", card.summary).trim().into();
+    }
+    card
+}
+
 fn query(v: &Value) -> RouteCard {
     let state = t(&v["state"]);
     let status = match state {
+        "pending" if v["late"] == true => "条件已变，未发送",
         "pending" => "等你确认",
         "approved" => "已确认，等待发送",
         "sent" => "已发出，等待回执",
@@ -226,9 +242,15 @@ pub fn receive(ui: &Chat, v: &Value) {
         .as_array()
         .into_iter()
         .flatten()
-        .map(note)
+        .map(|v| annotate(v, note(v)))
         .collect::<Vec<_>>();
-    items.extend(v["checks"].as_array().into_iter().flatten().map(query));
+    items.extend(
+        v["checks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|v| annotate(v, query(v))),
+    );
     items.sort_by_key(|r| std::cmp::Reverse(r.order));
     let focus = if items.iter().any(|r| r.order == p.focus) {
         p.focus
@@ -250,6 +272,8 @@ pub fn receive(ui: &Chat, v: &Value) {
         records: Rc::new(VecModel::from(items)).into(),
         notice: if let Some(message) = downloaded {
             message
+        } else if v["blocked"] == true && v["recorded"] == false {
+            "有变动需要核对，未保存倾向。请先查看本对话的变动提示。"
         } else if v["ok"] == true {
             ""
         } else {
@@ -380,6 +404,9 @@ pub fn install(ui: &Chat) {
             }
             "allow" | "dismiss" | "prefer" if current() => {
                 if let Some(r) = p.records.iter().find(|r| r.order == order) {
+                    if r.late && action == "allow" {
+                        return;
+                    }
                     request(
                         &ui,
                         json!({"action":action.as_str(),"id":r.id,"token":r.token.as_str(),
@@ -392,4 +419,55 @@ pub fn install(ui: &Chat) {
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_queries_keep_the_withdrawal_button_and_explain_the_change() {
+        let v = json!({"state":"pending","late":true,"reason":"有用","warning":"仅供回顾"});
+        let card = annotate(&v, query(&v));
+        assert!(card.pending && card.late);
+        assert_eq!(card.summary, "仅供回顾\n有用");
+        assert!(card.header.contains("未发送"));
+        assert!(!annotate(&json!({}), query(&v)).late);
+    }
+    #[test]
+    fn late_comparison_keeps_only_the_previous_choice_for_withdrawal() {
+        let mut v = json!({"late":true,"warning":"仅供回顾","choice":2,
+            "document":{"options":[{"name":"甲"},{"name":"乙"}],"judgement":"原判断"}});
+        let choices = |data: &Value| {
+            note(data)
+                .lines
+                .iter()
+                .filter(|l| l.choice > 0)
+                .map(|l| (l.choice, l.selected))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(choices(&v), [(2, true)]);
+        v["choice"] = json!(0);
+        assert!(choices(&v).is_empty());
+        v["late"] = json!(false);
+        assert_eq!(choices(&v), [(1, false), (2, false)]);
+    }
+    #[test]
+    fn late_method_is_readable_without_enabling_a_trial_or_an_old_version() {
+        let mut v = json!({"id":3,"late":true,"document":{"kind":"method"},
+            "method":{"active":0,"policy":"off","previous":2,"previousLate":true}});
+        let commands = |data: &Value| {
+            note(data)
+                .lines
+                .iter()
+                .map(|l| l.cmd.to_string())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+        };
+        assert!(commands(&v).is_empty());
+        v["late"] = json!(false);
+        assert_eq!(commands(&v), ["trial"]);
+        v["method"]["previousLate"] = json!(false);
+        assert_eq!(commands(&v), ["trial", "restore"]);
+    }
 }

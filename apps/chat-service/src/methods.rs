@@ -26,3 +26,13 @@ pub fn schema(db: &Connection) -> Result<()> {
     )?;
     Ok(())
 }
+
+// Historical cards remain visible for inspection, feedback and deactivation.
+fn late_method(db: &Connection, id: i64) -> Result<bool> {
+    Ok(db
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM route_notes n JOIN change_steps s ON s.turn=n.turn
+             WHERE n.id=? AND s.late)",
+        )?
+        .query_row([id], |r| r.get(0))?)
+}

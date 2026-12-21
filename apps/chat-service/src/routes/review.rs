@@ -22,26 +22,37 @@ pub fn summary(db: &Connection, room: i64, project: i64) -> Result<Value> {
     Ok(json!({"room":room,"pending":count,"recent":recent,"watch":watch}))
 }
 
+fn historical((raw, late): (String, bool)) -> Result<Value> {
+    let mut item: Value = serde_json::from_str(&raw)?;
+    if late {
+        item["late"] = json!(true);
+        item["warning"] = json!("这轮结果在条件变动后才返回，仅供回顾，不能当作当前依据。");
+    }
+    Ok(item)
+}
+
 fn note(db: &Connection, id: i64) -> Result<Value> {
-    let raw=db.prepare_cached("SELECT json_object('id',n.id,'turn',n.turn,'created',n.created,'project',n.project,'room',n.room,
+    let row=db.prepare_cached("SELECT json_object('id',n.id,'turn',n.turn,'created',n.created,'project',n.project,'room',n.room,
         'recorded',strftime('%Y-%m-%d %H:%M',n.created,'unixepoch','localtime'),
         'document',json(n.document),'revision',coalesce(c.rev,0),'choice',coalesce(c.preference,0),'at',c.created,
         'prior', (SELECT json_group_array(json_object('at',created,'choice',preference)) FROM
-        (SELECT created,preference FROM route_choices WHERE note=n.id ORDER BY rev DESC LIMIT 12)))
+        (SELECT created,preference FROM route_choices WHERE note=n.id ORDER BY rev DESC LIMIT 12))),
+        EXISTS(SELECT 1 FROM change_steps s WHERE s.turn=n.turn AND s.late)
         FROM route_notes n LEFT JOIN route_choices c ON n.id=c.note AND c.rev=(SELECT max(rev) FROM route_choices WHERE note=n.id) WHERE n.id=?")?
-        .query_row([id],|r|r.get::<_,String>(0))?;
-    let mut note = serde_json::from_str(&raw)?;
+        .query_row([id],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    let mut note = historical(row)?;
     records::enrich(db, &mut note)?;
     Ok(note)
 }
 
 fn check(db: &Connection, id: i64) -> Result<Value> {
-    let raw=db.prepare_cached("SELECT json_object('id',id,'room',room,'turn',turn,'origin',origin,'provider',provider,
+    let row=db.prepare_cached("SELECT json_object('id',id,'room',room,'turn',turn,'origin',origin,'provider',provider,
        'term',term,'address',address,'reason',reason,'state',state,'created',created,'sent',sent,'receipt',receipt,
        'recorded',strftime('%Y-%m-%d %H:%M',coalesce(receipt,created),'unixepoch','localtime'),
-       'token',token,'sources',CASE WHEN state='done' THEN json(response) ELSE NULL END)
-       FROM public_checks WHERE id=?")?.query_row([id],|r|r.get::<_,String>(0))?;
-    Ok(serde_json::from_str(&raw)?)
+       'token',token,'sources',CASE WHEN state='done' THEN json(response) ELSE NULL END),
+       EXISTS(SELECT 1 FROM change_steps s WHERE s.turn=public_checks.turn AND s.late)
+       FROM public_checks WHERE id=?")?.query_row([id],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    historical(row)
 }
 
 pub fn page(db: &Connection, room: i64, project: i64, cursor: i64) -> Result<Value> {
@@ -86,7 +97,7 @@ pub(super) fn choose(
     project: i64,
     device: &str,
     v: &Value,
-) -> Result<()> {
+) -> Result<bool> {
     let tx = immediate(db)?;
     let id = v["id"].as_i64().context("id")?;
     ensure!(device_ok(&tx, device)?, "revoked");
@@ -120,8 +131,13 @@ pub(super) fn choose(
             // An owner marking a preserved observation is not asking us to
             // resume an old plan. Never release an execution hold here.
             records::mark(&tx, &n, choice)?;
-        } else {
-            ensure!(crate::changes::check(&tx, turn, true)?, "changed");
+        } else if choice != 0 || n["choice"] == 0 {
+            // Withdrawal of an existing preference never releases the hold.
+            ensure!(n["late"] != true, "historical comparison");
+            if !crate::changes::check(&tx, turn, true)? {
+                tx.commit()?;
+                return Ok(false);
+            }
         }
         tx.execute(
             "INSERT INTO route_choices(note,rev,preference,device) VALUES(?,?,?,?)",
@@ -129,7 +145,7 @@ pub(super) fn choose(
         )?;
     }
     tx.commit()?;
-    Ok(())
+    Ok(true)
 }
 
 pub fn command(
@@ -147,19 +163,26 @@ pub fn command(
             "scope"
         );
         let mut file = None;
+        let mut blocked = false;
         match v["action"].as_str() {
             Some("method") => crate::methods::owner(db, room, project, device, v)?,
             Some("study") => {
                 file = study::command(db, room, project, device, v)?;
             }
             Some("allow") => worker.start(db, room, project, device, v)?,
-            Some("prefer" | "dismiss") => choose(db, room, project, device, v)?,
+            Some("prefer" | "dismiss") => blocked = !choose(db, room, project, device, v)?,
             Some("list") => {}
             _ => anyhow::bail!("invalid action"),
         }
         let mut p = page(db, room, project, cursor)?;
         study::attach(db, &mut p)?;
         crate::methods::attach(db, &mut p)?;
+        if blocked {
+            p["ok"] = json!(false);
+            p["blocked"] = json!(true);
+            p["recorded"] = json!(false);
+            p["reason"] = json!("有变动需要核对，未保存倾向。请先查看本对话的变动提示。");
+        }
         if let Some(f) = file {
             p["download"] = f;
         }
@@ -181,7 +204,7 @@ pub fn context(db: &Connection, room: i64) -> Result<Option<Value>> {
         JOIN turns t ON t.room=i.room AND t.state='complete' LEFT JOIN route_notes n ON n.id=i.note
         LEFT JOIN public_checks p ON p.id=i.lookup AND p.state='done'
         WHERE i.room=? AND t.seq=coalesce(n.turn,p.turn) AND r.folder='inbox'
-        AND NOT EXISTS(SELECT 1 FROM change_steps s WHERE s.turn=t.seq AND s.stale)
+        AND NOT EXISTS(SELECT 1 FROM change_steps s WHERE s.turn=t.seq AND (s.stale OR s.late))
         ORDER BY i.seq DESC LIMIT 3")?;
     let mut rows = stmt.query([room])?;
     while let Some(r) = rows.next()? {

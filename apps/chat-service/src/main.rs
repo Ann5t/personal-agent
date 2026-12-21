@@ -892,8 +892,11 @@ impl Session {
                 let changed = result["ok"] == true
                     && v["action"] != "list"
                     && !matches!(v["cmd"].as_str(), Some("a" | "b"));
+                let refused = result["blocked"] == true && result["recorded"] == false;
                 self.notify(result)?;
-                if changed {
+                if refused {
+                    self.updated.push(active);
+                } else if changed {
                     self.routes_changed(active);
                 }
             }
@@ -1774,7 +1777,14 @@ impl Session {
                         _ => routes::call(db, room, seq, args).ok(),
                     }
                 });
-                if let Some((room, seq)) = job
+                let refused = answer
+                    .as_ref()
+                    .is_some_and(|v| v["blocked"] == true && v["recorded"] == false);
+                if let Some((room, _)) = job
+                    && refused
+                {
+                    self.updated.push(room);
+                } else if let Some((room, seq)) = job
                     && answer.is_some()
                     && tool != Some("check_changes")
                 {
@@ -1791,7 +1801,7 @@ impl Session {
                         self.routes_changed(room);
                     }
                 }
-                let ok = answer.is_some();
+                let ok = answer.is_some() && !refused;
                 let body=answer.map(|value|value.to_string()).unwrap_or_else(||
                     match tool {
                         Some("check_changes") => "Unavailable. Do not infer the source or resume a blocked step.",

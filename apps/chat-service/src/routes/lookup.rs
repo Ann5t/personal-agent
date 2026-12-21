@@ -70,6 +70,7 @@ pub fn from_watch(db: &Connection, key: &str, project: i64, v: &Value) -> Result
             JOIN turns t ON t.seq=q.turn AND t.room=r.id
             WHERE q.project=?1 AND q.origin='watch' AND r.project=?1 AND r.folder='inbox' AND t.state='complete'
             AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)
+            AND NOT EXISTS(SELECT 1 FROM change_steps WHERE turn=t.seq AND late)
             ORDER BY q.id DESC LIMIT 12")?;
         let items = stmt
             .query_map([project], |r| {
@@ -85,8 +86,9 @@ pub fn from_watch(db: &Connection, key: &str, project: i64, v: &Value) -> Result
     let quote = text(v, "quote", 320)?;
     let room = tx.query_row(
         "SELECT t.room FROM turns t JOIN rooms r ON r.id=t.room WHERE t.seq=?
-        AND t.state='complete' AND r.project=? AND instr(t.prompt,?)>0 AND NOT EXISTS(
-        SELECT 1 FROM local_context l WHERE l.room=t.room)",
+        AND t.state='complete' AND r.project=? AND instr(t.prompt,?)>0
+        AND NOT EXISTS(SELECT 1 FROM local_context l WHERE l.room=t.room)
+        AND NOT EXISTS(SELECT 1 FROM change_steps WHERE turn=t.seq AND late)",
         params![turn, project, quote],
         |r| r.get(0),
     )?;
@@ -119,6 +121,8 @@ pub struct Job {
 impl Job {
     fn allowed(&self, db: &Connection) -> Result<bool> {
         Ok(device_ok(db,&self.device)? && origin(db,self.room,self.turn).ok()==Some(self.project)
+           && !db.query_row("SELECT EXISTS(SELECT 1 FROM change_steps WHERE turn=? AND late)",
+                 [self.turn], |r|r.get::<_,bool>(0))?
            && (!self.watch || db.query_row("SELECT EXISTS(SELECT 1 FROM follows f JOIN public_checks p ON p.project=f.project
                  WHERE p.id=? AND f.allowed AND f.revision=p.scope)",[self.id],|r|r.get::<_,bool>(0))?)
            && crate::changes::check(db,self.turn,true)?)

@@ -39,6 +39,133 @@ fn decide(s: &Store, id: i64, cmd: &str, rev: i64, seq: i64) -> Result<()> {
 }
 
 #[test]
+fn strict_method_writes_preserve_questions_without_proposing_or_applying() -> Result<()> {
+    for action in ["offer", "use"] {
+        let (_root, mut s, id) = sample()?;
+        decide(&s, id, "trial", 0, 0)?;
+        let turn = s.begin("local", "第一次装还不知道怎么开通知")?;
+        let args = if action == "offer" {
+            definition()
+        } else {
+            call(&s.db, 1, turn, &json!({"action":"read","id":id}))?;
+            json!({"action":"use","id":id,"reason":"复查首次授权"})
+        };
+        s.manage("open", 0, "")?;
+        let source = s.begin("another", "明天有一节课。")?;
+        s.finish(source, "知道了", "complete")?;
+        let db = &s.db;
+        let result = call(db, 1, turn, &args);
+        let shown = crate::changes::command(db, 1, 0, &json!({"id":1,"action":"show"}));
+        assert_eq!(shown["entry"]["source"], source, "{action}: {result:?}");
+        let blocked = result?;
+        assert_eq!(blocked["blocked"], true);
+        assert_eq!(blocked["recorded"], false);
+        assert!(
+            blocked["reason"]
+                .as_str()
+                .unwrap()
+                .contains("check_changes")
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT (SELECT count(*) FROM method_defs WHERE note!=?1)
+            +(SELECT count(*) FROM method_turns WHERE turn=?2 AND applied IS NOT NULL)",
+                [id, turn],
+                |r| r.get::<_, i64>(0)
+            )?,
+            0
+        );
+        let clear = crate::changes::command(
+            db,
+            1,
+            0,
+            &json!({"id":1,"action":"dismiss","change":shown["entry"]["event"],
+                "turn":turn,"stamp":shown["status"]["stamp"]}),
+        );
+        assert_eq!(clear["status"]["count"], 0);
+        let saved = call(db, 1, turn, &args)?;
+        assert_eq!(
+            saved[if action == "offer" {
+                "candidate"
+            } else {
+                "recorded"
+            }],
+            true
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn late_methods_remain_readable_without_hints_or_activation_after_restart() -> Result<()> {
+    let (root, s, id) = sample()?;
+    let source =
+        s.db.query_row("SELECT turn FROM route_notes WHERE id=?", [id], |r| {
+            r.get::<_, i64>(0)
+        })?;
+    s.db.execute("UPDATE change_steps SET late=1 WHERE turn=?", [source])?;
+    drop(s);
+    let mut s = Store::open(root.path())?;
+    s.manage("open", 1, "")?;
+    let t = s.begin("local", "通知")?;
+    assert!(index(&s.db, 1, t, "收不到通知")?.is_none());
+    assert_eq!(
+        s.db.query_row("SELECT count(*) FROM method_turns WHERE turn=?", [t], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    let list = call(&s.db, 1, t, &json!({"action":"list"}))?;
+    let read = call(&s.db, 1, t, &json!({"action":"read","id":id}))?;
+    for item in [&list["methods"][0], &read["scope"]] {
+        assert_eq!(item["id"], id);
+        assert_eq!(item["late"], true);
+        assert!(item["warning"].is_string());
+    }
+    assert!(decide(&s, id, "trial", 0, 0).is_err());
+    let mut revision = definition();
+    revision["replaces"] = json!(id);
+    revision["source"] = json!("proposal");
+    assert!(call(&s.db, 1, t, &revision).is_err());
+    decide(&s, id, "pause", 0, 0)?;
+    Ok(())
+}
+
+#[test]
+fn late_methods_cannot_be_used_or_restored_from_an_older_activation() -> Result<()> {
+    let (_root, mut s, id) = sample()?;
+    decide(&s, id, "trial", 0, 0)?;
+    let turn = s.begin("local", "看看是否有更合适的处理办法")?;
+    let mut revision = definition();
+    revision["replaces"] = json!(id);
+    revision["source"] = json!("proposal");
+    let new = call(&s.db, 1, turn, &revision)?["id"].as_i64().unwrap();
+    s.finish(turn, "另一版做法", "complete")?;
+    // A store from before the fix can have a late method enabled.
+    s.db.execute(
+        "UPDATE change_steps SET late=1 WHERE turn=(SELECT turn FROM route_notes WHERE id=?)",
+        [id],
+    )?;
+    let t = s.begin("local", "试试原版")?;
+    call(&s.db, 1, t, &json!({"action":"read","id":id}))?;
+    let apply = json!({"action":"use","id":id,"reason":"沿用旧版"});
+    assert!(call(&s.db, 1, t, &apply).is_err());
+    decide(&s, new, "trial", 1, 0)?;
+    let page = crate::routes::command(
+        &mut crate::routes::Worker::default(),
+        &s.db,
+        1,
+        0,
+        "desk",
+        &json!({"room":1,"project":0,"action":"list"}),
+    );
+    assert_eq!(page["notes"][0]["method"]["previous"], id);
+    assert_eq!(page["notes"][0]["method"]["previousLate"], true);
+    assert!(decide(&s, new, "restore", 2, 0).is_err());
+    decide(&s, new, "pause", 2, 0)?;
+    Ok(())
+}
+
+#[test]
 fn hints_are_not_instructions_and_using_a_method_is_not_a_validation() -> Result<()> {
     let (_temp, mut s, id) = sample()?;
     let t = s.begin("local", "这个包的通知还是收不到。")?;
