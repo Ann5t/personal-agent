@@ -107,6 +107,7 @@ fn stopping_or_finishing_one_assignment_never_rewinds_a_previous_follow_up() -> 
                 room,
                 device: "desk".into(),
                 attempt: 0,
+                reading: pages::Reading::default(),
                 spare: false,
             }
             .finish(&mut session, "complete", "已核对")?;
@@ -139,6 +140,7 @@ fn project_permission_does_not_open_the_independent_conversation() -> Result<()>
         device: "desk".into(),
         spare: true,
         attempt: 0,
+        reading: pages::Reading::default(),
     };
     assert!(check.allowed(&s.db)?);
     discovery::authorize(&s.db, 0, false)?;
@@ -183,6 +185,7 @@ fn the_latest_supplement_is_checked_before_and_after_issuing() -> Result<()> {
             device: "desk".into(),
             spare: true,
             attempt: 0,
+            reading: pages::Reading::default(),
         };
         assert!(check.allowed(&s.db)?);
         mark(&s.db)?;
@@ -217,6 +220,7 @@ fn withdrawing_a_finding_or_its_supplement_reaches_prior_and_new_results() -> Re
                 device: "desk".into(),
                 spare: true,
                 attempt: 0,
+                reading: pages::Reading::default(),
             };
             check.finish(
                 &mut session,
@@ -337,5 +341,146 @@ fn more_than_one_slice_of_waiting_checks_does_not_starve_the_tail() -> Result<()
         last
     );
     assert_eq!(pending(&s.db)?.len(), 16);
+    Ok(())
+}
+
+#[derive(Default, Clone)]
+struct Model(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+impl std::io::Write for Model {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl Model {
+    fn packets(&self) -> Vec<Value> {
+        self.0
+            .borrow()
+            .split(|&b| b == b'\n')
+            .filter(|s| !s.is_empty())
+            .map(|s| serde_json::from_slice(s).unwrap())
+            .collect()
+    }
+}
+
+#[test]
+fn a_check_can_read_the_correction_at_the_end_and_discloses_missing_pages() -> Result<()> {
+    for continue_reading in [true, false] {
+        let tmp = tempfile::tempdir()?;
+        let mut store = Store::open(tmp.path())?;
+        store
+            .db
+            .execute("INSERT INTO devices VALUES('desk','desktop',0,0)", [])?;
+        store.device = "desk".into();
+        let question = format!("{}末尾的更正", "长".repeat(8000));
+        let answer = format!("{}末尾的反例", "行".repeat(20000));
+        let seq = store.begin("main", &question)?;
+        store.finish(seq, &answer, "complete")?;
+        let room = store.active;
+        manual(
+            &store,
+            room,
+            &json!({"action":"assign","source":seq,"revision":0,"key":"one","scope":"核对最后一段"}),
+        )?;
+        let mut s = Session::new(store, mpsc::channel().1);
+        let wire = Model::default();
+        s.model = Box::new(wire.clone());
+        s.online = true;
+        s.next_check(tmp.path())?;
+        let tools = wire.packets()[0]["params"]["dynamicTools"].clone();
+        assert_eq!(tools.as_array().unwrap().len(), 1);
+        assert_eq!(tools[0]["name"], "read_check_page");
+        s.acknowledge(
+            tmp.path(),
+            json!({"id":1,"result":{"thread":{"id":"check","ephemeral":true},"model":MODEL}}),
+        )?;
+        s.acknowledge(tmp.path(), json!({"id":2,"result":{"turn":{"id":"one"}}}))?;
+        let packets = wire.packets();
+        let start: Value = serde_json::from_str(
+            packets.last().unwrap()["params"]["input"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )?;
+        assert_eq!(start["next"], 1);
+        assert!(!start.to_string().contains("末尾的"));
+        let mut call = |id: i64, turn: &str, args: Value| -> Result<Value> {
+            s.acknowledge(tmp.path(),json!({"id":id,"method":"item/tool/call","params":{"threadId":"check","turnId":turn,"tool":"read_check_page","arguments":args}}))?;
+            let packet = wire.packets().pop().unwrap();
+            assert_eq!(packet["id"], id);
+            Ok(packet["result"].clone())
+        };
+        assert_eq!(call(40, "other", json!({"cursor":1}))?["success"], false);
+        assert_eq!(
+            call(41, "one", json!({"cursor":1,"source":3}))?["success"],
+            false
+        );
+        assert_eq!(call(42, "one", json!({"cursor":2}))?["success"], false);
+        if continue_reading {
+            let part = call(43, "one", json!({"cursor":1}))?;
+            assert_eq!(part["success"], true);
+            let page: Value =
+                serde_json::from_str(part["contentItems"][0]["text"].as_str().unwrap())?;
+            assert!(page["next"].is_null());
+            assert_eq!(page["question"], "末尾的更正");
+            assert_eq!(page["reference"], "末尾的反例");
+            assert_eq!(call(44, "one", json!({"cursor":1}))?["success"], false);
+        }
+        s.acknowledge(tmp.path(),json!({"method":"item/agentMessage/delta","params":{"threadId":"check","turnId":"one","delta":"这是一轮核对"}}))?;
+        s.acknowledge(tmp.path(),json!({"method":"turn/completed","params":{"threadId":"check","turn":{"id":"one","status":"completed"}}}))?;
+        let body: String =
+            s.db.db
+                .query_row("SELECT reply FROM turns WHERE prompt=''", [], |r| r.get(0))?;
+        assert_eq!(body.contains("未读"), !continue_reading);
+        assert_eq!(
+            inspection(&s.db.db, room)?["state"],
+            if continue_reading { "done" } else { "partial" }
+        );
+        assert_eq!(
+            wire.packets()
+                .iter()
+                .filter(|p| p["method"] == "turn/start")
+                .count(),
+            1
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn watched_supplement_quotes_only_sent_text_and_stops_on_revocation() -> Result<()> {
+    let (_tmp, mut s, _, origin) = watch(false)?;
+    let seen = supplement(&mut s)?;
+    let prompt = format!("{}补充更正", "行".repeat(8000));
+    let reply = format!("{}二次实测", "长".repeat(20000));
+    s.db.execute(
+        "UPDATE turns SET prompt=?,reply=? WHERE seq=?",
+        params![prompt, reply, seen],
+    )?;
+    schedule(&s.db)?;
+    let (mut c, input) = candidate(&s.db, true, &mut 0, |_| Ok(true))?.unwrap();
+    assert!(c.spare);
+    let first: Value = serde_json::from_str(&input)?;
+    assert_eq!(first["next"], 1);
+    assert!(!input.contains("补充更正"));
+    s.db.execute(
+        "UPDATE work_steps SET state='running',attempt=attempt+1 WHERE id=?",
+        [c.id],
+    )?;
+    assert!(c.allowed(&s.db)?);
+    assert!(c.quoted(&s.db, "初始材料")?);
+    assert!(!c.quoted(&s.db, "补充更正")?);
+    assert!(!c.quoted(&s.db, "二次实测")?);
+    let (part, unread) = pages::page(&s.db, c.id, 1)?;
+    assert_eq!(unread, 0);
+    let v: Value = serde_json::from_str(&part)?;
+    assert_eq!(v["update"], "补充更正");
+    assert_eq!(v["answer"], "二次实测");
+    discovery::authorize(&s.db, origin, false)?;
+    assert!(!c.allowed(&s.db)?);
+    assert!(c.more(&s.db, &json!({"cursor":1})).is_err());
+    assert!(pages::page(&s.db, c.id, 1).is_err());
     Ok(())
 }

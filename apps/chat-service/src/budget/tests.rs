@@ -283,3 +283,43 @@ fn observed_cost_requires_a_later_confirmation_for_each_separate_ordinary_call()
     assert!(!assess(&s.db, "search", 128, b.observed)?.allowed);
     Ok(())
 }
+
+#[test]
+fn continuation_charges_the_same_check_and_cannot_pass_a_changed_window_or_busy_account()
+-> Result<()> {
+    let (_tmp, s) = seeded()?;
+    let db = &s.db;
+    let at = now();
+    let b = limits(at, 1., 1.);
+    enable(db, &b, at)?;
+    evidence(db, &b)?;
+    let tx = immediate(db)?;
+    assert!(reserve(&tx, "check/7", "review", 250, "", at)?.is_some());
+    tx.commit()?;
+    let charges = || -> Result<Vec<(i64, f64)>> {
+        Ok(db.prepare("SELECT bytes,points FROM quota_calls JOIN quota_holds USING(ticket) WHERE ticket='check/7' ORDER BY label")?
+            .query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+    };
+    let more = |size| -> Result<()> {
+        let tx = immediate(db)?;
+        extend_check(&tx, 7, size, true)?;
+        tx.commit()?;
+        Ok(())
+    };
+    assert_eq!(charges()?, vec![(250, 3.); 2]);
+    more(6000)?;
+    assert_eq!(charges()?, vec![(6000, 6.); 2]);
+    assert!(more(45000).is_err());
+    db.execute("UPDATE quota_runtime SET busy=1", [])?;
+    assert!(more(6100).is_err());
+    let mut missing = b.clone();
+    missing.windows.pop();
+    enable(db, &missing, at)?;
+    assert!(more(6150).is_err());
+    enable(db, &limits(at + 1, 2., 2.), at)?;
+    assert!(more(6200).is_err());
+    assert_eq!(charges()?, vec![(6000, 6.); 2]);
+    let tx = immediate(db)?;
+    extend_check(&tx, 8, 45000, false)?;
+    Ok(())
+}

@@ -57,7 +57,7 @@ pub fn status(db: &Connection, room: i64) -> Result<Value> {
         "running" if normal => format!("正在交办 · {scope}"),
         "queued" if normal => format!("已交办，待处理 · {scope}"),
         "running" => "正在用余量跟进".into(),
-        "done" => v["reason"].as_str().unwrap_or_default().to_owned(),
+        "done" | "partial" => v["reason"].as_str().unwrap_or_default().to_owned(),
         "interrupted" | "failed" => v["reason"].as_str().unwrap_or_default().to_string(),
         _ => String::new(),
     };

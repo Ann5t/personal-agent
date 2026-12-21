@@ -491,3 +491,33 @@ pub(crate) fn issue(tx: &Transaction<'_>, id: i64, size: usize, spare: bool) -> 
         Ok(true)
     }
 }
+
+/// Another page can trigger more inference in the same model turn. Keep one
+/// receipt and reserve the extra context against every live window first.
+pub(crate) fn extend_check(tx: &Transaction<'_>, id: i64, size: usize, spare: bool) -> Result<()> {
+    let ticket = format!("check/{id}");
+    if spare {
+        let q = assess(tx, "review", size as i64, now())?;
+        ensure!(q.allowed, "insufficient headroom");
+        let same:bool=tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM quota_calls WHERE ticket=? AND state='sent' AND account=? AND mode='spare')",
+            params![ticket,q.book.account],|r|r.get(0))?;
+        ensure!(same, "account changed");
+        let held: i64 = tx.query_row(
+            "SELECT count(*) FROM quota_holds WHERE ticket=?",
+            [&ticket],
+            |r| r.get(0),
+        )?;
+        ensure!(held == q.book.windows.len() as i64, "windows changed");
+        for (w, row) in q.book.windows.iter().zip(&q.rows) {
+            let extra = row["expected"].as_f64().context("estimate")?;
+            ensure!(tx.execute("UPDATE quota_holds SET points=points+? WHERE ticket=? AND bucket=? AND label=? AND length=? AND resets=?",
+                params![extra,ticket,w.limit,w.label,w.minutes,w.reset])?==1,"window changed");
+        }
+    }
+    tx.execute(
+        "UPDATE quota_calls SET bytes=? WHERE ticket=? AND state='sent'",
+        params![size as i64, ticket],
+    )?;
+    Ok(())
+}

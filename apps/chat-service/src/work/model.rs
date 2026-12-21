@@ -1,6 +1,7 @@
 //! Reuse the read-only, ephemeral model channel used for side questions.
 //! No repository, shell, network, private project files or execution tools.
 use super::*;
+mod pages;
 
 pub(crate) struct Check {
     pub(crate) id: i64,
@@ -8,6 +9,7 @@ pub(crate) struct Check {
     pub(crate) device: String,
     pub(crate) spare: bool,
     attempt: i64,
+    reading: pages::Reading,
 }
 
 impl Check {
@@ -61,23 +63,32 @@ impl Check {
             [self.room],
             |r| r.get::<_, bool>(0),
         )?;
+        let gap;
         let (final_state, reason) = if before == "stopping" {
             ("cancelled", "")
         } else if !self.allowed(&tx)? {
             ("interrupted", "原许可或资料已变，未采用在途结果")
         } else if state == "complete" && !answer.trim().is_empty() {
             let text = if self.spare {
-                format_result_with_matching_quote(&tx, self.id, answer)?
+                format_result_with_matching_quote(&tx, &self, answer)?
             } else {
                 Some(answer.trim().to_owned())
             };
-            let body = format!(
-                "本次范围 · {scope}\n\n{}",
-                text.as_deref().unwrap_or_default()
-            );
+            gap = if self.reading.unread > 0 {
+                format!("仅核对部分内容，还有 {} 字未读。", self.reading.unread)
+            } else {
+                String::new()
+            };
+            let outcome = if gap.is_empty() { "done" } else { "partial" };
+            let mut body = format!("本次范围 · {scope}\n\n");
+            if !gap.is_empty() {
+                body.push_str(&gap);
+                body.push_str("\n\n");
+            }
+            body.push_str(text.as_deref().unwrap_or_default());
             if is_manual {
                 output = Some(manual::publish(&tx, self.room, item, &body)?);
-                ("done", "")
+                (outcome, gap.as_str())
             } else {
                 let repeat: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM discovery_results x
@@ -89,8 +100,10 @@ impl Check {
                     discovery::results::publish(&tx, self.room, &origin, &body)?;
                 }
                 (
-                    "done",
-                    if text.is_none() {
+                    outcome,
+                    if !gap.is_empty() {
+                        gap.as_str()
+                    } else if text.is_none() {
                         "暂无可核对的新依据"
                     } else if repeat {
                         "与上次相同，未重复提醒"
@@ -121,7 +134,7 @@ impl Check {
 
 fn format_result_with_matching_quote(
     db: &Connection,
-    id: i64,
+    check: &Check,
     answer: &str,
 ) -> Result<Option<String>> {
     let Ok(v) = serde_json::from_str::<Value>(answer) else {
@@ -141,9 +154,7 @@ fn format_result_with_matching_quote(
     else {
         return Ok(None);
     };
-    let found=db.query_row("SELECT EXISTS(SELECT 1 FROM work_allowed a JOIN turns t ON t.seq IN (a.source,a.basis)
-        WHERE a.id=?1 AND (instr(substr(t.prompt,1,8000),?2)>0 OR instr(substr(t.reply,1,20000),?2)>0))",
-        params![id,quote],|r|r.get::<_,bool>(0))?;
+    let found = check.quoted(db, quote)?;
     Ok(found.then(|| format!("据原文「{quote}」\n\n{result}")))
 }
 
@@ -239,7 +250,7 @@ fn candidate(
     ready: impl Fn(usize) -> Result<bool>,
 ) -> Result<Option<(Check, String)>> {
     let mut steps = db.prepare_cached(
-        "SELECT a.id,a.device,a.room,a.scope,a.attempt+1,a.mode='spare',a.source,a.basis
+        "SELECT a.id,a.device,a.room,a.attempt+1,a.mode='spare',a.source,a.basis
         FROM work_allowed a WHERE (a.mode='normal' OR ?1) AND a.state='queued'
         AND NOT EXISTS(SELECT 1 FROM work_blocked h WHERE h.turn IN (a.source,a.basis))
         ORDER BY a.mode, CASE WHEN a.mode='normal' THEN a.attempt ELSE a.id<=?2 END, a.id LIMIT 12",
@@ -252,25 +263,20 @@ fn candidate(
                     id: r.get(0)?,
                     device: r.get(1)?,
                     room: r.get(2)?,
-                    attempt: r.get(4)?,
-                    spare: r.get(5)?,
+                    attempt: r.get(3)?,
+                    spare: r.get(4)?,
+                    reading: pages::Reading::default(),
                 },
-                r.get::<_, i64>(6)?,
-                r.get::<_, Option<i64>>(7)?,
-                r.get::<_, String>(3)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, Option<i64>>(6)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (check, source, basis, scope) in candidates {
+    for (mut check, source, basis) in candidates {
         if check.spare {
             *after = check.id;
         }
-        let input=db.prepare_cached(
-            "SELECT substr(t.reply,1,20000),substr(t.prompt,1,8000),substr(b.prompt,1,8000),substr(b.reply,1,20000)
-             FROM turns t LEFT JOIN turns b ON b.seq=?2 AND b.seq!=t.seq WHERE t.seq=?1")?
-            .query_row(params![source,basis], |r|Ok(json!({"request":scope,
-                "reference":r.get::<_,String>(0)?,"question":r.get::<_,String>(1)?,
-                "update":r.get::<_,Option<String>>(2)?,"answer":r.get::<_,Option<String>>(3)?}).to_string()))?;
+        let input = check.first_page(db)?;
         if (!check.spare || ready(input.len())?) && inputs_current(db, source, basis)? {
             return Ok(Some((check, input)));
         }
