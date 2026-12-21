@@ -1,15 +1,7 @@
 //! One owner decision per notice. Opening, dismissing and acknowledging
 //! have different effects. An out-of-date tap cannot clear a newer notice.
 use super::*;
-
-fn text(v: &Value) -> &str {
-    v.as_str().unwrap_or_default()
-}
-fn id(v: &Value) -> i32 {
-    v.as_i64()
-        .and_then(|x| x.try_into().ok())
-        .unwrap_or_default()
-}
+use super::{json_i32 as id, json_text as text};
 
 pub fn update(ui: &Chat, v: &Value) {
     let enabled = v["capabilities"]["changes"] == 1;

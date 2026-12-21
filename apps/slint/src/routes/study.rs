@@ -3,15 +3,6 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
-fn action(cmd: &str, label: &str, number: i32) -> RouteLine {
-    RouteLine {
-        cmd: cmd.into(),
-        action: label.into(),
-        choice: number,
-        ..Default::default()
-    }
-}
-
 fn edition(tag: &str) -> &'static str {
     if tag == "a" {
         "A 原序版"
@@ -27,7 +18,7 @@ fn elapsed(v: &Value) -> String {
 fn overview(lines: &mut Vec<RouteLine>, d: &Value) {
     lines.push(line("打印整套资料","在浏览器打开导出的 HTML。选择 A4、原尺寸，关闭浏览器页眉和页脚。打印前请核对原件中的图表、公式和转写。"));
     for (tag, name) in [("a", "原序版"), ("b", "导读版")] {
-        lines.push(action(tag, &format!("保存{name} · {} 页", d[tag]), 0));
+        lines.push(button(tag, &format!("保存{name} · {} 页", d[tag]), 0));
     }
     let mut list = vec![];
     for f in d["materials"].as_array().into_iter().flatten() {
@@ -132,7 +123,7 @@ fn review(lines: &mut Vec<RouteLine>, data: &Value) {
             if cause == 0 {
                 lines.push(line("当时卡在哪里？", "可以留到以后再记。"));
                 for (i, c) in causes.iter().enumerate() {
-                    lines.push(action("cause", c, 10 * n(&q["index"]) + i as i32 + 1));
+                    lines.push(button("cause", c, 10 * n(&q["index"]) + i as i32 + 1));
                 }
             } else if let Some(c) = causes.get((cause - 1) as usize) {
                 lines.push(line("你标记的误翻原因", c));
@@ -160,17 +151,17 @@ pub(super) fn card(v: &Value) -> RouteCard {
                 "第一次翻到哪页？",
                 "填写本册页脚的页码。第一处翻错也按实记录。",
             ));
-            lines.push(action("page", "这次没找到", 0));
+            lines.push(button("page", "这次没找到", 0));
         } else {
             for (i, q) in s["options"].as_array().into_iter().flatten().enumerate() {
                 let label = format!("选第 {} 项", i + 1);
                 lines.push(RouteLine {
                     body: t(q).into(),
-                    ..action("pick", &label, i as i32 + 1)
+                    ..button("pick", &label, i as i32 + 1)
                 });
             }
         }
-        lines.push(action("seen", "这道题做过，排除这组", 0));
+        lines.push(button("seen", "这道题做过，排除这组", 0));
         format!(
             "{} · 第 {} / {} 题",
             edition(t(&s["edition"])),
@@ -184,7 +175,7 @@ pub(super) fn card(v: &Value) -> RouteCard {
         if phase == "ready" {
             lines.push(line(&format!("第 {} / {} 题 · 准备好 {}",s["index"],s["count"],edition(t(&s["edition"]))),
                 "拿好整册再开始。每一步只记录第一次回答，全部做完才显示参考选项。计时包含中途离开。做过的题请标记，整组将不参加比较。"));
-            lines.push(action("begin", "开始这道题", 0));
+            lines.push(button("begin", "开始这道题", 0));
         }
         overview(&mut lines, d);
         t(&d["goal"]).to_owned()

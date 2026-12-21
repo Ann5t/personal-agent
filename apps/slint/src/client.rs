@@ -45,6 +45,18 @@ mod rich;
 mod selection;
 mod streaming;
 mod transcript;
+
+fn json_i32(value: &Value) -> i32 {
+    value
+        .as_i64()
+        .and_then(|n| n.try_into().ok())
+        .unwrap_or_default()
+}
+
+fn json_text(value: &Value) -> &str {
+    value.as_str().unwrap_or_default()
+}
+
 type ReaderWindow = Chat;
 fn parse(text: &str) -> Vec<Message> {
     links::answer(text)

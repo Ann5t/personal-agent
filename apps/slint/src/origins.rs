@@ -1,6 +1,7 @@
 //! Drill down through one authorized page at a time. Back navigation retains
 //! integer cursors, never another copy of deleted source text.
 use super::*;
+use super::{json_i32 as num, json_text as text};
 use slint::Model;
 
 #[derive(Clone, Default)]
@@ -10,15 +11,6 @@ struct Cursor {
     at: i32,
     after: i32,
     mode: String,
-}
-
-fn num(v: &Value) -> i32 {
-    v.as_i64()
-        .and_then(|n| n.try_into().ok())
-        .unwrap_or_default()
-}
-fn text(v: &Value) -> &str {
-    v.as_str().unwrap_or_default()
 }
 
 fn row(v: &Value) -> OriginEntry {

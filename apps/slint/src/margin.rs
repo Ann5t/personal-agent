@@ -1,19 +1,11 @@
 //! Keep the document editor, selected range and drafts independent of chat.
+use super::{json_i32 as integer, json_text as text};
 use crate::{
     Change, Chat, MarginCard, Native, Notebook, Pick, Reply, Services, direct_mode, write,
 };
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Model, SharedString, VecModel};
 use std::{io::Write, path::Path, rc::Rc};
-
-fn integer(v: &Value) -> i32 {
-    v.as_i64()
-        .and_then(|v| v.try_into().ok())
-        .unwrap_or_default()
-}
-fn text(v: &Value) -> &str {
-    v.as_str().unwrap_or_default()
-}
 
 fn changed(old: &str, new: &str) -> Change {
     let left = old

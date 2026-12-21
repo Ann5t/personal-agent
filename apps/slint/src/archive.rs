@@ -1,17 +1,10 @@
 //! Read-only archive navigation is independent of live room/project navigation.
+use super::{json_i32 as n, json_text as value};
 use crate::{ArchiveDesk, ArchiveRow, Chat, Native, Services, files::Upload, write};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, VecModel};
 use std::{cell::RefCell, rc::Rc};
 
-fn value(v: &Value) -> &str {
-    v.as_str().unwrap_or_default()
-}
-fn n(v: &Value) -> i32 {
-    v.as_i64()
-        .and_then(|i| i.try_into().ok())
-        .unwrap_or_default()
-}
 fn clean(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -136,8 +129,12 @@ fn report(v: &Value) -> String {
     }
     let mut lines = vec![];
     let amounts = |k| r[k].as_u64().unwrap_or_default();
-    if r["summary"]==true{lines.push("仅交接摘要，无原件，内容未核实。".to_string());}
-    if v["phase"]=="ready"{lines.push("这份包已保存。以下是首次迁入时的统计，重复选择不会再添加。".to_string());}
+    if r["summary"] == true {
+        lines.push("仅交接摘要，无原件，内容未核实。".to_string());
+    }
+    if v["phase"] == "ready" {
+        lines.push("这份包已保存。以下是首次迁入时的统计，重复选择不会再添加。".to_string());
+    }
     lines.push(format!(
         "新增 {} 条，其中新版本 {} 条。跳过重复 {} 条、已清除 {} 条。",
         amounts("added"),
@@ -354,7 +351,7 @@ fn render(ui: &Chat, state: &State) {
             }
             a.set_title(title.into());
             a.set_meta(source(v).into());
-            a.set_summary(v["state"]=="summary");
+            a.set_summary(v["state"] == "summary");
             a.set_body(value(&v["body"]).into());
             a.set_latest(n(&v["latest"]) == n(&v["id"]));
             a.set_versions(n(&v["versions"]));

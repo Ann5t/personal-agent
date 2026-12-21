@@ -1,16 +1,20 @@
 //! Viewer-local selection. Only a matching service receipt changes a choice.
 use super::*;
+use super::{json_i32 as n, json_text as t};
+
 mod methods;
 mod records;
 mod study;
-fn n(v: &Value) -> i32 {
-    v.as_i64()
-        .and_then(|x| x.try_into().ok())
-        .unwrap_or_default()
+
+fn button(cmd: &str, label: &str, choice: i32) -> RouteLine {
+    RouteLine {
+        cmd: cmd.into(),
+        action: label.into(),
+        choice,
+        ..Default::default()
+    }
 }
-fn t(v: &Value) -> &str {
-    v.as_str().unwrap_or_default()
-}
+
 fn line(title: &str, body: &str) -> RouteLine {
     RouteLine {
         title: title.into(),
@@ -330,17 +334,17 @@ pub fn install(ui: &Chat) {
             ui.set_route_page(p);
             return;
         }
+        let current = || {
+            p.opened
+                && p.focus == order
+                && p.room == ui.get_active()
+                && p.project == ui.get_project()
+        };
         match action.as_str() {
             "open" | "newest" => request(&ui, json!({"action":"list"}), 0, 0),
             "reload" => request(&ui, json!({"action":"list"}), p.focus, p.cursor),
             "more" => request(&ui, json!({"action":"list"}), 0, p.next),
-            cmd if cmd.starts_with("method-")
-                && p.opened
-                && p.focus == order
-                && p.room == ui.get_active()
-                && p.project == ui.get_project()
-                && p.selected.method =>
-            {
+            cmd if cmd.starts_with("method-") && current() && p.selected.method => {
                 request(
                     &ui,
                     json!({"action":"method","id":p.selected.id,"revision":p.selected.version,
@@ -349,13 +353,7 @@ pub fn install(ui: &Chat) {
                     p.cursor,
                 );
             }
-            cmd if cmd.starts_with("study-")
-                && p.opened
-                && p.focus == order
-                && p.room == ui.get_active()
-                && p.project == ui.get_project()
-                && p.selected.study =>
-            {
+            cmd if cmd.starts_with("study-") && current() && p.selected.study => {
                 let mut cmd = &cmd[6..];
                 let mut number = choice;
                 if let Some(value) = cmd.strip_prefix("page/") {
@@ -380,12 +378,7 @@ pub fn install(ui: &Chat) {
                     p.cursor,
                 );
             }
-            "allow" | "dismiss" | "prefer"
-                if p.opened
-                    && p.focus == order
-                    && p.room == ui.get_active()
-                    && p.project == ui.get_project() =>
-            {
+            "allow" | "dismiss" | "prefer" if current() => {
                 if let Some(r) = p.records.iter().find(|r| r.order == order) {
                     request(
                         &ui,

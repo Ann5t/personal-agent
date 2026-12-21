@@ -228,6 +228,20 @@ fn render_list(ui: &Chat, state: &mut State) {
     a.set_tab(0);
     a.set_loaded(true);
 }
+fn strip_duplicate_adapter_label(body: &str) -> &str {
+    for prefix in [
+        "虚拟串口样例，非实物读数",
+        "USB 串口读数",
+        "AVR 模拟器输出，未烧录或操作实物",
+        "仿真程序输出，未验证实际电路",
+    ] {
+        if let Some(raw) = body.strip_prefix(&format!("{prefix}\n\n")) {
+            return raw;
+        }
+    }
+    body
+}
+
 fn render_detail(ui: &Chat, state: &State) {
     let a = ui.global::<LabDesk>();
     let v = &state.page;
@@ -371,18 +385,7 @@ fn render_detail(ui: &Chat, state: &State) {
     if !s(&t["note"]).is_empty() && s(&t["note"]) != a.get_reason().as_str() {
         let mut body = s(&t["note"]);
         if tool && v["protocol"].is_object() && t["state"] == "ok" {
-            // The adapter already shows this distinction above the result.
-            for prefix in [
-                "虚拟串口样例，非实物读数",
-                "USB 串口读数",
-                "AVR 模拟器输出，未烧录或操作实物",
-                "仿真程序输出，未验证实际电路",
-            ] {
-                if let Some(raw) = body.strip_prefix(&format!("{prefix}\n\n")) {
-                    body = raw;
-                    break;
-                }
-            }
+            body = strip_duplicate_adapter_label(body);
         }
         notes.push(body.to_owned())
     }

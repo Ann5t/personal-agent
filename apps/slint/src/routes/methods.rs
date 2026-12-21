@@ -1,13 +1,5 @@
 use super::*;
 
-fn button(cmd: &str, label: &str, turn: i32) -> RouteLine {
-    RouteLine {
-        cmd: cmd.into(),
-        action: label.into(),
-        choice: turn,
-        ..Default::default()
-    }
-}
 fn uses(lines: &mut Vec<RouteLine>, m: &Value, active: bool) {
     if let Some(q) = m["unnoticed"]["question"].as_str() {
         lines.push(line("最近这次没有提示", q));
