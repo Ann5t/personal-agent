@@ -612,30 +612,90 @@ fn a_receipt_reopens_the_original_program_and_rejects_any_partial_replacement() 
     Ok(())
 }
 
-#[test]
-fn route_evidence_reads_this_chats_verified_receipt_and_keeps_the_real_origin() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let mut s = Store::open(root.path())?;
-    let exp = propose_one(&mut s, &sample())?;
+fn trial_with_receipt(s: &mut Store, raw: &str) -> Result<i64> {
+    let exp = propose_one(s, &sample())?;
     s.db.execute(
         "INSERT INTO trials(experiment,step,state) VALUES(?,1,'ok')",
         [exp],
     )?;
     let id = s.db.last_insert_rowid();
     evidence::prepare(&s.db, id, exp, 0, &sample(), "print(1)", true)?;
+    evidence::arrived(&s.db, id, true, raw)?;
+    Ok(id)
+}
+
+#[test]
+fn route_receipt_schema_reads_verified_output_by_id_and_cursor() -> Result<()> {
+    let spec = crate::routes::spec();
+    let fields = &spec["inputSchema"]["properties"];
+    assert_eq!(fields["trial"]["type"], "string");
+    assert_eq!(fields["test"]["properties"]["trial"]["type"], "integer");
+    assert_eq!(fields["trialId"]["type"], "integer");
+    assert_eq!(fields["cursor"]["type"], "integer");
+    assert!(spec["description"].as_str().unwrap().contains("trialId"));
+
+    let root = tempfile::tempdir()?;
+    let mut s = Store::open(root.path())?;
     let raw = format!("{}末尾", "°".repeat(3010));
-    evidence::arrived(&s.db, id, true, &raw)?;
+    let id = trial_with_receipt(&mut s, &raw)?;
     let turn = s.begin("subject", "复查这一轮")?;
     let read = |v: Value| crate::routes::call(&s.db, s.active, turn, &v);
     let index = read(json!({"action":"trials"}))?;
-    assert_eq!(index["trials"][0]["trial"], id);
-    let first = read(json!({"action":"trials","trial":id}))?;
-    let last = read(json!({"action":"trials","trial":id,"cursor":first["next"]}))?;
+    let listed = &index["trials"][0]["trial"];
+    assert_eq!(*listed, id);
+    let first = read(json!({"action":"trials","trialId":listed,"cursor":0}))?;
+    assert_eq!(first["receipt"]["trial"], id);
+    assert!(first["next"].is_i64());
+    assert!(read(json!({"action":"trials","trialId":id,"cursor":"1"})).is_err());
+    assert!(read(json!({"action":"trials","trialId":id,"trial":id + 1})).is_err());
+    let last = read(json!({"action":"trials","trialId":listed,"cursor":first["next"]}))?;
+    assert!(last["next"].is_null());
+    assert_eq!(
+        last,
+        read(json!({"action":"trials","trial":id,"cursor":first["next"]}))?
+    );
     assert_eq!(
         first["untrustedOutput"].as_str().unwrap().to_owned()
             + last["untrustedOutput"].as_str().unwrap(),
         raw
     );
+    Ok(())
+}
+
+#[test]
+fn route_receipt_rejects_invalid_ids_instead_of_listing_trials() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut s = Store::open(root.path())?;
+    let turn = s.begin("subject", "核对回执")?;
+    for key in ["trial", "trialId"] {
+        for invalid in [
+            json!("1"),
+            json!(null),
+            json!(true),
+            json!(1.5),
+            json!(0),
+            json!(-1),
+        ] {
+            let args = json!({"action":"trials", (key):invalid});
+            assert!(
+                crate::routes::call(&s.db, s.active, turn, &args).is_err(),
+                "{args}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn route_evidence_reads_this_chats_verified_receipt_and_keeps_the_real_origin() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut s = Store::open(root.path())?;
+    let id = trial_with_receipt(&mut s, "原始输出")?;
+    let original = s.active;
+    let turn = s.begin("subject", "复查这一轮")?;
+    let read = |v: Value| crate::routes::call(&s.db, original, turn, &v);
+    let detail = json!({"action":"trials","trial":id});
+    assert_eq!(read(detail.clone())?["untrustedOutput"], "原始输出");
     let args = json!({"action":"record","goal":"校对误差","test":{
         "form":"field","source":"trial","trial":id,"kind":"physical","version":"图 03",
         "conditions":"原位","finding":"等复核","missing":"实物","next":"换样本","risk":"待核对"}});
@@ -648,18 +708,30 @@ fn route_evidence_reads_this_chats_verified_receipt_and_keeps_the_real_origin() 
             .unwrap()
             .contains(&json!(3))
     );
-    s.db.execute("UPDATE trial_receipts SET output=zeroblob(2)", [])?;
-    assert!(read(json!({"action":"trials","trial":id})).is_err());
-    assert!(read(args.clone()).is_err());
     s.finish(turn, "完成", "complete")?;
     s.manage("open", 0, "")?;
     let turn = s.begin("unrelated", "只看当前对话")?;
+    assert_ne!(s.active, original);
     assert!(
         crate::routes::call(&s.db, s.active, turn, &json!({"action":"trials"}))?["trials"]
             .as_array()
             .unwrap()
             .is_empty()
     );
+    assert!(crate::routes::call(&s.db, s.active, turn, &detail).is_err());
     assert!(crate::routes::call(&s.db, s.active, turn, &args).is_err());
+    s.finish(turn, "完成", "complete")?;
+
+    s.navigate(original)?;
+    let turn = s.begin("subject", "重新核对")?;
+    let read = |v: &Value| crate::routes::call(&s.db, original, turn, v);
+    assert_eq!(read(&detail)?["untrustedOutput"], "原始输出");
+    s.db.execute(
+        "UPDATE trial_receipts SET output=zeroblob(2) WHERE trial=?",
+        [id],
+    )?;
+    for request in [&detail, &args] {
+        assert_eq!(read(request).unwrap_err().to_string(), "bad receipt");
+    }
     Ok(())
 }

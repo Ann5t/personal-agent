@@ -12,9 +12,9 @@ pub fn spec() -> Value {
         option.insert(key.into(), word.clone());
     }
     json!({"type":"function","name":"plan_route","description":
-        "trials lists local in-chat receipts (cursor=0 newest, or next). Pass trial id and cursor=0 or returned next for verified raw output chunks. read local comparisons and reviewed sources (cursor=0 newest, or next). suggest one public query with provider, query, reason. compare saves goal, facts, principle, assumptions, options, judgement, trial, stop and missing. facts should identify original sources and what changed. No supplier contact. Optional relay and inquiry are unsent drafts. Options cover the actual effect and separate constraints, use explicit unknowns.",
+        "trials without trialId lists receipts in this chat (cursor=0 newest, or next). To read verified raw output, pass the listed trial number as trialId and cursor=0, then the same trialId with the returned next cursor. read local comparisons and reviewed sources (cursor=0 newest, or next). suggest one public query with provider, query, reason. compare saves goal, facts, principle, assumptions, options, judgement, trial (proposed test in words), stop and missing. facts should identify original sources and what changed. No supplier contact. Optional relay and inquiry are unsent drafts. Options cover the actual effect and separate constraints, use explicit unknowns.",
         "inputSchema":{"type":"object","properties":{
-          "action":{"type":"string","enum":["read","suggest","compare","record","trials"]},"cursor":{"type":"integer"},"trial":{"type":"integer"},
+          "action":{"type":"string","enum":["read","suggest","compare","record","trials"]},"cursor":{"type":"integer"},"trialId":{"type":"integer","minimum":1},
           "provider":{"type":"string","enum":gateway::providers()},"query":word,"reason":word,
           "test":records::spec(),"goal":word,"principle":word,"facts":word,"assumptions":word,"judgement":word,"trial":word,
           "missing":word,"stop":word,"relay":word,"inquiry":word,

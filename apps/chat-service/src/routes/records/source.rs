@@ -71,8 +71,19 @@ pub(crate) fn bind(db: &Connection, room: i64, turn: i64, s: &Value) -> Result<V
 }
 
 pub(in crate::routes) fn receipts(db: &Connection, room: i64, v: &Value) -> Result<Value> {
-    let cursor = v["cursor"].as_i64().unwrap_or_default().max(0);
-    let trial = v["trial"].as_i64().unwrap_or_default();
+    let cursor = v
+        .get("cursor")
+        .map_or(Some(0), Value::as_i64)
+        .filter(|at| *at >= 0)
+        .context("invalid receipt cursor")?;
+    let trial = match (v.get("trialId"), v.get("trial")) {
+        (None, None) => 0,
+        (Some(id), None) | (None, Some(id)) => id
+            .as_i64()
+            .filter(|id| *id > 0)
+            .context("invalid trial id")?,
+        (Some(_), Some(_)) => anyhow::bail!("ambiguous trial id"),
+    };
     let mut stmt=db.prepare("SELECT t.id,t.experiment,t.step,r.success,
             json_extract(r.snapshot,'$.goal'),json_extract(r.snapshot,'$.protocol'),r.output_digest
         FROM trials t JOIN trial_receipts r ON r.trial=t.id JOIN experiments e ON t.experiment=e.id
