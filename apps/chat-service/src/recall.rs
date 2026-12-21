@@ -9,7 +9,7 @@ pub const RULES: &str = r#"Use read_history when past decisions, corrections, un
 // A changed tool contract requires a fresh model session. Existing local conversations
 // remain readable and the user can continue without splitting or duplicating them.
 fn tools() -> i64 {
-    12
+    13
 }
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("
@@ -307,7 +307,7 @@ mod tests {
     fn old_trial_tool_definitions_are_not_reused() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let s = Store::open(tmp.path())?;
-        s.db.execute("INSERT INTO bindings VALUES(1,11,'old')", [])?;
+        s.db.execute("INSERT INTO bindings VALUES(1,12,'old')", [])?;
         assert!(!valid(&s.db, 1, "old")?);
         bind(&s.db, 1, "current")?;
         assert!(valid(&s.db, 1, "current")?);

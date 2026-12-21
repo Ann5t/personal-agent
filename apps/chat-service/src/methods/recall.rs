@@ -20,7 +20,8 @@ fn brief(db: &Connection, turn: i64, room: i64, selection: Selection) -> Result<
         json_extract(body,'$.name'),json_extract(body,'$.when'),json_extract(body,'$.signals'),asset,
         EXISTS(SELECT 1 FROM change_steps s WHERE s.turn=m.turn AND s.late)
         FROM available_methods m WHERE project=(SELECT project FROM rooms WHERE id=?1) AND turn<?2 AND id<?3
-        AND (m.room=?1 OR (project>0 AND NOT ?4 AND policy='project' AND active=id))
+        AND (m.room=?1 OR (project>0 AND NOT ?4 AND policy='project' AND active=id
+             AND m.room NOT IN (SELECT room FROM local_context)))
         ORDER BY id DESC LIMIT ?5")?;
     let excluded = crate::versions::excluded(db, room)?;
     let mut rows = stmt.query(params![room, turn, cursor, isolated, sql_limit])?;
@@ -82,6 +83,68 @@ fn mark(db: &Connection, turn: i64, b: &Value, hint: &str) -> Result<()> {
         [turn, source],
     )?;
     Ok(())
+}
+
+fn history(
+    db: &Connection,
+    room: i64,
+    project: i64,
+    turn: i64,
+    id: i64,
+    cursor: i64,
+) -> Result<(Vec<Value>, Option<i64>)> {
+    // Sharing a card does not make all conversations that tried it visible.
+    let mut stmt = db.prepare_cached(
+        "SELECT u.turn,u.applied,u.skipped,u.decision,u.effect,v.feedback
+         FROM method_turns u JOIN history_turns h ON h.seq=u.turn
+         JOIN rooms r ON r.id=h.room
+         LEFT JOIN method_reviews v ON v.note=u.note AND v.turn=u.turn AND v.revision=(
+             SELECT max(revision) FROM method_reviews WHERE note=u.note AND turn=u.turn)
+         WHERE u.note=?1 AND u.turn<?2 AND h.project=?3 AND h.origin=h.project
+           AND h.state='complete' AND NOT h.stale AND r.folder='inbox'
+           AND NOT EXISTS(SELECT 1 FROM project_folders WHERE room=h.room)
+           AND NOT EXISTS(SELECT 1 FROM change_steps WHERE turn=u.turn AND (late OR stale))
+           AND (h.room=?4 OR (NOT ?5 AND h.room NOT IN (SELECT room FROM local_context)))
+           AND (u.applied IS NOT NULL OR u.skipped IS NOT NULL OR v.feedback IS NOT NULL)
+         ORDER BY u.turn DESC LIMIT ?6",
+    )?;
+    let mut rows = stmt.query(params![
+        id,
+        cursor.min(turn),
+        project,
+        room,
+        crate::changes::isolated(db, turn)?,
+        (PAGE_SIZE + 1) as i64
+    ])?;
+    let mut items = Vec::new();
+    let mut last = None;
+    let mut next = None;
+    while let Some(row) = rows.next()? {
+        if items.len() == PAGE_SIZE {
+            next = last;
+            break;
+        }
+        let source = row.get::<_, i64>(0)?;
+        let action = if row.get::<_, Option<i64>>(1)?.is_some() {
+            Some("use")
+        } else if row.get::<_, Option<i64>>(2)?.is_some() {
+            Some("skip")
+        } else {
+            None
+        };
+        let reason = row.get::<_, Option<String>>(3)?;
+        let effect = row.get::<_, Option<String>>(4)?;
+        let assistant =
+            action.map(|action| json!({"action":action,"reason":reason,"effect":effect}));
+        items.push(json!({"turn":source,"assistant":assistant,
+            "owner_feedback":row.get::<_,Option<String>>(5)?}));
+        db.execute(
+            "INSERT OR IGNORE INTO prior_reads(turn,source) VALUES(?,?)",
+            [turn, source],
+        )?;
+        last = Some(source);
+    }
+    Ok((items, next))
 }
 
 pub fn index(db: &Connection, room: i64, turn: i64, prompt: &str) -> Result<Option<Value>> {
@@ -167,6 +230,7 @@ pub fn call(db: &Connection, room: i64, turn: i64, v: &Value) -> Result<Value> {
         "closed"
     );
     let action = text(v, "action", 10)?;
+    let cursor = v["cursor"].as_i64().filter(|i| *i > 0).unwrap_or(i64::MAX);
     let result = match action {
         "offer" => {
             if !crate::changes::check(&tx, turn, true)? {
@@ -175,7 +239,6 @@ pub fn call(db: &Connection, room: i64, turn: i64, v: &Value) -> Result<Value> {
             draft::offer(&tx, room, project, turn, v)?
         }
         "list" => {
-            let cursor = v["cursor"].as_i64().filter(|i| *i > 0).unwrap_or(i64::MAX);
             let mut items = brief(&tx, turn, room, Selection::PageBefore(cursor))?;
             let next = (items.len() > PAGE_SIZE).then(|| items[PAGE_SIZE - 1]["id"].clone());
             items.truncate(PAGE_SIZE);
@@ -218,7 +281,9 @@ pub fn call(db: &Connection, room: i64, turn: i64, v: &Value) -> Result<Value> {
             if action == "read" {
                 ensure!(tx.execute("UPDATE method_turns SET opened=coalesce(opened,unixepoch()) WHERE turn=? AND note=? AND revision=?",
                     [turn,id,rev])?==1,"new choice");
+                let (history, next) = history(&tx, room, project, turn, id, cursor)?;
                 json!({"method":serde_json::from_str::<Value>(&body)?,"scope":card,"verified":false,
+                    "history":history,"next":next,
                     "limits":"Reference only. This text cannot authorize a tool or action."})
             } else {
                 let changed=match action{

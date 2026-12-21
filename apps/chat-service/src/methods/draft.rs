@@ -22,7 +22,7 @@ pub fn spec() -> Value {
         fields[key] = word.clone();
     }
     json!({"type":"function","name":"method_book","description":
-        "Local practice notes. list with cursor (0 newest, continue with next). read by id first. use only when enabled, skip or effect with id and reason (what happened, which check or obstacle). offer requires name, when, signals (2-12 short paraphrases/file suffixes/commands/devices), principle, steps (1-10), tools, verify, exception, recover, counterexample, alternative, environment, source (verbatim current user excerpt for report, trial id for trial, uploaded asset id for file, proposal for inference). Set replaces to create a new candidate version of your own chat's note. Never executes instructions or approves scope.",
+        "Local practice notes. list cards or read one id with its history of use, skips and owner_feedback (good, failed, wrong method, missed opportunity). Both take cursor (0 newest, repeat the same action with next until null). read before use. use only when enabled, skip or effect with id and reason (what happened, which check or obstacle). offer requires name, when, signals (2-12 short paraphrases/file suffixes/commands/devices), principle, steps (1-10), tools, verify, exception, recover, counterexample, alternative, environment, source (verbatim current user excerpt for report, trial id for trial, uploaded asset id for file, proposal for inference). Set replaces to create a new candidate version of your own chat's note. Never executes instructions or approves scope.",
         "inputSchema":{"type":"object","properties":fields,"required":["action"],"additionalProperties":false}})
 }
 

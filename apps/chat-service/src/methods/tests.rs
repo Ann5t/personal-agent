@@ -234,7 +234,7 @@ fn unrelated_and_isolated_rooms_do_not_receive_names_and_old_versions_can_return
 
 #[test]
 fn a_missed_trigger_can_be_reported_without_fabricating_a_read_or_grant() -> Result<()> {
-    let (_root, mut s, id) = sample()?;
+    let (root, mut s, id) = sample()?;
     let t = s.begin("local", "重新装好后没动静")?;
     assert!(index(&s.db, 1, t, "重新装好后没动静")?.is_none());
     s.finish(t, "还缺证据", "complete")?;
@@ -262,12 +262,95 @@ fn a_missed_trigger_can_be_reported_without_fabricating_a_read_or_grant() -> Res
         )
         .is_err()
     );
+    drop(s);
+    let mut s = Store::open(root.path())?;
+    s.manage("open", 1, "")?;
+    let later = s.begin("local", "上次我纠正了什么？")?;
+    let read = json!({"action":"read","id":id});
+    let page = call(&s.db, 1, later, &read)?;
+    let missed = &page["history"][0];
+    assert_eq!(missed["turn"], t);
+    assert_eq!(missed["owner_feedback"], "missed");
+    assert!(missed["assistant"].is_null());
+    assert_eq!(page["scope"]["status"], "candidate");
+    assert!(page["next"].is_null());
     s.db.execute("INSERT INTO stale_personal VALUES(?)", [t])?;
+    assert!(call(&s.db, 1, later, &read).is_err());
+    s.finish(later, "原依据已撤回", "complete")?;
+    let fresh = s.begin("local", "复查有效的反馈")?;
+    assert_eq!(call(&s.db, 1, fresh, &read)?["history"], json!([]));
     assert_eq!(
         s.db.query_row("SELECT count(*) FROM method_turns WHERE turn=?", [t], |r| r
             .get::<_, i64>(0))?,
         0
     );
+    Ok(())
+}
+
+#[test]
+fn method_history_pages_keep_assistant_claims_separate_from_owner_corrections() -> Result<()> {
+    let (_root, mut s, id) = sample()?;
+    decide(&s, id, "trial", 0, 0)?;
+    let read = json!({"action":"read","id":id});
+    let used = s.begin("local", "新设备收不到消息")?;
+    call(&s.db, 1, used, &read)?;
+    for (action, reason) in [("use", "检查新装授权"), ("effect", "助手认为已送达")] {
+        call(
+            &s.db,
+            1,
+            used,
+            &json!({"action":action,"id":id,"reason":reason}),
+        )?;
+    }
+    s.finish(used, "已送达", "complete")?;
+    decide(&s, id, "good", 1, used)?;
+    decide(&s, id, "failed", 2, used)?;
+    let mut skipped = vec![];
+    for _ in 0..12 {
+        let t = s.begin("local", "只看桌面")?;
+        call(
+            &s.db,
+            1,
+            t,
+            &json!({"action":"skip","id":id,"reason":"桌面版"}),
+        )?;
+        s.finish(t, "未采用", "complete")?;
+        skipped.push(t);
+    }
+    let current = s.begin("local", "比较以前的结果")?;
+    let seen = || {
+        s.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM prior_reads WHERE turn=? AND source=?)",
+            [current, used],
+            |r| r.get::<_, bool>(0),
+        )
+    };
+    let first = call(&s.db, 1, current, &read)?;
+    let rows = first["history"].as_array().unwrap();
+    assert_eq!(rows.len(), skipped.len());
+    for (row, t) in rows.iter().zip(skipped.iter().rev()) {
+        assert_eq!(row["turn"], *t);
+        assert_eq!(row["assistant"]["action"], "skip");
+        assert_eq!(row["assistant"]["reason"], "桌面版");
+        assert!(row["owner_feedback"].is_null());
+    }
+    assert!(!seen()?);
+    assert_eq!(first["next"], skipped[0]);
+    let page = call(
+        &s.db,
+        1,
+        current,
+        &json!({"action":"read","id":id,"cursor":first["next"]}),
+    )?;
+    assert!(page["next"].is_null());
+    assert_eq!(page["history"].as_array().unwrap().len(), 1);
+    let old = &page["history"][0];
+    assert_eq!(old["turn"], used);
+    assert_eq!(old["assistant"]["action"], "use");
+    assert_eq!(old["assistant"]["reason"], "检查新装授权");
+    assert_eq!(old["assistant"]["effect"], "助手认为已送达");
+    assert_eq!(old["owner_feedback"], "failed");
+    assert!(seen()?);
     Ok(())
 }
 
@@ -351,12 +434,33 @@ fn project_hints_require_matched_holdouts_real_feedback_and_the_exact_review() -
     choose(&s, "broaden", 2, second)?;
     s.manage("open", 0, "")?;
     let a = s.begin("two", "换新手机看通知")?;
+    let read = json!({"action":"read","id":id});
+    s.db.execute("INSERT INTO local_context VALUES(?)", [room])?;
+    assert!(index(&s.db, s.active, a, "通知")?.is_none());
+    assert!(call(&s.db, s.active, a, &read).is_err());
+    s.db.execute("DELETE FROM local_context WHERE room=?", [room])?;
     assert!(index(&s.db, s.active, a, "通知")?.is_some());
+    let shared = call(&s.db, s.active, a, &read)?;
+    assert_eq!(shared["history"][0]["owner_feedback"], "good");
+    call(
+        &s.db,
+        s.active,
+        a,
+        &json!({"action":"skip","id":id,"reason":"只保留在第二个对话"}),
+    )?;
     s.finish(a, "说明", "complete")?;
     s.db.execute("INSERT INTO local_context VALUES(?)", [s.active])?;
     let b = s.begin("two", "通知")?;
     assert!(index(&s.db, s.active, b, "通知")?.is_none());
+    assert!(call(&s.db, s.active, b, &read).is_err());
     s.finish(b, "说明", "complete")?;
+    s.manage("open", room, "")?;
+    let check = s.begin("one", "核对通知")?;
+    let page = call(&s.db, room, check, &read)?;
+    assert_eq!(page["history"].as_array().unwrap().len(), 1);
+    assert_eq!(page["history"][0]["turn"], turn);
+    assert!(!page.to_string().contains("只保留在第二个对话"));
+    s.finish(check, "核对完毕", "complete")?;
     exam(&s, 0)?;
     s.manage("open", 0, "")?;
     let c = s.begin("three", "通知")?;
