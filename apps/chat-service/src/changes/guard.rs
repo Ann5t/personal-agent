@@ -16,19 +16,80 @@ fn has(text: &str, terms: &[&str]) -> bool {
 // example, a progress question or a suggested alternative stays advisory.
 // Model interpretation of otherwise ambiguous prose is a separate input.
 pub(super) fn impact(task: &str, message: &str) -> Option<&'static str> {
-    let m = message.trim().to_lowercase();
+    let message = message.trim().to_lowercase();
+    let mut result = None;
+    let mut conditional = false;
+    let mut quoted = None;
+    let mut words = String::new();
+    let mut start = 0;
+    let mut topic = "";
+    for (pos, c) in message.char_indices().chain([(message.len(), '\n')]) {
+        // Only unquoted words can give an instruction. Keep the original
+        // subject so that e.g. 暂停「光路」 still names the right step.
+        if pos < message.len() {
+            if let Some(end) = quoted {
+                if c == end {
+                    quoted = None;
+                }
+                continue;
+            }
+            quoted = match c {
+                '“' => Some('”'),
+                '‘' => Some('’'),
+                '「' => Some('」'),
+                '『' => Some('』'),
+                '"' | '`' => Some(c),
+                '\'' if !words.ends_with(|ch: char| ch.is_ascii_alphanumeric()) => Some(c),
+                _ => None,
+            };
+            if quoted.is_some() {
+                words.push(' ');
+                continue;
+            }
+            if !matches!(
+                c,
+                '，' | ',' | '。' | '.' | '！' | '!' | '？' | '?' | '；' | ';' | '\n'
+            ) {
+                words.push(c);
+                continue;
+            }
+        }
+        // A condition or example can introduce the next comma clause.
+        conditional |= has(&words, &["如果", "假如", "举个例子", "比如说", "what if "]);
+        let question = matches!(c, '？' | '?');
+        if !conditional && !question {
+            let raw = message[start..pos].trim();
+            match clause_impact(task, words.trim(), raw, topic) {
+                Some("hold") => return Some("hold"),
+                Some("revised") => result = Some("revised"),
+                Some("uncertain") => topic = raw,
+                _ => (),
+            }
+        }
+        if !matches!(c, '，' | ',') {
+            // A leading topic can belong to a question ("光路，做到哪了？").
+            // Only keep unresolved text for critical checks after the sentence.
+            if !topic.is_empty() && !question {
+                result.get_or_insert("uncertain");
+            }
+            topic = "";
+            conditional = false;
+        }
+        words.clear();
+        start = pos + c.len_utf8();
+    }
+    result
+}
+
+fn clause_impact(task: &str, m: &str, raw: &str, topic: &str) -> Option<&'static str> {
     if m.is_empty()
         || has(
-            &m,
+            m,
             &[
                 "也许",
                 "或许",
                 "是不是",
                 "要不要",
-                "如果",
-                "假如",
-                "举个例子",
-                "比如说",
                 "可以考虑",
                 "有空",
                 "以后",
@@ -40,25 +101,34 @@ pub(super) fn impact(task: &str, message: &str) -> Option<&'static str> {
                 "不要停",
                 "不用停",
                 "别停",
+                "不要暂停",
+                "别暂停",
                 "不用暂停",
+                "不要取消",
+                "别取消",
                 "不停",
                 "不暂停",
                 "不用改",
                 "无需改",
+                "不要改",
+                "别改成",
                 "might ",
                 "maybe ",
-                "what if ",
                 "how far",
                 "don't stop",
                 "do not stop",
+                "don't pause",
+                "do not pause",
+                "don't cancel",
+                "do not cancel",
             ],
         )
-        || m.ends_with(['？', '?'])
+        || m.ends_with('吗')
     {
         return None;
     }
     let stop = has(
-        &m,
+        m,
         &[
             "停一下",
             "先停",
@@ -81,7 +151,7 @@ pub(super) fn impact(task: &str, message: &str) -> Option<&'static str> {
         ],
     );
     let change = has(
-        &m,
+        m,
         &[
             "改成",
             "改为",
@@ -104,10 +174,20 @@ pub(super) fn impact(task: &str, message: &str) -> Option<&'static str> {
         ],
     );
     if !stop && !change {
+        if m != raw && has(m, &["解释", "意思", "引用", "原话", "例子", "翻译"]) {
+            return None;
+        }
         return Some("uncertain");
     }
+    // Only a bare imperative borrows a topic ("光路，先停").
+    let use_topic = !topic.is_empty()
+        && m == raw
+        && matches!(
+            m,
+            "先停" | "暂停" | "停止" | "先暂停" | "停一下" | "先停一下" | "取消"
+        );
     let all = has(
-        &m,
+        if use_topic { topic } else { m },
         &[
             "整个项目",
             "所有工作",
@@ -118,7 +198,7 @@ pub(super) fn impact(task: &str, message: &str) -> Option<&'static str> {
             "all tasks",
         ],
     );
-    let mut subject = m;
+    let mut subject = if use_topic { topic } else { raw }.to_owned();
     for verb in [
         "全部", "所有", "整个", "请把", "先把", "不要", "这个", "一下", "帮我", "停止", "暂停",
         "改成", "改为", "任务", "工作", "stop", "cancel", "pause", "all ",
@@ -278,11 +358,27 @@ fn scan(db: &Connection, turn: i64, to: i64, probe: Option<bool>) -> Result<bool
 }
 
 pub fn refresh(db: &Connection, seen: &mut i64) -> Result<Vec<i64>> {
+    // Another connection may still be writing. The next service tick retries
+    // the same range, and allowed() checks it independently before dispatch.
+    match refresh_once(db, seen) {
+        Err(error)
+            if error
+                .downcast_ref::<rusqlite::Error>()
+                .and_then(rusqlite::Error::sqlite_error_code)
+                == Some(rusqlite::ErrorCode::DatabaseBusy) =>
+        {
+            Ok(Vec::new())
+        }
+        result => result,
+    }
+}
+
+fn refresh_once(db: &Connection, seen: &mut i64) -> Result<Vec<i64>> {
     let latest = current(db)?;
     if *seen == latest {
         return Ok(Vec::new());
     }
-    let tx = db.unchecked_transaction()?;
+    let tx = crate::store::immediate(db)?;
     let mut list = vec![];
     {
         let mut stmt=tx.prepare_cached("SELECT a.turn,a.room FROM change_targets g JOIN change_steps a ON a.turn=g.turn WHERE a.checked<?")?;

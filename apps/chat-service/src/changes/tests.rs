@@ -251,6 +251,95 @@ fn the_gap_between_scheduling_and_actual_dispatch_only_blocks_affected_work() ->
 }
 
 #[test]
+fn refresh_retries_after_a_stale_wal_snapshot_or_a_busy_writer() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    let (room, turn) = question(&mut s, "running", "复核光路")?;
+    let mut seen = guard::current(&s.db)?;
+    let before = seen;
+    question(&mut s, "control", "暂停所有任务")?;
+    let latest = guard::current(&s.db)?;
+    assert!(latest > before);
+    s.db.busy_timeout(std::time::Duration::ZERO)?;
+    let peer = Connection::open(tmp.path().join("chat.sqlite3"))?;
+
+    // Pin the service's read snapshot while another connection commits.
+    {
+        let mut stmt = s.db.prepare("SELECT seq FROM turns")?;
+        let mut rows = stmt.query([])?;
+        assert!(rows.next()?.is_some());
+        peer.execute("INSERT INTO nav_order VALUES(-123456,1)", [])?;
+        assert!(refresh(&s.db, &mut seen)?.is_empty());
+        assert_eq!(seen, before);
+    }
+    let writer = crate::store::immediate(&peer)?;
+    assert!(refresh(&s.db, &mut seen)?.is_empty());
+    assert_eq!(seen, before);
+    assert_eq!(status(&s.db, room)?["count"], 0);
+    assert!(!allowed(&peer, turn, false)?);
+    writer.commit()?;
+
+    assert_eq!(refresh(&s.db, &mut seen)?, [room]);
+    assert_eq!(seen, latest);
+    assert_eq!(status(&s.db, room)?["count"], 1);
+    s.db.pragma_update(None, "query_only", true)?;
+    assert!(refresh(&s.db, &mut seen)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_progress_question_does_not_cancel_an_explicit_stop_before_dispatch() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    let (room, turn) = question(&mut s, "running", "复核光路")?;
+    question(&mut s, "report", "不要停，做到哪了？")?;
+    assert!(allowed(&s.db, turn, true)?);
+    assert!(check(&s.db, turn, true)?);
+    let (_, source) = question(&mut s, "control", "暂停所有任务。现在做到哪了？")?;
+    assert!(!allowed(&s.db, turn, false)?);
+    assert!(!check(&s.db, turn, false)?);
+    let alert = prompt(&s, room);
+    assert_eq!(alert["entry"]["source"], source);
+    assert!(alert["entry"]["reason"].as_str().unwrap().contains("暂停"));
+    Ok(())
+}
+
+#[test]
+fn separate_clauses_keep_stops_and_corrections_on_their_own_subjects() {
+    let mixed = "光路改用新参数，暂停界面开发。资料导入现在做到哪了？";
+    assert_eq!(guard::impact("复核光路", mixed), Some("revised"));
+    assert_eq!(guard::impact("界面开发", mixed), Some("hold"));
+    assert_eq!(guard::impact("资料导入", mixed), Some("uncertain"));
+    assert_eq!(
+        guard::impact("复核光路", "请调整「光路」参数"),
+        Some("uncertain")
+    );
+    for text in [
+        "现在做到哪了？光路先停。",
+        "暂停「光路」，现在做到哪了？",
+        "光路，先停。其他任务进度怎么样？",
+        "也许可以改用棱镜。请暂停光路，进度怎么样？",
+        "不要停界面开发，暂停光路。",
+        "“不要停”是上一条。光路先停。",
+    ] {
+        assert_eq!(guard::impact("复核光路", text), Some("hold"), "{text}");
+    }
+    for text in [
+        "不要停，做到哪了",
+        "问一下，复核光路现在做到哪了？",
+        "别暂停所有任务。现在做到哪了？",
+        "光路要不要暂停？",
+        "如果光路失败，暂停所有任务。",
+        "比如说，暂停所有任务。现在做到哪了？",
+        "“暂停所有任务。现在做到哪了？”",
+        "请解释「暂停所有任务」的意思。",
+        "How far? Don't pause all tasks.",
+    ] {
+        assert_eq!(guard::impact("复核光路", text), None, "{text}");
+    }
+}
+
+#[test]
 fn repeated_queued_edits_cannot_leave_a_stale_stop_or_skip_a_new_one() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut s = Store::open(tmp.path())?;
