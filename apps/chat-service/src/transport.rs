@@ -9,7 +9,14 @@ use uuid::Uuid;
 
 pub(super) fn dial(dir: &Path) -> Result<TcpStream> {
     let value = fs::read_to_string(dir.join("owner.addr"))?;
-    let (port, secret) = value.split_once(' ').context("endpoint")?;
+    let mut endpoint = value.split(' ');
+    let port = endpoint.next().context("endpoint")?;
+    ensure!(
+        endpoint.next() == Some(env!("CARGO_PKG_VERSION")),
+        crate::pairing::DIFFERENT_PREVIEW
+    );
+    let secret = endpoint.next().context("endpoint")?;
+    ensure!(secret.len() == 32 && endpoint.next().is_none(), "endpoint");
     let mut stream = TcpStream::connect(("127.0.0.1", port.parse::<u16>()?))?;
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     stream.write_all(secret.as_bytes())?;
@@ -37,13 +44,14 @@ pub fn main() -> Result<()> {
     }
     let dir = match args.next() {
         Some(d) => PathBuf::from(d),
-        None => {
-            PathBuf::from(std::env::var_os("HOME").context("HOME")?).join(if mode == "--executor" {
-                ".local/share/personal-agent/executor"
+        None => PathBuf::from(std::env::var_os("HOME").context("HOME")?)
+            .join(".local/share/personal-agent")
+            .join(env!("CARGO_PKG_VERSION"))
+            .join(if mode == "--executor" {
+                "executor"
             } else {
-                ".local/share/personal-agent/chat"
-            })
-        }
+                "data"
+            }),
     };
     if mode == "--memory-read" {
         let project = args
@@ -75,6 +83,14 @@ pub fn main() -> Result<()> {
         ensure!(status == "ok", "integrity check failed");
         println!("store ok");
         return Ok(());
+    }
+    let path = dir.join("chat.sqlite3");
+    if mode == "--invite" || mode == "--invite-executor" || (mode == "--stdio" && path.exists()) {
+        let db = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        crate::store::require_current(&db)?;
     }
     if mode == "--serve" {
         return serve(&dir, None);
@@ -170,7 +186,13 @@ fn serve(dir: &Path, address: Option<&str>) -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let secret = Uuid::new_v4().simple().to_string();
     let mut addr = tempfile::NamedTempFile::new_in(dir)?;
-    write!(addr, "{} {}", listener.local_addr()?.port(), secret)?;
+    write!(
+        addr,
+        "{} {} {}",
+        listener.local_addr()?.port(),
+        env!("CARGO_PKG_VERSION"),
+        secret
+    )?;
     addr.persist(dir.join("owner.addr"))?;
     let (tx, rx) = mpsc::sync_channel(128);
     let incoming = tx.clone();

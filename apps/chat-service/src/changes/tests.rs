@@ -47,15 +47,13 @@ fn resume(s: &Store, experiment: i64) -> Value {
 }
 
 #[test]
-fn upgrade_blocks_already_stale_experiments_across_restarts() -> Result<()> {
+fn withdrawal_blocks_stale_experiments_across_restarts() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut s = Store::open(tmp.path())?;
     let (old, experiment) = paused_experiment(&mut s, "old")?;
-    let (missed, _) = paused_experiment(&mut s, "previous-upgrade")?;
+    let (missed, _) = paused_experiment(&mut s, "another")?;
     let (independent, _) = paused_experiment(&mut s, "other")?;
-    // Both a pre-cursor store and a previously migrated, still unmarked step.
-    s.db.execute_batch("DROP TRIGGER changes_hidden")?;
-    s.db.execute("DELETE FROM change_steps WHERE turn=?", [old])?;
+
     s.db.execute("INSERT INTO stale_personal VALUES(?),(?)", [old, missed])?;
     drop(s);
 
@@ -78,7 +76,7 @@ fn upgrade_blocks_already_stale_experiments_across_restarts() -> Result<()> {
 }
 
 #[test]
-fn upgrade_tracks_read_only_materials_when_a_paused_experiment_resumes() -> Result<()> {
+fn restart_preserves_read_only_materials_when_a_paused_experiment_resumes() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut s = Store::open(tmp.path())?;
     s.project_select(-1, "实验")?;
@@ -89,10 +87,9 @@ fn upgrade_tracks_read_only_materials_when_a_paused_experiment_resumes() -> Resu
     )?;
     assert_eq!(s.choose_version(61, 2)?, Some(1));
     let (old, experiment) = paused_experiment(&mut s, "old")?;
-    s.db.execute_batch("DROP TRIGGER changes_file")?;
-    s.db.execute("DELETE FROM change_steps WHERE turn=?", [old])?;
+
     s.db.execute(
-        "INSERT INTO material_spans VALUES(?1,61,1,2),(?1,61,3,3),(?1,99,1,1),(999,61,1,1)",
+        "INSERT INTO material_spans VALUES(?1,61,1,2),(?1,61,3,3)",
         [old],
     )?;
     drop(s);

@@ -1,3 +1,4 @@
+export const preview: () => string;
 export const bindApp: (filesDir: string) => number;
 export const surface: (id: string) => number;
 export const resolve: (physical: number[]) => number[];

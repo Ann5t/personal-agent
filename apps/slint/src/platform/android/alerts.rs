@@ -104,10 +104,15 @@ async fn check(mut profile: Value, received: i64) -> anyhow::Result<Value> {
     }
     anyhow::bail!("connection closed")
 }
+#[unsafe(no_mangle)]
+extern "system" fn Java_lab_pa_Alerts_release(env: *mut JNIEnv, _: jobject) -> jstring {
+    java_string(env, env!("CARGO_PKG_VERSION"))
+}
+
 // A JobService can start without a window or the in-memory HOME binding.
 #[unsafe(no_mangle)]
 extern "system" fn Java_lab_pa_Alerts_profile(env: *mut JNIEnv, _: jobject, path: jstring) -> jstring {
-    let dir = std::path::PathBuf::from(chars(env, path));
+    let dir = crate::profiles::preview(chars(env, path));
     let id = crate::profiles::list(&dir).ok().and_then(|ids| ids.into_iter().next()).unwrap_or_default();
     java_string(env, &id)
 }
@@ -119,7 +124,7 @@ extern "system" fn Java_lab_pa_Alerts_check(
     scope: jstring,
     received: i64,
 ) -> jstring {
-    let base = std::path::PathBuf::from(chars(env, path));
+    let base = crate::profiles::preview(chars(env, path));
     let id = chars(env, scope);
     let poll = || -> anyhow::Result<Value> {
         let profile = crate::profiles::for_poll(&base, &id)?;

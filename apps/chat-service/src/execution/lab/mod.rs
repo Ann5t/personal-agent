@@ -19,67 +19,67 @@ use serde_json::{Value, json};
 
 pub(super) fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("
-     CREATE TABLE IF NOT EXISTS experiments(
+     CREATE TABLE experiments(
         id INTEGER PRIMARY KEY AUTOINCREMENT,project INTEGER NOT NULL,turn INTEGER NOT NULL,
         key TEXT NOT NULL UNIQUE,plan TEXT NOT NULL,origin TEXT NOT NULL,background INTEGER NOT NULL,
         state TEXT NOT NULL,rev INTEGER NOT NULL DEFAULT 1,control INTEGER NOT NULL DEFAULT 1,completed INTEGER NOT NULL DEFAULT 0,
         best REAL,best_step INTEGER NOT NULL DEFAULT 0,reason TEXT NOT NULL DEFAULT '',
         touched INTEGER NOT NULL DEFAULT (unixepoch()),seen INTEGER NOT NULL DEFAULT 0);
-     CREATE INDEX IF NOT EXISTS lab_scope ON experiments(project,id);
-     CREATE INDEX IF NOT EXISTS lab_ready ON experiments(state,background,touched);
-     CREATE INDEX IF NOT EXISTS lab_turn ON experiments(turn);
-     CREATE TABLE IF NOT EXISTS lab_access(project INTEGER PRIMARY KEY,allowed INTEGER NOT NULL,revision INTEGER NOT NULL);
-     CREATE TABLE IF NOT EXISTS lab_inputs(
+     CREATE INDEX lab_scope ON experiments(project,id);
+     CREATE INDEX lab_ready ON experiments(state,background,touched);
+     CREATE INDEX lab_turn ON experiments(turn);
+     CREATE TABLE lab_access(project INTEGER PRIMARY KEY,allowed INTEGER NOT NULL,revision INTEGER NOT NULL);
+     CREATE TABLE lab_inputs(
         experiment INTEGER NOT NULL,asset INTEGER NOT NULL,title TEXT NOT NULL,bytes INTEGER NOT NULL,digest TEXT NOT NULL,
         PRIMARY KEY(experiment,asset)) WITHOUT ROWID;
-     CREATE INDEX IF NOT EXISTS lab_material ON lab_inputs(asset);
-     CREATE TABLE IF NOT EXISTS trials(
+     CREATE INDEX lab_material ON lab_inputs(asset);
+     CREATE TABLE trials(
         id INTEGER PRIMARY KEY AUTOINCREMENT,experiment INTEGER NOT NULL,step INTEGER NOT NULL,
         state TEXT NOT NULL,start INTEGER NOT NULL DEFAULT(unixepoch()),elapsed INTEGER NOT NULL DEFAULT 0,
         score REAL,note TEXT NOT NULL DEFAULT '',carry TEXT NOT NULL DEFAULT 'null',artifact TEXT NOT NULL DEFAULT '',
         machine TEXT NOT NULL DEFAULT '',resources TEXT NOT NULL DEFAULT '');
-     CREATE INDEX IF NOT EXISTS lab_live ON trials(state) WHERE state='running';
-     CREATE INDEX IF NOT EXISTS lab_step ON trials(experiment,step,id);
-     CREATE TRIGGER IF NOT EXISTS forget_linked_lab_result AFTER DELETE ON experiments BEGIN
+     CREATE INDEX lab_live ON trials(state) WHERE state='running';
+     CREATE INDEX lab_step ON trials(experiment,step,id);
+     CREATE TRIGGER forget_linked_lab_result AFTER DELETE ON experiments BEGIN
         DELETE FROM turns WHERE seq IN (SELECT seq FROM discovery_results WHERE origin='lab/' || old.id);
      END;
-     CREATE TRIGGER IF NOT EXISTS forget_lab AFTER DELETE ON experiments BEGIN
+     CREATE TRIGGER forget_lab AFTER DELETE ON experiments BEGIN
         UPDATE turns SET reply='这份实验记录已删除。'
          WHERE seq IN (SELECT initial FROM discoveries WHERE fingerprint='lab/' || old.id);
         DELETE FROM lab_inputs WHERE experiment=old.id;
         DELETE FROM trials WHERE experiment=old.id;
      END;
-     CREATE TRIGGER IF NOT EXISTS forget_trial AFTER DELETE ON trials BEGIN
+     CREATE TRIGGER forget_trial AFTER DELETE ON trials BEGIN
         DELETE FROM run_routes WHERE run=-old.id;
         DELETE FROM dispatched WHERE run=-old.id;
      END;
-     CREATE TRIGGER IF NOT EXISTS forget_lab_source AFTER DELETE ON turns BEGIN
+     CREATE TRIGGER forget_lab_source AFTER DELETE ON turns BEGIN
         DELETE FROM experiments WHERE turn=old.seq;
      END;
-     CREATE TRIGGER IF NOT EXISTS forget_lab_file AFTER DELETE ON assets BEGIN
+     CREATE TRIGGER forget_lab_file AFTER DELETE ON assets BEGIN
         DELETE FROM experiments WHERE id IN (SELECT experiment FROM lab_inputs WHERE asset=old.id);
      END;
-     CREATE TRIGGER IF NOT EXISTS forget_lab_project AFTER DELETE ON projects BEGIN
+     CREATE TRIGGER forget_lab_project AFTER DELETE ON projects BEGIN
         DELETE FROM experiments WHERE project=old.id;
         DELETE FROM lab_access WHERE project=old.id;
      END;
-     CREATE TRIGGER IF NOT EXISTS suspend_lab_on_move AFTER UPDATE OF project,folder ON rooms
+     CREATE TRIGGER suspend_lab_on_move AFTER UPDATE OF project,folder ON rooms
           WHEN new.project!=old.project OR new.folder!='inbox' BEGIN
         UPDATE experiments SET state='paused',reason='原对话已移动或归档',rev=rev+1,control=control+1 WHERE state IN ('queued','running')
           AND turn IN (SELECT seq FROM turns WHERE room=old.id);
      END;
-     CREATE TRIGGER IF NOT EXISTS suspend_lab_project AFTER UPDATE OF folder ON project_state WHEN new.folder!='inbox' BEGIN
+     CREATE TRIGGER suspend_lab_project AFTER UPDATE OF folder ON project_state WHEN new.folder!='inbox' BEGIN
         UPDATE experiments SET state='paused',reason='项目已归档',rev=rev+1,control=control+1 WHERE state IN ('queued','running') AND project=new.project;
         UPDATE lab_access SET allowed=0,revision=revision+1 WHERE project=new.project;
      END;
-     CREATE TRIGGER IF NOT EXISTS revoke_lab AFTER UPDATE OF allowed ON follows WHEN new.allowed=0 BEGIN
+     CREATE TRIGGER revoke_lab AFTER UPDATE OF allowed ON follows WHEN new.allowed=0 BEGIN
         UPDATE lab_access SET allowed=0,revision=revision+1 WHERE project=new.project;
      END;
-     CREATE TRIGGER IF NOT EXISTS suspend_lab AFTER UPDATE OF allowed ON lab_access WHEN new.allowed=0 BEGIN
+     CREATE TRIGGER suspend_lab AFTER UPDATE OF allowed ON lab_access WHEN new.allowed=0 BEGIN
         UPDATE experiments SET state='paused',reason='已关闭主动实验',rev=rev+1,control=control+1
         WHERE background=1 AND project=new.project AND state IN ('queued','running');
      END;
-     CREATE VIEW IF NOT EXISTS lab_active AS
+     CREATE VIEW lab_active AS
         SELECT a.id,a.experiment,e.turn FROM trials a JOIN experiments e ON a.experiment=e.id
         WHERE a.state='running' AND e.state='running'
           AND (e.project=0 OR EXISTS(SELECT 1 FROM project_state p WHERE p.project=e.project AND p.folder='inbox'))
@@ -87,7 +87,7 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
                 WHERE t.seq=e.turn AND t.state='complete' AND h.project=e.project AND h.folder='inbox'))
           AND (e.background=0 OR EXISTS(SELECT 1 FROM lab_access g JOIN follows f ON f.project=g.project
                 WHERE g.project=e.project AND g.allowed=1 AND f.allowed=1));
-     DROP VIEW IF EXISTS dispatchable;
+
      CREATE VIEW dispatchable AS
         SELECT run,device FROM active_remote_runs
         UNION ALL
@@ -97,10 +97,7 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         WHERE (r.ticket='' AND EXISTS(SELECT 1 FROM turn_targets tt WHERE tt.turn=a.turn AND tt.device=d.id AND tt.arch=e.arch AND tt.stamp=r.stamp))
           OR (r.ticket!='' AND EXISTS(
            SELECT 1 FROM automatic_workers w JOIN automatic_turn x ON x.turn=a.turn
-           WHERE w.device=d.id AND w.ticket=r.ticket AND w.ticket IN (SELECT value FROM json_each(x.tickets))));
-     UPDATE experiments SET state='paused',reason='服务重启，最后一轮结果未确认。不会自动重跑。',rev=rev+1,control=control+1
-        WHERE state='running';
-     UPDATE trials SET state='unknown' WHERE state='running';")?;
+           WHERE w.device=d.id AND w.ticket=r.ticket AND w.ticket IN (SELECT value FROM json_each(x.tickets))));")?;
     evidence::schema(db)?;
     Ok(())
 }

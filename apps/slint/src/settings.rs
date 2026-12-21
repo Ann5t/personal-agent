@@ -156,7 +156,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn automatic_work_uses_the_reviewed_stamp_and_legacy_servers_only_allow_revocation() {
+    fn automatic_work_requires_the_reviewed_stamp_but_revocation_always_works() {
         let mut row = json!({"id":"desk","executor":true,"automatic":false});
         assert!(!peer(&row).can_schedule);
         row["automatic"] = json!(true);

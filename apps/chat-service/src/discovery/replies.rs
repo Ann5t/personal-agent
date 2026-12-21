@@ -5,35 +5,32 @@ use super::*;
 pub(super) fn schema(db: &Connection) -> Result<()> {
     db.execute_batch(
         "
-        CREATE TABLE IF NOT EXISTS discovery_dialog(
+        CREATE TABLE discovery_dialog(
           room INTEGER PRIMARY KEY, quoted INTEGER);
-        CREATE TRIGGER IF NOT EXISTS dialog_on_user_turn AFTER INSERT ON turns
+        CREATE TRIGGER dialog_on_user_turn AFTER INSERT ON turns
         WHEN trim(NEW.prompt)!='' AND EXISTS(SELECT 1 FROM discoveries WHERE room=NEW.room) BEGIN
           INSERT OR IGNORE INTO discovery_dialog(room) VALUES(NEW.room);
         END;
-        INSERT OR IGNORE INTO discovery_dialog
-          SELECT d.room,min(CASE WHEN t.state='complete' THEN t.seq END)
-          FROM discoveries d JOIN turns t ON t.room=d.room AND t.seq>d.initial
-          WHERE trim(t.prompt)!='' GROUP BY d.room;
-        CREATE TABLE IF NOT EXISTS discovery_receipts(
+
+        CREATE TABLE discovery_receipts(
           device TEXT NOT NULL, request TEXT NOT NULL, signature TEXT NOT NULL,
           room INTEGER NOT NULL, project INTEGER NOT NULL, message INTEGER NOT NULL UNIQUE,
           received INTEGER NOT NULL DEFAULT(unixepoch()), turn INTEGER, cancelled INTEGER,
           PRIMARY KEY(device,request));
-        CREATE INDEX IF NOT EXISTS reply_room ON discovery_receipts(room);
-        CREATE TABLE IF NOT EXISTS reply_files(
+        CREATE INDEX reply_room ON discovery_receipts(room);
+        CREATE TABLE reply_files(
           asset INTEGER PRIMARY KEY, message INTEGER NOT NULL);
-        CREATE TRIGGER IF NOT EXISTS reply_dequeued AFTER DELETE ON waiting BEGIN
+        CREATE TRIGGER reply_dequeued AFTER DELETE ON waiting BEGIN
           UPDATE discovery_receipts SET cancelled=unixepoch() WHERE message=OLD.id AND turn IS NULL;
           DELETE FROM reply_files WHERE message=OLD.id;
         END;
-        CREATE TRIGGER IF NOT EXISTS release_reply_file AFTER DELETE ON assets BEGIN
+        CREATE TRIGGER release_reply_file AFTER DELETE ON assets BEGIN
           DELETE FROM reply_files WHERE asset=OLD.id;
         END;
-        CREATE TRIGGER IF NOT EXISTS forget_dialog AFTER DELETE ON discoveries BEGIN
+        CREATE TRIGGER forget_dialog AFTER DELETE ON discoveries BEGIN
           DELETE FROM discovery_dialog WHERE room=OLD.room;
         END;
-        CREATE TRIGGER IF NOT EXISTS forget_replies AFTER DELETE ON rooms BEGIN
+        CREATE TRIGGER forget_replies AFTER DELETE ON rooms BEGIN
           DELETE FROM discovery_receipts WHERE room=OLD.id;
         END;",
     )?;

@@ -61,7 +61,7 @@ fn revoking_a_source_invalidates_resumed_and_rebuilt_context() -> Result<()> {
 }
 
 #[test]
-fn upgrade_rechecks_previously_recorded_history_edges() -> Result<()> {
+fn withdrawal_immediately_invalidates_recorded_history_edges() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut s = Store::open(tmp.path())?;
     let original = s.begin("old", "原话")?;
@@ -77,9 +77,9 @@ fn upgrade_rechecks_previously_recorded_history_edges() -> Result<()> {
         &json!({"query":"","cursor":0,"room_only":false,"turn":original}),
     )?;
     s.finish(downstream, "过时的转述", "complete")?;
-    s.db.execute_batch("DROP TRIGGER invalidate_context; DROP TABLE context_links;")?;
+
     s.db.execute("INSERT INTO stale_personal VALUES(?)", [original])?;
-    assert!(recall::valid(&s.db, room, "other")?);
+    assert!(!recall::valid(&s.db, room, "other")?);
     drop(s);
     let s = Store::open(tmp.path())?;
     assert!(!recall::valid(&s.db, room, "other")?);
@@ -443,15 +443,19 @@ fn scope_applies_across_sentences_and_steering() -> Result<()> {
 }
 
 #[test]
-fn upgrade_removes_portability_without_erasing_originals_or_valid_sources() -> Result<()> {
+fn a_local_preference_never_overrides_independent_sources_on_restart() -> Result<()> {
     for corroborated in [true, false] {
         let tmp = tempfile::tempdir()?;
         let mut s = Store::open(tmp.path())?;
-        let (_, first) = save(&mut s, "old")?;
-        s.db.execute(
-            "UPDATE turns SET prompt=prompt||'仅适用于这个项目。' WHERE seq=?",
-            [first],
-        )?;
+        let local = format!("{FIRST}仅适用于这个项目。");
+        let first = s.begin("local", &local)?;
+        let mut episode = Episode::new(&local);
+        assert!(
+            episode
+                .call(&s.db, s.active, first, &help(FIRST, 0))
+                .is_err()
+        );
+        complete(&s, first, &episode)?;
         if corroborated {
             s.manage("open", 0, "")?;
             save(&mut s, "second")?;
@@ -462,7 +466,7 @@ fn upgrade_removes_portability_without_erasing_originals_or_valid_sources() -> R
         Episode::default().call(&s.db, room, asked, &query(""))?;
         s.finish(asked, "answer", "complete")?;
         recall::bind(&s.db, room, "another")?;
-        s.db.execute("DROP TABLE personal_checks", [])?;
+
         drop(s);
         let s = Store::open(tmp.path())?;
         assert_eq!(
@@ -483,7 +487,7 @@ fn upgrade_removes_portability_without_erasing_originals_or_valid_sources() -> R
                 .get::<_, String>(0))?
                 .contains(FIRST)
         );
-        assert_eq!(recall::valid(&s.db, room, "another")?, corroborated);
+        assert!(recall::valid(&s.db, room, "another")?);
     }
     Ok(())
 }

@@ -5,7 +5,7 @@ use rusqlite::Connection;
 
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS enrolled(
+        "CREATE TABLE enrolled(
       id TEXT PRIMARY KEY, label TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT '')",
     )?;
     Ok(())

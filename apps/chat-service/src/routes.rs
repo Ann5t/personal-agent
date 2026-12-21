@@ -33,30 +33,7 @@ use review::page;
 pub use review::{command, context, summary};
 
 pub fn schema(db: &Connection) -> Result<()> {
-    // Only intermediate development builds had the four-column uniqueness
-    // constraint. Keep the original receipts, index and high-water mark.
-    // Copy before installing the capture triggers so no event is emitted twice.
-    let old: bool = db.query_row(
-        "SELECT count(*)>0 AND sum(name='page')=0 FROM pragma_table_info('public_checks')",
-        [],
-        |r| r.get(0),
-    )?;
-    if old {
-        ensure!(!db.is_autocommit(), "migration requires a transaction");
-        db.execute_batch(
-            "CREATE TEMP TABLE old_checks AS SELECT * FROM public_checks;
-            CREATE TEMP TABLE old_ids AS SELECT seq FROM sqlite_sequence WHERE name='public_checks';
-            DROP TABLE public_checks;",
-        )?;
-    }
     db.execute_batch(include_str!("routes/checks.sql"))?;
-    if old {
-        db.execute_batch("INSERT INTO public_checks SELECT *,1,0 FROM old_checks;
-            DELETE FROM sqlite_sequence WHERE name='public_checks' AND EXISTS(SELECT 1 FROM old_ids);
-            INSERT INTO sqlite_sequence(name,seq) SELECT 'public_checks',seq FROM old_ids;
-            DROP TABLE temp.old_ids;
-            DROP TABLE temp.old_checks;")?;
-    }
     db.execute_batch(include_str!("routes/schema.sql"))?;
     db.execute_batch(include_str!("routes/study/schema.sql"))?;
     Ok(())

@@ -14,19 +14,6 @@ mod tests;
 
 const CHECK: &str = "只核对这条发现一次，指出依据、可能的反例和仍需验证之处";
 pub fn schema(tx: &Connection) -> Result<()> {
-    if tx.query_row(
-        "SELECT count(*)>0 AND sum(name='basis')=0 FROM pragma_table_info('work_steps')",
-        [],
-        |r| r.get::<_, bool>(0),
-    )? {
-        tx.execute_batch(
-            "DROP VIEW IF EXISTS work_allowed;
-             ALTER TABLE work_steps ADD COLUMN basis INTEGER;
-             UPDATE work_steps SET state='interrupted',ended=unixepoch(),
-               reason='旧任务未保留完整依据，请重新核对' WHERE ended IS NULL;
-             UPDATE work_items SET watching=0,watcher='',revision=revision+1 WHERE watching;",
-        )?;
-    }
     tx.execute_batch(include_str!("work/schema.sql"))?;
     Ok(())
 }

@@ -4,22 +4,6 @@ use anyhow::Result;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
-pub(super) fn schema(db: &Connection) -> Result<()> {
-    let tx = db.unchecked_transaction()?;
-    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('discovery_failures') WHERE name='retry_at')",[],|r|r.get::<_,bool>(0))? {
-        tx.execute_batch("
-          ALTER TABLE discovery_failures ADD COLUMN attempts INTEGER NOT NULL DEFAULT 1;
-          ALTER TABLE discovery_failures ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0;
-          ALTER TABLE discovery_failures ADD COLUMN ticket TEXT NOT NULL DEFAULT '';
-        ")?;
-    }
-    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('discovery_failures') WHERE name='stalled_at')",[],|r|r.get::<_,bool>(0))? {
-        tx.execute("ALTER TABLE discovery_failures ADD COLUMN stalled_at INTEGER",[])?;
-    }
-    tx.commit()?;
-    Ok(())
-}
-
 // Check the exact grant and foreground state again inside the write. A stale
 // failure must never change the schedule after revocation or a new message.
 pub(super) fn failed(db: &Connection, project: i64, expected: &str, now: i64) -> Result<bool> {

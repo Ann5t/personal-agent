@@ -12,24 +12,24 @@ const PAGE: usize = 24;
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch(
         "
-        CREATE TABLE IF NOT EXISTS task_usage(
+        CREATE TABLE task_usage(
             turn INTEGER PRIMARY KEY, scope TEXT NOT NULL, high INTEGER, tokens INTEGER, partial INTEGER NOT NULL);
-        CREATE TRIGGER IF NOT EXISTS remove_usage AFTER DELETE ON turns BEGIN
+        CREATE TRIGGER remove_usage AFTER DELETE ON turns BEGIN
             DELETE FROM task_usage WHERE turn=OLD.seq;
         END;
-        CREATE TABLE IF NOT EXISTS turn_trace(turn INTEGER PRIMARY KEY, tag TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS waiting_trace(message INTEGER PRIMARY KEY, tag TEXT NOT NULL);
-        CREATE TRIGGER IF NOT EXISTS remove_trace AFTER DELETE ON turns BEGIN
+        CREATE TABLE turn_trace(turn INTEGER PRIMARY KEY, tag TEXT NOT NULL);
+        CREATE TABLE waiting_trace(message INTEGER PRIMARY KEY, tag TEXT NOT NULL);
+        CREATE TRIGGER remove_trace AFTER DELETE ON turns BEGIN
             DELETE FROM turn_trace WHERE turn=OLD.seq;
         END;
-        CREATE TRIGGER IF NOT EXISTS remove_waiting_trace AFTER DELETE ON waiting BEGIN
+        CREATE TRIGGER remove_waiting_trace AFTER DELETE ON waiting BEGIN
             DELETE FROM waiting_trace WHERE message=OLD.id;
         END;
-        CREATE TABLE IF NOT EXISTS task_steps(
+        CREATE TABLE task_steps(
             id INTEGER PRIMARY KEY, turn INTEGER NOT NULL, elapsed INTEGER NOT NULL,
             kind TEXT NOT NULL, done INTEGER, total INTEGER);
-        CREATE INDEX IF NOT EXISTS steps_for_turn ON task_steps(turn,id);
-        CREATE TRIGGER IF NOT EXISTS remove_steps AFTER DELETE ON turns BEGIN
+        CREATE INDEX steps_for_turn ON task_steps(turn,id);
+        CREATE TRIGGER remove_steps AFTER DELETE ON turns BEGIN
             DELETE FROM task_steps WHERE turn=OLD.seq;
         END;",
     )?;

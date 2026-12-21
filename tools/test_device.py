@@ -125,6 +125,8 @@ class PairedWorker(unittest.TestCase):
                 self.assertEqual(struct.unpack(">I", read(4))[0], len(cert))
                 self.assertEqual(read(len(cert)), cert)
             tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            version = subprocess.check_output([binary, "--version"], env=env, text=True).strip()
+            tls.set_alpn_protocols(["personal-agent/" + version])
             tls.load_verify_locations(cadata=cert)
             sock = stack.enter_context(tls.wrap_socket(plain, server_hostname="personal-agent.local"))
             login = json.dumps(dict(invite=invite, token=uuid.uuid4().hex + uuid.uuid4().hex)).encode()

@@ -204,7 +204,7 @@ fn the_latest_supplement_is_checked_before_and_after_issuing() -> Result<()> {
 
 #[test]
 fn withdrawing_a_finding_or_its_supplement_reaches_prior_and_new_results() -> Result<()> {
-    for legacy in [false, true] {
+    for restart in [false, true] {
         for source in [true, false] {
             let (tmp, mut s, room, _) = watch(false)?;
             let basis = supplement(&mut s)?;
@@ -238,12 +238,9 @@ fn withdrawing_a_finding_or_its_supplement_reaches_prior_and_new_results() -> Re
                 [consumer, output],
             )?;
             s.finish(consumer, "依赖结论", "complete")?;
-            if legacy {
-                s.db.execute_batch("DROP TRIGGER detach_history;")?;
-                s.db.execute("DELETE FROM prior_reads WHERE turn=?", [output])?;
-            }
+
             s.db.execute("INSERT INTO stale_personal VALUES(?)", [stale])?;
-            if legacy {
+            if restart {
                 drop(s);
                 s = Store::open(tmp.path())?;
             }
@@ -252,7 +249,7 @@ fn withdrawing_a_finding_or_its_supplement_reaches_prior_and_new_results() -> Re
                 [output, consumer],
                 |r| r.get(0),
             )?;
-            assert_eq!(count, 2, "legacy={legacy}, source={source}");
+            assert_eq!(count, 2, "restart={restart}, source={source}");
         }
     }
     Ok(())

@@ -978,7 +978,7 @@ fn a_page_is_a_numeric_local_choice_only() -> Result<()> {
 }
 
 #[test]
-fn older_public_query_receipts_keep_their_identity_and_do_not_replay() -> Result<()> {
+fn restarted_public_query_receipts_keep_their_identity_and_do_not_replay() -> Result<()> {
     let (root, s, turn) = case()?;
     let original = call(
         &s.db,
@@ -993,19 +993,11 @@ fn older_public_query_receipts_keep_their_identity_and_do_not_replay() -> Result
     run(&s.db, authorize(&s.db, 1, 0, "desk", &preview)?, |_| {
         Ok(json!({"query":{"search":[{"pageid":12,"title":"原理"}]}}))
     })?;
-    // Simulate the draft schema, including a deleted id and pre-existing triggers on other tables.
-    s.db.execute_batch("CREATE TEMP TABLE saved AS SELECT id,project,room,turn,origin,scope,provider,term,address,reason,token,state,created,decided,device,sent,receipt,response FROM public_checks;
-        DROP TABLE public_checks;
-        CREATE TABLE IF NOT EXISTS public_checks(
- id INTEGER PRIMARY KEY AUTOINCREMENT, project INTEGER NOT NULL,room INTEGER NOT NULL,
- turn INTEGER NOT NULL,origin TEXT NOT NULL,scope INTEGER NOT NULL,
- provider TEXT NOT NULL,term TEXT NOT NULL,address TEXT NOT NULL,reason TEXT NOT NULL,
- token TEXT NOT NULL UNIQUE,state TEXT NOT NULL DEFAULT 'pending',
- created INTEGER NOT NULL DEFAULT(unixepoch()),decided INTEGER,device TEXT,sent INTEGER,
- receipt INTEGER,response TEXT,
- UNIQUE(turn,origin,provider,term));
-        INSERT INTO public_checks SELECT * FROM saved;
-        UPDATE sqlite_sequence SET seq=101 WHERE name='public_checks';")?;
+    // Gaps in issued receipt numbers must not be reused.
+    s.db.execute(
+        "UPDATE sqlite_sequence SET seq=101 WHERE name='public_checks'",
+        [],
+    )?;
     drop(s);
     for _ in 0..2 {
         let s = Store::open(root.path())?;

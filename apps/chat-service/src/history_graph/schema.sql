@@ -1,41 +1,40 @@
 -- An event is either a source pointer, an edge between two stages (via ->
 -- turn), or an explicit review. Identity is insertion order, not chat order.
 -- Never cache a prompt, answer, file name or measurement in this index.
-CREATE TABLE IF NOT EXISTS history_baseline(through INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS history_events(
+
+CREATE TABLE history_events(
  id INTEGER PRIMARY KEY AUTOINCREMENT, turn INTEGER NOT NULL, kind TEXT NOT NULL,
- ref INTEGER NOT NULL DEFAULT 0, via INTEGER NOT NULL DEFAULT 0, created INTEGER,
+ ref INTEGER NOT NULL DEFAULT 0, via INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL DEFAULT(unixepoch()),
  version INTEGER NOT NULL DEFAULT 0);
-CREATE UNIQUE INDEX IF NOT EXISTS history_source ON history_events(kind,ref,turn,via,version)
+CREATE UNIQUE INDEX history_source ON history_events(kind,ref,turn,via,version)
  WHERE kind!='review';
-CREATE INDEX IF NOT EXISTS history_stage_events ON history_events(turn,id);
-CREATE INDEX IF NOT EXISTS history_references ON history_events(kind,ref,turn);
-CREATE INDEX IF NOT EXISTS history_from ON history_events(via,id,turn) WHERE via>0;
-CREATE INDEX IF NOT EXISTS history_to ON history_events(turn,id,via) WHERE via>0;
-CREATE INDEX IF NOT EXISTS history_user_links ON history_events(turn,via,ref,id)
+CREATE INDEX history_stage_events ON history_events(turn,id);
+CREATE INDEX history_references ON history_events(kind,ref,turn);
+CREATE INDEX history_from ON history_events(via,id,turn) WHERE via>0;
+CREATE INDEX history_to ON history_events(turn,id,via) WHERE via>0;
+CREATE INDEX history_user_links ON history_events(turn,via,ref,id)
  WHERE kind IN ('branch','unlink');
-CREATE TABLE IF NOT EXISTS history_invalidations(id INTEGER PRIMARY KEY, revision INTEGER NOT NULL);
+CREATE TABLE history_invalidations(id INTEGER PRIMARY KEY, revision INTEGER NOT NULL);
 INSERT OR IGNORE INTO history_invalidations VALUES(1,0);
-CREATE TABLE IF NOT EXISTS history_reviews(
+CREATE TABLE history_reviews(
  id INTEGER PRIMARY KEY, node INTEGER NOT NULL, project INTEGER NOT NULL, prior INTEGER NOT NULL,
  adopted INTEGER NOT NULL, split INTEGER NOT NULL, correction INTEGER NOT NULL,
  undoable INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS history_reviewed ON history_reviews(node,id);
-CREATE INDEX IF NOT EXISTS history_correction ON history_reviews(correction,id) WHERE correction>0;
+CREATE INDEX history_reviewed ON history_reviews(node,id);
+CREATE INDEX history_correction ON history_reviews(correction,id) WHERE correction>0;
 
 -- Only the local pointers used to render the stage summary are precomputed.
 -- Neighbours and their grants are resolved when the user opens the stage.
-CREATE TABLE IF NOT EXISTS history_stages(
+CREATE TABLE history_stages(
  turn INTEGER PRIMARY KEY, latest INTEGER NOT NULL, covered INTEGER NOT NULL DEFAULT 0,
  owner INTEGER, answer INTEGER, outcome INTEGER);
-CREATE INDEX IF NOT EXISTS history_pending ON history_stages(covered,turn) WHERE latest>covered;
-CREATE TRIGGER IF NOT EXISTS history_append AFTER INSERT ON history_events WHEN NEW.turn>0 BEGIN
- UPDATE history_events SET created=unixepoch() WHERE NEW.created IS NULL AND id=NEW.id
- AND EXISTS(SELECT 1 FROM history_baseline);
+CREATE INDEX history_pending ON history_stages(covered,turn) WHERE latest>covered;
+CREATE TRIGGER history_append AFTER INSERT ON history_events WHEN NEW.turn>0 BEGIN
+
  INSERT INTO history_stages(turn,latest) VALUES(NEW.turn,NEW.id)
  ON CONFLICT(turn) DO UPDATE SET latest=excluded.latest;
 END;
-CREATE TRIGGER IF NOT EXISTS history_withdraw BEFORE DELETE ON history_events BEGIN
+CREATE TRIGGER history_withdraw BEFORE DELETE ON history_events BEGIN
  UPDATE history_invalidations SET revision=revision+1;
  DELETE FROM history_reviews WHERE node=OLD.id OR id=OLD.id;
  -- A removed correction can no longer be quoted or silently undo itself.
@@ -45,21 +44,21 @@ CREATE TRIGGER IF NOT EXISTS history_withdraw BEFORE DELETE ON history_events BE
  INSERT INTO history_stages(turn,latest)
   SELECT turn,id FROM history_events WHERE turn=OLD.turn AND OLD.turn>0 AND id<>OLD.id ORDER BY id DESC LIMIT 1;
 END;
-CREATE TRIGGER IF NOT EXISTS history_hide_source AFTER INSERT ON stale_personal BEGIN
+CREATE TRIGGER history_hide_source AFTER INSERT ON stale_personal BEGIN
  UPDATE history_invalidations SET revision=revision+1;
 END;
-CREATE TRIGGER IF NOT EXISTS history_scope_changed AFTER UPDATE OF project,folder ON rooms
+CREATE TRIGGER history_scope_changed AFTER UPDATE OF project,folder ON rooms
  WHEN NEW.project!=OLD.project OR NEW.folder!=OLD.folder BEGIN
  UPDATE history_invalidations SET revision=revision+1;
 END;
-CREATE TRIGGER IF NOT EXISTS history_project_hidden AFTER UPDATE OF folder ON project_state
+CREATE TRIGGER history_project_hidden AFTER UPDATE OF folder ON project_state
  WHEN NEW.folder!=OLD.folder BEGIN
  UPDATE history_invalidations SET revision=revision+1;
 END;
 
 -- The live scope always wins, even for a historical query. Discovery rooms
 -- live in ordinary chat; their finding may refer to a different project.
-CREATE VIEW IF NOT EXISTS history_turns AS
+CREATE VIEW history_turns AS
  SELECT t.seq,t.room,r.project,t.state,
     CASE WHEN d.initial=t.seq OR x.seq IS NOT NULL THEN d.project ELSE r.project END AS origin,
     d.initial=t.seq AS finding,x.seq IS NOT NULL AS result,
@@ -73,7 +72,7 @@ CREATE VIEW IF NOT EXISTS history_turns AS
     SELECT 1 FROM project_state p WHERE p.project=d.project AND p.folder='inbox'))
  AND NOT EXISTS(SELECT 1 FROM source_news n WHERE n.room=r.id AND n.retired=1);
 
-CREATE VIEW IF NOT EXISTS history_nodes AS
+CREATE VIEW history_nodes AS
  SELECT e.id AS node,t.project,t.origin,t.room,t.seq,
    CASE WHEN e.kind='assistant' AND t.finding THEN 'finding'
         WHEN e.kind='assistant' AND t.result THEN 'result' ELSE e.kind END AS kind,
@@ -96,7 +95,7 @@ CREATE VIEW IF NOT EXISTS history_nodes AS
 
 -- This view is for scoped retrieval. A correction is a pointer to the
 -- owner's words; nobody acquires execution rights by reading it.
-DROP VIEW IF EXISTS history_current;
+
 CREATE VIEW history_current AS
  SELECT n.node,n.project,n.room,n.seq,n.kind,n.ref,coalesce(r.id,n.node) AS revision,
   coalesce(r.adopted,0) AS adopted,coalesce(r.split,0) AS split,

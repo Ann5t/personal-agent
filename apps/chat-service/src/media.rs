@@ -12,19 +12,19 @@ use std::{
 };
 
 pub fn init(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS source_tasks(asset INTEGER PRIMARY KEY,source TEXT NOT NULL,state TEXT NOT NULL,notes TEXT NOT NULL DEFAULT '[]');
- CREATE INDEX IF NOT EXISTS source_task_queue ON source_tasks(state,asset);
- CREATE TABLE IF NOT EXISTS review_pages(asset INTEGER PRIMARY KEY, started INTEGER NOT NULL, checked TEXT NOT NULL);
- CREATE TRIGGER IF NOT EXISTS clear_review AFTER UPDATE OF state ON source_tasks
+    db.execute_batch("CREATE TABLE source_tasks(asset INTEGER PRIMARY KEY,source TEXT NOT NULL,state TEXT NOT NULL,notes TEXT NOT NULL DEFAULT '[]');
+ CREATE INDEX source_task_queue ON source_tasks(state,asset);
+ CREATE TABLE review_pages(asset INTEGER PRIMARY KEY, started INTEGER NOT NULL, checked TEXT NOT NULL);
+ CREATE TRIGGER clear_review AFTER UPDATE OF state ON source_tasks
  WHEN NEW.state NOT IN ('review','stalled') BEGIN DELETE FROM review_pages WHERE asset=OLD.asset; END;
- CREATE TRIGGER IF NOT EXISTS drop_review AFTER DELETE ON source_tasks BEGIN
+ CREATE TRIGGER drop_review AFTER DELETE ON source_tasks BEGIN
    DELETE FROM review_pages WHERE asset=OLD.asset;
  END;
- CREATE TABLE IF NOT EXISTS seen_notes(asset INTEGER,idx INTEGER,PRIMARY KEY(asset,idx));
- CREATE TRIGGER IF NOT EXISTS drop_seen AFTER DELETE ON assets BEGIN DELETE FROM seen_notes WHERE asset=old.id; END;
- CREATE TABLE IF NOT EXISTS recordings(asset INTEGER,idx INTEGER,data BLOB NOT NULL,PRIMARY KEY(asset,idx));
- CREATE TRIGGER IF NOT EXISTS drop_recording AFTER DELETE ON assets BEGIN DELETE FROM recordings WHERE asset=old.id; END;
- CREATE TRIGGER IF NOT EXISTS drop_source AFTER DELETE ON assets BEGIN DELETE FROM source_tasks WHERE asset=old.id; END;")?;
+ CREATE TABLE seen_notes(asset INTEGER,idx INTEGER,PRIMARY KEY(asset,idx));
+ CREATE TRIGGER drop_seen AFTER DELETE ON assets BEGIN DELETE FROM seen_notes WHERE asset=old.id; END;
+ CREATE TABLE recordings(asset INTEGER,idx INTEGER,data BLOB NOT NULL,PRIMARY KEY(asset,idx));
+ CREATE TRIGGER drop_recording AFTER DELETE ON assets BEGIN DELETE FROM recordings WHERE asset=old.id; END;
+ CREATE TRIGGER drop_source AFTER DELETE ON assets BEGIN DELETE FROM source_tasks WHERE asset=old.id; END;")?;
     Ok(())
 }
 pub fn enqueue(db: &Connection, id: i64, source: &str) -> Result<()> {
@@ -613,10 +613,8 @@ mod tests {
         );
         assert_eq!(s.preview(id, "1")?["audio"], true);
         assert!(next_task(&s.db).is_err());
-        s.db.execute(
-            "UPDATE source_tasks SET state='unreviewed' WHERE asset=?",
-            [id],
-        )?;
+        // A late failure from the cancelled review must not undo withdrawal.
+        mark_failure(&s.db, id, "review")?;
         let project = s.project;
         drop(s);
         let mut s = crate::store::Store::open(home.path())?;

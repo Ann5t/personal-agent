@@ -9,14 +9,24 @@ use tokio_rustls::{
     TlsConnector,
     rustls::{self, ClientConfig, RootCertStore},
 };
+// Only one release is offered. Never send even an invite lookup until
+// both ends have agreed to exactly this application protocol.
+pub const PROTOCOL: &[u8] = concat!("personal-agent/", env!("CARGO_PKG_VERSION")).as_bytes();
+pub const DIFFERENT_PREVIEW: &str = concat!(
+    "两端版本不同。请将各端都安装为 ",
+    env!("CARGO_PKG_VERSION"),
+    "，再重新配对。"
+);
 #[derive(Debug)]
 pub enum PairFailure {
+    Version,
     Changed,
     Denied,
 }
 impl std::fmt::Display for PairFailure {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         out.write_str(match self {
+            Self::Version => DIFFERENT_PREVIEW,
             Self::Changed => "服务端身份与邀请不符。已停止连接，请核对地址和邀请。",
             Self::Denied => "邀请无效、已使用或已过期。请换一份新邀请。",
         })
@@ -43,14 +53,32 @@ async fn open(info: &mut Value, executor: bool) -> Result<Secure> {
     let mut roots = RootCertStore::empty();
     roots.add(cert.into())?;
     #[allow(deprecated)]
-    let cfg =
+    let mut cfg =
         ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_root_certificates(roots)
             .with_no_client_auth();
+    cfg.alpn_protocols = vec![PROTOCOL.to_vec()];
     let mut tls = TlsConnector::from(Arc::new(cfg))
         .connect("personal-agent.local".try_into()?, socket)
-        .await?;
+        .await
+        .map_err(|err| {
+            if matches!(
+                err.get_ref()
+                    .and_then(|source| source.downcast_ref::<rustls::Error>()),
+                Some(rustls::Error::AlertReceived(
+                    rustls::AlertDescription::NoApplicationProtocol
+                ))
+            ) {
+                anyhow::Error::from(PairFailure::Version)
+            } else {
+                err.into()
+            }
+        })?;
+    ensure!(
+        tls.get_ref().1.alpn_protocol() == Some(PROTOCOL),
+        PairFailure::Version
+    );
     if let Some(code) = short {
         use ring::hmac;
         use spake2::{Ed25519Group, Identity, Password, Spake2};

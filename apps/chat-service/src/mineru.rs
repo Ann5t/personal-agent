@@ -12,10 +12,10 @@ use std::{
 };
 
 pub fn init(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS conversions(pdf INTEGER PRIMARY KEY, running INTEGER NOT NULL, status TEXT NOT NULL, html INTEGER UNIQUE);
- CREATE TABLE IF NOT EXISTS citation_regions(html INTEGER,first INTEGER,last INTEGER,page INTEGER,center INTEGER,PRIMARY KEY(html,first)) WITHOUT ROWID;
- CREATE TRIGGER IF NOT EXISTS clear_regions AFTER DELETE ON conversions BEGIN DELETE FROM citation_regions WHERE html=old.html; END;
- CREATE TRIGGER IF NOT EXISTS drop_conversion AFTER DELETE ON assets BEGIN DELETE FROM conversions WHERE pdf=old.id OR html=old.id; END;")?;
+    db.execute_batch("CREATE TABLE conversions(pdf INTEGER PRIMARY KEY, running INTEGER NOT NULL, status TEXT NOT NULL, html INTEGER UNIQUE);
+ CREATE TABLE citation_regions(html INTEGER,first INTEGER,last INTEGER,page INTEGER,center INTEGER,PRIMARY KEY(html,first)) WITHOUT ROWID;
+ CREATE TRIGGER clear_regions AFTER DELETE ON conversions BEGIN DELETE FROM citation_regions WHERE html=old.html; END;
+ CREATE TRIGGER drop_conversion AFTER DELETE ON assets BEGIN DELETE FROM conversions WHERE pdf=old.id OR html=old.id; END;")?;
     Ok(())
 }
 pub fn submit(db: &Connection, project: i64, id: i64) -> Result<()> {

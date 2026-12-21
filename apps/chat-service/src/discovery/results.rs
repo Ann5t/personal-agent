@@ -4,22 +4,22 @@ use super::*;
 
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("
-        CREATE TABLE IF NOT EXISTS discovery_results(
+        CREATE TABLE discovery_results(
           seq INTEGER PRIMARY KEY,room INTEGER NOT NULL,origin TEXT NOT NULL,
           created INTEGER NOT NULL DEFAULT(unixepoch()),read_at INTEGER,UNIQUE(room,origin));
-        CREATE INDEX IF NOT EXISTS finding_results ON discovery_results(room,seq);
-        CREATE VIEW IF NOT EXISTS readable_results AS
+        CREATE INDEX finding_results ON discovery_results(room,seq);
+        CREATE VIEW readable_results AS
           SELECT x.* FROM discovery_results x JOIN rooms r ON r.id=x.room
           JOIN discoveries d ON d.room=x.room JOIN turns t ON t.seq=x.seq AND t.room=x.room
           WHERE r.folder='inbox' AND NOT EXISTS(SELECT 1 FROM source_news n WHERE n.room=x.room AND n.retired=1)
           AND NOT EXISTS(SELECT 1 FROM project_state p WHERE p.project=d.project AND p.folder!='inbox');
-        CREATE TRIGGER IF NOT EXISTS result_seen AFTER UPDATE OF read_at ON discovery_results
+        CREATE TRIGGER result_seen AFTER UPDATE OF read_at ON discovery_results
         WHEN NEW.read_at IS NOT NULL BEGIN DELETE FROM attention WHERE seq=NEW.seq; END;
-        CREATE TRIGGER IF NOT EXISTS forget_discovery_result AFTER DELETE ON turns BEGIN
+        CREATE TRIGGER forget_discovery_result AFTER DELETE ON turns BEGIN
           DELETE FROM discovery_results WHERE seq=OLD.seq;
           DELETE FROM attention WHERE seq=OLD.seq;
         END;
-        CREATE TRIGGER IF NOT EXISTS remove_source_results AFTER UPDATE OF retired ON source_news
+        CREATE TRIGGER remove_source_results AFTER UPDATE OF retired ON source_news
         WHEN NEW.retired=1 BEGIN
           DELETE FROM turns WHERE seq IN (SELECT seq FROM discovery_results WHERE room=NEW.room);
           DELETE FROM bindings WHERE room=NEW.room;

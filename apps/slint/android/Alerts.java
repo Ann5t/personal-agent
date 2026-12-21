@@ -15,6 +15,8 @@ import org.json.JSONObject;
 public final class Alerts extends JobService {
     static { System.loadLibrary("reading"); }
     private static native boolean liveConnection();
+    private static native String release();
+    private static final String SETTINGS="alerts-"+release();
     private static native String next();
     private static final android.os.Handler timer=new android.os.Handler(android.os.Looper.getMainLooper());
     private static Runnable retry;
@@ -52,7 +54,7 @@ public final class Alerts extends JobService {
         return profile(new File(c.getFilesDir(),"direct").getAbsolutePath());
     }
     private static boolean sameConnection(Context c,String scope){
-        return !scope.isEmpty() && scope.equals(prefs(c).getString("profile","original"));
+        return !scope.isEmpty() && scope.equals(prefs(c).getString("profile",""));
     }
     private static native void state(boolean active,boolean enabled,long last);
     private static final String CHANNEL="work";
@@ -60,7 +62,7 @@ public final class Alerts extends JobService {
     private static boolean listening;
     private static volatile boolean foreground;
     private static SharedPreferences prefs(Context c){
-        return c.getSharedPreferences("alerts",Context.MODE_PRIVATE);
+        return c.getSharedPreferences(SETTINGS,Context.MODE_PRIVATE);
     }
     private static NotificationManager notices(Context c){
         return c.getSystemService(NotificationManager.class);
@@ -142,7 +144,7 @@ public final class Alerts extends JobService {
                     String message=next();
                     synchronized(Alerts.class){
                         long seq=display(c,message);
-                        if(seq>0)received(seq,prefs(c).getString("profile","original"));
+                        if(seq>0)received(seq,prefs(c).getString("profile",""));
                     }
                 }
             },"pa-notifications");

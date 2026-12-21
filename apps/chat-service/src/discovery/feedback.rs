@@ -5,16 +5,16 @@ use super::*;
 pub(super) fn schema(db: &Connection) -> Result<()> {
     db.execute_batch(
         "
-      CREATE TABLE IF NOT EXISTS finding_feedback(
+      CREATE TABLE finding_feedback(
          room INTEGER PRIMARY KEY, value TEXT NOT NULL CHECK(value IN ('useful','less','')),
          revision INTEGER NOT NULL);
-      CREATE TRIGGER IF NOT EXISTS remove_finding_feedback BEFORE DELETE ON rooms
+      CREATE TRIGGER remove_finding_feedback BEFORE DELETE ON rooms
       WHEN EXISTS(SELECT 1 FROM discoveries d WHERE d.room=OLD.id) BEGIN
         UPDATE follows SET revision=revision+1
            WHERE project=(SELECT project FROM discoveries WHERE room=OLD.id);
         DELETE FROM finding_feedback WHERE room=OLD.id;
       END;
-      CREATE TRIGGER IF NOT EXISTS hide_finding_feedback AFTER UPDATE OF folder ON rooms
+      CREATE TRIGGER hide_finding_feedback AFTER UPDATE OF folder ON rooms
       WHEN (OLD.folder='trash')!=(NEW.folder='trash') BEGIN
         UPDATE follows SET revision=revision+1
            WHERE project=(SELECT project FROM discoveries WHERE room=OLD.id);

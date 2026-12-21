@@ -3,35 +3,6 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::{Connection, params};
 use std::{path::PathBuf, sync::mpsc, thread, time::Duration};
 
-pub fn migrate(db: &mut Connection) -> Result<()> {
-    if db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 2 {
-        let t = db.transaction()?;
-        t.execute_batch("CREATE TABLE passages(asset INTEGER NOT NULL, part INTEGER NOT NULL, page INTEGER NOT NULL, line INTEGER NOT NULL, body TEXT NOT NULL, folded TEXT NOT NULL, PRIMARY KEY(asset,part)) WITHOUT ROWID;
-   ALTER TABLE assets ADD COLUMN sections INTEGER NOT NULL DEFAULT 0;
-   ALTER TABLE assets ADD COLUMN pages INTEGER NOT NULL DEFAULT 0;
-   ALTER TABLE rooms ADD COLUMN reader INTEGER NOT NULL DEFAULT 0;
-   UPDATE assets SET kind='indexing' WHERE kind='text' OR (kind='original' AND bytes>33554432);
-   PRAGMA user_version=3;")?;
-        t.commit()?;
-    }
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS material_ids(id INTEGER PRIMARY KEY AUTOINCREMENT);
-    INSERT OR IGNORE INTO material_ids(id) SELECT max(id) FROM assets HAVING max(id) IS NOT NULL;",
-    )?;
-    // Reuse the worker for older saved originals once. Failed/encrypted files stay downloadable.
-    let t = db.transaction()?;
-    t.execute_batch("CREATE TABLE IF NOT EXISTS ingestion_checks(version TEXT PRIMARY KEY);")?;
-    if t.execute(
-        "INSERT OR IGNORE INTO ingestion_checks VALUES('workbooks-1')",
-        [],
-    )? != 0
-    {
-        t.execute("UPDATE assets SET kind='indexing' WHERE kind='original' AND (lower(name) LIKE '%.xlsx' OR lower(name) LIKE '%.xlsm' OR lower(name) LIKE '%.xls')", [])?;
-    }
-    t.commit()?;
-    Ok(())
-}
-
 // Commit small batches outside the chat connection. Incomplete jobs restart from the original.
 pub struct Worker {
     media: mpsc::Sender<()>,

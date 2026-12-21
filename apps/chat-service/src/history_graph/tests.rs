@@ -41,13 +41,7 @@ fn recalled_old_answer_names_the_current_correction_and_rechecks_access() -> Res
         &s,
         json!({"action":"correct","seq":a,"source":b,"node":node,"revision":old["revision"]}),
     );
-    // A pre-upgrade view lacks the checked replacement turn. Reopening the
-    // store must rebuild the view without changing the existing review.
-    s.db.execute_batch(
-        "DROP VIEW history_current;
-         CREATE VIEW history_current AS SELECT node,project,room,seq,kind,ref,
-          node AS revision,0 AS adopted,0 AS split,0 AS correction FROM history_nodes;",
-    )?;
+
     drop(s);
     let mut s = Store::open(tmp.path())?;
     s.manage("open", 0, "")?;
@@ -189,22 +183,18 @@ fn a_late_explicit_link_has_its_own_lifetime_but_is_not_a_decision() -> Result<(
 }
 
 #[test]
-fn older_store_backfills_once_and_a_late_trial_invalidates_only_its_stage() -> Result<()> {
+fn same_release_restart_and_a_late_trial_invalidate_only_the_affected_stage() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut s = Store::open(tmp.path())?;
     let a = chat(&mut s, "old", "旧问题", "先仿真")?;
     let room = s.active;
-    // Recreate the pre-index snapshot inside this disposable test database.
-    s.db.execute_batch(
-        "DROP TABLE history_events; DROP TABLE history_stages;
-        DROP TABLE history_reviews; DROP TABLE history_baseline;",
-    )?;
-    schema(&s.db)?;
+
     tick(&s.db)?;
     let initial = view(&s, json!({"seq":a}));
     assert_eq!(initial["ready"], true);
-    assert!(item(&initial, a, "assistant")["created"].is_null());
-    schema(&s.db)?;
+    assert!(item(&initial, a, "assistant")["created"].is_number());
+    drop(s);
+    let mut s = Store::open(tmp.path())?;
     assert_eq!(view(&s, json!({"seq":a}))["revision"], initial["revision"]);
     let b = chat(&mut s, "new", "另一个问题", "待验证")?;
     tick(&s.db)?;

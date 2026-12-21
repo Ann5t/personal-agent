@@ -22,7 +22,7 @@ fn source(submitted: &Value) -> Option<String> {
     if room < 0 {
         return None;
     }
-    // A legacy new-chat receipt with no project cannot identify its editor.
+    // Room zero is shared by new editors. Its project disambiguates them.
     let project = if room == 0 {
         submitted["project"].as_i64()?
     } else {
@@ -180,7 +180,7 @@ mod tests {
         promote(root, 2, 5, "补充", "desk",false)?;
         assert!(!new.exists());
         assert_eq!(read_draft(&saved)?, ("补充".into(), "desk".into(),false));
-        fs::write(&new, "下一份")?;
+        fs::write(&new, encode_draft("下一份","",false))?;
         assert_eq!(
             promote(root, 2, 5, "下一份", "",false).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists

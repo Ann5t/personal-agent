@@ -38,11 +38,67 @@ impl Drop for StoreLock {
     }
 }
 
-pub(crate) fn require_reviewed(db: &Connection) -> Result<()> {
-    ensure!(!db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='restore_review')",
-        [], |r|r.get::<_,bool>(0))?,
-        "恢复副本待核对。请在原服务目录用 pa review-restore 查看旧数据差异。");
+const FRESH_DIRECTORY: &str = concat!(
+    "这份数据不属于当前预览版 ",
+    env!("CARGO_PKG_VERSION"),
+    "，请使用空目录重新开始。"
+);
+
+pub(crate) fn require_current(db: &Connection) -> Result<()> {
+    let marked: bool = db.query_row(
+        "SELECT user_version=5 AND EXISTS(SELECT 1 FROM sqlite_schema
+          WHERE type='table' AND name='runtime') FROM pragma_user_version",
+        [],
+        |r| r.get(0),
+    )?;
+    ensure!(marked, "{FRESH_DIRECTORY}");
+    let review = db
+        .query_row(
+            "SELECT restore_review IS NOT NULL FROM runtime WHERE id=1 AND service=?",
+            [env!("CARGO_PKG_VERSION")],
+            |r| r.get::<_, bool>(0),
+        )
+        .optional()?;
+    match review {
+        Some(false) => Ok(()),
+        Some(true) => {
+            anyhow::bail!("同版恢复副本待核对。请在原服务目录用 pa review-restore 查看差异。")
+        }
+        None => anyhow::bail!("{FRESH_DIRECTORY}"),
+    }
+}
+
+// Check the release before writing. A crash during creation leaves
+// either an empty file or the entire current schema, including its identity.
+fn initialize(db: &Connection) -> Result<()> {
+    db.execute_batch(include_str!("store/initialize.sql"))?;
+    db.execute(
+        "INSERT INTO runtime(id,service,model) VALUES(1,?,?)",
+        (env!("CARGO_PKG_VERSION"), crate::MODEL),
+    )?;
+    crate::mineru::init(db)?;
+    crate::media::init(db)?;
+    crate::discovery::schema(db)?;
+    crate::recall::schema(db)?;
+    crate::progress::schema(db)?;
+    crate::queue::schema(db)?;
+    crate::personal::schema(db)?;
+    crate::versions::schema(db)?;
+    crate::margin::schema(db)?;
+    crate::archive::schema(db)?;
+    crate::lifecycle::schema(db)?;
+    crate::projects::schema(db)?;
+    crate::peers::schema(db)?;
+    crate::attention::schema(db)?;
+    crate::push::schema(db)?;
+    crate::discovery::results::schema(db)?;
+    crate::work::schema(db)?;
+    crate::execution::schema(db)?;
+    crate::budget::schema(db)?;
+    crate::history_graph::schema(db)?;
+    crate::changes::schema(db)?;
+    crate::routes::schema(db)?;
+    crate::methods::schema(db)?;
     Ok(())
 }
 
@@ -66,111 +122,40 @@ impl Store {
         guard.try_lock()?;
         let guard = StoreLock(guard);
         let mut db = Connection::open(dir.join("chat.sqlite3"))?;
-        require_reviewed(&db)?;
-        ensure!(
-            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? <= 4,
-            "unsupported newer database"
-        );
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
-    CREATE TABLE IF NOT EXISTS nav_order(item INTEGER PRIMARY KEY, position INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS conversation(id INTEGER PRIMARY KEY CHECK(id=1),remote TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS turns(seq INTEGER PRIMARY KEY, prompt TEXT NOT NULL, reply TEXT NOT NULL DEFAULT '',state TEXT NOT NULL CHECK(state IN ('running','complete','interrupted','failed')));
-    UPDATE turns SET state='interrupted' WHERE state='running';")?;
-        if db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 0 {
-            let tx = db.transaction()?;
-            tx.execute_batch("CREATE TABLE rooms(id INTEGER PRIMARY KEY, remote TEXT UNIQUE NOT NULL,title TEXT NOT NULL, folder TEXT NOT NULL DEFAULT 'inbox', last_seq INTEGER NOT NULL DEFAULT 0);
- ALTER TABLE turns ADD COLUMN room INTEGER NOT NULL DEFAULT 1;")?;
-            tx.execute_batch("INSERT INTO rooms(id,remote,title) SELECT id,remote,COALESCE((SELECT substr(prompt,1,32) FROM turns ORDER BY seq LIMIT 1),'历史会话') FROM conversation;
- CREATE INDEX turns_room ON turns(room,seq);
- CREATE TABLE focus(id INTEGER NOT NULL);
- INSERT INTO focus VALUES(COALESCE((SELECT id FROM rooms LIMIT 1),0));
- PRAGMA user_version=1;")?;
-            tx.commit()?;
+        let empty = db.query_row(
+            "SELECT user_version=0 AND NOT EXISTS(SELECT 1 FROM sqlite_schema) FROM pragma_user_version",
+            [], |r| r.get::<_,bool>(0))?;
+        if empty {
+            // Certificates and previously trusted devices must never seed a new owner.
+            for entry in std::fs::read_dir(dir)? {
+                let name = entry?.file_name();
+                ensure!(
+                    matches!(
+                        name.to_str(),
+                        Some(
+                            "chat.lock"
+                                | "chat.sqlite3"
+                                | "chat.sqlite3-wal"
+                                | "chat.sqlite3-shm"
+                                | "chat.sqlite3-journal"
+                        )
+                    ),
+                    "{FRESH_DIRECTORY}"
+                );
+            }
+        } else {
+            require_current(&db)?;
         }
-        if db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 1 {
-            let tx = db.transaction()?;
-            tx.execute_batch("ALTER TABLE rooms ADD COLUMN project INTEGER NOT NULL DEFAULT 0;
- ALTER TABLE focus ADD COLUMN project INTEGER NOT NULL DEFAULT 0;
- CREATE TABLE projects(id INTEGER PRIMARY KEY,name TEXT NOT NULL);
- CREATE TABLE assets(id INTEGER PRIMARY KEY,project INTEGER NOT NULL,room INTEGER,turn INTEGER,name TEXT NOT NULL,bytes INTEGER NOT NULL DEFAULT 0,kind TEXT NOT NULL DEFAULT 'loading',content TEXT NOT NULL DEFAULT '');
- CREATE TABLE parts(asset INTEGER NOT NULL,idx INTEGER PRIMARY KEY,data BLOB NOT NULL);
- CREATE INDEX parts_by_asset ON parts(asset,idx);
- CREATE INDEX assets_by_owner ON assets(project,room,turn);
- PRAGMA user_version=2;")?;
-            tx.commit()?;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
+        let tx = db.transaction()?;
+        if empty {
+            initialize(&tx)?;
+        } else {
+            tx.execute_batch(include_str!("store/recover.sql"))?;
+            crate::archive::recover(&tx)?;
         }
-        // Repair legacy dependency edges before asset cleanup can fire any
-        // source-retirement trigger that cascades into turns.
-        if db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='stale_personal')
-            AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='context_links')",
-            [],
-            |r| r.get::<_, bool>(0),
-        )? {
-            crate::personal::schema(&db)?;
-        }
-        db.execute_batch("CREATE TABLE IF NOT EXISTS uploads(asset INTEGER PRIMARY KEY, device TEXT NOT NULL, digest TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS uploads_digest ON uploads(digest,asset);
-        -- Preserve existing ids for direct citations. For discovery/search prefer
-        -- a readable copy, then the oldest original in this project.
-        CREATE VIEW IF NOT EXISTS repeated_material AS
-        SELECT asset FROM (
-          SELECT u.asset,row_number() OVER (
-            PARTITION BY a.project,u.digest ORDER BY (a.kind='text') DESC,a.id
-          ) AS position
-          FROM uploads u JOIN assets a ON a.id=u.asset
-          WHERE a.room IS NULL AND a.kind!='loading'
-        ) WHERE position>1;
-        CREATE TRIGGER IF NOT EXISTS remove_upload AFTER DELETE ON assets BEGIN DELETE FROM uploads WHERE asset=OLD.id; END;
-        DELETE FROM parts WHERE asset IN (SELECT id FROM assets WHERE kind='loading' AND id NOT IN (SELECT asset FROM uploads));
-        DELETE FROM assets WHERE kind='loading' AND id NOT IN (SELECT asset FROM uploads);")?;
-        crate::ingest::migrate(&mut db)?;
-        crate::mineru::init(&db)?;
-        crate::media::init(&db)?;
-        db.execute_batch("CREATE TABLE IF NOT EXISTS material_reads(turn INTEGER NOT NULL,chars INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS material_spans(turn INTEGER NOT NULL,asset INTEGER NOT NULL,first INTEGER NOT NULL,last INTEGER NOT NULL,PRIMARY KEY(turn,asset,first,last)) WITHOUT ROWID")?;
-        db.execute_batch("CREATE TABLE IF NOT EXISTS drafts_owner(asset INTEGER PRIMARY KEY,device TEXT NOT NULL);
-        CREATE TRIGGER IF NOT EXISTS remove_owner AFTER DELETE ON assets BEGIN DELETE FROM drafts_owner WHERE asset=OLD.id; END;
-        CREATE TABLE IF NOT EXISTS waiting(id INTEGER PRIMARY KEY AUTOINCREMENT,room INTEGER NOT NULL,body TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY,kind TEXT NOT NULL,last_attach INTEGER NOT NULL,revoked INTEGER NOT NULL DEFAULT 0);
-        CREATE TABLE IF NOT EXISTS reading(room INTEGER PRIMARY KEY,offset REAL,depth INTEGER,anchor TEXT,ratio REAL);
-        CREATE TABLE IF NOT EXISTS actions(key TEXT PRIMARY KEY,room INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS seen(device TEXT,room INTEGER,seq INTEGER,PRIMARY KEY(device,room));
-        CREATE INDEX IF NOT EXISTS seen_by_room ON seen(room,seq);")?;
-        crate::discovery::schema(&db)?;
-        // Older stores kept failed reviews after the owner stopped following
-        // a project. Do not offer a retry the server would have to refuse.
-        db.execute(
-            "UPDATE source_tasks SET state='indexed' WHERE state IN ('unreviewed','stalled')
-            AND NOT EXISTS(SELECT 1 FROM assets a JOIN follows f ON f.project=a.project
-            WHERE a.id=source_tasks.asset AND a.room IS NULL AND f.allowed=1)",
-            [],
-        )?;
-        crate::recall::schema(&db)?;
-        crate::progress::schema(&db)?;
-        crate::queue::schema(&db)?;
-        crate::personal::schema(&db)?;
-        crate::versions::schema(&db)?;
-        crate::margin::schema(&db)?;
-        crate::archive::schema(&db)?;
-        crate::lifecycle::schema(&db)?;
-        crate::projects::schema(&db)?;
-        crate::peers::schema(&db)?;
-        {
-            let tx = db.transaction()?;
-            crate::attention::schema(&tx)?;
-            crate::push::schema(&tx)?;
-            crate::discovery::results::schema(&tx)?;
-            crate::work::schema(&tx)?;
-            crate::execution::schema(&tx)?;
-            crate::budget::schema(&tx)?;
-            crate::history_graph::schema(&tx)?;
-            crate::changes::schema(&tx)?;
-            crate::routes::schema(&tx)?;
-            crate::methods::schema(&tx)?;
-            tx.pragma_update(None, "user_version", 4)?;
-            tx.commit()?;
-        }
+        crate::discovery::operator_grants(&tx)?;
+        tx.commit()?;
         let project = db.query_row("SELECT project FROM focus", [], |r| r.get(0))?;
         let active = db.query_row("SELECT id FROM focus", [], |r| r.get(0))?;
         Ok(Self {
@@ -488,44 +473,91 @@ impl Store {
 mod tests {
     use super::*;
     #[test]
-    fn a_copy_waits_for_review_before_migration_search_or_dispatch() -> Result<()> {
+    fn restored_copy_waits_for_review_before_search_or_dispatch() -> Result<()> {
         let dir = tempfile::tempdir()?;
+        drop(Store::open(dir.path())?);
         let path = dir.path().join("chat.sqlite3");
         let db = Connection::open(&path)?;
-        db.execute_batch(
-            "CREATE TABLE restore_review(salt TEXT NOT NULL);
-            INSERT INTO restore_review VALUES('fixture');",
-        )?;
+        db.execute("UPDATE runtime SET restore_review='fixture'", [])?;
         assert!(Store::open(dir.path()).is_err());
         assert!(crate::memory::serve(&path, 0).is_err());
-        assert_eq!(
-            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-            0
-        );
-        db.execute_batch("DROP TABLE restore_review;")?;
+        db.execute("UPDATE runtime SET restore_review=NULL", [])?;
         drop(db);
-        let _store = Store::open(dir.path())?;
+        drop(Store::open(dir.path())?);
         Ok(())
     }
 
     #[test]
-    fn migrate_and_page_old_history() -> Result<()> {
-        let d = tempfile::tempdir()?;
-        let db = Connection::open(d.path().join("chat.sqlite3"))?;
-        db.execute_batch(
-            "CREATE TABLE conversation(id INTEGER PRIMARY KEY, remote TEXT);
-       INSERT INTO conversation VALUES(1,'legacy');
-       CREATE TABLE turns(seq INTEGER PRIMARY KEY,prompt TEXT,reply TEXT,state TEXT);
-       WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<35)
-       INSERT INTO turns SELECT i,printf('old%d',i),'text','complete' FROM n;",
-        )?;
-        drop(db);
+    fn fresh_store_never_inherits_device_authority() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("trusted-test"), "previous")?;
+        assert!(Store::open(dir.path()).is_err());
+        Ok(())
+    }
+    #[test]
+    fn foreign_store_is_refused_before_any_write() -> Result<()> {
+        for generation in [0, 3, 4, 5, 65535] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("chat.sqlite3");
+            let db = Connection::open(&path)?;
+            db.execute_batch(
+                "CREATE TABLE conversation(id INTEGER PRIMARY KEY, remote TEXT);
+                INSERT INTO conversation VALUES(1,'older');
+                CREATE TABLE turns(seq INTEGER PRIMARY KEY,prompt TEXT,reply TEXT,state TEXT);
+                INSERT INTO turns VALUES(1,'private','','running');",
+            )?;
+            db.pragma_update(None, "user_version", generation)?;
+            drop(db);
+            let original = std::fs::read(&path)?;
+            let error = Store::open(dir.path()).err().expect("foreign data");
+            assert!(error.to_string().contains("空目录"), "{error}");
+            assert!(crate::memory::serve(&path, 0).is_err());
+            assert_eq!(original, std::fs::read(path)?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn even_the_same_schema_from_a_different_preview_is_not_reused() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        store.begin("stale", "pending")?;
+        store
+            .db
+            .execute("UPDATE runtime SET service='different-preview'", [])?;
+        drop(store);
+        assert!(Store::open(dir.path()).is_err());
+        let path = dir.path().join("chat.sqlite3");
+        assert!(crate::memory::serve(&path, 0).is_err());
+        let db = Connection::open(path)?;
+        assert_eq!(
+            db.query_row("SELECT state FROM turns", [], |r| r.get::<_, String>(0))?,
+            "running"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn same_release_reopens_without_rebuilding_history() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path())?;
+        for i in 1..=35 {
+            let seq = s.begin("same", &format!("note{i}"))?;
+            s.finish(seq, "text", "complete")?;
+        }
+        let version: i64 =
+            s.db.pragma_query_value(None, "schema_version", |r| r.get(0))?;
+        drop(s);
         for _ in 0..2 {
-            let s = Store::open(d.path())?;
-            assert_eq!(s.thread()?.as_deref(), Some("legacy"));
-            assert_eq!(s.recent(30)?[0]["prompt"], "old6");
+            let s = Store::open(dir.path())?;
+            assert_eq!(s.thread()?.as_deref(), Some("same"));
+            assert_eq!(s.recent(30)?[0]["prompt"], "note6");
             assert_eq!(s.recent(60)?.len(), 35);
             assert_eq!(s.index()?.len(), 1);
+            assert_eq!(
+                s.db.pragma_query_value(None, "schema_version", |r| r.get::<_, i64>(0))?,
+                version
+            );
         }
         Ok(())
     }

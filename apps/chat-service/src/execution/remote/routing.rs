@@ -15,61 +15,47 @@ pub(super) fn tool_versions(capacity: &Value) -> String {
 
 pub(super) fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("
-      CREATE TABLE IF NOT EXISTS automatic_workers(device TEXT PRIMARY KEY, ticket TEXT NOT NULL UNIQUE);
-      CREATE TABLE IF NOT EXISTS automatic_queue(message INTEGER PRIMARY KEY, tickets TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS automatic_turn(turn INTEGER PRIMARY KEY, tickets TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS run_routes(
+      CREATE TABLE automatic_workers(device TEXT PRIMARY KEY, ticket TEXT NOT NULL UNIQUE);
+      CREATE TABLE automatic_queue(message INTEGER PRIMARY KEY, tickets TEXT NOT NULL);
+      CREATE TABLE automatic_turn(turn INTEGER PRIMARY KEY, tickets TEXT NOT NULL);
+      CREATE TABLE run_routes(
           run INTEGER PRIMARY KEY,device TEXT NOT NULL,label TEXT NOT NULL,arch TEXT NOT NULL,
-          ticket TEXT NOT NULL,note TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS executor_bindings(
+          ticket TEXT NOT NULL,note TEXT NOT NULL,stamp TEXT NOT NULL);
+      CREATE TABLE executor_bindings(
           device TEXT PRIMARY KEY,stamp TEXT NOT NULL UNIQUE,python TEXT NOT NULL,tools TEXT NOT NULL);
-      CREATE TRIGGER IF NOT EXISTS forget_executor_binding AFTER DELETE ON executors BEGIN
+      CREATE TRIGGER forget_executor_binding AFTER DELETE ON executors BEGIN
          DELETE FROM executor_bindings WHERE device=old.device;
       END;
-      CREATE TRIGGER IF NOT EXISTS retire_executor_version AFTER UPDATE OF version,arch ON executors
+      CREATE TRIGGER retire_executor_version AFTER UPDATE OF version,arch ON executors
         WHEN new.version!=old.version OR new.arch!=old.arch BEGIN
          DELETE FROM executor_bindings WHERE device=old.device;
       END;
-      CREATE TRIGGER IF NOT EXISTS retire_executor_permission AFTER DELETE ON executor_bindings BEGIN
+      CREATE TRIGGER retire_executor_permission AFTER DELETE ON executor_bindings BEGIN
          DELETE FROM automatic_workers WHERE device=old.device;
       END;
-      CREATE TRIGGER IF NOT EXISTS revoke_executor_binding AFTER UPDATE OF revoked ON devices WHEN new.revoked=1 BEGIN
+      CREATE TRIGGER revoke_executor_binding AFTER UPDATE OF revoked ON devices WHEN new.revoked=1 BEGIN
          DELETE FROM executor_bindings WHERE device=new.id;
       END;
-      DELETE FROM automatic_workers WHERE NOT EXISTS(
-         SELECT 1 FROM executor_bindings b WHERE b.device=automatic_workers.device);
-      CREATE TRIGGER IF NOT EXISTS forget_automatic_worker AFTER UPDATE OF revoked ON devices WHEN new.revoked=1 BEGIN
+
+      CREATE TRIGGER forget_automatic_worker AFTER UPDATE OF revoked ON devices WHEN new.revoked=1 BEGIN
          DELETE FROM automatic_workers WHERE device=new.id;
       END;
-      CREATE TRIGGER IF NOT EXISTS forget_automatic_queue AFTER DELETE ON waiting BEGIN
+      CREATE TRIGGER forget_automatic_queue AFTER DELETE ON waiting BEGIN
          DELETE FROM automatic_queue WHERE message=old.id;
       END;
-      CREATE TRIGGER IF NOT EXISTS forget_automatic_turn AFTER DELETE ON turns BEGIN
+      CREATE TRIGGER forget_automatic_turn AFTER DELETE ON turns BEGIN
          DELETE FROM automatic_turn WHERE turn=old.seq;
       END;
-      CREATE TRIGGER IF NOT EXISTS forget_run_route AFTER DELETE ON calculations BEGIN
+      CREATE TRIGGER forget_run_route AFTER DELETE ON calculations BEGIN
          DELETE FROM run_routes WHERE run=old.id;
       END;")?;
-    // Older choices carry no proof of the reviewed environment. Keep their
-    // captions for history but never bind them to today's installation.
-    for table in ["queued_targets", "turn_targets", "run_routes"] {
-        if !db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name='stamp')",
-            [table],
-            |r| r.get::<_, bool>(0),
-        )? {
-            db.execute_batch(&format!(
-                "ALTER TABLE {table} ADD COLUMN stamp TEXT NOT NULL DEFAULT '';"
-            ))?;
-        }
-    }
     db.execute_batch("
-      CREATE VIEW IF NOT EXISTS current_remote_routes AS
+      CREATE VIEW current_remote_routes AS
         SELECT r.run,r.device FROM run_routes r
         JOIN executor_bindings b ON b.device=r.device AND b.stamp=r.stamp
         JOIN executors e ON e.device=r.device AND e.arch=r.arch
         JOIN devices d ON d.id=r.device AND d.kind='executor' AND d.revoked=0;
-      DROP VIEW IF EXISTS active_remote_runs;
+
       CREATE VIEW active_remote_runs AS
         SELECT r.run,r.device FROM run_routes r
         JOIN current_remote_routes live ON live.run=r.run
@@ -550,8 +536,8 @@ impl Registry {
                 }
             }
         }
-        // Wait only for work already owning a slot. A disconnected node or
-        // an old version with no capacity sample must never block the queue.
+        // Wait only for work already owning a slot. Do not block the queue
+        // on a disconnected node or a missing capacity sample.
         if (local_busy && local.is_some()) || self.busy_member(db, tickets)? {
             return Ok(Destination::Waiting(bytes));
         }

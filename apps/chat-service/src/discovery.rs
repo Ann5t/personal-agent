@@ -10,49 +10,53 @@ use sha2::{Digest, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn schema(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS discoveries(
+    db.execute_batch("CREATE TABLE discoveries(
         room INTEGER PRIMARY KEY, project INTEGER NOT NULL, fingerprint TEXT UNIQUE, initial INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS exploration(project INTEGER PRIMARY KEY, due INTEGER, stamp TEXT, usage TEXT);
-        CREATE TABLE IF NOT EXISTS delivered_evidence(project INTEGER,turn INTEGER,digest TEXT,
+        CREATE TABLE exploration(project INTEGER PRIMARY KEY, due INTEGER, stamp TEXT, usage TEXT);
+        CREATE TABLE delivered_evidence(project INTEGER,turn INTEGER,digest TEXT,
              PRIMARY KEY(project,turn,digest)) WITHOUT ROWID;
-        CREATE TRIGGER IF NOT EXISTS forget_delivered_evidence AFTER DELETE ON turns BEGIN
+        CREATE TRIGGER forget_delivered_evidence AFTER DELETE ON turns BEGIN
             DELETE FROM delivered_evidence WHERE turn=OLD.seq;
         END;
-        CREATE TRIGGER IF NOT EXISTS forget_project_evidence AFTER DELETE ON projects BEGIN
+        CREATE TRIGGER forget_project_evidence AFTER DELETE ON projects BEGIN
             DELETE FROM delivered_evidence WHERE project=OLD.id;
         END;
-        CREATE TABLE IF NOT EXISTS follows(project INTEGER PRIMARY KEY,allowed INTEGER NOT NULL,revision INTEGER NOT NULL DEFAULT 1);
-        CREATE TABLE IF NOT EXISTS discovery_failures(project INTEGER PRIMARY KEY);
-        CREATE TABLE IF NOT EXISTS source_news(room INTEGER PRIMARY KEY, asset INTEGER NOT NULL, idx INTEGER NOT NULL, line INTEGER NOT NULL,
+        CREATE TABLE follows(project INTEGER PRIMARY KEY,allowed INTEGER NOT NULL,revision INTEGER NOT NULL DEFAULT 1);
+        CREATE TABLE discovery_failures(
+            project INTEGER PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 1,
+            retry_at INTEGER NOT NULL DEFAULT 0, ticket TEXT NOT NULL DEFAULT '', stalled_at INTEGER);
+        CREATE TABLE source_news(room INTEGER PRIMARY KEY, asset INTEGER NOT NULL, idx INTEGER NOT NULL, line INTEGER NOT NULL,
            retired INTEGER NOT NULL DEFAULT 0, UNIQUE(asset,idx));
-        CREATE TRIGGER IF NOT EXISTS retire_source AFTER DELETE ON assets BEGIN
+        CREATE TRIGGER retire_source AFTER DELETE ON assets BEGIN
           UPDATE source_news SET retired=1 WHERE asset=old.id;
           UPDATE news_state SET opened=coalesce(opened,unixepoch()) WHERE room IN (SELECT room FROM source_news WHERE asset=old.id);
         END;
-        CREATE TRIGGER IF NOT EXISTS forget_source_news AFTER DELETE ON rooms BEGIN
+        CREATE TRIGGER forget_source_news AFTER DELETE ON rooms BEGIN
           DELETE FROM source_news WHERE room=old.id;
         END;
-        CREATE TABLE IF NOT EXISTS news_state(room INTEGER PRIMARY KEY,opened INTEGER,created INTEGER NOT NULL DEFAULT (unixepoch()));
-        INSERT OR IGNORE INTO news_state(room,opened,created)
-        SELECT d.room,CASE WHEN EXISTS(SELECT 1 FROM seen s WHERE s.room=d.room AND s.seq>=d.initial) THEN 1 ELSE NULL END,0 FROM discoveries d;
-        CREATE TRIGGER IF NOT EXISTS forget_news AFTER DELETE ON rooms BEGIN
+        CREATE TABLE news_state(room INTEGER PRIMARY KEY,opened INTEGER,created INTEGER NOT NULL DEFAULT (unixepoch()));
+
+        CREATE TRIGGER forget_news AFTER DELETE ON rooms BEGIN
           DELETE FROM discoveries WHERE room=old.id;
           DELETE FROM news_state WHERE room=old.id;
         END;
-        CREATE TRIGGER IF NOT EXISTS changed_history AFTER UPDATE OF state ON turns
+        CREATE TRIGGER changed_history AFTER UPDATE OF state ON turns
         WHEN new.state='complete' AND new.prompt!='' BEGIN
           UPDATE follows SET revision=revision+1 WHERE project=(SELECT project FROM rooms WHERE id=new.room);
         END;
-        CREATE TRIGGER IF NOT EXISTS changed_scope AFTER UPDATE OF folder,project ON rooms
+        CREATE TRIGGER changed_scope AFTER UPDATE OF folder,project ON rooms
         WHEN old.project!=new.project OR (old.folder='trash')!=(new.folder='trash') BEGIN
           UPDATE follows SET revision=revision+1 WHERE project IN(old.project,new.project);
         END;
-        CREATE TRIGGER IF NOT EXISTS deleted_history AFTER DELETE ON rooms BEGIN
+        CREATE TRIGGER deleted_history AFTER DELETE ON rooms BEGIN
           UPDATE follows SET revision=revision+1 WHERE project=old.project;
         END;")?;
     replies::schema(db)?;
     feedback::schema(db)?;
-    retry::schema(db)?;
+    Ok(())
+}
+
+pub fn operator_grants(db: &Connection) -> Result<()> {
     // Honor explicit operator grants on first use. An in-app withdrawal wins
     // over a pre-existing environment variable on subsequent restarts.
     for name in ["PA_DISCOVERY_PROJECT", "PA_DISCOVERY_PROJECTS"] {

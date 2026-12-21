@@ -491,23 +491,22 @@ fn stale_list_after_upload_delete_and_unrelated_files_do_not_cross_scope() -> Re
 }
 
 #[test]
-fn name_based_pins_migrate_once_and_missing_names_stay_unavailable() -> Result<()> {
+fn removed_pin_is_still_missing_after_reopen_and_same_name_upload() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let s = Store::open(dir.path())?;
-    s.db.execute_batch(
-        "DROP TABLE material_pins;
-        CREATE TABLE material_pins(room,project,name TEXT,asset,PRIMARY KEY(room,asset));
-        INSERT INTO material_pins VALUES(1,1,'笔记.txt',38),(1,1,NULL,39);",
-    )?;
+    let mut s = Store::open(dir.path())?;
+    s.project_select(-1, "资料")?;
+    let first = put(&s, "笔记.txt", "第一版", true)?;
+    put(&s, "笔记.txt", "第二版", true)?;
+    let turn = s.begin("reader", "仅第一版")?;
+    s.finish(turn, "好", "complete")?;
+    let room = s.active;
+    assert!(s.pin_material(room, first, stamp(&s, first), true)?);
+    s.discard(first)?;
     drop(s);
-    for _ in 0..2 {
-        let s = Store::open(dir.path())?;
-        let pins =
-            s.db.prepare("SELECT asset,length(family) FROM material_pins ORDER BY asset")?
-                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-        assert_eq!(pins, vec![(38, 32), (39, 8)]);
-    }
+    let s = Store::open(dir.path())?;
+    let fresh = put(&s, "笔记.txt", "同名", true)?;
+    assert_eq!(missing(&s.db, room)?, Some(first));
+    assert!(choices::excluded(&s.db, room)?.contains(&fresh));
     Ok(())
 }
 

@@ -16,31 +16,31 @@ const PAGE: i64 = 10;
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch(
         "
-        CREATE TABLE IF NOT EXISTS margins(
+        CREATE TABLE margins(
           id INTEGER PRIMARY KEY AUTOINCREMENT, room INTEGER NOT NULL,
           anchor TEXT NOT NULL, quote TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
           ticket TEXT NOT NULL UNIQUE);
-        CREATE INDEX IF NOT EXISTS margins_by_room ON margins(room,id);
-        CREATE TABLE IF NOT EXISTS margin_versions(
+        CREATE INDEX margins_by_room ON margins(room,id);
+        CREATE TABLE margin_versions(
           margin INTEGER NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL,
           origin TEXT NOT NULL, stamp INTEGER NOT NULL DEFAULT(unixepoch()),
           PRIMARY KEY(margin,revision)) WITHOUT ROWID;
-        CREATE TABLE IF NOT EXISTS margin_posts(
+        CREATE TABLE margin_posts(
           id INTEGER PRIMARY KEY AUTOINCREMENT, margin INTEGER NOT NULL,
           ticket TEXT NOT NULL UNIQUE, question TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '',
           state TEXT NOT NULL DEFAULT 'running', revision INTEGER NOT NULL,
           start INTEGER, end INTEGER, applied INTEGER);
-        CREATE INDEX IF NOT EXISTS posts_by_margin ON margin_posts(margin,id);
-        CREATE UNIQUE INDEX IF NOT EXISTS one_margin_request ON margin_posts(margin)
+        CREATE INDEX posts_by_margin ON margin_posts(margin,id);
+        CREATE UNIQUE INDEX one_margin_request ON margin_posts(margin)
           WHERE state='running';
-        CREATE TRIGGER IF NOT EXISTS forget_margins AFTER DELETE ON rooms BEGIN
+        CREATE TRIGGER forget_margins AFTER DELETE ON rooms BEGIN
           DELETE FROM margins WHERE room=old.id;
         END;
-        CREATE TRIGGER IF NOT EXISTS forget_margin_contents AFTER DELETE ON margins BEGIN
+        CREATE TRIGGER forget_margin_contents AFTER DELETE ON margins BEGIN
           DELETE FROM margin_versions WHERE margin=old.id;
           DELETE FROM margin_posts WHERE margin=old.id;
         END;
-        UPDATE margin_posts SET state='interrupted' WHERE state='running';
+
     ",
     )?;
     Ok(())

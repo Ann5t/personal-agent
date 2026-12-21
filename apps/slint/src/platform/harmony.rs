@@ -35,6 +35,11 @@ fn string(ptr: *const u8, len: usize) -> Option<String> {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn pa_preview() -> *const std::ffi::c_char {
+    concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast()
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn pa_bind(dir: *const u8, len: usize) -> i32 {
     catch_unwind(|| {
         let Some(path) = string(dir, len)
@@ -43,7 +48,7 @@ pub extern "C" fn pa_bind(dir: *const u8, len: usize) -> i32 {
         else {
             return -1;
         };
-        let home = path.join("direct");
+        let home = crate::profiles::preview(path.join("direct"));
         if crate::HOME.get_or_init(|| home.clone()) != &home {
             return -1;
         }

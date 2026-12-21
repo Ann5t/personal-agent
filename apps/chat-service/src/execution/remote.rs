@@ -27,20 +27,20 @@ use wire::{read, receive, send, send_blob};
 
 pub(super) fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("
-        CREATE TABLE IF NOT EXISTS executors(
+        CREATE TABLE executors(
             device TEXT PRIMARY KEY,arch TEXT NOT NULL,version TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS queued_targets(
-            message INTEGER PRIMARY KEY,device TEXT NOT NULL,label TEXT NOT NULL,arch TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS turn_targets(
-            turn INTEGER PRIMARY KEY,device TEXT NOT NULL,label TEXT NOT NULL,arch TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS dispatched(run INTEGER PRIMARY KEY);
-        CREATE TRIGGER IF NOT EXISTS forget_queued_target AFTER DELETE ON waiting BEGIN
+        CREATE TABLE queued_targets(
+            message INTEGER PRIMARY KEY,device TEXT NOT NULL,label TEXT NOT NULL,arch TEXT NOT NULL,stamp TEXT NOT NULL);
+        CREATE TABLE turn_targets(
+            turn INTEGER PRIMARY KEY,device TEXT NOT NULL,label TEXT NOT NULL,arch TEXT NOT NULL,stamp TEXT NOT NULL);
+        CREATE TABLE dispatched(run INTEGER PRIMARY KEY);
+        CREATE TRIGGER forget_queued_target AFTER DELETE ON waiting BEGIN
             DELETE FROM queued_targets WHERE message=OLD.id;
         END;
-        CREATE TRIGGER IF NOT EXISTS forget_turn_target AFTER DELETE ON turns BEGIN
+        CREATE TRIGGER forget_turn_target AFTER DELETE ON turns BEGIN
             DELETE FROM turn_targets WHERE turn=OLD.seq;
         END;
-        CREATE TRIGGER IF NOT EXISTS forget_dispatch AFTER DELETE ON calculations BEGIN
+        CREATE TRIGGER forget_dispatch AFTER DELETE ON calculations BEGIN
             DELETE FROM dispatched WHERE run=OLD.id;
         END;")?;
     routing::schema(db)
@@ -344,9 +344,7 @@ impl Registry {
     ) -> Result<()> {
         let hello = read(&mut tls).await?;
         ensure!(hello["role"] == "linux-python-v1", "unsupported executor");
-        // The original role name lets an older hub answer "ready". A new
-        // worker checks the protocol too and will then explain the upgrade.
-        if hello["protocol"] != permit::PROTOCOL {
+        if hello["protocol"] != permit::PROTOCOL || hello["version"] != env!("CARGO_PKG_VERSION") {
             send(&mut tls, json!({"event":"disabled","reason":"upgrade"})).await?;
             return Ok(());
         }

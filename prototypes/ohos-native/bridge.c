@@ -12,6 +12,7 @@
 #include <math.h>
 #include <errno.h>
 
+extern const char *pa_preview(void);
 extern int pa_bind(const char *,size_t);
 extern int pa_input(int,float,float);
 extern int pa_text(const char *,size_t);
@@ -31,6 +32,11 @@ typedef struct {
 } Host;
 static _Thread_local Host host;
 
+static napi_value preview(napi_env env, napi_callback_info info) {
+    (void)info;
+    napi_value name;
+    return napi_create_string_utf8(env, pa_preview(), NAPI_AUTO_LENGTH, &name) == napi_ok ? name : NULL;
+}
 static napi_value number(napi_env env, int value) {
     napi_value n;
     return napi_create_int32(env,value,&n)==napi_ok ? n : NULL;
@@ -228,6 +234,7 @@ static napi_value init(napi_env env,napi_value exports){
         {"watchAlerts",NULL,watch_alerts,NULL,NULL,NULL,napi_default,NULL},
         {"stopAlerts",NULL,stop_alerts,NULL,NULL,NULL,napi_default,NULL},
         {"alertState",NULL,alert_state,NULL,NULL,NULL,napi_default,NULL},
+        {"preview",NULL,preview,NULL,NULL,NULL,napi_default,NULL},
         {"bindApp",NULL,bind_app,NULL,NULL,NULL,napi_default,NULL},
         {"surface",NULL,connect_surface,NULL,NULL,NULL,napi_default,NULL},
         {"resolve",NULL,resolve,NULL,NULL,NULL,napi_default,NULL},

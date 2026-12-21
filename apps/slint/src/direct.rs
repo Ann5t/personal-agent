@@ -117,22 +117,12 @@ fn reconcile_local(root:&std::path::Path, old:&Value, new:&Value) {
 fn offline_file(ui: &Chat) -> PathBuf {
     snapshot(&format!("draft-{}-{}", ui.get_project(), ui.get_active()))
 }
-// Keep a routed draft and its target in a single atomic file. Plain drafts
-// retain the original UTF-8 representation, even if their text looks like JSON.
-const ROUTED_DRAFT:&str="\0pa-draft-1\0";
-fn encode_draft(text:&str, target:&str,only_here:bool)->String{
-    if only_here{return format!("{ROUTED_DRAFT}{}",json!([text,target,true]))}
-    if target.is_empty() && !text.starts_with(ROUTED_DRAFT){return text.to_string()}
-    format!("{ROUTED_DRAFT}{}",json!([text,target]))
+// One atomic record keeps the exact text, executor and scope together.
+fn encode_draft(text: &str, target: &str, only_here: bool) -> String {
+    json!([text, target, only_here]).to_string()
 }
-fn read_draft(file:&std::path::Path)->io::Result<(String,String,bool)>{
-    let raw=std::fs::read_to_string(file)?;
-    match raw.strip_prefix(ROUTED_DRAFT) {
-        None=>Ok((raw,String::new(),false)),
-        Some(body)=>Ok(serde_json::from_str::<(String,String,bool)>(body).or_else(|_|{
-            serde_json::from_str::<(String,String)>(body).map(|(t,d)|(t,d,false))
-        })?),
-    }
+fn read_draft(file: &std::path::Path) -> io::Result<(String, String, bool)> {
+    Ok(serde_json::from_slice(&std::fs::read(file)?)?)
 }
 // A receipt belongs to the editor that submitted the message. A later draft
 // can differ from the file on disk if the device ran out of space.
@@ -140,12 +130,7 @@ fn acknowledge_draft(root: &std::path::Path, submitted: &Value, project: i32, ro
     let (Some(source), Some(sent)) = (submitted["room"].as_i64(), submitted["text"].as_str()) else {
         return false;
     };
-    // Older clients did not record the project for a new-chat receipt.
-    // With room zero alone we cannot identify which editor sent it.
-    if source == 0 && !submitted["project"].is_i64() {
-        return false;
-    }
-    let scope = submitted["project"].as_i64().unwrap_or(i64::from(project));
+    let Some(scope) = submitted["project"].as_i64() else { return false; };
     let current = source == i64::from(room) && (source != 0 || scope == i64::from(project));
     let file = root.join(format!("draft-{scope}-{source}"));
     let original=submitted["executor"].as_str().unwrap_or("");
@@ -183,7 +168,7 @@ fn prepare_profile(root: &std::path::Path) -> io::Result<()> {
 
 fn start_direct(ui: &Chat, events: mpsc::SyncSender<Value>) {
     if HOME.get().is_none() && let Some(base)=Native::data_dir() {
-        let _=HOME.set(base);
+        let _=HOME.set(profiles::preview(base));
     }
     let Some(root) = HOME.get() else {
         ui.set_storage_error("这台设备没有提供应用存储位置。请检查应用权限后重试。".into());
@@ -371,6 +356,7 @@ async fn run_connection(
             Err(err) => {
                 if let Some(failure) = err.downcast_ref::<PairFailure>() {
                     let text = match failure {
+                        PairFailure::Version => secure_channel::DIFFERENT_PREVIEW,
                         PairFailure::Changed => "服务端证书变了，未发送凭据。请先核实服务端身份。",
                         PairFailure::Denied => "原配对已失效，请在服务端检查设备授权。",
                     };
@@ -586,18 +572,18 @@ fn late_receipt_only_clears_its_own_unchanged_draft() -> io::Result<()> {
     let home = dir.path();
     let sent = json!({"room":7,"project":2,"text":"第一条"});
     let file = home.join("draft-2-7");
-    std::fs::write(&file, "第二条")?;
+    std::fs::write(&file, encode_draft("第二条","",false))?;
     assert!(!acknowledge_draft(home, &sent, 2, 7, "第二条","",false));
-    assert_eq!(std::fs::read_to_string(&file)?, "第二条");
-    std::fs::write(&file, "第一条")?;
+    assert_eq!(read_draft(&file)?.0, "第二条");
+    std::fs::write(&file, encode_draft("第一条","",false))?;
     assert!(!acknowledge_draft(home, &sent, 2, 7, "尚未存盘","",false));
     assert!(!file.exists());
     assert!(!acknowledge_draft(home, &sent, 2, 8, "第一条","",false));
-    std::fs::write(&file, "第一条")?;
+    std::fs::write(&file, encode_draft("第一条","",false))?;
     assert!(acknowledge_draft(home, &sent, 2, 7, "第一条","",false));
     assert!(!file.exists());
     let new_chat = json!({"room":0,"project":2,"text":"第一条"});
-    std::fs::write(home.join("draft-3-0"), "第一条")?;
+    std::fs::write(home.join("draft-3-0"), encode_draft("第一条","",false))?;
     assert!(!acknowledge_draft(home, &new_chat, 3, 0, "第一条","",false));
     assert!(!acknowledge_draft(home, &json!({"room":0,"text":"第一条"}), 3, 0, "第一条","",false));
     assert!(home.join("draft-3-0").exists());
@@ -733,8 +719,11 @@ mod pair_roundtrip {
             let base = tempfile::tempdir()?;
             let home = base.path();
             owner.as_object_mut().unwrap().remove("invite");
-            profiles::save(home, "connection", &owner)?;
-            std::fs::write(home.join("draft-0-0"), "原连接")?;
+            let (initial, dir) = profiles::prepare(home)?;
+            profiles::save(dir.path(), "connection", &owner)?;
+            std::fs::write(dir.path().join("draft-0-0"), encode_draft("原连接","",false))?;
+            profiles::select(home, &[], &initial)?;
+            let original = dir.keep();
             let prior = profiles::list(home)?;
             let denial = register(home, &prior, &format!("short:{address}|{wrong}")).await.err().unwrap();
             assert_eq!(pair_error(denial)["replace_invite"], false);
@@ -746,7 +735,7 @@ mod pair_roundtrip {
             assert!(!profiles::selected(home, &prior[0]));
             assert!(!profiles::directory(home, &id).join("draft-0-0").exists());
             profiles::select(home, &profiles::list(home)?, &prior[0])?;
-            assert_eq!(std::fs::read_to_string(home.join("draft-0-0"))?, "原连接");
+            assert_eq!(read_draft(&original.join("draft-0-0"))?.0, "原连接");
             let mut replay=pairing_input(&format!("short:{address}|{digits}"))?;
             let mut qr=invitation(issued["value"].as_str().unwrap())?;
             assert!(input["short"].is_null() && input.get("invite").is_none());

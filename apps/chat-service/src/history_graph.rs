@@ -10,19 +10,9 @@ mod detail;
 mod tests;
 
 pub fn schema(db: &Connection) -> Result<()> {
-    let first: bool = db.query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='history_events')",
-        [],
-        |r| r.get(0),
-    )?;
     db.execute_batch(include_str!("history_graph/schema.sql"))?;
     db.execute_batch(include_str!("history_graph/capture.sql"))?;
-    if first {
-        db.execute_batch(include_str!("history_graph/backfill.sql"))?;
-        // Old rows entered together. Their database order says nothing about
-        // the sequence in which an imported conversation actually happened.
-        db.execute("INSERT INTO history_baseline VALUES(?)", [revision(db)?])?;
-    }
+
     Ok(())
 }
 
@@ -186,7 +176,7 @@ impl Scope {
         Ok(())
     }
 
-    fn page(&self, db: &Connection, after: i64, floor: i64) -> Result<Value> {
+    fn page(&self, db: &Connection, after: i64) -> Result<Value> {
         let focus = if self.node == 0 {
             self.seq
         } else {
@@ -221,9 +211,9 @@ impl Scope {
         let previous: i64 = db.query_row(
             "SELECT coalesce(max(id)-1,0) FROM history_events
              WHERE ((turn=?1 AND (via>0 OR kind IN ('review','trial','run','approval')))
-               OR (via=?1 AND via>0)) AND id<=?2 AND id>?3
+               OR (via=?1 AND via>0)) AND id<=?2
                AND id>(SELECT min(id) FROM history_events WHERE turn=?1 AND via=0)",
-            [focus, self.at, floor],
+            [focus, self.at],
             |r| r.get(0),
         )?;
         Ok(
@@ -253,14 +243,12 @@ fn request(db: &Connection, project: i64, room: i64, v: &Value) -> Result<Value>
         |r| r.get::<_, i64>(0),
     )?;
     let latest = revision(&tx)?;
-    let floor = tx.query_row("SELECT through FROM history_baseline", [], |r| {
-        r.get::<_, i64>(0)
-    })?;
+
     let at = match number(v, "as_of")? {
         0 => latest,
         id => id,
     };
-    ensure!(at >= floor && at <= latest, "revision");
+    ensure!(at >= 0 && at <= latest, "revision");
     let mut scope = Scope {
         room,
         seq,
@@ -277,7 +265,7 @@ fn request(db: &Connection, project: i64, room: i64, v: &Value) -> Result<Value>
         if action != "show" {
             scope.change(&tx, action, v)?;
         }
-        scope.page(&tx, after, floor)?
+        scope.page(&tx, after)?
     };
     response["after"] = json!(after);
     response["invalidations"] = json!(invalidations(&tx)?);

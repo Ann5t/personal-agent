@@ -1,7 +1,5 @@
 //! A project-specific statement stays in the original conversation. The model
 //! cannot make it portable by quoting a different sentence from the same turn.
-use anyhow::Result;
-use rusqlite::Connection;
 
 pub(super) fn restricted(text: &str) -> bool {
     let text = text
@@ -139,48 +137,4 @@ pub(super) fn restricted(text: &str) -> bool {
                 "别沿用",
             ]))
         })
-}
-
-// Recheck existing extracted statements once on upgrade. Keep the owner's
-// history intact. If another valid source exists, detach just the local one.
-pub(super) fn upgrade(db: &Connection) -> Result<()> {
-    let tx = db.unchecked_transaction()?;
-    tx.execute_batch("CREATE TABLE IF NOT EXISTS personal_checks(version INTEGER PRIMARY KEY)")?;
-    if tx.execute("INSERT OR IGNORE INTO personal_checks VALUES(1)", [])? == 1 {
-        let mut blocked = Vec::new();
-        {
-            let mut q = tx.prepare(
-                "SELECT s.entry,s.source,t.prompt FROM personal_sources s
-                JOIN turns t ON t.seq=s.source JOIN personal p ON p.id=s.entry WHERE p.retired=0",
-            )?;
-            let mut rows = q.query([])?;
-            while let Some(row) = rows.next()? {
-                if restricted(&row.get::<_, String>(2)?) {
-                    blocked.push((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?));
-                }
-            }
-        }
-        for (entry, source) in blocked {
-            if tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM personal_sources WHERE entry=? AND source!=?)",
-                [entry, source],
-                |row| row.get::<_, bool>(0),
-            )? {
-                tx.execute(
-                    "DELETE FROM personal_sources WHERE entry=? AND source=?",
-                    [entry, source],
-                )?;
-                tx.execute(
-                    "INSERT OR IGNORE INTO stale_personal
-                   SELECT turn FROM personal_reads WHERE entry=?1 AND NOT EXISTS
-                   (SELECT 1 FROM available_statements WHERE id=?1)",
-                    [entry],
-                )?;
-            } else {
-                tx.execute("UPDATE personal SET retired=1 WHERE id=?", [entry])?;
-            }
-        }
-    }
-    tx.commit()?;
-    Ok(())
 }

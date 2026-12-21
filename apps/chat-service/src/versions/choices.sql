@@ -1,23 +1,23 @@
 -- Only an explicit choice in a particular chat narrows its project catalog.
-CREATE TABLE IF NOT EXISTS material_pins(
+CREATE TABLE material_pins(
  room INTEGER NOT NULL, project INTEGER NOT NULL, family BLOB NOT NULL, asset INTEGER NOT NULL,
  PRIMARY KEY(room,asset), UNIQUE(room,family)) WITHOUT ROWID;
-CREATE TRIGGER IF NOT EXISTS forget_pin_room AFTER DELETE ON rooms BEGIN
+CREATE TRIGGER forget_pin_room AFTER DELETE ON rooms BEGIN
  DELETE FROM material_pins WHERE room=OLD.id;
 END;
-CREATE TRIGGER IF NOT EXISTS move_pin_room AFTER UPDATE OF project ON rooms
+CREATE TRIGGER move_pin_room AFTER UPDATE OF project ON rooms
  WHEN OLD.project!=NEW.project BEGIN
  DELETE FROM material_pins WHERE room=OLD.id;
 END;
 
-CREATE TABLE IF NOT EXISTS material_choices(
+CREATE TABLE material_choices(
  revision INTEGER PRIMARY KEY AUTOINCREMENT, project INTEGER NOT NULL,
  digest TEXT NOT NULL, muted INTEGER NOT NULL, UNIQUE(project,digest));
-CREATE TRIGGER IF NOT EXISTS drop_material_choices AFTER DELETE ON projects BEGIN
+CREATE TRIGGER drop_material_choices AFTER DELETE ON projects BEGIN
  DELETE FROM material_choices WHERE project=OLD.id;
 END;
-CREATE INDEX IF NOT EXISTS material_read_by ON material_spans(asset,turn);
-CREATE VIEW IF NOT EXISTS read_attachments AS
+CREATE INDEX material_read_by ON material_spans(asset,turn);
+CREATE VIEW read_attachments AS
  SELECT a.project,a.room,a.id,a.name,u.digest,coalesce(g.stamp,0) AS stamp,
  coalesce(g.selected,0) AS selected,coalesce(d.revision,0) AS revision,coalesce(d.muted,0) AS muted,
  (SELECT count(DISTINCT m.turn) FROM material_spans m JOIN turns t ON t.seq=m.turn

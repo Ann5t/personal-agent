@@ -51,38 +51,34 @@ pub(crate) fn spare_ready(db: &Connection) -> bool {
 
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("
-     CREATE TABLE IF NOT EXISTS calculations(
+     CREATE TABLE calculations(
         id INTEGER PRIMARY KEY AUTOINCREMENT, turn INTEGER NOT NULL, request TEXT NOT NULL,
         program TEXT NOT NULL, file_name TEXT NOT NULL, state TEXT NOT NULL, elapsed_ms INTEGER,
         asset INTEGER, UNIQUE(turn,request));
-     CREATE TABLE IF NOT EXISTS calculation_inputs(
+     CREATE TABLE calculation_inputs(
         run INTEGER NOT NULL,asset INTEGER NOT NULL,PRIMARY KEY(run,asset)) WITHOUT ROWID;
-     CREATE INDEX IF NOT EXISTS by_calculation_source ON calculation_inputs(asset);
-     CREATE TABLE IF NOT EXISTS calculation_output(
+     CREATE INDEX by_calculation_source ON calculation_inputs(asset);
+     CREATE TABLE calculation_output(
         run INTEGER NOT NULL,part INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(run,part)) WITHOUT ROWID;
-     CREATE TRIGGER IF NOT EXISTS forget_calculation BEFORE DELETE ON turns BEGIN
+     CREATE TRIGGER forget_calculation BEFORE DELETE ON turns BEGIN
          DELETE FROM calculations WHERE turn=old.seq;
      END;
-     CREATE TRIGGER IF NOT EXISTS forget_result BEFORE DELETE ON calculations BEGIN
+     CREATE TRIGGER forget_result BEFORE DELETE ON calculations BEGIN
          DELETE FROM calculation_inputs WHERE run=old.id;
          DELETE FROM calculation_output WHERE run=old.id;
      END;
-     CREATE TRIGGER IF NOT EXISTS forget_input BEFORE DELETE ON assets BEGIN
+     CREATE TRIGGER forget_input BEFORE DELETE ON assets BEGIN
          DELETE FROM bindings WHERE room IN (SELECT t.room FROM turns t JOIN calculations c ON c.turn=t.seq
              JOIN calculation_inputs i ON i.run=c.id WHERE i.asset=old.id);
          DELETE FROM calculations WHERE id IN (SELECT run FROM calculation_inputs WHERE asset=old.id);
      END;
-     CREATE TRIGGER IF NOT EXISTS detach_calculation BEFORE UPDATE OF project ON rooms WHEN new.project!=old.project BEGIN
+     CREATE TRIGGER detach_calculation BEFORE UPDATE OF project ON rooms WHEN new.project!=old.project BEGIN
          DELETE FROM calculations WHERE turn IN (SELECT seq FROM turns WHERE room=old.id) AND id IN
              (SELECT i.run FROM calculation_inputs i JOIN assets a ON a.id=i.asset WHERE a.room IS NULL);
-     END;
-     DELETE FROM calculation_output WHERE run IN (SELECT id FROM calculations WHERE state='running');")?;
+     END;")?;
     remote::schema(db)?;
     lab::schema(db)?;
-    db.execute_batch(
-        "UPDATE calculations SET state=CASE WHEN id IN (SELECT run FROM dispatched)
-            THEN 'unknown' ELSE 'interrupted' END WHERE state='running';",
-    )?;
+
     Ok(())
 }
 

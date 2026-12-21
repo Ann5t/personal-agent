@@ -28,40 +28,40 @@ pub fn spec() -> Value {
 
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("
-      CREATE TABLE IF NOT EXISTS forgotten_statements(fingerprint BLOB PRIMARY KEY) WITHOUT ROWID;
-      CREATE TABLE IF NOT EXISTS personal(
+      CREATE TABLE forgotten_statements(fingerprint BLOB PRIMARY KEY) WITHOUT ROWID;
+      CREATE TABLE personal(
         id INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT NOT NULL, kind TEXT NOT NULL,
         quote TEXT NOT NULL, retired INTEGER NOT NULL DEFAULT 0);
-      CREATE UNIQUE INDEX IF NOT EXISTS current_subject ON personal(topic) WHERE retired=0;
-      CREATE TABLE IF NOT EXISTS personal_sources(
+      CREATE UNIQUE INDEX current_subject ON personal(topic) WHERE retired=0;
+      CREATE TABLE personal_sources(
         entry INTEGER NOT NULL,source INTEGER NOT NULL,PRIMARY KEY(entry,source)) WITHOUT ROWID;
-      CREATE INDEX IF NOT EXISTS personal_origin ON personal_sources(source,entry);
-      CREATE TABLE IF NOT EXISTS personal_reads(
+      CREATE INDEX personal_origin ON personal_sources(source,entry);
+      CREATE TABLE personal_reads(
         turn INTEGER NOT NULL,entry INTEGER NOT NULL,PRIMARY KEY(turn,entry)) WITHOUT ROWID;
-      CREATE INDEX IF NOT EXISTS personal_access ON personal_reads(entry,turn);
-      CREATE VIEW IF NOT EXISTS available_statements AS
+      CREATE INDEX personal_access ON personal_reads(entry,turn);
+      CREATE VIEW available_statements AS
         SELECT p.id,p.topic,p.kind,p.quote,s.source,t.room
         FROM personal p JOIN personal_sources s ON s.entry=p.id
         JOIN turns t ON t.seq=s.source JOIN rooms r ON r.id=t.room
         WHERE p.retired=0 AND t.state='complete' AND r.folder IN ('inbox','archive');
       -- Retain only the consumer id to prevent a rebuilt thread from replaying
       -- the assistant's stale answer after its source is unavailable.
-      CREATE TABLE IF NOT EXISTS stale_personal(turn INTEGER PRIMARY KEY);
-      CREATE TRIGGER IF NOT EXISTS invalidate_personal BEFORE INSERT ON stale_personal BEGIN
+      CREATE TABLE stale_personal(turn INTEGER PRIMARY KEY);
+      CREATE TRIGGER invalidate_personal BEFORE INSERT ON stale_personal BEGIN
         DELETE FROM bindings WHERE room=(SELECT room FROM turns WHERE seq=NEW.turn);
       END;
-      CREATE TRIGGER IF NOT EXISTS retire_personal AFTER UPDATE OF retired ON personal
+      CREATE TRIGGER retire_personal AFTER UPDATE OF retired ON personal
       WHEN NEW.retired=1 AND OLD.retired=0 BEGIN
         INSERT OR IGNORE INTO stale_personal SELECT turn FROM personal_reads WHERE entry=OLD.id;
         INSERT OR IGNORE INTO stale_personal SELECT source FROM personal_sources WHERE entry=OLD.id;
       END;
-      CREATE TRIGGER IF NOT EXISTS hide_personal AFTER UPDATE OF folder ON rooms
+      CREATE TRIGGER hide_personal AFTER UPDATE OF folder ON rooms
       WHEN NEW.folder='trash' AND OLD.folder!='trash' BEGIN
         INSERT OR IGNORE INTO stale_personal SELECT u.turn FROM personal_reads u
           JOIN personal_sources s ON u.entry=s.entry JOIN turns t ON t.seq=s.source
           WHERE t.room=NEW.id AND NOT EXISTS(SELECT 1 FROM available_statements a WHERE a.id=u.entry);
       END;
-      CREATE TRIGGER IF NOT EXISTS purge_personal BEFORE DELETE ON turns BEGIN
+      CREATE TRIGGER purge_personal BEFORE DELETE ON turns BEGIN
         INSERT OR IGNORE INTO stale_personal SELECT u.turn FROM personal_reads u
           JOIN personal_sources s ON u.entry=s.entry WHERE s.source=OLD.seq
           AND NOT EXISTS(SELECT 1 FROM available_statements a WHERE a.id=u.entry AND a.source<>OLD.seq);
@@ -70,12 +70,13 @@ pub fn schema(db: &Connection) -> Result<()> {
         DELETE FROM stale_personal WHERE turn=OLD.seq;
         DELETE FROM personal WHERE NOT EXISTS(SELECT 1 FROM personal_sources s WHERE s.entry=personal.id);
       END;
-      CREATE TRIGGER IF NOT EXISTS remove_personal AFTER DELETE ON personal BEGIN
+      CREATE TRIGGER remove_personal AFTER DELETE ON personal BEGIN
         DELETE FROM personal_reads WHERE entry=OLD.id;
       END;")?;
-    context::schema(db)?;
-    scope::upgrade(db)?;
-    copies::upgrade(db)
+    db.execute_batch(
+        "CREATE INDEX personal_sentence ON personal(kind,rtrim(quote,'。！!'),retired);",
+    )?;
+    context::schema(db)
 }
 
 mod context;

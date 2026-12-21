@@ -7,20 +7,20 @@ use serde_json::{Value, json};
 
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("
-      INSERT OR IGNORE INTO chat_ids SELECT 'project',coalesce(max(id),0) FROM projects;
-      CREATE TABLE IF NOT EXISTS project_state(
+      INSERT INTO chat_ids VALUES('project',0);
+      CREATE TABLE project_state(
         project INTEGER PRIMARY KEY,folder TEXT NOT NULL DEFAULT 'inbox', revision INTEGER NOT NULL DEFAULT 1);
-      INSERT OR IGNORE INTO project_state(project) SELECT id FROM projects;
-      CREATE TABLE IF NOT EXISTS project_folders(
+
+      CREATE TABLE project_folders(
         room INTEGER PRIMARY KEY,project INTEGER NOT NULL,folder TEXT NOT NULL);
-      CREATE TRIGGER IF NOT EXISTS new_project AFTER INSERT ON projects BEGIN
+      CREATE TRIGGER new_project AFTER INSERT ON projects BEGIN
         UPDATE chat_ids SET high=max(high,NEW.id) WHERE kind='project';
         INSERT INTO project_state(project) VALUES(NEW.id);
       END;
-      CREATE TRIGGER IF NOT EXISTS project_renamed AFTER UPDATE OF name ON projects BEGIN
+      CREATE TRIGGER project_renamed AFTER UPDATE OF name ON projects BEGIN
         UPDATE project_state SET revision=revision+1 WHERE project=NEW.id;
       END;
-      CREATE TRIGGER IF NOT EXISTS forget_project_folder AFTER DELETE ON rooms BEGIN
+      CREATE TRIGGER forget_project_folder AFTER DELETE ON rooms BEGIN
         DELETE FROM project_folders WHERE room=OLD.id;
       END;")?;
     Ok(())

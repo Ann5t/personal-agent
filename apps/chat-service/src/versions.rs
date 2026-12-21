@@ -13,18 +13,19 @@ pub(crate) use choices::{compare_offer, excluded, excludes_asset, missing, sugge
 mod tests;
 
 pub fn schema(db: &Connection) -> Result<()> {
-    db.execute_batch("
-      CREATE INDEX IF NOT EXISTS project_names ON assets(project,name) WHERE room IS NULL;
-      CREATE TABLE IF NOT EXISTS version_groups(
+    db.execute_batch(
+        "
+      CREATE INDEX project_names ON assets(project,name) WHERE room IS NULL;
+      CREATE TABLE version_groups(
         project INTEGER NOT NULL,name TEXT NOT NULL,stamp INTEGER NOT NULL,
         selected INTEGER, version INTEGER NOT NULL, high INTEGER NOT NULL,
         PRIMARY KEY(project,name)) WITHOUT ROWID;
-      CREATE TABLE IF NOT EXISTS version_members(asset INTEGER PRIMARY KEY, number INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS version_history(
+      CREATE TABLE version_members(asset INTEGER PRIMARY KEY, number INTEGER NOT NULL);
+      CREATE TABLE version_history(
         project INTEGER NOT NULL,name TEXT NOT NULL,version INTEGER NOT NULL,
         asset INTEGER NOT NULL,PRIMARY KEY(project,name,version)) WITHOUT ROWID;
-      CREATE INDEX IF NOT EXISTS version_origin ON version_history(asset);
-      CREATE TRIGGER IF NOT EXISTS assign_material_number AFTER INSERT ON version_members
+      CREATE INDEX version_origin ON version_history(asset);
+      CREATE TRIGGER assign_material_number AFTER INSERT ON version_members
       BEGIN
         INSERT INTO version_groups(project,name,stamp,version,high)
           SELECT project,name,1,0,1 FROM assets WHERE id=NEW.asset AND project>0 AND room IS NULL
@@ -32,15 +33,15 @@ pub fn schema(db: &Connection) -> Result<()> {
         UPDATE version_members SET number=(SELECT g.high FROM assets a JOIN version_groups g
           ON a.project=g.project AND a.name=g.name WHERE a.id=NEW.asset) WHERE asset=NEW.asset;
       END;
-      CREATE TRIGGER IF NOT EXISTS register_material AFTER UPDATE OF kind ON assets
+      CREATE TRIGGER register_material AFTER UPDATE OF kind ON assets
       WHEN OLD.kind='loading' AND NEW.kind!='loading' AND NEW.room IS NULL AND NEW.project>0 BEGIN
         INSERT OR IGNORE INTO version_members VALUES(NEW.id,0);
       END;
-      CREATE TRIGGER IF NOT EXISTS register_original AFTER INSERT ON assets
+      CREATE TRIGGER register_original AFTER INSERT ON assets
       WHEN NEW.kind!='loading' AND NEW.room IS NULL AND NEW.project>0 BEGIN
         INSERT OR IGNORE INTO version_members VALUES(NEW.id,0);
       END;
-      CREATE TRIGGER IF NOT EXISTS drop_version AFTER DELETE ON assets
+      CREATE TRIGGER drop_version AFTER DELETE ON assets
       WHEN OLD.room IS NULL AND OLD.project>0 AND OLD.kind!='loading' BEGIN
         DELETE FROM version_members WHERE asset=OLD.id;
         DELETE FROM version_history WHERE asset=OLD.id;
@@ -50,10 +51,8 @@ pub fn schema(db: &Connection) -> Result<()> {
         DELETE FROM version_groups WHERE project=OLD.project AND name=OLD.name
           AND NOT EXISTS(SELECT 1 FROM assets WHERE project=OLD.project AND name=OLD.name
                           AND room IS NULL AND kind!='loading');
-      END;
-      INSERT OR IGNORE INTO version_members(asset,number)
-         SELECT id,0 FROM assets WHERE room IS NULL AND project>0 AND kind!='loading'
-         ORDER BY id;")?;
+      END;",
+    )?;
     choices::schema(db)
 }
 

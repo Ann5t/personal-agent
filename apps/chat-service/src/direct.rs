@@ -179,7 +179,7 @@ pub fn start(
     }
     let cert = fs::read(path)?;
     #[allow(deprecated)]
-    let cfg =
+    let mut cfg =
         ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_no_client_auth()
@@ -187,6 +187,7 @@ pub fn start(
                 vec![cert.clone().into()],
                 PrivatePkcs8KeyDer::from(fs::read(key)?).into(),
             )?;
+    cfg.alpn_protocols = vec![crate::pairing::PROTOCOL.to_vec()];
     let tls = TlsAcceptor::from(Arc::new(cfg));
     let socket = std::net::TcpListener::bind(addr)?;
     let bound = socket.local_addr()?;
@@ -208,6 +209,10 @@ pub fn start(
                         stream.write_u32(cert.len() as u32).await?;
                         stream.write_all(&cert).await?;
                         let mut remote = tls.accept(stream).await?;
+                        ensure!(
+                            remote.get_ref().1.alpn_protocol() == Some(crate::pairing::PROTOCOL),
+                            crate::pairing::DIFFERENT_PREVIEW
+                        );
                         let size = remote.read_u16().await?;
                         let mut bytes = vec![0; size as usize];
                         remote.read_exact(&mut bytes).await?;

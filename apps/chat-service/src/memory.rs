@@ -138,7 +138,7 @@ fn previous_sources(db: &Connection, project: i64, hosts: &Value) -> Result<Valu
 
 pub fn serve(path: &Path, project: i64) -> Result<()> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    crate::store::require_reviewed(&db)?;
+    crate::store::require_current(&db)?;
     for line in io::stdin().lock().lines() {
         let request: Value = serde_json::from_str(&line?)?;
         if request.get("quota").is_some() {

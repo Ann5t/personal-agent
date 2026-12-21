@@ -53,10 +53,14 @@ pub fn start(dir: &Path, label: Option<String>) -> Result<()> {
     // second instance cannot replace the first, even during initial pairing.
     let guard = fs::File::open(dir)?;
     guard.try_lock().context("此目录已有执行端在运行")?;
-    crate::diagnostics::init(dir);
     let path = dir.join("executor.json");
     let mut info = if path.exists() {
-        serde_json::from_slice(&fs::read(&path)?)?
+        let profile: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        ensure!(
+            profile["preview"] == env!("CARGO_PKG_VERSION"),
+            "请使用空目录重新配对当前预览版执行端。"
+        );
+        profile
     } else {
         eprintln!(
             "仅在你信任的主服务上启用隔离计算。输入执行端邀请，或输入服务地址和连接码，用空格隔开。"
@@ -75,8 +79,10 @@ pub fn start(dir: &Path, label: Option<String>) -> Result<()> {
             "请输入设备名"
         );
         info["label"] = json!(label.trim());
+        info["preview"] = json!(env!("CARGO_PKG_VERSION"));
         info
     };
+    crate::diagnostics::init(dir);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

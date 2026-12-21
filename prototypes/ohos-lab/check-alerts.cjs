@@ -9,6 +9,7 @@ const source = fs.readFileSync(path.join(__dirname,'entry/src/main/ets/entryabil
 const code = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
 }).outputText;
+const first = 'a'.repeat(32);
 const storage = new Map(), sent = [], received = [], cancelled = [];
 const prefs = {
   hasSync: k => storage.has(k), putSync: (k,v) => storage.set(k,v),
@@ -22,7 +23,10 @@ const kits = {
     off: ()=>{updateToken=null},
     getToken:async()=>{tokenCalls++;return new Promise(resolve=>settleToken=resolve)}
   }},
-  '@kit.ArkData': { preferences: { getPreferencesSync: () => prefs } },
+  '@kit.ArkData': { preferences: { getPreferencesSync: (_, options) => {
+    assert.equal(options.name,'system_alerts_test-preview');
+    return prefs;
+  } } },
   '@kit.ArkTS': { util: { generateRandomUUID: require('node:crypto').randomUUID } },
   '@kit.AbilityKit': { wantAgent: { OperationType: {}, WantAgentFlags: {}, getWantAgent: async x => x } },
   '@kit.NotificationKit': { notificationManager: {
@@ -34,6 +38,7 @@ const kits = {
     publish: async card => { if (fail) throw Error('system unavailable'); sent.push(card); }
   } },
   'libpachat.so': { default: {
+    preview: () => 'test-preview',
     bindApp: dir => dir === '/app' ? 1 : -1,
     watchAlerts: cb => { listener = cb; return offline ? 0 : 1; }, stopAlerts: () => {},
     alertState: message => received.push(JSON.parse(message))
@@ -45,7 +50,7 @@ new Function('require','exports','console',code)(name => kits[name],exportsForHo
 const make = () => new exportsForHost.Alerts({ filesDir: '/app', abilityInfo: { bundleName: 'test', name: 'main' } });
 let app = make();
 async function event(event,extra = {}) {
-  listener(JSON.stringify({event,...extra}));
+  listener(JSON.stringify({event,profile:first,...extra}));
   await app.pending;
 }
 async function run() {
@@ -70,12 +75,14 @@ async function run() {
   assert.equal(received.at(-1).enabled,true);
   app.foreground(false);
   const msg = { kind:'complete', messageId:'f'.repeat(32), target:'2', sequence:'9007199254740993', body:'私密内容' };
+  await event('attention',{...msg,profile:undefined});
+  assert.equal(sent.length,0);
   await event('attention',msg);
   assert.equal(sent.length,1);
   assert.equal(sent[0].notificationSlotType,2);
   assert.equal(sent[0].appMessageId,msg.messageId);
   assert.ok(!JSON.stringify(sent[0]).includes('私密内容'));
-  assert.deepEqual(received.at(-1),{ event:'received',profile:'original',sequence:msg.sequence });
+  assert.deepEqual(received.at(-1),{ event:'received',profile:first,sequence:msg.sequence });
   await event('attention',msg);
   assert.equal(sent.length,1);
   app.open({parameters:{paNotice:'wrong'}});
@@ -85,7 +92,7 @@ async function run() {
   app = make();
   app.open(want);
   await app.pending;
-  assert.deepEqual(received.at(-1),{event:'open',profile:'original',sequence:msg.sequence,target:'2'});
+  assert.deepEqual(received.at(-1),{event:'open',profile:first,sequence:msg.sequence,target:'2'});
   assert.deepEqual(cancelled,[301]);
   app.open(want);
   assert.equal(received.filter(x=>x.event==='open').length,1);
@@ -101,8 +108,8 @@ async function run() {
   await event('attention', {...msg, sequence:'12', profile:restored});
   assert.equal(sent.length,before+1);
   assert.deepEqual(received.at(-1),{event:'received',profile:restored,sequence:'12'});
-  await event('clear', {profile:'original'});
-  await event('attention', {...msg, profile:'original'});
+  await event('clear', {profile:first});
+  await event('attention', {...msg, profile:first});
   app.open(staleWant);
   await app.pending;
   assert.equal(sent.length,before+1);
@@ -111,7 +118,7 @@ async function run() {
   app.open(sent.at(-1).wantAgent.wants[0]);
   await app.pending;
   assert.deepEqual(received.at(-1),{event:'open',profile:restored,target:'2',sequence:'12'});
-  await event('connected', {profile:'original'});
+  await event('connected', {profile:first});
   fail = true;
   await event('attention',{...msg,sequence:'13'});
   assert.equal(errors.length,1);

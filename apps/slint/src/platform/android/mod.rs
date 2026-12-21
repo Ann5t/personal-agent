@@ -48,7 +48,7 @@ extern "system" fn Java_lab_pa_Reader_input(_: *mut JNIEnv, _: jobject, kind: i3
 #[unsafe(no_mangle)]
 extern "system" fn Java_lab_pa_ChatActivity_bind(env: *mut JNIEnv, _: jobject, path: jstring, camera: u8) {
     HAS_CAMERA.set(camera != 0);
-    let _ = HOME.set(chars(env, path).into());
+    let _ = HOME.set(crate::profiles::preview(chars(env, path)));
 }
 pub(crate) fn chars(env: *mut JNIEnv, s: jstring) -> String {
     // JNI strings are passed from the UI thread. Copy before the JNI call returns.

@@ -1,0 +1,25 @@
+-- Same-release restart. The owner has exclusive access to this file.
+UPDATE turns SET state='interrupted' WHERE state='running';
+DELETE FROM parts WHERE asset IN (SELECT id FROM assets WHERE kind='loading' AND id NOT IN (SELECT asset FROM uploads));
+DELETE FROM assets WHERE kind='loading' AND id NOT IN (SELECT asset FROM uploads);
+UPDATE queue_stamp SET stamp=hex(randomblob(16));
+UPDATE margin_posts SET state='interrupted' WHERE state='running';
+
+-- A remote action can have succeeded even when its reply never arrived.
+DELETE FROM calculation_output WHERE run IN (SELECT id FROM calculations WHERE state='running');
+UPDATE experiments SET state='paused',reason='服务重启，最后一轮结果未确认。不会自动重跑。',rev=rev+1,control=control+1
+ WHERE state='running';
+UPDATE trials SET state='unknown' WHERE state='running';
+UPDATE calculations SET state=CASE WHEN id IN (SELECT run FROM dispatched)
+ THEN 'unknown' ELSE 'interrupted' END WHERE state='running';
+UPDATE work_items SET revision=revision+1
+ WHERE id IN (SELECT item FROM work_steps WHERE ended IS NULL AND (state!='queued' OR issued IS NOT NULL));
+UPDATE work_steps SET state='interrupted',reason='服务曾中断，先核对上次进展，不会自动重跑',ended=unixepoch()
+ WHERE ended IS NULL AND (state!='queued' OR issued IS NOT NULL);
+UPDATE public_checks SET state='unknown' WHERE state='sent';
+UPDATE public_checks SET state='withdrawn' WHERE state='approved';
+
+-- Discard process-local observations, retain unresolved charges.
+UPDATE quota_runtime SET book='{}',beat=0,busy=1,resource_ok=0,blocked=0,reason='',refresh=0,scope='';
+DELETE FROM quota_workers;
+UPDATE quota_calls SET state='unknown',closed=unixepoch() WHERE state='sent';

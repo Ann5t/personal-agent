@@ -15,16 +15,16 @@ use zeroize::Zeroizing;
 
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("
-        CREATE TABLE IF NOT EXISTS push_dispatch(
+        CREATE TABLE push_dispatch(
           seq INTEGER PRIMARY KEY, device TEXT NOT NULL, ticket TEXT NOT NULL UNIQUE,
           status TEXT NOT NULL, code INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT(unixepoch()));
-        CREATE TRIGGER IF NOT EXISTS retire_push AFTER DELETE ON attention BEGIN
+        CREATE TRIGGER retire_push AFTER DELETE ON attention BEGIN
           DELETE FROM push_dispatch WHERE seq=OLD.seq;
         END;
-        CREATE TRIGGER IF NOT EXISTS retire_replaced_push AFTER INSERT ON attention BEGIN
+        CREATE TRIGGER retire_replaced_push AFTER INSERT ON attention BEGIN
           DELETE FROM push_dispatch WHERE seq NOT IN (SELECT seq FROM attention);
         END;
-        CREATE TRIGGER IF NOT EXISTS retire_blocked_push AFTER UPDATE OF revoked ON devices WHEN NEW.revoked != 0 BEGIN
+        CREATE TRIGGER retire_blocked_push AFTER UPDATE OF revoked ON devices WHEN NEW.revoked != 0 BEGIN
           DELETE FROM push_dispatch WHERE device=NEW.id;
           UPDATE attention SET destination=NULL,due=unixepoch() WHERE destination=NEW.id AND delivered IS NULL;
         END;")?;

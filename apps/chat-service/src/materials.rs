@@ -951,7 +951,7 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn workbook_after_upgrade_keeps_sheet_and_cell_addresses() -> Result<()> {
+    fn workbook_after_restart_keeps_sheet_and_cell_addresses() -> Result<()> {
         use std::io::Write;
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (path, doc) in [
@@ -986,19 +986,15 @@ mod tests {
         let id = add(&s, "测量.XLSX", true, &data)?;
         let bad = add(&s, "加密.xlsx", true, b"PK\x03\x04bad")?;
         let other = add(&s, "附件.bin", true, b"\0unreadable")?;
-        s.db.execute_batch("DELETE FROM ingestion_checks; DELETE FROM passages; UPDATE assets SET kind='original',sections=0;")?;
-        crate::ingest::migrate(&mut s.db)?;
+        drop(s);
+        let s = Store::open(dir.path())?;
         let state = |s: &Store, n: i64| {
             s.db.query_row("SELECT kind FROM assets WHERE id=?", [n], |r| {
                 r.get::<_, String>(0)
             })
         };
-        assert_eq!(state(&s, id)?, "indexing");
+        assert_eq!(state(&s, id)?, "text");
         assert_eq!(state(&s, other)?, "original");
-        crate::ingest::build(&s.db, id)?;
-        assert!(crate::ingest::build(&s.db, bad).is_err());
-        crate::ingest::unavailable(&s.db, bad)?;
-        crate::ingest::migrate(&mut s.db)?;
         assert_eq!(state(&s, bad)?, "original");
         let view = s.preview(id, "")?;
         let lines = view["text"].as_str().unwrap();

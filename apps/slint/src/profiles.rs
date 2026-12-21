@@ -9,9 +9,7 @@ use std::rc::Rc;
 use std::sync::RwLock;
 
 const INDEX: &str = "profiles.json";
-// Adopt the pre-upgrade flat layout only when it has a connection. Never
-// attach a new pairing to orphaned cache files, drafts or pending sends.
-const ORIGINAL: &str = "original";
+
 static ACTIVE: RwLock<String> = RwLock::new(String::new());
 
 pub enum Request {
@@ -23,12 +21,15 @@ fn invalid() -> io::Error {
     io::ErrorKind::InvalidData.into()
 }
 
+pub fn preview(base: impl AsRef<Path>) -> PathBuf {
+    base.as_ref().join(env!("CARGO_PKG_VERSION"))
+}
+
 pub fn directory(base: &Path, id: &str) -> PathBuf {
-    if id == ORIGINAL {
-        base.to_path_buf()
-    } else {
-        base.join(format!("profile-{id}"))
-    }
+    base.join(format!("profile-{id}"))
+}
+fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 pub fn current() -> String {
@@ -46,21 +47,14 @@ pub fn home() -> PathBuf {
 pub fn list(base: &Path) -> io::Result<Vec<String>> {
     let bytes = match std::fs::read(base.join(INDEX)) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Ok(if base.join("connection").try_exists()? {
-                vec![ORIGINAL.into()]
-            } else {
-                Vec::new()
-            });
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
     };
     let ids: Vec<String> = serde_json::from_slice(&bytes)?;
     let mut seen = std::collections::HashSet::new();
     if ids.is_empty()
         || ids.iter().any(|id| {
-            (id != ORIGINAL && (id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit())))
-                || !seen.insert(id.to_ascii_lowercase())
+            !valid_id(id) || !seen.insert(id.to_ascii_lowercase())
         })
     {
         return Err(invalid());
@@ -131,6 +125,7 @@ pub fn save(dir: &Path, name: &str, value: &Value) -> io::Result<()> {
 // Publish one pointer only after the new credentials are safe. Until then
 // the running client, offline drafts and any OS polls stay on the old profile.
 pub fn select(base: &Path, ids: &[String], id: &str) -> io::Result<()> {
+    if !valid_id(id) { return Err(invalid()); }
     let guard = std::fs::File::options()
         .create(true)
         .truncate(false)
@@ -192,14 +187,42 @@ mod tests {
         std::fs::write(dir.join("draft-1-3"), key)
     }
 
+    fn first_profile(base: &Path) -> io::Result<String> {
+        let (first, dir) = prepare(base)?;
+        install(dir.path(), "a")?;
+        select(base, &[], &first)?;
+        let _ = dir.keep();
+        Ok(first)
+    }
+
     #[test]
-    fn same_address_and_ids_never_transfer_drafts_receipts_or_notification_routes() -> io::Result<()>
-    {
+    fn only_the_current_preview_can_find_saved_servers_or_receive_alerts() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let other = first_profile(root.path())?;
+        let old = root.path().join("another-preview");
+        std::fs::create_dir(&old)?;
+        let alternative = first_profile(&old)?;
+        let here = preview(root.path());
+        std::fs::create_dir(&here)?;
+        assert!(list(&here)?.is_empty());
+        for blocked in [&other, &alternative] {
+            assert!(!selected(&here, blocked));
+            assert!(for_poll(&here, blocked).is_err());
+        }
+        let paired = first_profile(&here)?;
+        assert_eq!(list(&here)?, [paired]);
+        assert_eq!(list(root.path())?, [other]);
+        assert_eq!(list(&old)?, [alternative]);
+        Ok(())
+    }
+
+    #[test]
+    fn same_address_and_ids_never_transfer_drafts_receipts_or_notification_routes() -> io::Result<()> {
         let temp = tempfile::tempdir()?;
         let base = temp.path();
-        install(base, "a")?;
+        let first = first_profile(base)?;
+        let original = directory(base, &first);
         let old = list(base)?;
-        assert_eq!(old, [ORIGINAL]);
         let (id, new) = prepare(base)?;
         assert!(select(base, &old, &id).is_err());
         assert_eq!(list(base)?, old);
@@ -209,13 +232,13 @@ mod tests {
         let selected = list(base)?;
         assert_eq!(directory(base, &selected[0]), path);
         assert_eq!(for_poll(base, &id)?["token"], "b".repeat(64));
-        assert!(for_poll(base, ORIGINAL).is_err());
-        assert!(select(base, &old, ORIGINAL).is_err(), "stale window");
+        assert!(for_poll(base, &first).is_err());
+        assert!(select(base, &old, &first).is_err(), "stale window");
         assert_eq!(list(base)?, selected);
-        select(base, &selected, ORIGINAL)?;
-        assert_eq!(for_poll(base, ORIGINAL)?["token"], "a".repeat(64));
+        select(base, &selected, &first)?;
+        assert_eq!(for_poll(base, &first)?["token"], "a".repeat(64));
         assert!(for_poll(base, &id).is_err());
-        for (p, k) in [(base, "a"), (path.as_path(), "b")] {
+        for (p, k) in [(original.as_path(), "a"), (path.as_path(), "b")] {
             assert_eq!(std::fs::read_to_string(p.join("draft-1-3"))?, k);
             for (name, key) in [
                 ("recent", "/turns/0"),
@@ -234,9 +257,9 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let base = temp.path();
         install(base, "a")?;
-        std::fs::remove_file(base.join("connection"))?;
+        // A complete flat connection is outside the current profile index too.
         assert!(list(base)?.is_empty());
-        assert!(for_poll(base, ORIGINAL).is_err());
+        assert!(for_poll(base, "original").is_err());
 
         let (id, new) = prepare(base)?;
         save(
@@ -248,7 +271,7 @@ mod tests {
         let path = new.keep();
         assert_eq!(list(base)?, [id]);
         assert!(
-            select(base, &[], ORIGINAL).is_err(),
+            select(base, &[], "original").is_err(),
             "stale first-time pairing"
         );
         for name in ["draft-1-3", "pending", "recent", "position"] {
@@ -262,24 +285,37 @@ mod tests {
     fn failed_switch_or_damaged_selection_cannot_reactivate_another_connection() -> io::Result<()> {
         let temp = tempfile::tempdir()?;
         let base = temp.path();
-        install(base, "a")?;
+        let first = first_profile(base)?;
         let old = list(base)?;
         let (id, new) = prepare(base)?;
         install(new.path(), "b")?;
-        std::fs::create_dir(base.join("profiles.lock"))?;
-        assert!(select(base, &old, &id).is_err());
+        let other = std::fs::File::options()
+            .write(true)
+            .open(base.join("profiles.lock"))?;
+        other.try_lock().map_err(io::Error::from)?;
+        assert_eq!(
+            select(base, &old, &id).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(other);
         drop(new);
         assert_eq!(list(base)?, old);
+        assert_eq!(for_poll(base, &first)?["token"], "a".repeat(64));
+        assert_eq!(
+            std::fs::read_to_string(directory(base, &first).join("draft-1-3"))?,
+            "a"
+        );
         assert!(!directory(base, &id).exists());
         for value in [
             json!([]),
             json!(["../outside"]),
-            json!([ORIGINAL, ORIGINAL]),
+            json!([first, first]),
+            json!(["original"]),
             json!(42),
         ] {
             save(base, INDEX, &value)?;
             assert!(list(base).is_err());
-            assert!(for_poll(base, ORIGINAL).is_err());
+            assert!(for_poll(base, &first).is_err());
             assert!(for_poll(base, "../outside").is_err());
         }
         Ok(())

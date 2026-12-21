@@ -21,17 +21,17 @@ const KINDS: [&str; 8] = [
 
 pub(super) fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("
- CREATE TABLE IF NOT EXISTS old_packs(
+ CREATE TABLE old_packs(
  id INTEGER PRIMARY KEY AUTOINCREMENT,device TEXT NOT NULL,sha TEXT NOT NULL,
  phase TEXT NOT NULL DEFAULT 'parts', source TEXT NOT NULL DEFAULT '',
  label TEXT NOT NULL DEFAULT '', report TEXT NOT NULL DEFAULT '{}',
  UNIQUE(device,sha));
- CREATE INDEX IF NOT EXISTS old_states ON old_packs(source,phase);
- CREATE TABLE IF NOT EXISTS old_parts(pack INTEGER,idx INTEGER PRIMARY KEY,data BLOB NOT NULL);
- CREATE INDEX IF NOT EXISTS old_upload ON old_parts(pack,idx);
- CREATE TABLE IF NOT EXISTS old_bytes(digest TEXT,pos INTEGER, data BLOB NOT NULL,
+ CREATE INDEX old_states ON old_packs(source,phase);
+ CREATE TABLE old_parts(pack INTEGER,idx INTEGER PRIMARY KEY,data BLOB NOT NULL);
+ CREATE INDEX old_upload ON old_parts(pack,idx);
+ CREATE TABLE old_bytes(digest TEXT,pos INTEGER, data BLOB NOT NULL,
  PRIMARY KEY(digest,pos)) WITHOUT ROWID;
- CREATE TABLE IF NOT EXISTS old_data(
+ CREATE TABLE old_data(
  id INTEGER PRIMARY KEY AUTOINCREMENT,pack INTEGER NOT NULL,source TEXT NOT NULL,
  kind TEXT NOT NULL,uid TEXT NOT NULL,revision TEXT NOT NULL,
  project TEXT NOT NULL,chat TEXT NOT NULL,ordinal INTEGER NOT NULL,selected INTEGER NOT NULL,
@@ -39,49 +39,60 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
  state TEXT NOT NULL,node TEXT NOT NULL,parent TEXT NOT NULL,original TEXT NOT NULL,
  digest TEXT NOT NULL,size INTEGER NOT NULL,hint INTEGER NOT NULL,
  UNIQUE(source,kind,uid,revision));
- CREATE INDEX IF NOT EXISTS old_pack ON old_data(pack);
- CREATE INDEX IF NOT EXISTS old_objects ON old_data(digest);
- CREATE INDEX IF NOT EXISTS old_thread ON old_data(source,chat,kind,ordinal);
- CREATE INDEX IF NOT EXISTS old_project ON old_data(source,project,kind);
- CREATE INDEX IF NOT EXISTS old_latest ON old_data(source,kind,uid,id);
- CREATE INDEX IF NOT EXISTS old_records ON old_data(kind,id);
- CREATE TABLE IF NOT EXISTS old_removed(source TEXT,kind TEXT,uid TEXT,PRIMARY KEY(source,kind,uid)) WITHOUT ROWID;
- CREATE TABLE IF NOT EXISTS old_links(source TEXT,kind TEXT,uid TEXT,dest INTEGER NOT NULL,
+ CREATE INDEX old_pack ON old_data(pack);
+ CREATE INDEX old_objects ON old_data(digest);
+ CREATE INDEX old_thread ON old_data(source,chat,kind,ordinal);
+ CREATE INDEX old_project ON old_data(source,project,kind);
+ CREATE INDEX old_latest ON old_data(source,kind,uid,id);
+ CREATE INDEX old_records ON old_data(kind,id);
+ CREATE TABLE old_removed(source TEXT,kind TEXT,uid TEXT,PRIMARY KEY(source,kind,uid)) WITHOUT ROWID;
+ CREATE TABLE old_links(source TEXT,kind TEXT,uid TEXT,dest INTEGER NOT NULL,
  PRIMARY KEY(source,kind,uid)) WITHOUT ROWID;
- CREATE INDEX IF NOT EXISTS old_destinations ON old_links(kind,dest);
- CREATE TABLE IF NOT EXISTS old_copies(asset INTEGER PRIMARY KEY, source TEXT NOT NULL,uid TEXT NOT NULL);
- CREATE TRIGGER IF NOT EXISTS old_drop_copy AFTER DELETE ON assets BEGIN DELETE FROM old_copies WHERE asset=old.id; END;
- CREATE TRIGGER IF NOT EXISTS old_drop_room AFTER DELETE ON rooms BEGIN
+ CREATE INDEX old_destinations ON old_links(kind,dest);
+ CREATE TABLE old_copies(asset INTEGER PRIMARY KEY, source TEXT NOT NULL,uid TEXT NOT NULL);
+ CREATE TRIGGER old_drop_copy AFTER DELETE ON assets BEGIN DELETE FROM old_copies WHERE asset=old.id; END;
+ CREATE TRIGGER old_drop_room AFTER DELETE ON rooms BEGIN
  DELETE FROM old_links WHERE kind IN ('chat','with','memory') AND dest=old.id;
  END;
- CREATE TRIGGER IF NOT EXISTS old_drop_summary_turn AFTER DELETE ON turns BEGIN
+ CREATE TRIGGER old_drop_summary_turn AFTER DELETE ON turns BEGIN
  DELETE FROM old_links WHERE kind='summary' AND dest=old.seq;
  END;
- CREATE TRIGGER IF NOT EXISTS old_drop_summary_source AFTER DELETE ON old_data WHEN old.state='summary' BEGIN
+ CREATE TRIGGER old_drop_summary_source AFTER DELETE ON old_data WHEN old.state='summary' BEGIN
  DELETE FROM old_links WHERE source=old.source AND kind='summary' AND uid=CAST(old.id AS TEXT);
  END;
- CREATE TRIGGER IF NOT EXISTS old_drop_project AFTER DELETE ON projects BEGIN
+ CREATE TRIGGER old_drop_project AFTER DELETE ON projects BEGIN
  DELETE FROM old_links WHERE kind='project' AND dest=old.id;
  END;
- CREATE TRIGGER IF NOT EXISTS old_clear AFTER DELETE ON old_packs BEGIN
+ CREATE TRIGGER old_clear AFTER DELETE ON old_packs BEGIN
  DELETE FROM old_data WHERE pack=old.id;
  DELETE FROM old_parts WHERE pack=old.id;
  END;
- CREATE VIEW IF NOT EXISTS old_history AS
+ CREATE VIEW old_history AS
  SELECT d.*,p.label FROM old_data d JOIN old_packs p ON p.id=d.pack WHERE p.phase='ready';
- CREATE VIEW IF NOT EXISTS old_current AS
+ CREATE VIEW old_current AS
  SELECT h.* FROM old_history h WHERE NOT EXISTS (
  SELECT 1 FROM old_history n WHERE n.source=h.source AND n.kind=h.kind AND n.uid=h.uid AND n.id>h.id);
- CREATE VIEW IF NOT EXISTS old_branch_files AS
+ CREATE VIEW old_branch_files AS
  SELECT f.* FROM old_current f WHERE f.kind='file' AND
  (f.chat='' OR f.node='' OR EXISTS(SELECT 1 FROM old_current m WHERE m.source=f.source
  AND m.kind='message' AND m.chat=f.chat AND m.node=f.node AND m.selected
  AND (m.project='' OR f.project='' OR m.project=f.project)));
+ ")?;
+    Ok(())
+}
+
+pub(super) fn recover(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "
  -- A process interruption is resumable from the acknowledged input.
  DELETE FROM old_data WHERE pack IN (SELECT id FROM old_packs WHERE phase='read');
  UPDATE old_packs SET phase='parts',source='',label='',report='{}' WHERE phase='read';
- ")?;
-    prune(db)
+ ",
+    )?;
+    if db.changes() > 0 {
+        prune(db)?;
+    }
+    Ok(())
 }
 
 fn prune(db: &Connection) -> Result<()> {

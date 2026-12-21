@@ -163,7 +163,7 @@ fn queued_copy_of_an_old_statement_cannot_undo_a_correction() -> Result<()> {
 }
 
 #[test]
-fn upgrade_uses_proven_replacements_and_keeps_later_changes_of_mind() -> Result<()> {
+fn restarts_keep_replacements_and_later_changes_of_mind() -> Result<()> {
     for change_back in [false, true] {
         let tmp = tempfile::tempdir()?;
         let mut s = Store::open(tmp.path())?;
@@ -173,13 +173,7 @@ fn upgrade_uses_proven_replacements_and_keeps_later_changes_of_mind() -> Result<
         if change_back {
             remember(&mut s, "回答", OLD, "讲解顺序")?;
         }
-        // In an older database only the original label was retired.
-        s.db.execute_batch(
-            "UPDATE personal SET retired=0 WHERE topic='另一个标题';
-            DELETE FROM personal_checks WHERE version=2;
-            DELETE FROM stale_personal;",
-        )?;
-        recall::bind(&s.db, other, "old-thread")?;
+
         drop(s);
         for _ in 0..2 {
             let s = Store::open(tmp.path())?;

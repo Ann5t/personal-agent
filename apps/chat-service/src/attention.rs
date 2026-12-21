@@ -5,30 +5,13 @@ use super::*;
 use rusqlite::Connection;
 
 pub fn schema(db: &Connection) -> Result<()> {
-    // The caller also recreates the dispatch triggers in this transaction.
-    let old: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('attention')
-        WHERE name='room' AND pk=1)",
-        [],
-        |r| r.get(0),
-    )?;
-    // Replace the unconditional completion trigger on existing databases too.
-    db.execute_batch("DROP TRIGGER IF EXISTS attention_done;")?;
-    if old {
-        db.execute_batch(
-            "CREATE TEMP TABLE old_attention AS SELECT * FROM attention;
-            DROP TRIGGER IF EXISTS attention_discovered;
-            DROP TRIGGER IF EXISTS attention_forward;
-            DROP TABLE attention;",
-        )?;
-    }
     db.execute_batch("
-    CREATE TABLE IF NOT EXISTS attention(
+    CREATE TABLE attention(
         room INTEGER NOT NULL, seq INTEGER PRIMARY KEY, kind TEXT NOT NULL,
         due INTEGER NOT NULL DEFAULT (unixepoch()+2), destination TEXT, delivered INTEGER);
-    CREATE UNIQUE INDEX IF NOT EXISTS latest_answer ON attention(room) WHERE kind!='result';
-    CREATE INDEX IF NOT EXISTS room_alerts ON attention(room,seq);
-    CREATE INDEX IF NOT EXISTS waiting_attention ON attention(due) WHERE delivered IS NULL;
+    CREATE UNIQUE INDEX latest_answer ON attention(room) WHERE kind!='result';
+    CREATE INDEX room_alerts ON attention(room,seq);
+    CREATE INDEX waiting_attention ON attention(due) WHERE delivered IS NULL;
     -- An inspection can append a newer turn while this reply is streaming.
     -- Keep that newer alert and any delivery already in flight.
     CREATE TRIGGER attention_done AFTER UPDATE OF state ON turns
@@ -36,29 +19,25 @@ pub fn schema(db: &Connection) -> Result<()> {
         AND NEW.seq=(SELECT last_seq FROM rooms WHERE id=NEW.room) BEGIN
         INSERT OR REPLACE INTO attention(room,seq,kind) VALUES(NEW.room,NEW.seq,NEW.state);
       END;
-    CREATE TRIGGER IF NOT EXISTS attention_discovered AFTER INSERT ON discoveries BEGIN
+    CREATE TRIGGER attention_discovered AFTER INSERT ON discoveries BEGIN
         INSERT OR REPLACE INTO attention(room,seq,kind) VALUES(NEW.room,NEW.initial,'discovery');
       END;
-    CREATE TRIGGER IF NOT EXISTS attention_forward AFTER UPDATE OF last_seq ON rooms BEGIN
+    CREATE TRIGGER attention_forward AFTER UPDATE OF last_seq ON rooms BEGIN
         DELETE FROM attention WHERE room=NEW.id AND seq<NEW.last_seq AND kind!='result';
       END;
-    CREATE TRIGGER IF NOT EXISTS attention_archive AFTER UPDATE OF folder ON rooms WHEN NEW.folder!='inbox' BEGIN
+    CREATE TRIGGER attention_archive AFTER UPDATE OF folder ON rooms WHEN NEW.folder!='inbox' BEGIN
         DELETE FROM attention WHERE room=NEW.id;
       END;
-    CREATE TRIGGER IF NOT EXISTS attention_purge AFTER DELETE ON rooms BEGIN
+    CREATE TRIGGER attention_purge AFTER DELETE ON rooms BEGIN
         DELETE FROM attention WHERE room=OLD.id;
       END;
-    CREATE TRIGGER IF NOT EXISTS attention_withdraw AFTER UPDATE OF opened ON news_state WHEN NEW.opened IS NOT NULL BEGIN
+    CREATE TRIGGER attention_withdraw AFTER UPDATE OF opened ON news_state WHEN NEW.opened IS NOT NULL BEGIN
         DELETE FROM attention WHERE room=NEW.room AND kind='discovery';
       END;
-    CREATE TRIGGER IF NOT EXISTS retire_result_alert AFTER UPDATE OF retired ON source_news WHEN NEW.retired=1 BEGIN
+    CREATE TRIGGER retire_result_alert AFTER UPDATE OF retired ON source_news WHEN NEW.retired=1 BEGIN
         DELETE FROM attention WHERE room=NEW.room AND kind IN ('discovery','result');
       END;")?;
-    if old {
-        db.execute_batch(
-            "INSERT INTO attention SELECT * FROM old_attention; DROP TABLE old_attention;",
-        )?;
-    }
+
     Ok(())
 }
 
@@ -320,15 +299,11 @@ impl Session {
 mod tests {
     use super::*;
     #[test]
-    fn earlier_room_alert_survives_migration_and_two_new_results() -> Result<()> {
+    fn earlier_room_alert_survives_restart_and_two_new_results() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path())?;
         let room = crate::discovery::deliver(&store.db, 0, "abc", "早先记录", "新思路")?.unwrap();
-        store.db.execute_batch("DROP TRIGGER forget_discovery_result;
-           CREATE TEMP TABLE keep AS SELECT * FROM attention;
-           DROP TABLE attention; CREATE TABLE attention(room INTEGER PRIMARY KEY,seq INTEGER NOT NULL UNIQUE,
-            kind TEXT NOT NULL,due INTEGER NOT NULL DEFAULT(unixepoch()+2),destination TEXT,delivered INTEGER);
-           INSERT INTO attention SELECT * FROM keep; PRAGMA user_version=3;")?;
+
         drop(store);
         let s = Store::open(dir.path())?;
         for key in ["1", "2"] {

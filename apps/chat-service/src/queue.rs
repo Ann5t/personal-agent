@@ -5,17 +5,16 @@ use rusqlite::Connection;
 
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("
-      CREATE INDEX IF NOT EXISTS waiting_order ON waiting(room,id);
-      CREATE TABLE IF NOT EXISTS queue_stamp(room INTEGER PRIMARY KEY, stamp TEXT NOT NULL);
-      DELETE FROM queue_stamp;
-      INSERT INTO queue_stamp SELECT room,hex(randomblob(16)) FROM waiting GROUP BY room;
-      CREATE TRIGGER IF NOT EXISTS queued AFTER INSERT ON waiting BEGIN
+      CREATE INDEX waiting_order ON waiting(room,id);
+      CREATE TABLE queue_stamp(room INTEGER PRIMARY KEY, stamp TEXT NOT NULL);
+
+      CREATE TRIGGER queued AFTER INSERT ON waiting BEGIN
         INSERT OR REPLACE INTO queue_stamp VALUES(NEW.room,hex(randomblob(16)));
       END;
-      CREATE TRIGGER IF NOT EXISTS edited_instruction AFTER UPDATE OF body ON waiting BEGIN
+      CREATE TRIGGER edited_instruction AFTER UPDATE OF body ON waiting BEGIN
         UPDATE queue_stamp SET stamp=hex(randomblob(16)) WHERE room=NEW.room;
       END;
-      CREATE TRIGGER IF NOT EXISTS dequeued AFTER DELETE ON waiting BEGIN
+      CREATE TRIGGER dequeued AFTER DELETE ON waiting BEGIN
         UPDATE queue_stamp SET stamp=hex(randomblob(16)) WHERE room=OLD.room;
         DELETE FROM queue_stamp WHERE room=OLD.room AND NOT EXISTS(SELECT 1 FROM waiting WHERE room=OLD.room);
       END;")?;

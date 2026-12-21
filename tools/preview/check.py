@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -47,6 +48,7 @@ def check_versions():
     manifest = ElementTree.parse(CLIENT / "android/AndroidManifest.xml").getroot()
     code = int(manifest.get(NS + "versionCode"))
     if (not re.fullmatch(r"\d+\.\d+\.\d+-preview\.\d+", VERSION)
+            or (ROOT / "tools/preview-version").read_text("ascii").strip() != VERSION
             or read(ROOT / "apps/chat-service/Cargo.toml")["package"]["version"] != VERSION
             or manifest.get(NS + "versionName") != VERSION or manifest.get("package") != PACKAGE
             or code <= int((ROOT / "apps/android/version-code").read_text().strip())
@@ -132,6 +134,28 @@ def terminal_samples(binary, data, address, folder, env):
     (folder / "terminal.code").write_text(code[1], encoding="ascii")
 
 
+def check_release_boundary(address, data):
+    """An unversioned or foreign client must close before enrolment."""
+    cert = (data / "server.der").read_bytes()
+    host, port = address.rsplit(":", 1)
+    for version in ("other-preview", None):
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        tls.load_verify_locations(cadata=cert)
+        if version:
+            tls.set_alpn_protocols(["personal-agent/" + version])
+        with socket.create_connection((host, int(port)), timeout=5) as raw:
+            with raw.makefile("rb") as greeting:
+                if int.from_bytes(greeting.read(4), "big") != len(cert) or greeting.read(len(cert)) != cert:
+                    raise ValueError("Unexpected server identity")
+            try:
+                with tls.wrap_socket(raw, server_hostname="personal-agent.local") as channel:
+                    if version or channel.selected_alpn_protocol() or channel.recv(1):
+                        raise ValueError("Wrong release accepted")
+            except ssl.SSLError as exc:
+                if not version or "NO_APPLICATION_PROTOCOL" not in str(exc).upper().replace(" ", "_"):
+                    raise
+
+
 @contextmanager
 def local_server(binary, folder):
     home = folder / "profile"
@@ -162,6 +186,7 @@ def local_server(binary, folder):
                                              env=isolated, timeout=15, text=True).strip()
         if not invitation.startswith("pa1 " + address + " "):
             raise ValueError("Wrong invitation endpoint")
+        check_release_boundary(address, data)
         ticket = folder / "pair.pa1"
         ticket.write_text(invitation, "utf8")
         yield ticket
@@ -208,8 +233,10 @@ def main():
             suite(SERVICE, env, ["large_utf8_tail"], [
                 "first_phone_needs_no_attached_client",
                 "stop_covers_worker_before_parent_death_handler_is_ready", "isolated_python_with_cancellation",
-                "real_inputs_results_and_cancellation", "workbook_after_upgrade_keeps_sheet_and_cell_addresses",
+                "real_inputs_results_and_cancellation", "workbook_after_restart_keeps_sheet_and_cell_addresses",
                 "separate_tasks_deduplicate_snapshots_and_survive_reopen",
+                "foreign_store_is_refused_before_any_write",
+                "even_the_same_schema_from_a_different_preview_is_not_reused",
             ])
         elif args.service_only:
             raise ValueError("The full service suite requires Linux")

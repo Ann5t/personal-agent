@@ -7,22 +7,21 @@ use rusqlite::{Connection, TransactionBehavior};
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch(
         "
-      CREATE TABLE IF NOT EXISTS chat_ids(kind TEXT PRIMARY KEY, high INTEGER NOT NULL);
-      INSERT OR IGNORE INTO chat_ids SELECT 'room',coalesce(max(id),0) FROM rooms;
-      INSERT OR IGNORE INTO chat_ids SELECT 'turn',coalesce(max(seq),0) FROM turns;
-      CREATE TRIGGER IF NOT EXISTS bump_chat AFTER INSERT ON rooms BEGIN
+      CREATE TABLE chat_ids(kind TEXT PRIMARY KEY, high INTEGER NOT NULL);
+      INSERT INTO chat_ids VALUES('room',0),('turn',0);
+      CREATE TRIGGER bump_chat AFTER INSERT ON rooms BEGIN
         UPDATE chat_ids SET high=max(high,new.id) WHERE kind='room';
       END;
-      CREATE TRIGGER IF NOT EXISTS bump_turn AFTER INSERT ON turns BEGIN
+      CREATE TRIGGER bump_turn AFTER INSERT ON turns BEGIN
         UPDATE chat_ids SET high=max(high,new.seq) WHERE kind='turn';
       END;
-      CREATE TABLE IF NOT EXISTS held_notes(asset INTEGER NOT NULL,idx INTEGER NOT NULL,
+      CREATE TABLE held_notes(asset INTEGER NOT NULL,idx INTEGER NOT NULL,
           body TEXT NOT NULL,PRIMARY KEY(asset,idx));
-      CREATE TRIGGER IF NOT EXISTS drop_held_notes AFTER DELETE ON assets BEGIN
+      CREATE TRIGGER drop_held_notes AFTER DELETE ON assets BEGIN
         DELETE FROM held_notes WHERE asset=old.id;
       END;
-      CREATE TABLE IF NOT EXISTS forgotten_discoveries(fingerprint TEXT PRIMARY KEY);
-      CREATE TRIGGER IF NOT EXISTS remember_withdrawal BEFORE DELETE ON rooms BEGIN
+      CREATE TABLE forgotten_discoveries(fingerprint TEXT PRIMARY KEY);
+      CREATE TRIGGER remember_withdrawal BEFORE DELETE ON rooms BEGIN
         INSERT OR IGNORE INTO forgotten_discoveries
           SELECT fingerprint FROM discoveries WHERE room=old.id AND fingerprint IS NOT NULL;
       END;",
@@ -476,7 +475,7 @@ mod tests {
             "INSERT OR REPLACE INTO source_tasks VALUES(?,'document','done',?)",
             params![shared, notes.to_string()],
         )?;
-        s.db.execute("INSERT INTO bindings VALUES(?,1,'cloud')", [room])?;
+        s.db.execute("INSERT INTO bindings VALUES(?,'cloud')", [room])?;
         s.db.execute(
             "INSERT INTO material_spans VALUES(?,?,1,1)",
             [first, shared],

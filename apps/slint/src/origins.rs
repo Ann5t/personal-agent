@@ -308,7 +308,7 @@ pub fn install(ui: &Chat) {
 mod tests {
     use super::*;
     #[test]
-    fn an_unreviewed_experiment_is_not_a_decision_and_legacy_dates_remain_unknown() {
+    fn an_unreviewed_experiment_is_not_a_decision_and_missing_dates_remain_unknown() {
         let proposal = row(&json!({"kind":"proposal","can_edit":true,"experiment":7}));
         assert_eq!(proposal.status, "未标记采纳");
         assert_eq!(proposal.stamp, "原时间不详");

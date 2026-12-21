@@ -47,7 +47,7 @@ export class Alerts {
   constructor(context: common.UIAbilityContext, ability: UIAbility) {
     this.context = context;
     this.ability = ability;
-    this.prefs = preferences.getPreferencesSync(context, { name: 'system_alerts' });
+    this.prefs = preferences.getPreferencesSync(context, { name: 'system_alerts_' + nativeChat.preview() });
     this.listening = nativeChat.watchAlerts((event: string) => {
       try { this.queue(JSON.parse(event) as Notice); }
       catch (_) { console.error('PA invalid notification event'); }
@@ -130,8 +130,7 @@ export class Alerts {
   }
 
   private cardProfile(): string {
-    // Notifications posted before multi-server support belong to the original pairing.
-    return this.get('profile') || 'original';
+    return this.get('profile');
   }
 
   private report(enabled: boolean): void {
@@ -175,7 +174,8 @@ export class Alerts {
   }
 
   private async handle(msg: Notice): Promise<void> {
-    const profile = msg.profile || 'original';
+    const profile = msg.profile || '';
+    if ((msg.event === 'connected' || msg.event === 'attention') && !/^[0-9a-f]{32}$/.test(profile)) return;
     if (msg.event === 'clear') {
       if (profile === this.cardProfile() && (!msg.sequence || msg.sequence === this.get('sequence'))) await this.clear();
       return;
@@ -275,7 +275,7 @@ export class Alerts {
           normal: { title: title, text: '点按返回对话' }
         }
       });
-      this.prefs.putSync('profile', msg.profile || 'original');
+      this.prefs.putSync('profile', msg.profile || '');
       this.prefs.putSync('target', msg.target);
       this.prefs.putSync('sequence', msg.sequence);
       this.prefs.putSync('nonce', nonce);

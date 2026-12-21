@@ -18,12 +18,7 @@ pub const RULES: &str = r#"Use method_book when earlier practice, a correction, 
 
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch(include_str!("methods/schema.sql"))?;
-    db.execute(
-        "INSERT INTO method_environment VALUES(1,?,?) ON CONFLICT(id)
-        DO UPDATE SET service=excluded.service,model=excluded.model
-        WHERE service!=excluded.service OR model!=excluded.model",
-        (env!("CARGO_PKG_VERSION"), crate::MODEL),
-    )?;
+
     Ok(())
 }
 

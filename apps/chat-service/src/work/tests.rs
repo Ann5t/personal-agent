@@ -62,15 +62,9 @@ fn manual_alert_survives_both_completion_orders_before_delivery() -> Result<()> 
 }
 
 #[test]
-fn manual_alert_keeps_its_lease_after_upgrading_an_older_trigger() -> Result<()> {
+fn manual_alert_keeps_its_lease_when_a_slower_answer_fails() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    Store::open(temp.path())?.db.execute_batch(
-        "DROP TRIGGER attention_done;
-         CREATE TRIGGER attention_done AFTER UPDATE OF state ON turns
-         WHEN OLD.state='running' AND NEW.state IN ('complete','failed') BEGIN
-           INSERT OR REPLACE INTO attention(room,seq,kind) VALUES(NEW.room,NEW.seq,NEW.state);
-         END;",
-    )?;
+
     let (mut s, _) = running_inspection(temp.path())?;
     let reply = s.db.begin("source", "下一个问题")?;
     let output = finish_inspection(&mut s, temp.path())?;

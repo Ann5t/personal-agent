@@ -69,16 +69,15 @@ async fn a_legacy_handshake_cannot_register_a_ready_worker() -> Result<()> {
     let d = tempfile::tempdir()?;
     let store = Store::open(d.path())?;
     let hub = Registry::default();
-    let (server, mut client) = tokio::io::duplex(4096);
-    send(
-        &mut client,
-        json!({"role":"linux-python-v1","version":"1","arch":"x86_64",
-        "label":"旧电脑"}),
-    )
-    .await?;
-    hub.serve(d.path(), "desk".into(), server).await?;
-    assert_eq!(read(&mut client).await?["reason"], "upgrade");
-    assert!(hub.targets(&store.db)?.is_empty());
+    let mut missing = hello("旧电脑", "x86_64", env!("CARGO_PKG_VERSION"));
+    missing.as_object_mut().unwrap().remove("protocol");
+    for payload in [missing, hello("旧电脑", "x86_64", "another-release")] {
+        let (server, mut client) = tokio::io::duplex(4096);
+        send(&mut client, payload).await?;
+        hub.serve(d.path(), "desk".into(), server).await?;
+        assert_eq!(read(&mut client).await?["reason"], "upgrade");
+        assert!(hub.targets(&store.db)?.is_empty());
+    }
     Ok(())
 }
 
@@ -331,7 +330,7 @@ async fn exchange(outcome: Outcome, automatic: bool) -> Result<()> {
     let (server, mut client) = tokio::io::duplex(4096);
     let serve = hub.serve(d.path(), "desk".into(), server);
     let drive = async {
-        let mut greeting = hello("写字台", std::env::consts::ARCH, "1.0");
+        let mut greeting = hello("写字台", std::env::consts::ARCH, env!("CARGO_PKG_VERSION"));
         let runtime = if mismatch {
             None
         } else {
