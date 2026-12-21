@@ -26,6 +26,107 @@ fn correct(s: &Store, room: i64, v: &Value, action: &str) -> Value {
     )
 }
 
+fn paused_experiment(s: &mut Store, remote: &str) -> Result<(i64, i64)> {
+    let (_, turn) = question(s, remote, "复核光路")?;
+    s.finish(turn, "已准备", "complete")?;
+    s.db.execute(
+        "INSERT INTO experiments(project,turn,key,plan,origin,background,state)
+         VALUES(?,?,?,json_object('title','复核光路'),'chat',0,'paused')",
+        params![s.project, turn, remote],
+    )?;
+    Ok((turn, s.db.last_insert_rowid()))
+}
+
+fn resume(s: &Store, experiment: i64) -> Value {
+    crate::execution::lab::command(
+        &s.db,
+        s.project,
+        true,
+        &json!({"project":s.project,"experiment":experiment,"control":1,"action":"resume"}),
+    )
+}
+
+#[test]
+fn upgrade_blocks_already_stale_experiments_across_restarts() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    let (old, experiment) = paused_experiment(&mut s, "old")?;
+    let (missed, _) = paused_experiment(&mut s, "previous-upgrade")?;
+    let (independent, _) = paused_experiment(&mut s, "other")?;
+    // Both a pre-cursor store and a previously migrated, still unmarked step.
+    s.db.execute_batch("DROP TRIGGER changes_hidden")?;
+    s.db.execute("DELETE FROM change_steps WHERE turn=?", [old])?;
+    s.db.execute("INSERT INTO stale_personal VALUES(?),(?)", [old, missed])?;
+    drop(s);
+
+    for _ in 0..2 {
+        let s = Store::open(tmp.path())?;
+        assert!(!allowed(&s.db, old, false)?);
+        assert!(!check(&s.db, missed, false)?);
+        assert!(check(&s.db, independent, false)?);
+        assert!(
+            resume(&s, experiment)["failure"]
+                .as_str()
+                .unwrap()
+                .contains("依据")
+        );
+    }
+    let s = Store::open(tmp.path())?;
+    s.db.execute("INSERT INTO stale_personal VALUES(?)", [independent])?;
+    assert!(!allowed(&s.db, independent, false)?);
+    Ok(())
+}
+
+#[test]
+fn upgrade_tracks_read_only_materials_when_a_paused_experiment_resumes() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    s.project_select(-1, "实验")?;
+    s.db.execute(
+        "INSERT INTO assets(id,project,name,kind,content)
+         VALUES(61,?1,'条件.txt','text','旧条件'),(62,?1,'条件.txt','text','新条件')",
+        [s.project],
+    )?;
+    assert_eq!(s.choose_version(61, 2)?, Some(1));
+    let (old, experiment) = paused_experiment(&mut s, "old")?;
+    s.db.execute_batch("DROP TRIGGER changes_file")?;
+    s.db.execute("DELETE FROM change_steps WHERE turn=?", [old])?;
+    s.db.execute(
+        "INSERT INTO material_spans VALUES(?1,61,1,2),(?1,61,3,3),(?1,99,1,1),(999,61,1,1)",
+        [old],
+    )?;
+    drop(s);
+
+    let mut s = Store::open(tmp.path())?;
+    assert!(allowed(&s.db, old, false)?);
+    let (recent, _) = paused_experiment(&mut s, "recent")?;
+    s.db.execute("INSERT INTO material_spans VALUES(?,61,1,1)", [recent])?;
+    let recorded = guard::current(&s.db)?;
+    let (independent, other) = paused_experiment(&mut s, "other")?;
+    drop(s);
+
+    let mut s = Store::open(tmp.path())?;
+    assert_eq!(s.choose_version(62, 3)?, Some(2));
+    assert!(!allowed(&s.db, old, false)?);
+    assert!(!check(&s.db, recent, false)?);
+    assert!(
+        resume(&s, experiment)["failure"]
+            .as_str()
+            .unwrap()
+            .contains("依据")
+    );
+    assert!(check(&s.db, independent, false)?);
+    assert_eq!(resume(&s, other)["page"]["state"], "queued");
+    let inputs = s.db.query_row(
+        "SELECT count(*),max(at_revision) FILTER (WHERE turn=? AND source=61)
+         FROM change_inputs WHERE kind='asset'",
+        [recent],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+    )?;
+    assert_eq!(inputs, (2, recorded));
+    Ok(())
+}
+
 #[test]
 fn new_turn_reads_by_effect_order_and_acknowledgement_cannot_approve_a_step() -> Result<()> {
     let tmp = tempfile::tempdir()?;

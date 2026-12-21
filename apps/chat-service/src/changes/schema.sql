@@ -140,3 +140,11 @@ INSERT INTO change_steps(turn,project,room,opened,checked,seen)
  JOIN turns t ON t.seq=a.turn JOIN rooms r ON r.id=t.room,changes_latest c
  WHERE NOT EXISTS(SELECT 1 FROM change_steps q WHERE q.turn=t.seq)
  ON CONFLICT DO NOTHING;
+-- A withdrawal can predate both the trigger and the step it invalidates.
+UPDATE change_steps SET stale=1 WHERE stale=0 AND turn IN (SELECT turn FROM stale_personal);
+-- Older readers logged passages even when the experiment had no file inputs.
+-- Register surviving pairs now without replacing a known first-read revision.
+INSERT INTO change_inputs(turn,kind,source,at_revision)
+ SELECT s.turn,'asset',s.asset,c.revision FROM (SELECT DISTINCT turn,asset FROM material_spans) s
+ JOIN turns t ON t.seq=s.turn JOIN assets a ON a.id=s.asset,changes_latest c
+ WHERE 1 ON CONFLICT DO NOTHING;
