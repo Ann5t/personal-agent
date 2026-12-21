@@ -10,14 +10,6 @@ CREATE TABLE IF NOT EXISTS route_choices(
  note INTEGER NOT NULL,rev INTEGER NOT NULL,preference INTEGER NOT NULL,
  device TEXT NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()),
  PRIMARY KEY(note,rev)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS public_checks(
- id INTEGER PRIMARY KEY AUTOINCREMENT, project INTEGER NOT NULL,room INTEGER NOT NULL,
- turn INTEGER NOT NULL,origin TEXT NOT NULL,scope INTEGER NOT NULL,
- provider TEXT NOT NULL,term TEXT NOT NULL,address TEXT NOT NULL,reason TEXT NOT NULL,
- token TEXT NOT NULL UNIQUE,state TEXT NOT NULL DEFAULT 'pending',
- created INTEGER NOT NULL DEFAULT(unixepoch()),decided INTEGER,device TEXT,sent INTEGER,
- receipt INTEGER,response TEXT,
- UNIQUE(turn,origin,provider,term));
 CREATE INDEX IF NOT EXISTS checks_for_room ON public_checks(room,id);
 CREATE INDEX IF NOT EXISTS checks_for_project ON public_checks(project,origin,id);
 CREATE INDEX IF NOT EXISTS checks_for_dispatch ON public_checks(state,id);
@@ -86,6 +78,9 @@ END;
 CREATE TRIGGER IF NOT EXISTS route_stop_watch AFTER UPDATE OF allowed ON follows WHEN new.allowed=0 BEGIN
  UPDATE public_checks SET state='withdrawn' WHERE project=new.project AND origin='watch' AND state IN ('pending','approved');
  UPDATE public_checks SET state='late' WHERE project=new.project AND origin='watch' AND state='sent';
+END;
+CREATE TRIGGER IF NOT EXISTS route_stop_pages AFTER UPDATE OF allowed ON follows WHEN new.allowed=0 BEGIN
+ UPDATE public_checks SET more=0 WHERE project=new.project AND origin='watch' AND more=1;
 END;
 -- Never replay an uncertain outside request on service startup.
 UPDATE public_checks SET state='unknown' WHERE state='sent';

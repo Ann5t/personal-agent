@@ -51,6 +51,11 @@ pub fn providers() -> Value {
 }
 
 pub fn address(provider: &str, query: &str) -> Result<String> {
+    page_address(provider, query, 1)
+}
+
+pub(super) fn page_address(provider: &str, query: &str, page: i64) -> Result<String> {
+    ensure!((1..=2001).contains(&page), "page");
     ensure!(
         !query.is_empty()
             && query.trim() == query
@@ -91,7 +96,35 @@ pub fn address(provider: &str, query: &str) -> Result<String> {
         _ => anyhow::bail!("unknown source"),
     };
     url.query_pairs_mut().extend_pairs(args);
+    if page > 1 {
+        let (key, number) = match provider {
+            "github" if page <= 200 => ("page", page),
+            "crossref" => ("offset", (page - 1) * 5),
+            "wiki" => ("sroffset", (page - 1) * 5),
+            "web" => ("pageno", page),
+            _ => anyhow::bail!("no further page"),
+        };
+        url.query_pairs_mut().append_pair(key, &number.to_string());
+    }
     Ok(url.into())
+}
+
+// A provider may hint at another page. Never follow a returned link,
+// cursor or arbitrary offset, even when it is on the same host.
+pub(super) fn has_more(provider: &str, page: i64, data: &Value) -> bool {
+    let count = (page * 5) as u64;
+    match provider {
+        "github" => page < 200 && data["total_count"].as_u64().is_some_and(|n| n > count),
+        "crossref" => {
+            page <= 2000
+                && data["message"]["total-results"]
+                    .as_u64()
+                    .is_some_and(|n| n > count)
+        }
+        "wiki" => page <= 2000 && data["continue"]["sroffset"].as_u64() == Some(count),
+        "web" => page <= 2000 && data["results"].as_array().is_some_and(|v| !v.is_empty()),
+        _ => false,
+    }
 }
 
 fn plain(s: &Value, n: usize) -> String {

@@ -18,7 +18,7 @@ pub fn suggest(db: &Connection, s: Suggestion<'_>) -> Result<Value> {
     let project = origin(db, s.room, s.turn)?;
     let source = if s.watch.is_some() { "watch" } else { "chat" };
     let url = gateway::address(s.provider, s.term)?;
-    let mut row=db.prepare_cached("SELECT id,state,response FROM public_checks WHERE turn=? AND origin=? AND provider=? AND term=? AND room=? AND project=?")?;
+    let mut row=db.prepare_cached("SELECT id,state,response FROM public_checks WHERE turn=? AND origin=? AND provider=? AND term=? AND room=? AND project=? AND page=1")?;
     if let Some((id, state, result)) = row
         .query_row(
             params![s.turn, source, s.provider, s.term, s.room, project],
@@ -66,7 +66,7 @@ pub fn from_watch(db: &Connection, key: &str, project: i64, v: &Value) -> Result
         |r| r.get(0),
     )?;
     if v["list"] == true {
-        let mut stmt=tx.prepare("SELECT q.turn,q.provider,q.term,q.state FROM public_checks q JOIN rooms r ON r.id=q.room
+        let mut stmt=tx.prepare("SELECT q.turn,q.provider,q.term,q.state,q.page FROM public_checks q JOIN rooms r ON r.id=q.room
             JOIN turns t ON t.seq=q.turn AND t.room=r.id
             WHERE q.project=?1 AND q.origin='watch' AND r.project=?1 AND r.folder='inbox' AND t.state='complete'
             AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)
@@ -76,7 +76,7 @@ pub fn from_watch(db: &Connection, key: &str, project: i64, v: &Value) -> Result
             .query_map([project], |r| {
                 Ok(
                     json!({"source":r.get::<_,i64>(0)?,"provider":r.get::<_,String>(1)?,
-            "query":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?}),
+            "query":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?,"page":r.get::<_,i64>(4)?}),
                 )
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -116,6 +116,7 @@ pub struct Job {
     device: String,
     provider: String,
     address: String,
+    page: i64,
 }
 
 impl Job {
@@ -132,8 +133,8 @@ impl Job {
 pub fn authorize(db: &Connection, room: i64, project: i64, device: &str, v: &Value) -> Result<Job> {
     let tx = immediate(db)?;
     let id = v["id"].as_i64().context("id")?;
-    let (owner, turn, watch, provider, term, address) = tx.query_row(
-        "SELECT room,turn,origin='watch',provider,term,address
+    let (owner, turn, watch, provider, term, address, page) = tx.query_row(
+        "SELECT room,turn,origin='watch',provider,term,address,page
         FROM public_checks WHERE id=?1 AND project=?2 AND (room=?3 OR (?3=0 AND origin='watch'))
         AND token=?4 AND state='pending'",
         params![id, project, room, text(v, "token", 64)?],
@@ -145,13 +146,14 @@ pub fn authorize(db: &Connection, room: i64, project: i64, device: &str, v: &Val
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
                 r.get::<_, String>(5)?,
+                r.get(6)?,
             ))
         },
     )?;
     ensure!(
         v["action"] == "allow"
             && v["address"] == address
-            && address == gateway::address(&provider, &term)?,
+            && address == gateway::page_address(&provider, &term, page)?,
         "request changed"
     );
     let job = Job {
@@ -163,6 +165,7 @@ pub fn authorize(db: &Connection, room: i64, project: i64, device: &str, v: &Val
         device: device.into(),
         provider,
         address,
+        page,
     };
     // An unrelated new message also advances the subscription revision.
     // A fresh, explicit approval may bind the identical pending request to
@@ -201,7 +204,10 @@ pub fn run(db: &Connection, job: Job, fetch: impl FnOnce(&str) -> Result<Value>)
     }
     tx.commit()?;
     // No DB handle, model key, reason, conversation or owner reaches the HTTP adapter.
-    let result = fetch(&job.address).and_then(|data| gateway::sources(&job.provider, &data));
+    let result = fetch(&job.address).and_then(|data| {
+        let more = gateway::has_more(&job.provider, job.page, &data);
+        gateway::sources(&job.provider, &data).map(|sources| (sources, more))
+    });
     let tx = immediate(db)?;
     let state = if !job.allowed(&tx)? {
         "late"
@@ -210,9 +216,10 @@ pub fn run(db: &Connection, job: Job, fetch: impl FnOnce(&str) -> Result<Value>)
     } else {
         "failed"
     };
-    let body = result.ok().map(|v| json!(v).to_string());
-    let changed=tx.execute("UPDATE public_checks SET state=?,receipt=unixepoch(),response=? WHERE id=? AND state='sent'",
-         params![state,body,job.id])?;
+    let more = state == "done" && result.as_ref().is_ok_and(|(_, more)| *more);
+    let body = result.ok().map(|(v, _)| json!(v).to_string());
+    let changed=tx.execute("UPDATE public_checks SET state=?,receipt=unixepoch(),response=?,more=? WHERE id=? AND state='sent'",
+         params![state,body,more,job.id])?;
     if changed > 0 && state == "done" && job.watch {
         // A new fact can wake a prior review once. It cannot change the quota
         // policy, resurrect a previously delivered item or itself re-send a request.

@@ -144,15 +144,19 @@ fn query(v: &Value) -> RouteCard {
         "wiki" => "中文维基",
         _ => "SearXNG，可能转交其他搜索服务",
     };
+    let page = n(&v["page"]).max(1);
     let mut lines = vec![line(target, t(&v["address"]))];
     if state == "done" {
         if let Some(list) = v["sources"].as_array() {
             lines.push(if list.is_empty() {
-                line("没有可用结果", "这次没有查到足够的公开信息。")
+                line(
+                    "本页没有可用结果",
+                    "这次只检查了这一页的前五项，可以换个关键词再试。",
+                )
             } else {
                 line(
                     "索引摘要",
-                    "内容有待核实。可以复制链接查看原文，或回到对话继续比较。",
+                    "每页只检查前五项。摘要有待核实，可以复制链接查看原文，或回到对话继续比较。",
                 )
             });
             for hit in list {
@@ -179,7 +183,14 @@ fn query(v: &Value) -> RouteCard {
         id: n(&v["id"]),
         order: n(&v["order"]),
         pending: state == "pending",
-        header: format!("{} · {} · {}", via, t(&v["recorded"]), status).into(),
+        can_next: state == "done" && v["can_next"] == true && v["late"] != true,
+        header: format!(
+            "{} · {} · 第 {page} 页 · {}",
+            via,
+            t(&v["recorded"]),
+            status
+        )
+        .into(),
         title: t(&v["term"]).into(),
         summary: t(&v["reason"]).into(),
         token: t(&v["token"]).into(),
@@ -252,8 +263,12 @@ pub fn receive(ui: &Chat, v: &Value) {
             .map(|v| annotate(v, query(v))),
     );
     items.sort_by_key(|r| std::cmp::Reverse(r.order));
-    let focus = if items.iter().any(|r| r.order == p.focus) {
-        p.focus
+    let requested = v["focus"]
+        .as_i64()
+        .map(|_| n(&v["focus"]))
+        .unwrap_or(p.focus);
+    let focus = if items.iter().any(|r| r.order == requested) {
+        requested
     } else {
         0
     };
@@ -402,9 +417,9 @@ pub fn install(ui: &Chat) {
                     p.cursor,
                 );
             }
-            "allow" | "dismiss" | "prefer" if current() => {
+            "allow" | "dismiss" | "prefer" | "next_query" if current() => {
                 if let Some(r) = p.records.iter().find(|r| r.order == order) {
-                    if r.late && action == "allow" {
+                    if (r.late && action == "allow") || (action == "next_query" && !r.can_next) {
                         return;
                     }
                     request(
@@ -425,6 +440,17 @@ pub fn install(ui: &Chat) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn continuation_only_offered_on_a_current_receipt() {
+        let mut v = json!({"state":"done","can_next":true,"page":2});
+        assert!(query(&v).can_next);
+        assert!(query(&v).header.contains("第 2 页"));
+        v["late"] = json!(true);
+        assert!(!query(&v).can_next);
+        v["late"] = json!(false);
+        v["state"] = json!("pending");
+        assert!(!query(&v).can_next);
+    }
     #[test]
     fn late_queries_keep_the_withdrawal_button_and_explain_the_change() {
         let v = json!({"state":"pending","late":true,"reason":"有用","warning":"仅供回顾"});

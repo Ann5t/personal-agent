@@ -860,3 +860,228 @@ fn long_passages_keep_their_entire_printed_locator_and_seen_items_leave_the_pair
     assert_eq!(attempts[0]["through"], end);
     Ok(())
 }
+
+#[test]
+fn next_search_page_requires_a_new_preview_and_approval() -> Result<()> {
+    let (_root, s, turn) = case()?;
+    let db = &s.db;
+    let args = json!({"action":"suggest","provider":"github","query":"optics simulation","reason":"选择工具"});
+    call(db, 1, turn, &args)?;
+    s.finish(turn, "等确认", "complete")?;
+    let mut first = page(db, 1, 0, 0)?["checks"][0].clone();
+    first["action"] = json!("allow");
+    let job = authorize(db, 1, 0, "desk", &first)?;
+    let mut worker = Worker::default();
+    first["project"] = json!(0);
+    first["action"] = json!("next_query");
+    assert_eq!(command(&mut worker, db, 1, 0, "desk", &first)["ok"], false);
+    run(db, job, |_| {
+        Ok(
+            json!({"total_count":6,"items":vec![json!({"full_name":"abc/d","html_url":"https://github.com/abc/d"});5]}),
+        )
+    })?;
+    let shown = page(db, 1, 0, 0)?;
+    assert_eq!(shown["checks"][0]["can_next"], true, "{shown}");
+    let mut wrong = first.clone();
+    wrong["token"] = json!("other");
+    assert_eq!(command(&mut worker, db, 1, 0, "desk", &wrong)["ok"], false);
+    wrong = first.clone();
+    wrong["address"] = json!("https://api.github.com/search/repositories?q=not+approved");
+    assert_eq!(command(&mut worker, db, 1, 0, "phone", &wrong)["ok"], false);
+    wrong = first.clone();
+    wrong["room"] = json!(2);
+    assert_eq!(command(&mut worker, db, 2, 0, "desk", &wrong)["ok"], false);
+    let shown = command(&mut worker, db, 1, 0, "desk", &first);
+    assert_eq!(shown["ok"], true, "{shown}");
+    assert_eq!(shown["checks"][1]["can_next"], false);
+    let mut next = shown["checks"][0].clone();
+    assert_eq!(next["state"], "pending");
+    assert_eq!(next["page"], 2);
+    assert_eq!(next["order"], shown["focus"]);
+    let url = "https://api.github.com/search/repositories?q=optics+simulation&per_page=5&page=2";
+    assert_eq!(next["address"], url);
+    assert_ne!(next["token"], first["token"]);
+    assert_eq!(command(&mut worker, db, 1, 0, "phone", &first)["ok"], false);
+    assert!(!worker.busy());
+    next["action"] = json!("allow");
+    let mut reused = next.clone();
+    reused["token"] = first["token"].clone();
+    assert!(authorize(db, 1, 0, "desk", &reused).is_err());
+    reused = next.clone();
+    reused["address"] = first["address"].clone();
+    assert!(authorize(db, 1, 0, "desk", &reused).is_err());
+    let job = authorize(db, 1, 0, "phone", &next)?;
+    assert!(authorize(db, 1, 0, "desk", &next).is_err());
+    let mut calls = vec![];
+    run(db, job, |actual| {
+        calls.push(actual.to_string());
+        Ok(
+            json!({"total_count":6,"items":[{"full_name":"ef/f","html_url":"https://github.com/ef/f"}]}),
+        )
+    })?;
+    assert_eq!(calls, [url]);
+    let shown = page(db, 1, 0, 0)?;
+    assert_eq!(shown["checks"].as_array().unwrap().len(), 2);
+    assert_eq!(shown["checks"][0]["sources"][0]["title"], "ef/f");
+    assert_eq!(shown["checks"][0]["can_next"], false);
+    assert_eq!(shown["checks"][1]["sources"][0]["title"], "abc/d");
+    Ok(())
+}
+
+#[test]
+fn a_page_is_a_numeric_local_choice_only() -> Result<()> {
+    assert_eq!(
+        gateway::page_address("github", "paper & page=99", 2)?,
+        "https://api.github.com/search/repositories?q=paper+%26+page%3D99&per_page=5&page=2"
+    );
+    assert_eq!(
+        gateway::page_address("crossref", "test", 3)?,
+        "https://api.crossref.org/works?query=test&rows=5&offset=10"
+    );
+    assert_eq!(
+        gateway::page_address("wiki", "x", 2)?,
+        "https://zh.wikipedia.org/w/api.php?action=query&list=search&srsearch=x&srlimit=5&format=json&sroffset=5"
+    );
+    assert!(gateway::page_address("github", "demo", 201).is_err());
+    assert!(gateway::page_address("wiki", "demo", 0).is_err());
+    assert!(!gateway::has_more(
+        "github",
+        200,
+        &json!({"total_count":400000})
+    ));
+    assert!(gateway::has_more(
+        "crossref",
+        1,
+        &json!({"message":{"total-results":6}})
+    ));
+    assert!(!gateway::has_more(
+        "crossref",
+        2,
+        &json!({"message":{"total-results":10}})
+    ));
+    assert!(!gateway::has_more(
+        "wiki",
+        1,
+        &json!({"continue":{"sroffset":"https://invalid.test"}})
+    ));
+    assert!(!gateway::has_more(
+        "wiki",
+        1,
+        &json!({"continue":{"sroffset":35}})
+    ));
+    assert!(gateway::has_more(
+        "wiki",
+        1,
+        &json!({"continue":{"sroffset":5}})
+    ));
+    Ok(())
+}
+
+#[test]
+fn older_public_query_receipts_keep_their_identity_and_do_not_replay() -> Result<()> {
+    let (root, s, turn) = case()?;
+    let original = call(
+        &s.db,
+        1,
+        turn,
+        &json!({"action":"suggest","provider":"wiki","query":"optics","reason":"查原理"}),
+    )?;
+    s.finish(turn, "请先预览", "complete")?;
+    let id = original["id"].as_i64().unwrap();
+    let mut preview = page(&s.db, 1, 0, 0)?["checks"][0].clone();
+    preview["action"] = json!("allow");
+    run(&s.db, authorize(&s.db, 1, 0, "desk", &preview)?, |_| {
+        Ok(json!({"query":{"search":[{"pageid":12,"title":"原理"}]}}))
+    })?;
+    // Simulate the draft schema, including a deleted id and pre-existing triggers on other tables.
+    s.db.execute_batch("CREATE TEMP TABLE saved AS SELECT id,project,room,turn,origin,scope,provider,term,address,reason,token,state,created,decided,device,sent,receipt,response FROM public_checks;
+        DROP TABLE public_checks;
+        CREATE TABLE IF NOT EXISTS public_checks(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, project INTEGER NOT NULL,room INTEGER NOT NULL,
+ turn INTEGER NOT NULL,origin TEXT NOT NULL,scope INTEGER NOT NULL,
+ provider TEXT NOT NULL,term TEXT NOT NULL,address TEXT NOT NULL,reason TEXT NOT NULL,
+ token TEXT NOT NULL UNIQUE,state TEXT NOT NULL DEFAULT 'pending',
+ created INTEGER NOT NULL DEFAULT(unixepoch()),decided INTEGER,device TEXT,sent INTEGER,
+ receipt INTEGER,response TEXT,
+ UNIQUE(turn,origin,provider,term));
+        INSERT INTO public_checks SELECT * FROM saved;
+        UPDATE sqlite_sequence SET seq=101 WHERE name='public_checks';")?;
+    drop(s);
+    for _ in 0..2 {
+        let s = Store::open(root.path())?;
+        let db = &s.db;
+        let list = page(db, 1, 0, 0)?;
+        assert_eq!(list["checks"].as_array().unwrap().len(), 1);
+        let old = &list["checks"][0];
+        assert_eq!(old["id"], id);
+        assert_eq!(old["token"], preview["token"]);
+        assert_eq!(old["sources"][0]["title"], "原理");
+        assert_eq!(old["page"], 1);
+        assert_eq!(old["can_next"], false);
+        assert!(authorize(db, 1, 0, "phone", &preview).is_err());
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM history_events WHERE kind IN ('query','lookup') AND ref=?",
+                [id],
+                |r| r.get::<_, i64>(0)
+            )?,
+            2
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT seq FROM sqlite_sequence WHERE name='public_checks'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            101
+        );
+        assert_eq!(
+            db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))?,
+            "ok"
+        );
+    }
+    let mut s = Store::open(root.path())?;
+    let second = s.begin("private-room", "查另一件事")?;
+    let row = call(
+        &s.db,
+        1,
+        second,
+        &json!({"action":"suggest","provider":"wiki","query":"another","reason":"比较"}),
+    )?;
+    assert_eq!(row["id"], 102);
+    Ok(())
+}
+
+#[test]
+fn revocation_stops_approved_continuations_and_repeated_receipts() -> Result<()> {
+    let (_root, s, turn) = case()?;
+    let db = &s.db;
+    let args = json!({"action":"suggest","provider":"crossref","query":"test","reason":"比较"});
+    call(db, 1, turn, &args)?;
+    s.finish(turn, "等确认", "complete")?;
+    let mut request = page(db, 1, 0, 0)?["checks"][0].clone();
+    request["action"] = json!("allow");
+    run(db, authorize(db, 1, 0, "desk", &request)?, |_| {
+        Ok(json!({"message":{"total-results":11,"items":[]}}))
+    })?;
+    request["action"] = json!("next_query");
+    request["project"] = json!(0);
+    let mut worker = Worker::default();
+    let mut next = command(&mut worker, db, 1, 0, "desk", &request)["checks"][0].clone();
+    assert_eq!(
+        next["address"],
+        "https://api.crossref.org/works?query=test&rows=5&offset=5"
+    );
+    next["action"] = json!("allow");
+    let job = authorize(db, 1, 0, "desk", &next)?;
+    db.execute("UPDATE devices SET revoked=1 WHERE id='desk'", [])?;
+    run(db, job, |_| panic!("revoked"))?;
+    assert_eq!(page(db, 1, 0, 0)?["checks"][0]["state"], "withdrawn");
+    assert!(authorize(db, 1, 0, "phone", &next).is_err());
+    assert_eq!(
+        command(&mut worker, db, 1, 0, "phone", &request)["ok"],
+        false
+    );
+    assert_eq!(page(db, 1, 0, 0)?["checks"].as_array().unwrap().len(), 2);
+    Ok(())
+}

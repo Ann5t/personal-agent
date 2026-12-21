@@ -1,0 +1,10 @@
+CREATE TABLE IF NOT EXISTS public_checks(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, project INTEGER NOT NULL,room INTEGER NOT NULL,
+ turn INTEGER NOT NULL,origin TEXT NOT NULL,scope INTEGER NOT NULL,
+ provider TEXT NOT NULL,term TEXT NOT NULL,address TEXT NOT NULL,reason TEXT NOT NULL,
+ token TEXT NOT NULL UNIQUE,state TEXT NOT NULL DEFAULT 'pending',
+ created INTEGER NOT NULL DEFAULT(unixepoch()),decided INTEGER,device TEXT,sent INTEGER,
+ receipt INTEGER,response TEXT,
+ page INTEGER NOT NULL DEFAULT 1 CHECK(page>=1),
+ more INTEGER NOT NULL DEFAULT 0,
+ UNIQUE(turn,origin,provider,term,page));
