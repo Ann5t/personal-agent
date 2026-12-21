@@ -13,7 +13,7 @@ node tools/preview/verify.mjs download 0.18.0-preview.1
 
 脚本用[仓库公钥](../release-key.txt)检查清单签名、各文件的 SHA-256 和 Linux 安装包签名。文件缺失、多出或被改动时都会失败。Windows 发布包使用清单验签。Android 还使用 APK 签名。
 
-从 0.17.0-preview.9 起，签名清单包含独立的 `browser-clip.zip`。不装扩展也要保留该文件才能核对全套下载。前 8 个预览版仍按原来的 11 个文件验签。
+签名清单包含独立的 `browser-clip.zip`。即使不装扩展，核对全套下载时也请保留该文件。
 
 ## 从源码构建
 
@@ -50,4 +50,4 @@ pwsh -File tools/preview/android.ps1 -Font NotoSansSC.ttf -Notices THIRD-PARTY.t
 
 [原项目代码和服务端](../../LICENSE)使用 MIT 许可。包含 Slint 的预览客户端按 [GPLv3](../../COPYING) 分发。应用源码、两个 Cargo 锁文件与构建脚本均在本仓库中。同版附件 `personal-agent-0.18.0-preview.1-client-dependencies.zip` 包含客户端锁定的原始 Rust 依赖源码包和字体。第三方许可见附件 `THIRD-PARTY.txt`。
 
-打包脚本 [package.py](package.py) 列出各平台所需文件。打包前会运行 `cargo fmt --all -- --check`，构建机需安装 rustfmt。[sign.mjs](sign.mjs) 仅供持有发布密钥的维护者使用。安装验证脚本 [verify_packages.py](verify_packages.py) 会先验签，再在临时目录测试安装、升级、回退和卸载。
+打包脚本 [package.py](package.py) 列出各平台所需文件。打包前会运行 `cargo fmt --all -- --check`，构建机需安装 rustfmt。[sign.mjs](sign.mjs) 仅供持有发布密钥的维护者使用。安装验证脚本 [verify_packages.py](verify_packages.py) 会先验签，再在临时目录测试桌面安装和卸载、主服务换版隔离、同版备份与恢复。

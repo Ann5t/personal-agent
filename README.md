@@ -12,7 +12,7 @@ Personal Agent 是运行在自己电脑或服务器上的 AI 助手。电脑交�
 2. **装客户端**　[Android 8+ APK](https://github.com/Ann5t/personal-agent/releases/download/v0.18.0-preview.1/personal-agent-0.18.0-preview.1-android.apk)　·　[Windows x64 ZIP](https://github.com/Ann5t/personal-agent/releases/download/v0.18.0-preview.1/personal-agent-0.18.0-preview.1-windows-x64.zip)　·　[Linux x64 安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.18.0-preview.1/personal-agent-0.18.0-preview.1-linux-x64.run)
 3. **[连接第一台设备](docs/独立服务端与直连.md#初次使用)**　手机扫服务端 `pa pair` 显示的二维码。同机电脑打开 `pa invite-file` 生成的邀请文件。
 
-**从旧预览版升级**　先[停服、备份并校验](docs/独立服务端与直连.md#服务端维护)。升级会改变数据库格式，旧主服务无法直接读新库。再[更新各端](docs/独立服务端与直连.md#安装和更新客户端)到同一版本。
+**预览版换版后从空白开始。** [停止原服务](docs/独立服务端与直连.md#服务端维护)，用空目录安装同版的主服务、客户端和执行端，重新登录和配对。新版不读取旧对话、资料、草稿或备份。要留的内容请事先另存。
 
 手机熄屏后提醒可能延迟。[实测范围](docs/日用版交付核对.md)　·　[构建与验签](tools/preview/README.md)
 
