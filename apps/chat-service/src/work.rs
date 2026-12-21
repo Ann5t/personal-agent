@@ -196,7 +196,7 @@ fn change(tx: &Connection, c: &Change<'_>) -> Result<bool> {
     tx.execute(
         "UPDATE work_items SET watching=?1,revision=revision+1,touched=unixepoch(),
         watcher=CASE WHEN NOT ?1 THEN '' WHEN ?2 OR watcher='' THEN ?3 ELSE watcher END,
-        checked=CASE WHEN ?5 THEN coalesce((SELECT basis FROM work_steps WHERE id=?6),source)
+        checked=CASE WHEN ?5 THEN max(coalesce(checked,source),coalesce((SELECT basis FROM work_steps WHERE id=?6),source))
                      WHEN ?1 AND NOT watching THEN NULL ELSE checked END WHERE id=?4",
         params![
             watch,

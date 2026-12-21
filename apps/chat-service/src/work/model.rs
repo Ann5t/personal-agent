@@ -12,14 +12,18 @@ pub(crate) struct Check {
 
 impl Check {
     pub(crate) fn allowed(&self, db: &Connection) -> Result<bool> {
-        let Some(turn)=db.query_row("SELECT source FROM work_allowed WHERE id=? AND attempt=? AND state IN ('running','returning')",
-            [self.id,self.attempt],|r|r.get::<_,i64>(0)).optional()? else{return Ok(false)};
-        crate::changes::check(db, turn, false)
+        let Some((source,basis))=db.query_row(
+            "SELECT source,basis FROM work_allowed WHERE id=? AND attempt=? AND state IN ('running','returning')",
+            [self.id,self.attempt],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,Option<i64>>(1)?))).optional()? else{return Ok(false)};
+        inputs_current(db, source, basis)
     }
     pub(crate) fn dispatch(&self, db: &Connection, size: usize) -> Result<bool> {
         let tx =
             rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
-        ensure!(self.allowed(&tx)?, "revoked");
+        if !self.allowed(&tx)? {
+            tx.commit()?;
+            bail!("revoked");
+        }
         if !budget::issue(&tx, self.id, size, self.spare)? {
             tx.execute("UPDATE work_steps SET state='queued',attempt=attempt+1,reason='等待可用余量' WHERE id=? AND attempt=? AND issued IS NULL",
                 [self.id,self.attempt])?;
@@ -32,7 +36,7 @@ impl Check {
         Ok(true)
     }
     pub(crate) fn finish(self, s: &mut Session, state: &str, answer: &str) -> Result<()> {
-        let tx = s.db.db.unchecked_transaction()?;
+        let tx = crate::store::immediate(&s.db.db)?;
         let Some((item, before, scope)) = tx
             .query_row(
                 "SELECT item,state,scope FROM work_steps
@@ -106,10 +110,8 @@ impl Check {
             params![final_state, reason, output, self.room, origin, self.id],
         )?;
         tx.execute(
-            "UPDATE work_items SET revision=revision+1,checked=coalesce(
-            (SELECT basis FROM work_steps WHERE id=?),source),touched=unixepoch()
-            WHERE id=?",
-            [self.id, item],
+            "UPDATE work_items SET revision=revision+1,touched=unixepoch() WHERE id=?",
+            [item],
         )?;
         tx.commit()?;
         s.updated.push(self.room);
@@ -145,19 +147,40 @@ fn format_result_with_matching_quote(
     Ok(found.then(|| format!("据原文「{quote}」\n\n{result}")))
 }
 
+fn inputs_current(db: &Connection, source: i64, basis: Option<i64>) -> Result<bool> {
+    for turn in [Some(source), basis.filter(|&t| t != source)]
+        .into_iter()
+        .flatten()
+    {
+        if !crate::changes::check(db, turn, false)?
+            || db
+                .prepare_cached("SELECT EXISTS(SELECT 1 FROM change_steps WHERE turn=? AND late)")?
+                .query_row([turn], |r| r.get::<_, bool>(0))?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 // Only new evidence from this finding can schedule another check. Reading,
 // asking about progress or an unrelated project change does not qualify.
 fn schedule(db: &Connection) -> Result<()> {
     let candidate = db
         .query_row(
-            "SELECT w.id,w.watcher,w.revision,
-        coalesce((SELECT max(t.seq) FROM turns t JOIN turn_trace u ON u.turn=t.seq
-            WHERE t.room=w.room AND t.prompt!='' AND t.state='complete'
-            AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)),w.source) AS basis
-        FROM work_visible w JOIN follows f ON f.project=w.project AND f.allowed=1
-        JOIN discoveries d ON d.initial=w.source JOIN devices h ON h.id=w.watcher AND h.revoked=0
-        WHERE w.watching AND NOT EXISTS(SELECT 1 FROM work_steps WHERE item=w.id AND ended IS NULL)
-        AND (w.checked IS NULL OR w.checked<basis) ORDER BY w.touched,w.id LIMIT 1",
+            "WITH latest AS (
+          SELECT w.id,w.watcher,w.revision,w.checked,w.source,w.touched,
+            coalesce((SELECT max(t.seq) FROM turns t JOIN turn_trace u ON u.turn=t.seq
+                JOIN follows access ON access.project=r.project AND access.allowed=1
+                WHERE t.room=w.room AND t.prompt!='' AND t.state='complete'
+                AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)),w.source) AS basis
+          FROM work_visible w JOIN follows f ON f.project=w.project AND f.allowed=1
+          JOIN discoveries d ON d.initial=w.source JOIN devices h ON h.id=w.watcher AND h.revoked=0
+          JOIN rooms r ON r.id=w.room
+          WHERE w.watching AND NOT EXISTS(SELECT 1 FROM work_steps WHERE item=w.id AND ended IS NULL))
+         SELECT id,watcher,revision,basis FROM latest l WHERE (checked IS NULL OR checked<basis)
+          AND NOT EXISTS (SELECT 1 FROM work_blocked x WHERE x.turn IN (l.source,l.basis))
+         ORDER BY touched,id LIMIT 1",
             [],
             |r| {
                 Ok((
@@ -188,22 +211,12 @@ impl Session {
             self.next_idle_check = Instant::now() + Duration::from_secs(5);
             schedule(db)?;
         }
-        let candidate=db.prepare_cached("SELECT a.id,a.device,a.room,a.scope,a.attempt+1,substr(t.reply,1,20000),
-            a.mode='spare',substr(t.prompt,1,8000),substr(b.prompt,1,8000),substr(b.reply,1,20000)
-            FROM work_allowed a JOIN turns t ON a.source=t.seq LEFT JOIN turns b ON b.seq=a.basis AND b.seq!=t.seq
-            WHERE (a.mode='normal' OR ?) AND a.state='queued'
-              AND NOT EXISTS(SELECT 1 FROM change_holds h WHERE h.turn=a.source AND h.level!='uncertain')
-              AND NOT EXISTS(SELECT 1 FROM change_steps m WHERE m.turn=a.source AND m.stale)
-            ORDER BY a.mode,a.attempt,a.id LIMIT 1")?.query_row([idle],
-            |r|Ok((Check{id:r.get(0)?,device:r.get(1)?,room:r.get(2)?,attempt:r.get(4)?,spare:r.get(6)?},
-                r.get::<_,String>(3)?,r.get::<_,String>(5)?,r.get::<_,String>(7)?,r.get::<_,Option<String>>(8)?,r.get::<_,Option<String>>(9)?))).optional()?;
-        let Some((check, scope, source, question, more, reply)) = candidate else {
+        let Some((check, input)) = candidate(db, idle, &mut self.review_after, |size| {
+            budget::check_ready(db, size)
+        })?
+        else {
             return Ok(());
         };
-        let input = json!({"request":scope,"reference":source,"question":question,"update":more,"answer":reply}).to_string();
-        if check.spare && !budget::check_ready(db, input.len())? {
-            return Ok(());
-        }
         if db.execute(
             "UPDATE work_steps SET state='running',attempt=attempt+1 WHERE id=? AND state='queued'
              AND id IN (SELECT id FROM work_allowed)",
@@ -216,3 +229,54 @@ impl Session {
         self.start_check(check, input, work)
     }
 }
+
+// Round-robin only the spare queue. Keep each service tick small and leave
+// oversized inputs waiting for better evidence instead of opening a thread.
+fn candidate(
+    db: &Connection,
+    idle: bool,
+    after: &mut i64,
+    ready: impl Fn(usize) -> Result<bool>,
+) -> Result<Option<(Check, String)>> {
+    let mut steps = db.prepare_cached(
+        "SELECT a.id,a.device,a.room,a.scope,a.attempt+1,a.mode='spare',a.source,a.basis
+        FROM work_allowed a WHERE (a.mode='normal' OR ?1) AND a.state='queued'
+        AND NOT EXISTS(SELECT 1 FROM work_blocked h WHERE h.turn IN (a.source,a.basis))
+        ORDER BY a.mode, CASE WHEN a.mode='normal' THEN a.attempt ELSE a.id<=?2 END, a.id LIMIT 12",
+    )?;
+    // Close the read cursor before checking changes, which may append alerts.
+    let candidates = steps
+        .query_map(params![idle, *after], |r| {
+            Ok((
+                Check {
+                    id: r.get(0)?,
+                    device: r.get(1)?,
+                    room: r.get(2)?,
+                    attempt: r.get(4)?,
+                    spare: r.get(5)?,
+                },
+                r.get::<_, i64>(6)?,
+                r.get::<_, Option<i64>>(7)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (check, source, basis, scope) in candidates {
+        if check.spare {
+            *after = check.id;
+        }
+        let input=db.prepare_cached(
+            "SELECT substr(t.reply,1,20000),substr(t.prompt,1,8000),substr(b.prompt,1,8000),substr(b.reply,1,20000)
+             FROM turns t LEFT JOIN turns b ON b.seq=?2 AND b.seq!=t.seq WHERE t.seq=?1")?
+            .query_row(params![source,basis], |r|Ok(json!({"request":scope,
+                "reference":r.get::<_,String>(0)?,"question":r.get::<_,String>(1)?,
+                "update":r.get::<_,Option<String>>(2)?,"answer":r.get::<_,Option<String>>(3)?}).to_string()))?;
+        if (!check.spare || ready(input.len())?) && inputs_current(db, source, basis)? {
+            return Ok(Some((check, input)));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests;

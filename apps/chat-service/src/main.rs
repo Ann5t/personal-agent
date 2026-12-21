@@ -102,6 +102,7 @@ fn capabilities() -> Value {
 struct Session {
     budget: budget::Monitor,
     next_idle_check: Instant,
+    review_after: i64,
     listener: Option<std::net::SocketAddr>,
     push: Option<push::Channel>,
     runs: execution::Pool,
@@ -149,6 +150,7 @@ impl Session {
         Self {
             budget: budget::Monitor::default(),
             next_idle_check: Instant::now(),
+            review_after: 0,
             listener: None,
             push: None,
             runs: execution::Pool::default(),

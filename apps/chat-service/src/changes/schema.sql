@@ -47,11 +47,13 @@ CREATE TRIGGER IF NOT EXISTS changes_returned AFTER UPDATE OF late ON change_ste
 END;
 CREATE VIEW IF NOT EXISTS changes_latest AS
  SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='change_stream'),0) AS revision;
-CREATE VIEW IF NOT EXISTS change_targets AS
+DROP VIEW IF EXISTS change_targets;
+CREATE VIEW change_targets AS
  SELECT seq AS turn FROM turns WHERE state='running'
  UNION SELECT turn FROM experiments WHERE state IN ('proposal','queued','running','paused') AND turn>0
  UNION SELECT source FROM work_items w WHERE EXISTS(SELECT 1 FROM work_steps s
-   WHERE s.item=w.id AND s.state IN ('queued','running','waiting'));
+   WHERE s.item=w.id AND s.state IN ('queued','running','waiting'))
+ UNION SELECT basis FROM work_steps WHERE ended IS NULL AND basis IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS changes_new_turn AFTER INSERT ON turns WHEN NEW.state='running' BEGIN
  INSERT INTO change_stream(project,room,source,kind)
    SELECT project,id,NEW.seq,'message' FROM rooms WHERE id=NEW.room AND NEW.prompt!='';
@@ -127,10 +129,15 @@ CREATE TRIGGER IF NOT EXISTS changes_unreview AFTER DELETE ON history_reviews BE
  DELETE FROM change_stream WHERE kind='review' AND ref=OLD.id;
 END;
 -- A manual assignment can concern an older finding without a chat model turn.
-CREATE TRIGGER IF NOT EXISTS changes_work AFTER INSERT ON work_steps BEGIN
+DROP TRIGGER IF EXISTS changes_work;
+CREATE TRIGGER changes_work AFTER INSERT ON work_steps BEGIN
  INSERT INTO change_steps(turn,project,room,opened,checked,seen)
   SELECT w.source,r.project,r.id,c.revision,c.revision,c.revision FROM work_items w
   JOIN rooms r ON r.id=w.room,changes_latest c WHERE w.id=NEW.item
+  ON CONFLICT DO NOTHING;
+ INSERT INTO change_steps(turn,project,room,opened,checked,seen)
+  SELECT t.seq,r.project,r.id,c.revision,c.revision,c.revision
+  FROM turns t JOIN rooms r ON r.id=t.room,changes_latest c WHERE t.seq=NEW.basis
   ON CONFLICT DO NOTHING;
 END;
 -- Older packages had no change cursor. Rebuild from the current scope,
