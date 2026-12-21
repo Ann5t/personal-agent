@@ -61,30 +61,32 @@ pub(super) fn decisions(
            AND (n.kind!='proposal' OR json_valid(e.plan))
          ORDER BY 7 DESC,r.id DESC LIMIT 48")?;
     let mut rows = stmt.query(params![room, turn, local])?;
+    let prompt_terms = std::cell::LazyCell::new(|| terms(prompt));
+    let continuing = std::cell::LazyCell::new(|| {
+        [
+            "继续",
+            "之前",
+            "接着",
+            "原来",
+            "上次",
+            "决定",
+            "先前",
+            "刚才",
+            "更正",
+            "后面",
+            "原方案",
+        ]
+        .iter()
+        .any(|marker| prompt.contains(marker))
+    });
     let mut matches = vec![];
     while let Some(r) = rows.next()? {
         let related = r.get::<_, bool>(6)?;
         let from = r.get::<_, String>(7)?;
         let body = r.get::<_, Option<String>>(9)?.unwrap_or_default();
-        let exact = overlaps(prompt, &from) || overlaps(prompt, &body);
-        if !related
-            && !exact
-            && ![
-                "继续",
-                "之前",
-                "接着",
-                "原来",
-                "上次",
-                "决定",
-                "先前",
-                "刚才",
-                "更正",
-                "后面",
-                "原方案",
-            ]
-            .iter()
-            .any(|marker| prompt.contains(marker))
-        {
+        let exact =
+            !prompt_terms.is_disjoint(&terms(&from)) || !prompt_terms.is_disjoint(&terms(&body));
+        if !related && !exact && !*continuing {
             continue;
         }
         matches.push((

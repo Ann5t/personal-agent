@@ -40,6 +40,25 @@ pub(crate) fn excluded(db: &Connection, room: i64) -> Result<Vec<i64>> {
     Ok(out)
 }
 
+pub(crate) fn excludes_asset(db: &Connection, room: i64, asset: i64) -> Result<bool> {
+    let name = db
+        .prepare_cached(
+            "SELECT a.name FROM assets a JOIN rooms r ON r.project=a.project
+         WHERE r.id=?1 AND a.id=?2 AND a.room IS NULL AND a.kind!='loading'
+         AND EXISTS(SELECT 1 FROM material_pins WHERE room=?1)",
+        )?
+        .query_row([room, asset], |r| r.get::<_, String>(0))
+        .optional()?;
+    let Some(name) = name else {
+        return Ok(false);
+    };
+    Ok(db
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM material_pins WHERE room=?1 AND family=?2 AND asset!=?3)",
+        )?
+        .query_row(params![room, family(&name), asset], |r| r.get(0))?)
+}
+
 pub(super) fn schema(db: &Connection) -> Result<()> {
     let legacy = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('material_pins')

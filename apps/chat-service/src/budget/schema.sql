@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS quota_calls(
  bytes INTEGER NOT NULL,state TEXT NOT NULL,account TEXT NOT NULL,opened INTEGER NOT NULL,
  closed INTEGER,isolated INTEGER NOT NULL DEFAULT 1,usage TEXT);
 CREATE INDEX IF NOT EXISTS quota_live ON quota_calls(account,state);
+CREATE INDEX IF NOT EXISTS quota_sent_mode ON quota_calls(mode) WHERE state='sent';
+CREATE INDEX IF NOT EXISTS quota_unsettled ON quota_calls(account,ticket) WHERE state!='settled';
 CREATE INDEX IF NOT EXISTS quota_receipts ON quota_calls(owner,state);
 CREATE TABLE IF NOT EXISTS quota_holds(
  ticket TEXT NOT NULL,bucket TEXT NOT NULL,label TEXT NOT NULL,length INTEGER NOT NULL,

@@ -350,3 +350,34 @@ fn name_based_pins_migrate_once_and_missing_names_stay_unavailable() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn one_input_and_the_catalog_observe_the_same_pins() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut s = Store::open(dir.path())?;
+    s.project_select(-1, "试卷")?;
+    let current = put(&s, "第一章.txt", "第一版", true)?;
+    let later = put(&s, "第一章.txt", "修订版", true)?;
+    let second = put(&s, "第二章.txt", "另一讲", true)?;
+    let local = put(&s, "第一章.txt", "本次附件", false)?;
+    let t = s.begin("tablet", "请只看锁定的原文")?;
+    s.finish(t, "", "complete")?;
+    let room = s.active;
+    let verify = |s: &Store, selected: &[i64]| -> Result<()> {
+        let all = excluded(&s.db, room)?;
+        for asset in [current, later, second, local] {
+            assert_eq!(all.contains(&asset), selected.contains(&asset));
+            assert_eq!(excludes_asset(&s.db, room, asset)?, all.contains(&asset));
+        }
+        Ok(())
+    };
+    verify(&s, &[])?;
+    assert!(s.pin_material(room, current, stamp(&s, current), true)?);
+    verify(&s, &[later])?;
+    s.discard(current)?;
+    verify(&s, &[later])?;
+    assert_eq!(missing(&s.db, room)?, Some(current));
+    assert!(s.pin_material(room, current, 0, false)?);
+    verify(&s, &[])?;
+    Ok(())
+}

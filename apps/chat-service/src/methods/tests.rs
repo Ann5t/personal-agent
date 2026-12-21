@@ -237,3 +237,46 @@ fn project_hints_require_matched_holdouts_real_feedback_and_the_exact_review() -
     assert!(choose(&s, "broaden", 4, second).is_err());
     Ok(())
 }
+
+#[test]
+fn a_later_page_is_not_marked_as_read_and_remains_available_for_ranking() -> Result<()> {
+    let (_dir, mut s, original) = sample()?;
+    let mut ids = vec![original];
+    for i in 1..=14 {
+        let t = s.begin("local", "第一次装还不知道怎么开通知。")?;
+        let mut v = definition();
+        v["name"] = json!(format!("测试方法 {i}"));
+        v["signals"] = json!(["场景标记", "测试标记"]);
+        ids.push(call(&s.db, 1, t, &v)?["id"].as_i64().unwrap());
+        s.finish(t, "待验", "complete")?;
+    }
+    let t = s.begin("local", "列出可查看的做法")?;
+    let first = call(&s.db, 1, t, &json!({"action":"list"}))?;
+    assert_eq!(first["methods"].as_array().unwrap().len(), 12);
+    assert_eq!(first["next"], ids[3]);
+    assert_eq!(
+        s.db.query_row("SELECT count(*) FROM method_turns WHERE turn=?", [t], |r| r
+            .get::<_, i64>(0))?,
+        12
+    );
+    let page = call(
+        &s.db,
+        1,
+        t,
+        &json!({"action":"list","cursor":first["next"]}),
+    )?;
+    assert!(page["next"].is_null());
+    let seen: Vec<_> = first["methods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(page["methods"].as_array().unwrap())
+        .map(|r| r["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(seen, ids.into_iter().rev().collect::<Vec<_>>());
+    s.finish(t, "已列出", "complete")?;
+    let query = s.begin("local", "收不到通知")?;
+    let hint = index(&s.db, 1, query, "收不到通知")?.unwrap();
+    assert!(hint.to_string().contains("首次使用通知"));
+    Ok(())
+}

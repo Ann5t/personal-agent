@@ -345,7 +345,26 @@ impl Session {
         let executors = self.runs.workers.targets(&self.db.db)?;
         let allowance = budget::details(&self.db.db)?;
         let changed_graph = history_graph::invalidations(&self.db.db)?;
-        self.notify(json!({"event":"index","history_changes":changed_graph,"routes":routes::summary(&self.db.db,self.db.active,self.db.project)?,"change_status":changes::status(&self.db.db,self.db.active)?,"capabilities":capabilities(),"budget":allowance,"executors":executors,"host":execution::remote::inventory::host(&self.db.db)?,"local_compute":execution::available(),"local_tools":execution::bench::labels(&execution::bench::advertised()),"passive":passive,"projects":projects,"follows":follows,"background_errors":errors,"background_retries":retries,"can_follow":std::env::var_os("PA_DISCOVERY_WORKER").is_some(),"news":news,"rooms":rooms,"active":self.db.active,"project":self.db.project}))
+        let routes = routes::summary(&self.db.db, self.db.active, self.db.project)?;
+        let change_status = changes::status(&self.db.db, self.db.active)?;
+        let (host, local_tools) = execution::remote::inventory::host_with_labels(&self.db.db)?;
+        self.notify(json!({
+            "event":"index","history_changes":changed_graph,"routes":routes,"change_status":change_status,
+            "capabilities":capabilities(),"budget":allowance,"executors":executors,"host":host,
+            "local_compute":execution::available(),"local_tools":local_tools,"passive":passive,
+            "projects":projects,"follows":follows,"background_errors":errors,"background_retries":retries,
+            "can_follow":std::env::var_os("PA_DISCOVERY_WORKER").is_some(),"news":news,
+            "rooms":rooms,"active":self.db.active,"project":self.db.project
+        }))
+    }
+
+    fn executor_message(&self) -> Result<Value> {
+        let executors = self.runs.workers.targets(&self.db.db)?;
+        let (host, local_tools) = execution::remote::inventory::host_with_labels(&self.db.db)?;
+        Ok(
+            json!({"event":"executors","executors":executors,"host":host,
+                  "local_compute":execution::available(),"local_tools":local_tools}),
+        )
     }
     fn history(&mut self, ready: bool) -> Result<()> {
         self.history_for(ready, None, None)
@@ -516,10 +535,7 @@ impl Session {
                 self.refresh_peers()?;
                 // A heartbeat or a busy indicator does not change reading
                 // position, material lists, or transcript contents.
-                let line =
-                    json!({"event":"executors","executors":self.runs.workers.targets(&self.db.db)?,
-                    "host":execution::remote::inventory::host(&self.db.db)?,"local_compute":execution::available(),"local_tools":execution::bench::labels(&execution::bench::advertised())})
-                    .to_string();
+                let line = self.executor_message()?.to_string();
                 for view in self.views.values_mut().filter(|v| !v.device.is_empty()) {
                     view.deliver(line.clone());
                 }
@@ -958,9 +974,8 @@ impl Session {
             }
             "close_result" => self.views.get_mut(&client).unwrap().result = None,
             "executors" => {
-                self.notify(json!({"event":"executors","executors":self.runs.workers.targets(&self.db.db)?,
-                    "host":execution::remote::inventory::host(&self.db.db)?,
-                    "local_compute":execution::available(),"local_tools":execution::bench::labels(&execution::bench::advertised())}))?;
+                let state = self.executor_message()?;
+                self.notify(state)?;
             }
             "peers" => {
                 if self.peer_change(v).is_err() {

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 mod choices;
-pub(crate) use choices::{compare_offer, excluded, missing, suggestions, visible};
+pub(crate) use choices::{compare_offer, excluded, excludes_asset, missing, suggestions, visible};
 
 #[cfg(test)]
 mod tests;

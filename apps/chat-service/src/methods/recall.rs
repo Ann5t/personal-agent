@@ -1,6 +1,20 @@
 use super::*;
 
-fn brief(db: &Connection, turn: i64, room: i64, cursor: i64, limit: i64) -> Result<Vec<Value>> {
+const PAGE_SIZE: usize = 12;
+
+enum Selection {
+    Index,
+    PageBefore(i64),
+    One(i64),
+}
+
+fn brief(db: &Connection, turn: i64, room: i64, selection: Selection) -> Result<Vec<Value>> {
+    // Apply the page size after checking pins and current trial eligibility.
+    let (cursor, sql_limit, visible_limit) = match selection {
+        Selection::Index => (i64::MAX, -1, usize::MAX),
+        Selection::PageBefore(before) => (before, -1, PAGE_SIZE + 1),
+        Selection::One(id) => (id.saturating_add(1), 1, 1),
+    };
     let isolated = crate::changes::isolated(db, turn)?;
     let mut stmt=db.prepare_cached("SELECT id,family,version,turn,revision,active,policy,
         json_extract(body,'$.name'),json_extract(body,'$.when'),json_extract(body,'$.signals'),asset
@@ -8,7 +22,7 @@ fn brief(db: &Connection, turn: i64, room: i64, cursor: i64, limit: i64) -> Resu
         AND (m.room=?1 OR (project>0 AND NOT ?4 AND policy='project' AND active=id))
         ORDER BY id DESC LIMIT ?5")?;
     let excluded = crate::versions::excluded(db, room)?;
-    let mut rows = stmt.query(params![room, turn, cursor, isolated, limit])?;
+    let mut rows = stmt.query(params![room, turn, cursor, isolated, sql_limit])?;
     let mut out = vec![];
     while let Some(r) = rows.next()? {
         let id = r.get::<_, i64>(0)?;
@@ -37,6 +51,9 @@ fn brief(db: &Connection, turn: i64, room: i64, cursor: i64, limit: i64) -> Resu
         out.push(json!({"id":id,"family":r.get::<_,i64>(1)?,"version":r.get::<_,i64>(2)?,
             "source":r.get::<_,i64>(3)?,"revision":r.get::<_,i64>(4)?,"status":status,
             "name":r.get::<_,String>(7)?,"when":r.get::<_,String>(8)?,"signals":serde_json::from_str::<Value>(&r.get::<_,String>(9)?)?}));
+        if out.len() >= visible_limit {
+            break;
+        }
     }
     Ok(out)
 }
@@ -56,7 +73,7 @@ fn mark(db: &Connection, turn: i64, b: &Value, hint: &str) -> Result<()> {
 }
 
 pub fn index(db: &Connection, room: i64, turn: i64, prompt: &str) -> Result<Option<Value>> {
-    let mut cards = brief(db, turn, room, i64::MAX, -1)?;
+    let mut cards = brief(db, turn, room, Selection::Index)?;
     if cards.is_empty() {
         return Ok(None);
     }
@@ -142,9 +159,9 @@ pub fn call(db: &Connection, room: i64, turn: i64, v: &Value) -> Result<Value> {
         }
         "list" => {
             let cursor = v["cursor"].as_i64().filter(|i| *i > 0).unwrap_or(i64::MAX);
-            let mut items = brief(&tx, turn, room, cursor, -1)?;
-            let next = (items.len() > 12).then(|| items[11]["id"].clone());
-            items.truncate(12);
+            let mut items = brief(&tx, turn, room, Selection::PageBefore(cursor))?;
+            let next = (items.len() > PAGE_SIZE).then(|| items[PAGE_SIZE - 1]["id"].clone());
+            items.truncate(PAGE_SIZE);
             for item in &items {
                 mark(&tx, turn, item, "查过索引")?;
             }
@@ -152,7 +169,7 @@ pub fn call(db: &Connection, room: i64, turn: i64, v: &Value) -> Result<Value> {
         }
         "read" | "use" | "skip" | "effect" => {
             let id = v["id"].as_i64().filter(|i| *i > 0).context("id")?;
-            let card = brief(&tx, turn, room, id.saturating_add(1), 1)?
+            let card = brief(&tx, turn, room, Selection::One(id))?
                 .pop()
                 .filter(|c| c["id"] == id)
                 .context("not accessible")?;

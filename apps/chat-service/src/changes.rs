@@ -36,7 +36,7 @@ pub fn isolated(db: &Connection, turn: i64) -> Result<bool> {
 pub fn check_input(db: &Connection, turn: i64, asset: i64) -> Result<()> {
     let room = db.query_row("SELECT room FROM turns WHERE seq=?", [turn], |r| r.get(0))?;
     ensure!(
-        !crate::versions::excluded(db, room)?.contains(&asset),
+        !crate::versions::excludes_asset(db, room, asset)?,
         "chat locked to a different original"
     );
     // A model may have seen a catalog before it actually named an input.

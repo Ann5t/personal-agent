@@ -103,14 +103,9 @@ pub(super) fn impact(task: &str, message: &str) -> Option<&'static str> {
             "only use ",
         ],
     );
-    let mut subject = m.clone();
-    for verb in [
-        "全部", "所有", "整个", "请把", "先把", "不要", "这个", "一下", "帮我", "停止", "暂停",
-        "改成", "改为", "任务", "工作", "stop", "cancel", "pause", "all ",
-    ] {
-        subject = subject.replace(verb, " ");
+    if !stop && !change {
+        return Some("uncertain");
     }
-    let relevant = context::overlaps(task, &subject);
     let all = has(
         &m,
         &[
@@ -123,6 +118,14 @@ pub(super) fn impact(task: &str, message: &str) -> Option<&'static str> {
             "all tasks",
         ],
     );
+    let mut subject = m;
+    for verb in [
+        "全部", "所有", "整个", "请把", "先把", "不要", "这个", "一下", "帮我", "停止", "暂停",
+        "改成", "改为", "任务", "工作", "stop", "cancel", "pause", "all ",
+    ] {
+        subject = subject.replace(verb, " ");
+    }
+    let relevant = context::overlaps(task, &subject);
     if stop && (all || relevant) {
         Some("hold")
     } else if change && relevant {
