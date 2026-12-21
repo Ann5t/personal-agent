@@ -134,11 +134,11 @@ def terminal_samples(binary, data, address, folder, env):
     (folder / "terminal.code").write_text(code[1], encoding="ascii")
 
 
-def check_release_boundary(address, data):
+def check_release_boundary(address, data, invitation=None):
     """An unversioned or foreign client must close before enrolment."""
     cert = (data / "server.der").read_bytes()
     host, port = address.rsplit(":", 1)
-    for version in ("other-preview", None):
+    for version in (("other-preview", None, VERSION) if invitation else ("other-preview", None)):
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         tls.load_verify_locations(cadata=cert)
         if version:
@@ -149,19 +149,34 @@ def check_release_boundary(address, data):
                     raise ValueError("Unexpected server identity")
             try:
                 with tls.wrap_socket(raw, server_hostname="personal-agent.local") as channel:
+                    if version == VERSION:
+                        login = json.dumps({"invite": invitation.split()[-1], "token": os.urandom(32).hex()}).encode()
+                        channel.sendall(len(login).to_bytes(2, "big") + login)
+                        if channel.recv(1) != b"\x01":
+                            raise ValueError("Fresh pairing after restore failed")
+                        channel.sendall(b'{"op":"attach","platform":"linux","project":1,"id":1}\n')
+                        with channel.makefile("rb") as stream:
+                            for line in stream:
+                                event = json.loads(line)
+                                if event.get("event") == "history":
+                                    if event["active"] != 1 or "restored-reply" not in json.dumps(event["turns"]):
+                                        raise ValueError("Missing restored conversation")
+                                    return
+                        raise ValueError("No restored history")
                     if version or channel.selected_alpn_protocol() or channel.recv(1):
                         raise ValueError("Wrong release accepted")
             except ssl.SSLError as exc:
-                if not version or "NO_APPLICATION_PROTOCOL" not in str(exc).upper().replace(" ", "_"):
+                if version != "other-preview" or "NO_APPLICATION_PROTOCOL" not in str(exc).upper().replace(" ", "_"):
                     raise
 
 
 @contextmanager
-def local_server(binary, folder):
+def local_server(binary, folder, *, restored=None):
     home = folder / "profile"
     home.mkdir()
-    data = folder / "service"
-    data.mkdir()
+    data = restored or folder / "service"
+    if not restored:
+        data.mkdir()
     isolated = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "COMSPEC", "PATHEXT") if k in os.environ}
     isolated.update(TEMP=str(folder), TMP=str(folder), TMPDIR=str(folder), HOME=str(folder),
                     USERPROFILE=str(folder), CODEX_HOME=str(home), PA_CODEX_HOME=str(home),
@@ -186,7 +201,7 @@ def local_server(binary, folder):
                                              env=isolated, timeout=15, text=True).strip()
         if not invitation.startswith("pa1 " + address + " "):
             raise ValueError("Wrong invitation endpoint")
-        check_release_boundary(address, data)
+        check_release_boundary(address, data, invitation if restored else None)
         ticket = folder / "pair.pa1"
         ticket.write_text(invitation, "utf8")
         yield ticket

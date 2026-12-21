@@ -10,7 +10,7 @@ esac
 stage=$(mktemp -d "${TMPDIR:-/tmp}/pa-client.XXXXXXXX")
 cleanup() {
     rm -f -- "$stage/payload"
-    for item in LICENSE COPYING THIRD-PARTY.txt README.txt app.svg install-chat.sh personal-agent-slint; do
+    for item in LICENSE COPYING THIRD-PARTY.txt README.txt preview-version app.svg install-chat.sh personal-agent-slint; do
         rm -f -- "$stage/linux/$item"
     done
     rmdir -- "$stage/linux" "$stage" 2>/dev/null || true

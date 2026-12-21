@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -97,7 +98,7 @@ def windows(path, work, version):
     app = "PersonalAgent.exe"
     with ZipFile(path) as bundle:
         require(sorted(bundle.namelist()) == sorted("windows/" + name for name in (
-            *LEGAL, app, "README.txt", "install-chat.ps1")), "Wrong Windows package")
+            *LEGAL, app, "README.txt", "preview-version", "install-chat.ps1")), "Wrong Windows package")
         bundle.extractall(work)
     legal(extracted, path.parent)
     dest = work / "preview 安装"
@@ -121,7 +122,7 @@ def windows(path, work, version):
 
 def linux(path, work, version, env):
     data = Path(env["XDG_DATA_HOME"])
-    name = "io.github.ann5t.personalagent.chat"
+    name = "io.github.ann5t.personalagent.chat.v" + version.replace(".", "_").replace("-", "_")
     dest = data / name
     binary = dest / "personal-agent-slint"
     menu = data / "applications" / (name + ".desktop")
@@ -154,6 +155,9 @@ def server(path, work, version, env):
                 "Unexpected server package")
         archive.extractall(work, filter="data")
     legal(package, path.parent)
+    instructions = (package / "README.txt").read_text("utf-8")
+    require("仅供同版恢复" in instructions and "空目录安装" in instructions and "数据库升级" not in instructions,
+            "The package must describe a fresh start and same-build recovery")
 
     def call(*args):
         return run(*args, cwd=package, env=env)
@@ -195,8 +199,26 @@ def server(path, work, version, env):
     require(run(default / version / "bin/pa", "version", env=default_env) == version
             and sentinel.read_bytes() == before and not list((default / version / "data").iterdir()),
             "Default install inherited old data")
-    backup = work / "fresh backup"
+    # Verify a populated restore using the packaged installer and a real new device.
+    with closing(sqlite3.connect(base / "data/chat.sqlite3")) as db:
+        db.executescript("""
+        INSERT INTO projects VALUES(1,'Sample');
+        INSERT INTO rooms(id,remote,title,project) VALUES(1,'qa','Demo',1);
+        INSERT INTO turns(seq,room,prompt,reply,state) VALUES(1,1,'test','restored-reply','complete');
+        INSERT INTO assets(id,project,room,turn,name,kind) VALUES
+            (1,1,1,1,'sent.txt','text'), (2,1,1,NULL,'draft.txt','text');
+        INSERT INTO parts(asset,data) SELECT id,cast(name AS blob) FROM assets;
+        INSERT INTO devices VALUES('old-qa-device','desktop',0,0);
+        INSERT INTO drafts_owner VALUES(2,'old-qa-device');
+        INSERT INTO follows(project,allowed) VALUES(1,1);
+        INSERT INTO waiting(room,body) VALUES(1,'do not send');
+        """)
+    backup = work / "offline backup"
     call(pa, "backup", backup)
+    call(pa, "verify", backup)
+    blocked = subprocess.run([base / "bin" / binary, "--check-store", backup],
+                             capture_output=True, timeout=45, env=env)
+    require(blocked.returncode != 0, "Can run directly from backup")
     call(pa, "verify", backup)
     restored = work / "restored"
     call(pa, "restore", backup, restored)
@@ -206,17 +228,27 @@ def server(path, work, version, env):
     review = json.loads(call(pa, "review-restore", restored))
     require(review["current"] and review["schema"] == 5, "Recovery review incomplete")
     call(pa, "accept-restore", restored, review["code"])
-    require(json.loads(call(pa, "doctor"))["schema"] == 5, "Wrong store generation")
+    recovered_env = dict(env, PA_SERVER_HOME=str(restored))
+    run("sh", "pa-server.sh", "install", env=recovered_env, cwd=package)
+    status = json.loads(run(restored / "bin/pa", "doctor", env=recovered_env))
+    require(status["schema"] == 5 and not status["restore_pending"] and status["turns"] == 1
+            and status["assets"] == 1, "Wrong restored data")
     report = work / "method.jsonl"
     call(pa, "compare-method", base / "bin/notification-cases.json", report)
     require(len(call(pa, "compare-method", "--check", report)) == 64, "Comparison cannot be verified")
-    require(call(base / "bin" / binary, "--check-store", restored / "data") == "store ok", "Broken restore")
-    # Start the installed service without any model credentials or real device.
+    restored_db = restored / "data/chat.sqlite3"
+    with closing(sqlite3.connect(restored_db)) as db:
+        require(not db.execute("select 1 from devices union all select 1 from follows where allowed").fetchone(),
+                "Restore inherited a device or project grant")
     instance = work / "isolated"
     instance.mkdir()
-    with local_server(base / "bin" / binary, instance) as invitation:
-        require(invitation.is_file(), "No invitation")
-    print("Server install, helpers, startup, invitation, clean replacement and same-release restore verified")
+    with local_server(restored / "bin" / binary, instance, restored=restored_db.parent):
+        with closing(sqlite3.connect(restored_db)) as db:
+            require(db.execute("select asset,data from parts").fetchall() == [(1,b"sent.txt")],
+                    "Lost a sent attachment or carried over a draft")
+            require(db.execute("select body from waiting").fetchall() == [("do not send",)]
+                    and db.execute("select count(*) from turns").fetchone() == (1,), "Replayed a queued message")
+    print("Server install, backup, reviewed restore, fresh pairing, history, attachment and queue verified")
 
 
 def main():

@@ -24,14 +24,14 @@ SERVICE = (
 INSTRUCTIONS = {
     "windows": """解压整个 ZIP，双击 PersonalAgent.exe 即可打开。
 如需安装到开始菜单，用 PowerShell 运行 .\\install-chat.ps1。
-更新前退出客户端。用新包再次安装。卸载加 -Uninstall。
+预览版各自安装。请打开带本版版本号的快捷方式。用本包卸载时加 -Uninstall。
 """,
     "linux": """在终端运行 sh install-chat.sh，在应用菜单打开 Personal Agent 预览。
-更新前退出客户端。用新包再次安装。卸载加 --uninstall。
+预览版各自安装。卸载本版时加 --uninstall。
 """,
     "server": """需要 Linux x64、glibc 2.34+、Python 3.11+ 和支持工具隔离的 Codex CLI。
 已验证 Linux CLI 0.179.0 的隔离能力。若提示无法隔离，请更新 CLI 和配套工具后重启服务。
-升级前校验备份。数据库升级到格式 4 后，旧主服务不能直接读取。
+换版请用空目录安装，重新登录和配对。备份仅供同版恢复，核对后才能启用。
 有旧预览版时，先用旧版 pa disable 停服务，前台运行的服务或计算端直接退出。
 用普通用户进入 server 目录，依次运行
   sh pa-server.sh install
@@ -53,7 +53,7 @@ INSTRUCTIONS = {
 def payload(platform, files):
     instructions = (
         f"Personal Agent {VERSION}\n\n试验预览版，换版从空状态开始。服务端、计算端、客户端须同版。\n"
-        f"旧数据和备份不导入。需重新登录服务并配对。\n\n{INSTRUCTIONS[platform]}\n"
+        f"旧版工作库和备份不能带入。需重新登录服务并配对。\n\n{INSTRUCTIONS[platform]}\n"
         "手机扫 pa pair 显示的二维码。同一台电脑上，打开 pa invite-file 生成的文件。\n"
         "不能扫码时运行 pa pair --code，填写地址和 11 位连接码。邀请仅限本人使用，10 分钟内有效一次。\n"
         "预览版与 0.16 系列分开安装。请保留旧应用和原有数据。\n\n"
@@ -92,7 +92,7 @@ def stage(folder, args):
     for name, path in notices.items():
         (release / name).write_bytes(content(path))
     tar(folder / "linux-payload.tar.gz", "linux", {
-        **notices, "install-chat.sh": TOOLS / "install-chat.sh", "app.svg": CLIENT / "src/icons/app.svg",
+        **notices, "preview-version": TOOLS / "preview-version", "install-chat.sh": TOOLS / "install-chat.sh", "app.svg": CLIENT / "src/icons/app.svg",
         "personal-agent-slint": args.linux / "personal-agent-slint",
     })
     helpers = {name: TOOLS / name for name in SERVICE}
@@ -108,7 +108,7 @@ def stage(folder, args):
     })
     with ZipFile(release / (stem + "windows-x64.zip"), "x", ZIP_DEFLATED) as bundle:
         for name, source in payload("windows", {
-            **notices, "install-chat.ps1": TOOLS / "install-chat.ps1", "PersonalAgent.exe": args.windows
+            **notices, "preview-version": TOOLS / "preview-version", "install-chat.ps1": TOOLS / "install-chat.ps1", "PersonalAgent.exe": args.windows
         }).items():
             bundle.writestr("windows/" + name, content(source))
     with ZipFile(release / (stem + "browser-clip.zip"), "x", ZIP_DEFLATED) as bundle:

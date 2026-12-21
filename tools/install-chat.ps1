@@ -1,11 +1,16 @@
 [CmdletBinding()]
 param(
-    [string]$Destination = (Join-Path $env:LOCALAPPDATA 'Programs\PersonalAgentPreview'),
+    [string]$Destination,
     [switch]$Uninstall,
     [switch]$NoShortcut
 )
 $ErrorActionPreference = 'Stop'
 
+$version = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'preview-version')).Trim()
+if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$') { throw 'Invalid preview version.' }
+if (!$PSBoundParameters.ContainsKey('Destination')) {
+    $Destination = Join-Path $env:LOCALAPPDATA "Programs\PersonalAgentPreview-$version"
+}
 $root = [IO.Path]::GetFullPath($Destination)
 if (!$Uninstall) { [IO.Directory]::CreateDirectory($root) | Out-Null }
 $current = Join-Path $root 'PersonalAgent.exe'
@@ -20,8 +25,13 @@ foreach ($path in (@($root,$marker) + @($owned | ForEach-Object { Join-Path $roo
         throw 'Choose a regular preview installation directory.'
     }
 }
-if ([IO.File]::Exists($marker)) {
-    foreach ($line in [IO.File]::ReadAllLines($marker)) {
+$title = "Personal Agent Preview $version"
+if (Test-Path -LiteralPath $marker) {
+    $lines = [IO.File]::ReadAllLines($marker)
+    if ($lines[0] -cne $title) {
+        throw 'Different or unknown preview. Use the default path or choose an empty directory with -Destination.'
+    }
+    foreach ($line in ($lines | Select-Object -Skip 1)) {
         if ($line -notmatch '^([A-Fa-f0-9]{64})  (.+)$') {throw 'Invalid installation record.'}
         $name = $Matches[2]
         if ($owned -notcontains $name -or $known.ContainsKey($name)) {throw 'Unexpected installation record.'}
@@ -43,7 +53,7 @@ if (Get-Process -Name PersonalAgent -ErrorAction SilentlyContinue | Where-Object
 }
 if (!$NoShortcut) {
     $menu = [Environment]::GetFolderPath('Programs')
-    $shortcut = Join-Path $menu 'Personal Agent Preview.lnk'
+    $shortcut = Join-Path $menu "$title.lnk"
     $shell = New-Object -ComObject WScript.Shell
     $link = $shell.CreateShortcut($shortcut)
     if ([IO.File]::Exists($shortcut) -and $link.TargetPath -ne $current) {throw 'Shortcut belongs to another installation.'}
@@ -78,7 +88,7 @@ try {
         $path = Join-Path $root $name
         if ([IO.File]::Exists($path)) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash + '  ' + $name }
     }
-    [IO.File]::WriteAllLines($marker,[string[]]$records)
+    [IO.File]::WriteAllLines($marker,[string[]](@($title) + $records))
 } finally {
     if ([IO.File]::Exists($stage)) { [IO.File]::Delete($stage) }
 }
