@@ -143,6 +143,16 @@ def check_release_boundary(address, data, invitation=None):
         tls.load_verify_locations(cadata=cert)
         if version:
             tls.set_alpn_protocols(["personal-agent/" + version])
+        # OpenSSL 3.0 can report "unknown error" for this alert. Observe the
+        # peer's TLS alert in the test client, without relying on error text.
+        alerts = []
+
+        def record_alert(_socket, direction, _tls_version, content, message, _data):
+            if direction == "read" and content == 21:  # TLS Alert
+                alerts.append(message)
+
+        if version == "other-preview":
+            tls._msg_callback = record_alert
         with socket.create_connection((host, int(port)), timeout=5) as raw:
             with raw.makefile("rb") as greeting:
                 if int.from_bytes(greeting.read(4), "big") != len(cert) or greeting.read(len(cert)) != cert:
@@ -165,8 +175,8 @@ def check_release_boundary(address, data, invitation=None):
                         raise ValueError("No restored history")
                     if version or channel.selected_alpn_protocol() or channel.recv(1):
                         raise ValueError("Wrong release accepted")
-            except ssl.SSLError as exc:
-                if version != "other-preview" or "NO_APPLICATION_PROTOCOL" not in str(exc).upper().replace(" ", "_"):
+            except ssl.SSLError:
+                if version != "other-preview" or alerts != [120]:  # no_application_protocol (RFC 8446 §6)
                     raise
 
 
