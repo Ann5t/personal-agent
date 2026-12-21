@@ -41,6 +41,15 @@ fn recalled_old_answer_names_the_current_correction_and_rechecks_access() -> Res
         &s,
         json!({"action":"correct","seq":a,"source":b,"node":node,"revision":old["revision"]}),
     );
+    // A pre-upgrade view lacks the checked replacement turn. Reopening the
+    // store must rebuild the view without changing the existing review.
+    s.db.execute_batch(
+        "DROP VIEW history_current;
+         CREATE VIEW history_current AS SELECT node,project,room,seq,kind,ref,
+          node AS revision,0 AS adopted,0 AS split,0 AS correction FROM history_nodes;",
+    )?;
+    drop(s);
+    let mut s = Store::open(tmp.path())?;
     s.manage("open", 0, "")?;
     let current = s.begin("continue", "沿之前的办法继续")?;
     let reader = s.active;
@@ -60,8 +69,65 @@ fn recalled_old_answer_names_the_current_correction_and_rechecks_access() -> Res
         [current, b],
         |r| r.get::<_, bool>(0)
     )?);
+    s.navigate(changed)?;
+    let stage = view(&s, json!({"seq":b}));
+    let source = &item(&stage, b, "user")["node"];
+    let split = view(
+        &s,
+        json!({"seq":b,"node":source,"action":"split","revision":stage["revision"]}),
+    );
+    assert!(!json!(read(&s)?).to_string().contains("三次"));
+    view(
+        &s,
+        json!({"seq":b,"node":source,"action":"restore","revision":split["revision"]}),
+    );
+    assert!(json!(read(&s)?).to_string().contains("三次"));
+    s.navigate(reader)?;
     s.manage("move", changed, "trash")?;
     assert!(!json!(read(&s)?).to_string().contains("三次"));
+    Ok(())
+}
+
+#[test]
+fn correction_lookup_does_not_scan_unrelated_archived_history() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    let a = chat(&mut s, "initial", "取样", "两次")?;
+    let room = s.active;
+    let b = chat(&mut s, "change", "三次", "好")?;
+    let changed = s.active;
+    let source = item(&view(&s, json!({"seq":b})), b, "user")["node"].clone();
+    chat(&mut s, "archive", "别的事情", "已结束")?;
+    let archive = s.active;
+    s.navigate(room)?;
+    s.manage("move", archive, "archive")?;
+    let stage = view(&s, json!({"seq":a}));
+    let node = &item(&stage, a, "assistant")["node"];
+    view(
+        &s,
+        json!({"seq":a,"action":"correct","source":b,"node":node,"revision":stage["revision"]}),
+    );
+    let lookup = |s: &Store| -> Result<(i64, i32)> {
+        let mut q =
+            s.db.prepare("SELECT correction FROM history_current WHERE seq=? AND correction!=0")?;
+        let correction = q.query_row([a], |r| r.get(0))?;
+        Ok((correction, q.get_status(rusqlite::StatementStatus::VmStep)))
+    };
+    let (before, small) = lookup(&s)?;
+    assert_eq!(source, before);
+    s.db.execute(
+        "WITH RECURSIVE extra(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM extra WHERE i<5000)
+         INSERT INTO turns(room,prompt,reply,state) SELECT ?1,'甲','乙','complete' FROM extra",
+        [archive],
+    )?;
+    let (after, large) = lookup(&s)?;
+    assert_eq!(source, after);
+    assert!(
+        large < small * 2,
+        "SQLite VM steps grew from {small} to {large}"
+    );
+    s.manage("move", changed, "trash")?;
+    assert_eq!(lookup(&s)?.0, -1);
     Ok(())
 }
 

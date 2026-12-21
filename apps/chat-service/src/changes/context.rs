@@ -41,23 +41,26 @@ pub(super) fn decisions(
 ) -> Result<Vec<Value>> {
     // Read only current, eligible reviews. A corrected source cannot
     // auto-recover an older adoption after its replacement is withdrawn.
+    // CROSS JOIN keeps reviews first. Otherwise SQLite can walk every
+    // earlier node even when there are no reviews to include.
     let mut stmt=db.prepare_cached(
         "SELECT n.seq,n.kind,n.revision,n.adopted,n.correction,n.room,
          n.room=?1 OR EXISTS(SELECT 1 FROM prior_reads p JOIN turns x ON x.seq=p.turn
                           WHERE p.source=n.seq AND x.room=?1 AND x.seq<?2),
          substr(t.prompt,1,210),
-         CASE WHEN n.correction>0 THEN u.seq ELSE n.seq END,
+         CASE WHEN n.correction>0 THEN y.seq ELSE n.seq END,
          CASE WHEN n.correction>0 THEN substr(y.prompt,1,360)
               WHEN n.kind='user' THEN substr(t.prompt,1,360)
               WHEN n.kind='proposal' THEN substr(json_extract(e.plan,'$.title'),1,180)
-              ELSE substr(t.reply,1,360) END
-         FROM history_reviews r JOIN history_current n ON n.node=r.node AND n.revision=r.id
+              ELSE substr(t.reply,1,360) END,
+         e.id AS experiment,substr(json_extract(e.plan,'$.title'),1,180) AS proposal_title
+         FROM history_reviews r CROSS JOIN history_current n ON n.node=r.node AND n.revision=r.id
          JOIN turns t ON t.seq=n.seq JOIN rooms current ON current.id=?1 AND current.project=n.project
-         LEFT JOIN history_nodes u ON u.node=n.correction AND u.seq<?2 AND (u.room=?1 OR (?3=0 AND u.room NOT IN (SELECT room FROM local_context)))
-         LEFT JOIN turns y ON y.seq=u.seq
+         LEFT JOIN turns y ON y.seq=n.correction_turn AND y.seq<?2
+           AND (y.room=?1 OR (?3=0 AND y.room NOT IN (SELECT room FROM local_context)))
          LEFT JOIN experiments e ON e.id=n.ref AND n.kind='proposal'
          WHERE n.seq<?2 AND NOT n.split AND (n.adopted OR n.correction>0)
-           AND (n.room=?1 OR (?3=0 AND n.room NOT IN (SELECT room FROM local_context))) AND (n.correction=0 OR u.node IS NOT NULL)
+           AND (n.room=?1 OR (?3=0 AND n.room NOT IN (SELECT room FROM local_context))) AND (n.correction=0 OR y.seq IS NOT NULL)
            AND (n.kind!='proposal' OR json_valid(e.plan))
          ORDER BY 7 DESC,r.id DESC LIMIT 48")?;
     let mut rows = stmt.query(params![room, turn, local])?;
@@ -84,20 +87,21 @@ pub(super) fn decisions(
         let related = r.get::<_, bool>(6)?;
         let from = r.get::<_, String>(7)?;
         let body = r.get::<_, Option<String>>(9)?.unwrap_or_default();
-        let exact =
-            !prompt_terms.is_disjoint(&terms(&from)) || !prompt_terms.is_disjoint(&terms(&body));
-        if !related && !exact && !*continuing {
-            continue;
-        }
-        matches.push((
-            !related,
-            !exact,
-            json!({"turn":r.get::<_,i64>(0)?,
+        let mut record = json!({"turn":r.get::<_,i64>(0)?,
             "part":r.get::<_,String>(1)?,"revision":r.get::<_,i64>(2)?,
             "same_chat":r.get::<_,i64>(5)?==room,"subject_start":from,
             "state":if r.get::<_,bool>(3)? {"adopted"}else{"corrected_by_user"},
-            "source_turn":r.get::<_,i64>(8)?,"excerpt":body}),
-        ));
+            "source_turn":r.get::<_,i64>(8)?,"excerpt":body});
+        proposal_subject(r, &mut record)?;
+        let exact = !prompt_terms.is_disjoint(&terms(&from))
+            || !prompt_terms.is_disjoint(&terms(&body))
+            || record["proposal_title"]
+                .as_str()
+                .is_some_and(|title| !prompt_terms.is_disjoint(&terms(title)));
+        if !related && !exact && !*continuing {
+            continue;
+        }
+        matches.push((!related, !exact, record));
     }
     matches.sort_by_key(|(other, no_match, _)| (*other, *no_match));
     let mut result = vec![];

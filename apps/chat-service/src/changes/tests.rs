@@ -438,3 +438,79 @@ fn local_chat_does_not_become_other_chats_history_or_project_watch_input() -> Re
     assert!(format!("{prior:?}").contains("密笺"));
     Ok(())
 }
+
+#[test]
+fn correction_identifies_only_the_reviewed_proposal_in_a_shared_turn() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    let (original, turn) = question(&mut s, "plans", "比较两种采样方式")?;
+    s.finish(turn, "两个方案都还在讨论。", "complete")?;
+    for title in ["等间隔采样", "随速度采样"] {
+        s.db.execute(
+            "INSERT INTO experiments(project,turn,key,plan,origin,background,state)
+             VALUES(0,?1,?2,json_object('title',?2,'program','非公开代码'),'chat',0,'proposal')",
+            params![turn, title],
+        )?;
+    }
+    let experiment = s.db.last_insert_rowid();
+    let (other, source) = question(&mut s, "change", "仅限低速时使用。")?;
+    s.finish(source, "已记录条件。", "complete")?;
+    s.navigate(original)?;
+    let graph = |args: Value| crate::history_graph::command(&s.db, s.project, original, &args);
+    let stage = graph(json!({"id":original,"seq":turn}));
+    let proposals = stage["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["kind"] == "proposal")
+        .collect::<Vec<_>>();
+    assert_eq!(proposals.len(), 2);
+    let node = &proposals
+        .iter()
+        .find(|p| p["experiment"] == experiment)
+        .unwrap()["node"];
+    let changed = graph(
+        json!({"id":original,"seq":turn,"action":"correct","node":node,
+        "source":source,"revision":stage["revision"]}),
+    );
+    assert_eq!(changed["ok"], true, "{changed}");
+
+    // Only the original proposal title matches this new conversation.
+    let (room, current) = question(&mut s, "reader", "随速度")?;
+    let brief = || context::decisions(&s.db, room, current, false, "随速度", 4);
+    let reviews = || {
+        call(
+            &s.db,
+            room,
+            current,
+            &json!({"action":"decisions","target":0,"cursor":0,"quote":""}),
+        )
+    };
+    let decisions = brief()?;
+    let page = reviews()?;
+    let notes = page["items"][0]["reviews"].as_array().unwrap();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(decisions[0]["state"], "corrected_by_user");
+    assert_eq!(decisions[0]["excerpt"], "仅限低速时使用。");
+    assert_eq!(decisions[0]["source_turn"], source);
+    assert_eq!(notes[0]["state"], "superseded");
+    assert_eq!(notes[0]["replacement"]["turn"], source);
+    for item in [&decisions[0], &notes[0]] {
+        assert_eq!(item["experiment"], experiment, "{item}");
+        assert_eq!(item["proposal_title"], "随速度采样");
+        assert!(!item.to_string().contains("等间隔采样"));
+        assert!(!item.to_string().contains("非公开代码"));
+    }
+
+    s.db.execute("INSERT INTO local_context VALUES(?)", [other])?;
+    assert!(brief()?.is_empty());
+    let hidden = reviews()?;
+    assert!(hidden["items"][0]["reviews"][0]["replacement"].is_null());
+    assert!(!hidden.to_string().contains("低速"));
+    s.db.execute("DELETE FROM local_context WHERE room=?", [other])?;
+    s.db.execute("INSERT INTO local_context VALUES(?)", [original])?;
+    assert!(brief()?.is_empty());
+    assert!(reviews()?["items"].as_array().unwrap().is_empty());
+    Ok(())
+}

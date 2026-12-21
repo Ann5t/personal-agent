@@ -80,6 +80,16 @@ fn reference(db: &Connection, turn: i64, source: i64) -> Result<()> {
     Ok(())
 }
 
+// A single answer may propose several experiments. A review's revision
+// identifies the change, not the proposal the owner was talking about.
+fn proposal_subject(row: &rusqlite::Row<'_>, item: &mut Value) -> Result<()> {
+    if let Some(id) = row.get::<_, Option<i64>>("experiment")? {
+        item["experiment"] = json!(id);
+        item["proposal_title"] = json!(row.get::<_, Option<String>>("proposal_title")?);
+    }
+    Ok(())
+}
+
 // Keep the literal passages unchanged. A historical read cannot see a newer
 // message through an annotation either. Newer decisions have a separate path.
 pub fn annotate(
@@ -101,15 +111,18 @@ fn annotate_at(
     item: &mut Value,
 ) -> Result<()> {
     let mut stmt=db.prepare_cached("SELECT n.kind,n.adopted,n.split,n.correction,n.revision,
-        u.seq,substr(t.prompt,1,360),length(t.prompt)>360
+        t.seq,substr(t.prompt,1,360),length(t.prompt)>360,
+        e.id AS experiment,CASE WHEN json_valid(e.plan) THEN substr(json_extract(e.plan,'$.title'),1,180) END AS proposal_title
         FROM history_current n JOIN turns here ON here.seq=?2
-        LEFT JOIN history_nodes u ON u.node=n.correction AND (u.seq<?2 OR ?4) AND u.seq!=?2 AND (u.room=here.room OR (?3=0 AND u.room NOT IN (SELECT room FROM local_context)))
-        LEFT JOIN turns t ON t.seq=u.seq
+        LEFT JOIN turns t ON t.seq=n.correction_turn AND (t.seq<?2 OR ?4) AND t.seq!=?2
+          AND (t.room=here.room OR (?3=0 AND t.room NOT IN (SELECT room FROM local_context)))
+        LEFT JOIN experiments e ON e.id=n.ref AND n.kind='proposal'
         WHERE n.seq=?1 AND (n.adopted OR n.split OR n.correction!=0) ORDER BY n.revision DESC LIMIT 8")?;
     let mut rows = stmt.query(params![source, turn, local, live])?;
     let mut reviews = vec![];
     while let Some(r) = rows.next()? {
         let mut d = json!({"part":r.get::<_,String>(0)?,"revision":r.get::<_,i64>(4)?});
+        proposal_subject(r, &mut d)?;
         if r.get::<_, bool>(2)? {
             d["state"] = json!("detached");
         } else if r.get::<_, i64>(3)? != 0 {

@@ -105,9 +105,8 @@ fn entry(db: &Connection, room: i64, after: i64, skip: i64) -> Result<Value> {
     }
     let present = if kind == "review" {
         db.query_row(
-            "SELECT CASE WHEN n.correction=0 THEN n.seq ELSE u.seq END
+            "SELECT CASE WHEN n.correction=0 THEN n.seq ELSE n.correction_turn END
             FROM history_reviews old JOIN history_current n ON n.node=old.node AND n.revision=old.id
-            LEFT JOIN history_nodes u ON u.node=n.correction AND u.project=n.project
             WHERE old.id=? AND old.project=?",
             [reference, project],
             |r| r.get::<_, Option<i64>>(0),

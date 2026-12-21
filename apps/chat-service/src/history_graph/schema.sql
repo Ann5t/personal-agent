@@ -96,13 +96,19 @@ CREATE VIEW IF NOT EXISTS history_nodes AS
 
 -- This view is for scoped retrieval. A correction is a pointer to the
 -- owner's words; nobody acquires execution rights by reading it.
-CREATE VIEW IF NOT EXISTS history_current AS
+DROP VIEW IF EXISTS history_current;
+CREATE VIEW history_current AS
  SELECT n.node,n.project,n.room,n.seq,n.kind,n.ref,coalesce(r.id,n.node) AS revision,
   coalesce(r.adopted,0) AS adopted,coalesce(r.split,0) AS split,
-  CASE WHEN coalesce(r.correction,0)=0 THEN 0 WHEN c.split OR c.correction!=0 THEN -1
-       ELSE coalesce(u.node,-1) END AS correction
+  CASE WHEN coalesce(r.correction,0)=0 THEN 0 ELSE coalesce(u.id,-1) END AS correction,
+  u.turn AS correction_turn
  FROM history_nodes n
  LEFT JOIN history_reviews r ON r.id=(SELECT max(id) FROM history_reviews WHERE node=n.node AND project=n.project)
- LEFT JOIN history_nodes u ON u.node=r.correction AND u.kind='user' AND u.project=n.project AND u.origin=n.project
- LEFT JOIN history_reviews c ON c.id=(SELECT max(id) FROM history_reviews WHERE node=u.node AND project=u.project)
+ -- A direct LEFT JOIN to history_nodes materializes the entire graph for
+ -- each recalled turn. Check only the pointed-to node and its latest review.
+ LEFT JOIN history_events u ON u.id=r.correction AND r.correction>0
+  AND EXISTS(SELECT 1 FROM history_nodes x WHERE x.node=u.id AND x.kind='user'
+             AND x.project=n.project AND x.origin=n.project)
+  AND NOT coalesce((SELECT split OR correction!=0 FROM history_reviews
+                    WHERE node=u.id AND project=n.project ORDER BY id DESC LIMIT 1),0)
  WHERE n.origin=n.project;
