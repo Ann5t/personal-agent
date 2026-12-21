@@ -5,12 +5,6 @@ use paper::Edition;
 mod results;
 
 const PHASES: [&str; 4] = ["page", "formula", "condition", "answer"];
-fn normalized(s: &str) -> String {
-    s.to_lowercase()
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect()
-}
 
 fn options(q: &Value, phase: &str) -> Result<Value> {
     let xs = q[phase].as_array().context("choices")?;
@@ -48,11 +42,12 @@ pub(super) fn prepare(v: &Value, a: &Edition, b: &Edition) -> Result<Vec<Value>>
             .context("two questions per pair")?;
         for (j, q) in prompts.iter().enumerate() {
             let task = text(q, "task", 600)?;
-            let key = digest(&normalized(task));
+            let needle = normalized(task);
+            let key = digest(&needle);
             ensure!(seen.insert(key.clone()), "same task");
             let (edition, book) = if i % 2 == j { ("a", a) } else { ("b", b) };
             ensure!(
-                !a.html.contains(task) && !b.html.contains(task),
+                !a.visible.contains(&needle) && !b.visible.contains(&needle),
                 "question in materials"
             );
             let origin = anchor(q)?;

@@ -4,6 +4,7 @@ use std::fmt::Write;
 
 pub(super) struct Edition {
     pub html: String,
+    pub visible: String,
     pub count: usize,
     pub pages: HashMap<Anchor, (i64, i64)>,
 }
@@ -60,6 +61,7 @@ fn wrap_at(chars: &[char]) -> usize {
 
 struct Layout {
     guided: bool,
+    visible: String,
     sheets: Vec<Sheet>,
     current: Sheet,
     serial: usize,
@@ -77,6 +79,14 @@ impl Layout {
         self.current.title = clip(title, 28);
         self.current.source = clip(source, 38);
         self.current.index = clip(index, 36);
+        for label in [
+            &self.current.title,
+            &self.current.source,
+            &self.current.index,
+        ] {
+            self.visible.push_str(&normalized(label));
+            self.visible.push('\n');
+        }
     }
     fn row(&mut self, mode: &str, body: &str) -> Result<()> {
         if self.current.lines.len() >= ROWS {
@@ -112,6 +122,9 @@ impl Layout {
     // Reserve enough vertical space for the widest fallback CJK fonts. Never
     // clip a passage, including long identifiers and text without word breaks.
     fn paragraph(&mut self, mode: &str, body: &str, anchor: Option<Anchor>) -> Result<()> {
+        // Match held questions before wrapping and escaping change the printed text.
+        self.visible.push_str(&normalized(body));
+        self.visible.push('\n');
         let mut empty = false;
         for line in body.trim_matches(['\r', '\n']).lines() {
             let clean = line
@@ -188,7 +201,7 @@ impl Layout {
                         None,
                     )?;
                 }
-                self.row("key", "材料转录")?;
+                self.paragraph("key", "材料转录", None)?;
             }
             let mark = (s.asset, p.part);
             self.paragraph("body", &p.body, Some(mark))?;
@@ -211,6 +224,7 @@ pub(super) fn render(
     };
     let mut plan = Layout {
         guided,
+        visible: String::new(),
         sheets: vec![],
         current: Sheet::default(),
         serial: 1,
@@ -219,7 +233,7 @@ pub(super) fn render(
     plan.paragraph("key", goal, None)?;
     plan.paragraph("body","按 A4 原尺寸打印，关闭浏览器页眉和页脚。目录标出本册页码，正文页眉保留原始位置。图表、公式和录音转写请另核原件。",None)?;
     if !feedback.is_empty() {
-        plan.row("key", "个人反馈 · 原话")?;
+        plan.paragraph("key", "个人反馈 · 原话", None)?;
         plan.paragraph("body", feedback, None)?;
     }
     for s in materials {
@@ -303,6 +317,7 @@ pub(super) fn render(
     out += "</body></html>";
     Ok(Edition {
         html: out,
+        visible: plan.visible,
         count,
         pages,
     })

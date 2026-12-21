@@ -28,6 +28,14 @@ pub(crate) fn spec() -> Value {
 }
 
 type Anchor = (i64, i64);
+
+fn normalized(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}
+
 fn anchor(v: &Value) -> Result<Anchor> {
     Ok((
         v["asset"].as_i64().context("asset")?,
@@ -154,6 +162,7 @@ pub(super) fn feedback(db: &Connection, note: i64) -> Result<Option<Value>> {
     }
     let details=result["attempts"].as_array().into_iter().flatten().filter(|q|q["excluded"]==false)
         .map(|q|json!({"topic":q["topic"],"level":q["level"],"edition":q["edition"],"paired":q["paired"],
+            "pair":q["pair"],"page":q["page"],"expectedPage":q["expectedPage"],"through":q["through"],
             "asset":q["asset"],"part":q["part"],"found":q["located"],"formula":q["formula"]["ok"],
             "condition":q["condition"]["ok"],"answer":q["answer"]["ok"],"pageMs":q["pageMs"],"totalMs":q["ms"],
             "ownerNote":match q["cause"].as_i64(){Some(1)=>"目录",Some(2)=>"页眉",Some(3)=>"关键词",Some(4)=>"解释",Some(5)=>"其他",_=>""}
