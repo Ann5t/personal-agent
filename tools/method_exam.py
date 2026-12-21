@@ -118,7 +118,6 @@ def packet(data, case, arm):
 
 
 def program(data):
-    # Deliberately simple, deterministic fallback with the same output contract.
     q = data["question"]
     words = tokens(q)
     src = max(data["sources"], key=lambda s: len(tokens(data["sources"][s]) & words))

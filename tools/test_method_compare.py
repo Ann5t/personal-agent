@@ -98,6 +98,53 @@ def fake_book():
 
 
 class CompareMethods(unittest.TestCase):
+    def test_an_extra_source_cannot_carry_a_known_answer_into_a_new_case(self):
+        data = sample()
+        known, held, other = data["cases"][:3]
+        for origin, message in [(known, "已知案例"), (other, "材料重复")]:
+            with self.subTest(kind=origin["kind"]):
+                held["sources"]["补充材料"] = "一条独立的新记录"
+                exam.validate(data)
+                held["sources"]["补充材料"] = " " + next(iter(origin["sources"].values())) + "！"
+                with self.assertRaisesRegex(ValueError, message):
+                    exam.validate(data)
+
+    def test_a_failed_first_call_consumes_the_registered_holdouts_across_reopen(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            data = fake_book()
+            args = SimpleNamespace(cases=root / "cases.json", report=root / "interrupted.jsonl",
+                db=root / "trial.db", note=1, fingerprint="fixture", home=root,
+                strong="full", light="lite", calls=4 * len(data["cases"]))
+            args.cases.write_text(json.dumps(data), encoding="utf-8")
+            db = sqlite3.connect(args.db)
+            db.execute("CREATE TABLE method_seen(digest TEXT PRIMARY KEY)")
+            db.close()
+            with patch.object(compare, "read_card", return_value=(data["method"], {}, "原始问题")), \
+                    patch("private_model.ask", side_effect=InterruptedError) as model:
+                with self.assertRaises(InterruptedError):
+                    compare.compare(args)
+                self.assertEqual(model.call_count, 1)
+                args.report = root / "retry.jsonl"
+                with self.assertRaisesRegex(ValueError, "曾经用过"):
+                    compare.compare(args)
+                self.assertEqual(model.call_count, 1)
+
+    def test_no_score_is_visible_to_the_next_arm(self):
+        data = sample()
+        reports = []
+        def answer(packet, model, effort):
+            self.assertFalse(any("errors" in row for row in reports))
+            return {}, {"input_tokens": 1, "output_tokens": 1}
+
+        rows = exam.run(data, "lite", "strong", answer, lambda row: reports.append(dict(row)))
+        self.assertEqual(len(reports), 5 * len(data["cases"]))
+        self.assertFalse(any("errors" in row for row in reports))
+        self.assertTrue(all("errors" in row for row in rows))
+
     def test_new_label_on_published_questions_does_not_make_them_fresh(self):
         public = sample()
         public["demonstration"] = False
