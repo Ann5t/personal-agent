@@ -556,9 +556,29 @@ mod layout_tests {
         check_overlay_keyboard(true);
     }
 
-    #[test]
-    fn narrow_empty_project_can_start_an_isolated_conversation() {
-        use slint::platform::{PointerEventButton, WindowEvent, update_timers_and_animations};
+    fn narrow_project_pixels(win: &MinimalSoftwareWindow) -> Vec<slint::Rgb8Pixel> {
+        use slint::platform::update_timers_and_animations;
+        let mut pixels = vec![slint::Rgb8Pixel::default(); 320 * 654];
+        for _ in 0..3 {
+            update_timers_and_animations();
+            win.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, 320);
+            });
+        }
+        pixels
+    }
+
+    fn tap_project(win: &MinimalSoftwareWindow, x: f32, y: f32) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        narrow_project_pixels(win);
+        let position = slint::LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        win.dispatch_event(WindowEvent::PointerMoved { position });
+        win.dispatch_event(WindowEvent::PointerPressed { position, button });
+        win.dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+
+    fn open_narrow_project() -> (crate::Chat, Rc<MinimalSoftwareWindow>) {
         let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Headless(win.clone()))).unwrap();
         let ui = crate::platform::open().unwrap();
@@ -579,21 +599,43 @@ mod layout_tests {
         ui.set_project(2);
         ui.show().unwrap();
         win.set_size(slint::PhysicalSize::new(320, 654));
-        let click = |x, y| {
-            let mut pixels = vec![slint::Rgb8Pixel::default(); 320 * 654];
-            for _ in 0..3 {
-                update_timers_and_animations();
-                win.draw_if_needed(|r| {r.render(&mut pixels, 320);});
-            }
-            let position = slint::LogicalPosition::new(x, y);
-            let button = PointerEventButton::Left;
-            win.dispatch_event(WindowEvent::PointerMoved { position });
-            win.dispatch_event(WindowEvent::PointerPressed { position, button });
-            win.dispatch_event(WindowEvent::PointerReleased { position, button });
-        };
         ui.invoke_project_changed(true, true, "inbox".into());
-        click(94., 183.);
+        tap_project(&win, 94., 183.);
         assert!(ui.get_viewing_project_files());
+        (ui, win)
+    }
+
+    #[test]
+    fn project_rows_show_unread_and_running_even_with_system_alerts_off() {
+        let (ui, win) = open_narrow_project();
+        let render = |mark: &str| {
+            let row = crate::Room {
+                id: 34,
+                project: 2,
+                title: "Review 1".into(),
+                folder: "inbox".into(),
+                mark: mark.into(),
+                ..Default::default()
+            };
+            ui.set_rooms(slint::ModelRc::new(slint::VecModel::from(vec![
+                ui.get_active_project(),
+                row,
+            ])));
+            // Sample the conversation rows only. A dot on the drawer is not enough.
+            narrow_project_pixels(&win)[211 * 320..329 * 320].to_vec()
+        };
+        let read = render("");
+        let unread = render("未读");
+        let busy = render("进行中");
+        assert!(read != unread, "missing in-app unread hint");
+        assert!(unread != busy, "in progress must differ from unread");
+        assert!(read == render(""), "clearing unread must remove the hint");
+    }
+
+    #[test]
+    fn narrow_empty_project_can_start_an_isolated_conversation() {
+        let (ui, win) = open_narrow_project();
+        let click = |x, y| tap_project(&win, x, y);
         ui.set_draft("只看这一份".into());
         // The switch must be reachable beside 对话 even with no rooms to render.
         click(257., 192.);

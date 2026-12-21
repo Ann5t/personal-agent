@@ -885,9 +885,9 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                                     .collect::<Vec<_>>().join("\n").into(),
                                 kind: if r["assistant"] == true { 1 } else { 0 },
                                 mark: if r["running"] == true {
-                                    "◌  "
+                                    "进行中"
                                 } else if r["new"] == true {
-                                    "●  "
+                                    "未读"
                                 } else {
                                     ""
                                 }

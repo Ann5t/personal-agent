@@ -267,7 +267,12 @@ export component ProjectBody inherits Rectangle {
                     for entry in root.rooms:Rectangle {
                         visible:entry.kind==0 && entry.project==root.scope && entry.folder=="inbox";
                         height:self.visible ? Ink.target + 8px : 0px;clip:true;
-                        Tool {wide:true;width:parent.width;height:parent.height;label:entry.title;go=>{root.enter(entry.id);}}
+                        Tool {
+                            wide:true;width:parent.width;height:parent.height;
+                            selected:entry.mark!="";quiet:true;
+                            label:entry.mark=="" ? entry.title : entry.mark+" · "+entry.title;
+                            go=>{root.enter(entry.id);}
+                        }
                     }
                 }
             }
