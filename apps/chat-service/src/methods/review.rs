@@ -5,6 +5,7 @@ fn feedback_label(cmd: &str) -> &'static str {
         "good" => "本人反馈有帮助",
         "failed" => "本人指出结果有误",
         "wrong" => "本人指出不适用",
+        "reproduced" => "助手复核发现原依据有误",
         "missed" => "本人指出应当参考",
         _ => "还没有本人评价",
     }
@@ -59,10 +60,55 @@ pub fn owner(db: &Connection, room: i64, project: i64, device: &str, v: &Value) 
     let mut scope = policy.as_str();
     let mut selection = 0;
     match cmd {
+        "suggest_other" => {
+            let proof = exams::evidence(&tx, id)?;
+            let exam = v["turn"].as_i64().context("exact comparison")?;
+            ensure!(
+                project > 0
+                    && active == id
+                    && !late_method(&tx, id)?
+                    && proof["localOnly"] != true
+                    && proof["id"] == exam
+                    && proof["objective"] == true
+                    && sharing::portable(&tx, id)?.is_some(),
+                "verified method and permission required"
+            );
+            tx.execute(
+                "INSERT INTO portable_methods VALUES(?,?,?,?)",
+                params![id, exam, device, rev + 1],
+            )?;
+        }
+        "unshare" => {
+            ensure!(
+                tx.execute("DELETE FROM portable_methods WHERE note=?", [id])? == 1,
+                "already private"
+            );
+        }
+        "like" | "dislike" | "clear_taste" => {
+            let turn = v["turn"].as_i64().context("usage")?;
+            ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM method_turns u JOIN history_turns h ON h.seq=u.turn
+                WHERE u.turn=? AND u.note=? AND h.project=? AND u.applied IS NOT NULL
+                AND h.state='complete' AND NOT h.stale AND (h.room=? OR h.room NOT IN (SELECT room FROM local_context)))",
+                [turn,id,project,room],|r|r.get::<_,bool>(0))?,"no accessible use");
+            tx.execute(
+                "DELETE FROM method_tastes WHERE note=? AND turn=?",
+                [id, turn],
+            )?;
+            if cmd != "clear_taste" {
+                tx.execute(
+                    "INSERT INTO method_tastes VALUES(?,?,?,?)",
+                    params![id, turn, cmd, rev + 1],
+                )?;
+            }
+        }
         "trial" => {
             ensure!(!late_method(&tx, id)?, "historical method");
             ensure!(active != id || scope != "trial", "already trying");
-            prior = if active != id { active } else { previous };
+            prior = if active > 0 && active != id {
+                active
+            } else {
+                previous
+            };
             next = id;
             scope = "trial";
             selection = 1;
@@ -182,7 +228,8 @@ fn attempts(db: &Connection, id: i64, project: i64) -> Result<Vec<Value>> {
         substr(t.prompt,1,160),coalesce((SELECT feedback FROM method_reviews v WHERE v.note=u.note AND v.turn=t.seq
         ORDER BY revision DESC LIMIT 1),''),t.state,usage.tokens,usage.partial,
         (SELECT max(elapsed) FROM task_steps x WHERE x.turn=u.turn),
-        EXISTS(SELECT 1 FROM change_steps s WHERE s.turn=u.turn AND (s.late OR s.stale))
+        EXISTS(SELECT 1 FROM change_steps s WHERE s.turn=u.turn AND (s.late OR s.stale)),
+        (SELECT choice FROM method_tastes WHERE note=u.note AND turn=u.turn)
         FROM method_turns u JOIN turns t ON t.seq=u.turn JOIN rooms r ON r.id=t.room
         LEFT JOIN task_usage usage ON usage.turn=t.seq WHERE u.note=? AND r.project=? AND r.folder='inbox'
         AND NOT EXISTS(SELECT 1 FROM project_folders WHERE room=r.id)
@@ -194,7 +241,7 @@ fn attempts(db: &Connection, id: i64, project: i64) -> Result<Vec<Value>> {
         "used":r.get::<_,Option<i64>>(3)?,"skipped":r.get::<_,Option<i64>>(4)?,"reason":r.get::<_,Option<String>>(5)?,
         "effect":r.get::<_,Option<String>>(6)?,"question":r.get::<_,String>(7)?,"feedback":feedback_label(&r.get::<_,String>(8)?),
         "state":r.get::<_,String>(9)?,"tokens":r.get::<_,Option<i64>>(10)?,"partial":r.get::<_,Option<bool>>(11)?,
-        "elapsed":r.get::<_,Option<i64>>(12)?,"historical":r.get::<_,bool>(13)?
+        "elapsed":r.get::<_,Option<i64>>(12)?,"historical":r.get::<_,bool>(13)?,"taste":r.get::<_,Option<String>>(14)?
     })))?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
@@ -221,6 +268,15 @@ pub fn attach(db: &Connection, page: &mut Value) -> Result<()> {
                 meta["previousLate"] = json!(true);
             }
             meta["exam"] = exams::evidence(db, id)?;
+            meta["shared"] = json!(db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM portable_methods WHERE note=?)",
+                [id],
+                |r| r.get::<_, bool>(0)
+            )?);
+            if project > 0 && meta["exam"]["localOnly"] != true && meta["exam"]["objective"] == true
+            {
+                meta["portable"] = sharing::portable(db, id)?.unwrap_or_default();
+            }
             meta["localOnly"] = json!(meta["exam"]["localOnly"] == true);
             if meta["policy"] == "project"
                 && meta["active"] == id
@@ -229,6 +285,7 @@ pub fn attach(db: &Connection, page: &mut Value) -> Result<()> {
                 meta["limited"] = json!(true);
             }
             meta["attempts"] = json!(attempts(db, id, project)?);
+            meta["impacts"] = json!(impact::history(db, id, project)?);
             meta["unnoticed"]=db.query_row("SELECT t.seq,substr(t.prompt,1,160) FROM turns t
                 JOIN route_notes n ON n.room=t.room WHERE n.id=? AND t.seq>n.turn AND t.state='complete' AND length(t.prompt)>0
                 AND t.seq=(SELECT max(seq) FROM turns WHERE room=t.room AND state='complete')

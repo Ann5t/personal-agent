@@ -1,13 +1,37 @@
-"""Certificate output from the same preview APK on Android Build Tools 35 and 37."""
+"""Release checks for native payloads and output from Android Build Tools 35 and 37."""
 from pathlib import Path
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "preview"))
 try:
-    from verify_packages import ANDROID_CERT_SHA256, check_android_signer
+    from package import check_build_paths
+    from verify_packages import ANDROID_CERT_SHA256, check_android_signer, check_glibc
 finally:
     sys.path.pop(0)
+
+
+class PreviewPaths(unittest.TestCase):
+    def test_native_payloads_must_not_name_the_build_user(self):
+        for path in (r"C:\Users\Alice\.cargo\registry", "D:/Users/Alice/src/main.rs",
+                     "/home/alice/.cargo/registry/src", "/mnt/c/Users/Alice/src"):
+            for encoding in ("utf8", "utf-16le"):
+                with self.subTest(path=path, encoding=encoding), self.assertRaises(ValueError):
+                    check_build_paths(b"\x00" + path.encode(encoding), "test.so")
+        check_build_paths(b"/builder/.cargo/registry/src", "test.so")
+
+
+class PreviewLinux(unittest.TestCase):
+    def test_release_host_must_not_raise_minimum_glibc(self):
+        versions = "Name: GLIBC_2.9  Flags: none\nName: GLIBC_2.34  Flags: none"
+        check_glibc(versions, 34)
+        desktop = versions + "\nName: GLIBC_2.35  Flags: none"
+        check_glibc(desktop, 35)
+        with self.assertRaises(ValueError):
+            check_glibc(desktop, 34)
+        for bad in ("", "Name: GLIBC_2.43", "Name: GLIBC_2.35.1", "Name: GLIBC_ABI_DT_RELR"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check_glibc(bad, 35)
 
 
 class PreviewSigner(unittest.TestCase):

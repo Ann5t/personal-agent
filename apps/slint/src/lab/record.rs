@@ -25,7 +25,13 @@ pub(super) fn limits(v: &Value) -> String {
     if !p.is_object() {
         return String::new();
     }
-    format!("{} · 未独立复核\n{}", s(&p["label"]), s(&p["limit"]))
+    let label = s(&p["label"]);
+    let line = if label.is_empty() {
+        "未独立复核".into()
+    } else {
+        format!("{label} · 未独立复核")
+    };
+    format!("{line}\n{}", s(&p["limit"])).trim_end().into()
 }
 
 pub(super) fn constraints(p: &Value) -> String {
@@ -100,6 +106,11 @@ pub(super) fn report(v: &Value) -> String {
             value(&env["python"])
         ),
     ];
+    if !v["plan"]["bench"].is_object()
+        && let Some(n) = t["score"].as_f64()
+    {
+        lines.insert(3, format!("原始记录值　{n}"));
+    }
     if env["id"].is_string() {
         lines.push(format!("执行端编号　{}", value(&env["id"])))
     }
@@ -158,6 +169,16 @@ pub(super) fn report(v: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn a_short_label_never_changes_the_value_or_stop_condition_in_the_receipt() {
+        let n = 0.1 * 0.1;
+        let v = json!({"plan":{"metric":"偏差","target":n,"direction":"min"},
+            "trial":{"step":1,"score":n,"state":"ok"}});
+        assert_eq!(super::super::score(&v["trial"]["score"]), "约 0.01");
+        assert!(report(&v).contains("原始记录值　0.010000000000000002"));
+        assert!(conditions(&v["plan"]).contains("≤ 0.010000000000000002"));
+    }
+
     #[test]
     fn missing_receipt_cannot_borrow_the_plans_claim() {
         let mut v = json!({"protocol":{"label":"模拟","limit":"仅限示例"}});

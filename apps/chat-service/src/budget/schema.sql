@@ -26,9 +26,15 @@ CREATE TABLE quota_holds(
 CREATE TABLE quota_samples(
  ticket TEXT NOT NULL,account TEXT NOT NULL,bucket TEXT NOT NULL,label TEXT NOT NULL,length INTEGER NOT NULL,
  category TEXT NOT NULL,bytes INTEGER NOT NULL,points REAL NOT NULL,
- observed INTEGER NOT NULL,ordinary INTEGER NOT NULL,
+ observed INTEGER NOT NULL,
  PRIMARY KEY(ticket,bucket,label,length)) WITHOUT ROWID;
 CREATE INDEX quota_recent ON quota_samples(account,bucket,length,observed);
+-- Aggregate ordinary demand survives overlapping calls. A delta belongs
+-- to the account window once, never to one guessed call per worker.
+CREATE TABLE quota_demand(
+ account TEXT NOT NULL,bucket TEXT NOT NULL,label TEXT NOT NULL,length INTEGER NOT NULL,
+ resets INTEGER NOT NULL,observed INTEGER NOT NULL,mark REAL NOT NULL,points REAL NOT NULL,
+ PRIMARY KEY(account,bucket,label,length,resets)) WITHOUT ROWID;
 -- Private, temporary checkpoints. Only verified local decisions are reusable,
 -- never actions or network results. A revision or account change invalidates them.
 CREATE TABLE review_progress(

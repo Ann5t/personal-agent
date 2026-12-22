@@ -1,0 +1,335 @@
+import {ScrollView} from "std-widgets.slint";
+import {Ink, Pick} from "transcript.slint";
+import {Tool} from "chrome.slint";
+
+export struct DocRow {part:int,kind:string,body:string,kept:bool,manual:bool}
+export struct DocIdea {id:int,part:int,based:int,seen:int,current:string,proposed:string,reason:string,outdated:bool}
+export struct DocLink {doc:int,title:string,summary:string}
+export struct DocBasis {body:string,room:int,turn:int,asset:int,part:int}
+export struct DocPage {
+    id:int,version:int,latest:int,at:int,total:int,previous:int,next:int,last-print:int,review:int,
+    title:string,detail:string,summary:string,writable:bool,fits:bool,sha:string,size:string,pending:int,
+    tracking:string,running:bool,retry:int,printed:bool,can-mark:bool,swap:string,basis:[DocBasis],other:int,other-label:string,
+    rows:[DocRow],suggestions:[DocIdea]
+}
+export global Manuscript {
+    in-out property<[DocLink]> links;
+    in-out property<DocPage> page;
+    in-out property<int> room;
+    in-out property<int> target;
+    in-out property<int> quoted;
+    in-out property<string> ticket;
+    in-out property<string> notice;
+    in-out property<string> request;
+    in-out property<bool> downloading;
+    in-out property<bool> changed-elsewhere;
+    in-out property<bool> editing;
+    in-out property<bool> reviews;
+    in-out property<bool> discard;
+    in-out property<bool> removing;
+    in-out property<bool> check-update;
+    in-out property<string> draft;
+    in-out property<string> saved;
+    in-out property<int> selected;
+    in-out property<string> kind;
+    in-out property<bool> keep;
+    in-out property<bool> was-kept;
+    in-out property<string> compare;
+    out property<bool> opened:target>0;
+    out property<bool> waiting:ticket!="";
+    out property<bool> dirty:editing && (draft!=saved || keep!=was-kept);
+    callback action(string,int);
+    public function open(id:int,linked:int){
+        reset();
+        target=id;
+        quoted=linked;
+        action("read",0);
+    }
+    public function cancel(){
+        editing=false;draft="";saved="";discard=false;removing=false;
+        check-update=false;compare="";selected=0;notice="";
+    }
+    public function reset(){
+        target=0;page={};ticket="";room=0;quoted=0;downloading=false;
+        changed-elsewhere=false;reviews=false;cancel();
+    }
+    public function back(){
+        if editing && waiting {return;}
+        if editing && dirty && !discard {removing=false;discard=true;return;}
+        if editing {cancel();return;}
+        if reviews {reviews=false;return;}
+        reset();
+    }
+    public function edit(p:DocRow){
+        cancel();
+        selected=p.part;draft=p.body;saved=p.body;
+        kind=p.kind;keep=p.kept;was-kept=p.kept;editing=true;
+    }
+}
+
+component Note inherits Text {
+    font-size:14px;color:Ink.dim;wrap:word-wrap;vertical-alignment:center;
+}
+component Bar inherits Rectangle {height:1px;background:Ink.rule;}
+
+export component DocumentPanel inherits Rectangle {
+    in property<length> left;
+    in property<length> right;
+    in property<bool> online;
+    in property<bool> files;
+    in property<bool> continuing;
+    in property<string> transfer;
+    callback download();
+    callback original(DocBasis);
+    private property<DocPage> data:Manuscript.page;
+    private property<bool> ready:root.online && !Manuscript.waiting;
+    private property<bool> past:data.latest>data.version;
+    private property<bool> editing:Manuscript.editing;
+    private property<bool> short:root.height<340px;
+    private property<bool> narrow:root.width<486px;
+    private property<bool> reviewing:Manuscript.reviews;
+    private property<bool> show-basis;
+    private property<bool> stop-question;
+    changed data=>{root.show-basis=false;root.stop-question=false;}
+    private property<int> version:data.version;
+    private property<int> at:data.at;
+    private property<int> seen-idea;
+    changed reviewing=>{body.content-y=0px;root.seen-idea=0;}
+    changed at=>{body.content-y=0px;}
+    changed editing=>{if self.editing {writer.focus();}else if self.visible {keys.focus();}}
+    changed visible=>{if self.visible {keys.focus();}body.content-y=0px;root.seen-idea=0;}
+    public function input-at(x:float,y:float)->bool {
+        return root.editing && writer.absolute-position.x<=x*1px && x*1px<writer.absolute-position.x+writer.width
+          && y*1px>=writebox.absolute-position.y && y*1px<writebox.absolute-position.y+writebox.height;
+    }
+    background:Ink.paper;
+    TouchArea {clicked=>{}}
+    keys:=FocusScope {
+      key-pressed(e)=>{if e.text==Key.Escape {Manuscript.back();return accept;}return reject;}
+    }
+    VerticalLayout {
+      padding-left:root.left+12px;padding-right:root.right+12px;
+      padding-top:root.short ? 0px : 6px;padding-bottom:root.short ? 0px : 9px;spacing:root.short ? 2px : 6px;
+      HorizontalLayout {
+        height:Ink.target;spacing:6px;
+        Tool {compact:true;icon:@image-url("icons/back.svg");label:root.editing ? "返回正文" : root.reviewing ? "返回文稿" : "返回对话";go=>{Manuscript.back();}}
+        Text {horizontal-stretch:1;font-size:17px;font-weight:650;color:Ink.text;overflow:elide;vertical-alignment:center;
+            text:root.editing ? (Manuscript.selected==0 ? "新增段落" : "修改"+(Manuscript.kind=="title" ? "标题" : Manuscript.kind=="formula" ? "公式" : "段落"))
+                  : root.reviewing ? "待确认的建议" : root.past ? "历史版本" : root.data.at>0 ? root.data.title
+                  : root.data.writable ? "共同编辑" : "查看文稿";}
+        if !root.editing && !root.reviewing && root.data.writable && root.continuing:Tool {
+            label:"让助手改";icon:@image-url("icons/spark.svg");selected:true;
+            enabled:root.ready;go=>{Manuscript.action("continue",0);}
+        }
+        if root.editing && !Manuscript.discard && !Manuscript.removing:Tool {
+            label:"保存";primary:true;enabled:root.ready && Manuscript.dirty && Manuscript.draft!="" && !Manuscript.check-update;
+            go=>{Manuscript.action("save",0);}
+        }
+      }
+      Bar {}
+      if Manuscript.notice!="" || Manuscript.changed-elsewhere || !root.online || Manuscript.waiting || root.transfer!="":HorizontalLayout {
+        spacing:4px;
+        Note {horizontal-stretch:1;color:!root.online || Manuscript.changed-elsewhere ? Ink.warning : Ink.dim;
+          text:!root.online ? "连接中断，请保留本机修改。" : Manuscript.waiting ? "正在核对版本…"
+           : root.transfer!="" ? root.transfer : Manuscript.notice!="" ? Manuscript.notice
+           : root.editing ? "有新修改，你的输入仍保留。" : "文稿已更新。";}
+        if root.online && (Manuscript.changed-elsewhere || root.data.id==0):Tool {
+            label:root.editing ? "核对新版" : "重新读取";enabled:root.ready;
+            go=>{Manuscript.action(root.editing ? "compare" : "read",0);}
+        }
+      }
+      body:=ScrollView {
+        min-height:0px;vertical-stretch:root.editing ? 0 : 1;visible:!root.editing;max-height:root.editing ? 0px : root.height;
+        content-width:self.visible-width;horizontal-scrollbar-policy:always-off;
+        VerticalLayout {
+            width:parent.content-width;alignment:start;spacing:8px;padding-top:5px;padding-bottom:10px;
+            if !root.reviewing && root.data.id>0:VerticalLayout {
+                spacing:6px;
+                HorizontalLayout {
+                    height:Ink.target;spacing:3px;
+                    Note {horizontal-stretch:1;text:"第 "+root.version+" 版"+(root.past ? " · 历史" : "");color:Ink.text;}
+                    if root.data.previous>0:Tool {label:"上一版";enabled:root.ready;go=>{Manuscript.action("read",root.data.previous);}}
+                    if root.data.next>0:Tool {label:"下一版";enabled:root.ready;go=>{Manuscript.action("read",root.data.next);}}
+                    if root.past && root.data.next!=root.data.latest:Tool {label:"最新";enabled:root.ready;go=>{Manuscript.action("read",0);}}
+                }
+                Note {text:root.data.detail;}
+                Note {text:root.data.summary;color:root.data.fits ? Ink.accent : Ink.warning;}
+                if !root.past && root.data.tracking!="":Note {text:root.data.tracking;color:root.data.retry>0 ? Ink.warning : Ink.text;}
+                if !root.past && root.data.running && root.data.writable:HorizontalLayout {
+                    spacing:4px;height:Ink.target;
+                    if !root.stop-question && root.data.retry>0:Tool {
+                        label:"重新核对";selected:true;enabled:root.ready;
+                        go=>{Manuscript.action("retry",root.data.retry);}
+                    }
+                    if root.stop-question:Tool {label:"取消";go=>{root.stop-question=false;}}
+                    Tool {label:root.stop-question ? "确认停止自动改稿" : "停止跟进";danger:root.stop-question;enabled:root.ready;
+                        go=>{if root.stop-question {Manuscript.action("stop_follow",0);} else {root.stop-question=true;}}}
+                    Rectangle {horizontal-stretch:1;}
+                }
+                if !root.past && root.data.swap!="":Note {text:root.data.swap;color:Ink.text;}
+                if root.data.other>0:HorizontalLayout {
+                    height:Ink.target;
+                    Tool {label:root.data.other-label;forward:true;enabled:root.ready;go=>{Manuscript.open(root.data.other,0);}}
+                    Rectangle {horizontal-stretch:1;}
+                }
+                if root.data.basis.length>0:HorizontalLayout {
+                    height:Ink.target;
+                    Tool {label:root.show-basis ? "收起原文" : "查看修订依据";selected:root.show-basis;go=>{root.show-basis=!root.show-basis;}}
+                    Rectangle {horizontal-stretch:1;}
+                }
+                if root.show-basis:VerticalLayout {
+                    spacing:5px;
+                    for src in root.data.basis:VerticalLayout {
+                        Note {text:src.body;color:Ink.text;}
+                        if src.asset>0 || src.room>0:HorizontalLayout {
+                            height:Ink.target;
+                            Tool {label:src.asset>0 ? "查看原件" : "回到原消息";enabled:root.ready;forward:true;go=>{root.original(src);}}
+                            Rectangle {horizontal-stretch:1;}
+                        }
+                    }
+                }
+                if Manuscript.quoted>0 && Manuscript.quoted!=root.version && !root.past:Tool {
+                  label:"看这条消息当时的第 "+Manuscript.quoted+" 版";enabled:root.ready;selected:true;
+                  go=>{Manuscript.action("read",Manuscript.quoted);}
+                }
+                if !root.past && root.data.pending>0:Tool {
+                    label:root.data.pending+" 处建议等你确认";wide:true;selected:true;icon:@image-url("icons/write.svg");
+                    enabled:root.ready;go=>{Manuscript.reviews=true;}
+                }
+                Bar {}
+                for row in root.data.rows:VerticalLayout {
+                    spacing:2px;
+                    HorizontalLayout {
+                        spacing:6px;
+                        Text {horizontal-stretch:1;wrap:word-wrap;vertical-alignment:center;
+                            text:row.body;color:row.kind=="formula" ? Ink.accent : Ink.text;
+                            font-weight:row.kind=="heading" || row.kind=="title" ? 650 : 400;
+                            font-size:row.kind=="title" ? 21px : row.kind=="heading" ? 18px : Ink.size*1px;}
+                        if root.data.writable:Tool {compact:true;icon:@image-url("icons/write.svg");muted:true;
+                            label:"修改"+(row.kind=="title" ? "标题" : "这段");enabled:root.ready;
+                            go=>{Manuscript.edit(row);}}
+                    }
+                    if row.kept:Note {text:"保留原文";color:Ink.accent;}
+                }
+                if root.data.at>0 || root.data.at+root.data.rows.length<root.data.total:HorizontalLayout {
+                    if root.data.at>0:Tool {label:"上段";enabled:root.ready;go=>{Manuscript.action("parts",max(0,root.data.at - 12));}}
+                    Note {horizontal-stretch:1;horizontal-alignment:center;text:(root.data.at + 1)+" – "+(root.data.at+root.data.rows.length)+" / "+root.data.total;}
+                    if root.data.at+root.data.rows.length<root.data.total:Tool {label:"下段";enabled:root.ready;go=>{Manuscript.action("parts",root.data.at + 12);}}
+                }
+                if root.data.writable:HorizontalLayout {
+                    alignment:start;
+                    Tool {label:"加段落";icon:@image-url("icons/plus.svg");enabled:root.ready;go=>{Manuscript.edit({kind:"text"});}}
+                    Tool {label:"加公式";enabled:root.ready;go=>{Manuscript.edit({kind:"formula"});}}
+                    Tool {label:"加小标题";enabled:root.ready;go=>{Manuscript.edit({kind:"heading"});}}
+                }
+            }
+
+            if root.reviewing:VerticalLayout {
+                spacing:10px;
+                Note {text:"未采纳的建议不会改变正文。";}
+                for idea[i] in root.data.suggestions:VerticalLayout {
+                    spacing:6px;
+                    Text {text:idea.reason;font-size:16px;font-weight:600;wrap:word-wrap;color:Ink.text;}
+                    Note {text:idea.current=="" ? "你已删去这段" : "当前正文";}
+                    if idea.current!="":Text {text:idea.current;color:Ink.text;wrap:word-wrap;font-size:Ink.size*1px;}
+                    Note {text:"基于第 "+idea.based+" 版的建议";}
+                    Text {text:idea.proposed=="" ? "删除这段" : idea.proposed;color:Ink.accent;wrap:word-wrap;font-size:Ink.size*1px;}
+                    if idea.outdated:Note {text:"建议之后又有改动，请对照最新正文。";color:Ink.warning;}
+                    if root.data.writable:HorizontalLayout {
+                        alignment:end;spacing:4px;
+                        Tool {label:"略过";enabled:root.ready;go=>{Manuscript.action("dismiss",i);}}
+                        Tool {label:idea.outdated && root.seen-idea!=idea.id ? "对照后采纳" : idea.current=="" ? "恢复为建议稿" : "采纳";primary:true;enabled:root.ready;
+                            go=>{if idea.outdated && root.seen-idea!=idea.id {root.seen-idea=idea.id;}else{Manuscript.action("accept",i);}}}
+                    }
+                    Bar {}
+                }
+                if root.data.review>0 || root.data.pending>4:HorizontalLayout {
+                    alignment:center;
+                    if root.data.review>0:Tool {label:"上一组";enabled:root.ready;go=>{Manuscript.action("reviews",max(0,root.data.review - 4));}}
+                    if root.data.pending>root.data.review + 4:Tool {label:"下一组";enabled:root.ready;go=>{Manuscript.action("reviews",root.data.review+4);}}
+                }
+            }
+        }
+      }
+      if root.editing && Manuscript.check-update:comparison:=ScrollView {
+          height:root.height*0.25;horizontal-scrollbar-policy:always-off;content-width:self.visible-width;
+          content-height:other.preferred-height+6px;
+          other:=Note {
+              width:max(1px,comparison.visible-width - 6px);wrap:word-wrap;
+              text:Manuscript.compare=="" ? "这段已被删去" : "新版 · "+Manuscript.compare;
+              color:Ink.warning;
+          }
+      }
+      writebox:=ScrollView {
+        visible:root.editing;min-height:0px;vertical-stretch:root.editing ? 1 : 0;max-height:root.editing ? root.height : 0px;
+        horizontal-scrollbar-policy:always-off;content-width:self.visible-width;content-height:max(self.visible-height,writer.preferred-height+18px);
+        writer:=TextInput {
+            x:4px;y:6px;width:max(1px,writebox.visible-width - 8px);height:max(1px,writebox.content-height - 12px);
+            text<=>Manuscript.draft;wrap:word-wrap;single-line:false;line-height-factor:1.22;page-height:writebox.visible-height;
+            enabled:root.editing;read-only:Manuscript.waiting;
+            accessible-label:"本段内容";color:Ink.text;font-size:Ink.size*1px;
+            selection-background-color:Ink.accent;selection-foreground-color:Ink.paper;
+            key-pressed(e)=>{
+                if e.text==Key.Escape {Manuscript.back();return accept;}
+                if e.modifiers.control && (e.text=="s" || e.text=="S") {
+                    if root.ready && Manuscript.dirty && Manuscript.draft!="" && !Manuscript.check-update {Manuscript.action("save",0);}
+                    return accept;
+                }
+                return reject;
+            }
+            cursor-position-changed(pos)=>{
+                let h=Ink.size*1.8px;
+                if pos.y+writebox.content-y<0px {writebox.content-y=-pos.y;}
+                else if pos.y+writebox.content-y+h>writebox.visible-height {writebox.content-y=min(0px,writebox.visible-height - pos.y - h);}
+            }
+        }
+        if Manuscript.draft=="":Note {x:5px;y:6px;text:Manuscript.kind=="formula" ? "输入可直接打印的公式和单位" : "在这里写…";}
+      }
+      if root.editing:HorizontalLayout {
+        spacing:5px;height:Ink.target;
+        if !Manuscript.discard && !Manuscript.removing && !Manuscript.check-update:Rectangle {
+            width:116px;height:Ink.target;
+            HorizontalLayout {spacing:8px;
+                Rectangle {width:20px;
+                    Rectangle {width:19px;height:19px;border-radius:5px;
+                        background:Manuscript.keep ? Ink.accent : transparent;border-color:Manuscript.keep ? Ink.accent : Ink.dim;border-width:1px;
+                        if Manuscript.keep:Image {source:@image-url("icons/tick.svg");width:15px;height:15px;colorize:Ink.paper;}
+                    }
+                }
+                Note {text:"保留原文";color:Ink.text;}
+            }
+            TouchArea {enabled:!Manuscript.waiting;mouse-cursor:pointer;accessible-role:checkbox;
+                accessible-checked:Manuscript.keep;accessible-label:"保留原文";
+                accessible-action-default=>{if self.enabled {Manuscript.keep=!Manuscript.keep;}}
+                clicked=>{Manuscript.keep=!Manuscript.keep;}}
+        }
+        if !Manuscript.discard && !Manuscript.removing:Tool {label:"复制";compact:true;icon:@image-url("icons/copy.svg");
+            go=>{Pick.copy-code(Manuscript.draft);Manuscript.notice="已复制";}}
+        Rectangle {horizontal-stretch:1;}
+        if !Manuscript.discard && !Manuscript.removing && Manuscript.check-update:Tool {
+            label:"对照后继续改";selected:true;go=>{Manuscript.check-update=false;Manuscript.notice="保存时将使用你的文字。";}
+        }
+        if !Manuscript.discard && !Manuscript.removing && !Manuscript.check-update && Manuscript.kind!="title" && Manuscript.selected>0:Tool {
+            label:"删掉这段";danger:true;enabled:root.ready;go=>{Manuscript.removing=true;}
+        }
+        if Manuscript.discard || Manuscript.removing:Tool {label:"取消";go=>{Manuscript.discard=false;Manuscript.removing=false;}}
+        if Manuscript.removing:Tool {label:"确认删除";danger:true;enabled:root.ready;go=>{Manuscript.action("delete",0);}}
+        if Manuscript.discard:Tool {label:"放弃修改";danger:true;go=>{Manuscript.cancel();}}
+      }
+      if !root.editing && !root.reviewing && root.data.id>0:HorizontalLayout {
+        spacing:5px;height:Ink.target;
+        if root.data.sha=="" && root.data.last-print>0:Tool {
+            label:"上次打印版";enabled:root.ready;go=>{Manuscript.action("read",root.data.last-print);}
+        }
+        if root.data.sha!="" && root.data.can-mark:Tool {
+            label:root.data.printed ? "已标为纸质版" : "我印了这版";selected:root.data.printed;
+            enabled:root.ready && !root.data.printed;go=>{Manuscript.action("printed",0);}
+        }
+        Rectangle {horizontal-stretch:1;}
+        if root.data.sha!="":Tool {label:"下载打印版";icon:@image-url("icons/download.svg");primary:true;enabled:root.ready && root.files;go=>{root.download();}}
+        if root.data.sha=="" && root.data.writable && root.data.fits:Tool {
+            label:"生成打印版";primary:true;enabled:root.ready;go=>{Manuscript.action("publish",0);}
+        }
+      }
+    }
+}

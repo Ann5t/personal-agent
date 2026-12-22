@@ -77,7 +77,15 @@ impl Session {
         let sig = base64::Engine::encode(
             &base64::engine::general_purpose::URL_SAFE_NO_PAD,
             Sha256::digest(
-                json!([v["op"], v["id"], v["text"], v["executor"], v["automatic"]]).to_string(),
+                json!([
+                    v["op"],
+                    v["id"],
+                    v["text"],
+                    v["executor"],
+                    v["automatic"],
+                    v["generation"]
+                ])
+                .to_string(),
             ),
         );
         if let Some((room, original, status))=self.db.db.query_row(
@@ -86,7 +94,7 @@ impl Session {
              FROM discovery_receipts q LEFT JOIN turns t ON t.seq=q.turn WHERE device=? AND request=?",
             params![self.db.device,key],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).optional()? {
             ensure!(original==sig,"reply conflict");
-            self.notify(json!({"event":"accepted","key":key,"destination":room,"status":status}))?;
+            self.notify(json!({"event":"accepted","key":key,"destination":room,"status":status,"replay":true}))?;
             self.history(true)?;
             return Ok(None);
         }
@@ -131,7 +139,7 @@ impl Session {
             params![device, key, signature, room, self.db.project, message],
         )?;
         tx.execute(
-            "INSERT OR IGNORE INTO discovery_dialog(room) VALUES(?)",
+            "INSERT OR IGNORE INTO discovery_dialog(room) SELECT room FROM discoveries WHERE room=?",
             [room],
         )?;
         tx.execute(
@@ -145,6 +153,10 @@ impl Session {
             "UPDATE news_state SET opened=coalesce(opened,unixepoch()) WHERE room=?",
             [room],
         )?;
+        tx.execute(
+            "UPDATE reading SET offset=-1,anchor='',ratio=0 WHERE room=?",
+            [room],
+        )?;
         let local = plain
             && crate::work::speech::reply(
                 &tx,
@@ -155,6 +167,9 @@ impl Session {
                 message,
             )?;
         tx.commit()?;
+        if v["op"] == "queue" {
+            diagnostics::record("queued", Some(key), None, None, None);
+        }
         self.emit(
             self.current,
             json!({"event":"accepted","key":key,"destination":room,"status":if local{"complete"}else{"queued"}}),

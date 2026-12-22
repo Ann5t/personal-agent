@@ -15,13 +15,16 @@ pub struct Suggestion<'a> {
 }
 
 pub fn suggest(db: &Connection, s: Suggestion<'_>) -> Result<Value> {
+    prepare(db, s, 0)
+}
+pub(super) fn prepare(db: &Connection, s: Suggestion<'_>, series: i64) -> Result<Value> {
     let project = origin(db, s.room, s.turn)?;
     let source = if s.watch.is_some() { "watch" } else { "chat" };
     let url = gateway::address(s.provider, s.term)?;
-    let mut row=db.prepare_cached("SELECT id,state,response FROM public_checks WHERE turn=? AND origin=? AND provider=? AND term=? AND room=? AND project=? AND page=1")?;
+    let mut row=db.prepare_cached("SELECT id,state,response FROM public_checks WHERE turn=? AND origin=? AND provider=? AND term=? AND room=? AND project=? AND page=1 AND series=?")?;
     if let Some((id, state, result)) = row
         .query_row(
-            params![s.turn, source, s.provider, s.term, s.room, project],
+            params![s.turn, source, s.provider, s.term, s.room, project, series],
             |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
@@ -49,9 +52,9 @@ pub fn suggest(db: &Connection, s: Suggestion<'_>) -> Result<Value> {
         )? < 5,
         "limit"
     );
-    db.execute("INSERT INTO public_checks(project,room,turn,origin,scope,provider,term,address,reason,token)
-        VALUES(?,?,?,?,?,?,?,?,?,?)",params![project,s.room,s.turn,source,s.watch.unwrap_or(0),s.provider,
-         s.term,url,s.reason,uuid::Uuid::new_v4().to_string()])?;
+    db.execute("INSERT INTO public_checks(project,room,turn,origin,scope,provider,term,address,reason,token,series)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)",params![project,s.room,s.turn,source,s.watch.unwrap_or(0),s.provider,
+         s.term,url,s.reason,uuid::Uuid::new_v4().to_string(),series])?;
     Ok(
         json!({"id":db.last_insert_rowid(),"state":"pending","instruction":"No search was sent. Point to 路线与查证 for the exact request."}),
     )
@@ -84,14 +87,27 @@ pub fn from_watch(db: &Connection, key: &str, project: i64, v: &Value) -> Result
             .collect::<rusqlite::Result<Vec<_>>>()?;
         return Ok(json!({"providers":gateway::providers(),"checks":items}));
     }
-    let turn = v["source"].as_i64().context("source")?;
     let quote = text(v, "quote", 320)?;
+    let (turn, node) = if let Some(id) = v["node"].as_i64() {
+        let entry =
+            crate::history_graph::exploration::evidence(&tx, project, id)?.context("scope")?;
+        ensure!(
+            entry["corrected"] == false
+                && entry["project"] == project
+                && entry["text"].as_str().is_some_and(|s| s.contains(quote)),
+            "stale evidence"
+        );
+        (entry["turn"].as_i64().context("turn")?, true)
+    } else {
+        (v["source"].as_i64().context("source")?, false)
+    };
     let room = tx.query_row(
         "SELECT t.room FROM turns t JOIN rooms r ON r.id=t.room WHERE t.seq=?
-        AND t.state='complete' AND r.project=? AND instr(t.prompt,?)>0
+        AND t.state='complete' AND r.project=? AND (instr(t.prompt,?)>0 OR ?)
+        AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)
         AND NOT EXISTS(SELECT 1 FROM local_context l WHERE l.room=t.room)
         AND NOT EXISTS(SELECT 1 FROM change_steps WHERE turn=t.seq AND late)",
-        params![turn, project, quote],
+        params![turn, project, quote, node],
         |r| r.get(0),
     )?;
     let record = suggest(
@@ -128,7 +144,8 @@ impl Job {
                  [self.turn], |r|r.get::<_,bool>(0))?
            && (!self.watch || db.query_row("SELECT EXISTS(SELECT 1 FROM follows f JOIN public_checks p ON p.project=f.project
                  WHERE p.id=? AND f.allowed AND f.revision=p.scope)",[self.id],|r|r.get::<_,bool>(0))?)
-           && crate::changes::check(db,self.turn,true)?)
+           && supply::lookup_active(db,self.id)?
+           && crate::changes::check_lookup(db,self.turn,self.id)?)
     }
 }
 

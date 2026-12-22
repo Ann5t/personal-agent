@@ -112,7 +112,7 @@ def sources(dest, font):
             f"Personal Agent {VERSION} · Slint client dependencies\n"
             f"Application source, Android host and build scripts\nhttps://github.com/Ann5t/personal-agent/tree/v{VERSION}\n"
             "Each .crate is the original gzipped source tarball. Verify with Cargo.lock, then use tar -xf to unpack.\n"
-            "The Android build uses NotoSansSC.ttf from this archive. See OFL.txt.\n").encode())
+            "The Android and Linux builds use NotoSansSC.ttf from this archive. See OFL.txt.\n").encode())
 
 
 if __name__ == "__main__":

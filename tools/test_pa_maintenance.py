@@ -136,6 +136,45 @@ class Recovery(unittest.TestCase):
         for name in tables:
             self.assertIsNone(db.execute(f"select 1 from {name} limit 1").fetchone(), name)
 
+    def test_installed_foreground_status_needs_no_user_manager_does_not_issue_invites_or_restart(self):
+        home = self.root / "foreground install"
+        pa.install(home, self.binary, packaged=False)
+        command = home / "bin/pa"
+        data = home / "data"
+        for name in ("codex", "systemctl"):
+            (self.root / name).symlink_to("/bin/false")
+        env = dict(HOME=str(self.root), PATH=f"{self.root}:/usr/bin:/bin",
+                   PA_SERVER_HOME=str(home), PA_LISTEN="127.0.0.1:0", LANG="C.UTF-8")
+
+        def status(ok):
+            result = subprocess.run([command, "status"], env=dict(env, PA_LISTEN="127.0.0.1:1"),
+                                    capture_output=True, text=True, timeout=12)
+            self.assertEqual(result.returncode == 0, ok, result)
+            return result.stdout + result.stderr
+
+        self.assertIn("pa start", status(False))
+        self.assertFalse((data / pa.DB).exists())
+        with contextlib.ExitStack() as stack:
+            child = stack.enter_context(subprocess.Popen([command, "start"], env=env,
+                                        cwd=self.root, stdout=subprocess.DEVNULL))
+            stack.callback(lambda: child.poll() is None and child.terminate())
+            until = time.monotonic() + 20
+            while not (data / "owner.addr").exists():
+                self.assertIsNone(child.poll())
+                self.assertLess(time.monotonic(), until)
+                time.sleep(.04)
+            _, version, secret = (data / "owner.addr").read_text().split()
+            for _ in range(2):
+                output = status(True)
+                self.assertIn(version, output)
+                self.assertIn("仅本机", output)
+                self.assertIn("pa invite-file", output)
+                self.assertRegex(output, r"127\.0\.0\.1:\d{2,5}。")
+                self.assertNotIn(secret, output)
+                self.assertNotIn("systemctl", output)
+                self.assertFalse(list(data.glob("*invite-*")))
+        self.assertIn("pa start", status(False))
+
     def test_failed_listener_never_announces_a_ready_service(self):
         with socket.socket() as occupied:
             occupied.bind(("127.0.0.1", 0))
@@ -249,6 +288,53 @@ class Recovery(unittest.TestCase):
         with pa.database(self.path) as db:
             self.assertEqual(db.execute("select state from experiments").fetchone(), ("running",))
             self.assertEqual(db.execute("select id from devices").fetchone(), ("private-phone",))
+
+    def test_restore_keeps_the_print_but_closes_follow_ups_even_after_pairing_again(self):
+        self.seed("""
+            UPDATE exploration_recall SET enabled=1;
+            INSERT INTO turn_senders VALUES(1,'private-phone');
+            INSERT INTO documents(id,project,source,goal,version,high) VALUES(1,1,1,'考场资料',1,1);
+            INSERT INTO document_versions(doc,version,author,detail,pages) VALUES(1,1,1,'第一次打印',1);
+            INSERT INTO document_edits VALUES(1,1,1,0,'text','旧版核对引文',1,0);
+            INSERT INTO document_prints(doc,version,sha,pages,bytes) VALUES(1,1,'proof',1,123);
+            INSERT INTO rooms(id,remote,title,project) VALUES(2,'second','核对',1);
+            INSERT INTO turns(seq,room,prompt,reply,state) VALUES(2,2,'读一下稿子','第一版','complete');
+            INSERT INTO prior_reads VALUES(2,1);
+            INSERT INTO document_citations VALUES(2,1,1);
+            INSERT INTO document_tasks(doc,origin,device,project,room,kind,request,needs,cue,occasion,state)
+               VALUES(1,1,'private-phone',1,1,'use','跟到周五','[]','','周五','running'),
+                     (1,1,'private-phone',1,1,'wait','等文件','["讲义"]','','','open');
+            INSERT INTO document_runs(task,inputs,fingerprint,base,state)
+               VALUES(1,'[]','maybe-issued',1,'sent'),(2,'[]','not-issued',1,'preparing');
+            INSERT INTO build_steps(note,part,tool,word,step,spec,mode,device)
+               VALUES(1,'支架','3D打印机','打印','打印支架','{}','active','private-phone');
+        """)
+        self.backup()
+        self.seed("""UPDATE document_edits SET body='新版核对引文' WHERE part=1;
+                     DELETE FROM document_citations WHERE turn=2;
+                     DELETE FROM prior_reads WHERE turn=2;""")
+        pa.restore(self.snap, self.target)
+        review = pa.review_restore(self.base, self.target)
+        self.assertNotIn('核对引文', str(review))
+        pa.review_restore(self.base, self.target, review["code"])
+        self.start(self.target)
+        with pa.database(self.target / "data" / pa.DB) as db:
+            self.assertEqual(db.execute("select enabled from exploration_recall").fetchone(), (0,))
+            self.assertEqual(db.execute("select state,device from document_tasks order by id").fetchall(),
+                             [("closed", ""), ("closed", "")])
+            self.assertEqual(db.execute("select state from document_runs").fetchall(), [("interrupted",)])
+            self.assertEqual(db.execute("select mode,device from build_steps").fetchall(), [("paused", "")])
+            self.assertEqual(db.execute("select sha from document_prints").fetchone(), ("proof",))
+        with contextlib.closing(sqlite3.connect(self.target / "data" / pa.DB)) as db:
+            db.execute("INSERT INTO devices VALUES('private-phone','phone',0,0)")
+            self.assert_cleared(db, "runnable_documents")
+        self.assertEqual(review["changes"]["document_edits"]["recovered_only"], 1)
+        self.assertEqual(review["changes"]["document_citations"]["recovered_ids"], [2])
+        self.assertEqual(review["changes"]["prior_reads"]["recovered_ids"], [2])
+        with pa.database(self.path) as db:
+            self.assertEqual(db.execute("select enabled from exploration_recall").fetchone(), (1,))
+            self.assertEqual(db.execute("select state from document_tasks order by id").fetchall(),
+                             [("running",), ("open",)])
 
     def test_accepted_reply_keeps_its_own_files_but_not_drafts_or_device_authority(self):
         self.seed("""

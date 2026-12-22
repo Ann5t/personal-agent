@@ -17,6 +17,118 @@ fn view(s: &Store, request: Value) -> Value {
     answer
 }
 
+#[test]
+fn relevant_corrections_outlive_dozens_of_unrelated_and_previously_seen_decisions() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    let a = chat(&mut s, "design", "红隼支架用的材料", "标准合金")?;
+    let r = s.active;
+    let b = chat(&mut s, "revision", "红隼支架用尼龙。", "记录")?;
+    s.navigate(r)?;
+    let page = view(&s, json!({"seq":a}));
+    let node = item(&page, a, "assistant")["node"].clone();
+    view(
+        &s,
+        json!({"action":"correct","seq":a,"source":b,"node":node,"revision":page["revision"]}),
+    );
+    let mut covers = vec![];
+    for i in 0..52 {
+        let t = chat(
+            &mut s,
+            &format!("art{i}"),
+            &format!("封面尺寸{i}"),
+            "标题用紫色",
+        )?;
+        let page = view(&s, json!({"seq":t}));
+        let node = item(&page, t, "assistant")["node"].clone();
+        view(
+            &s,
+            json!({"action":"adopt","seq":t,"node":node,"revision":page["revision"]}),
+        );
+        covers.push(t);
+    }
+    let last = chat(&mut s, "album", "之前修改封面", "已核对")?;
+    for id in covers.iter().take(5) {
+        s.db.execute("INSERT INTO prior_reads VALUES(?,?)", [last, *id])?;
+    }
+    let text = "继续核对红隼支架的加工要求";
+    let current = s.begin("album", text)?;
+    let tx = s.db.unchecked_transaction()?;
+    let message = crate::changes::prime(&tx, s.active, current, text, false)?;
+    tx.commit()?;
+    let start = json!(message).to_string();
+    assert!(start.contains("尼龙"), "{start}");
+    assert!(!start.contains("紫色"), "{start}");
+    Ok(())
+}
+
+#[test]
+fn continuing_an_unrelated_task_does_not_depend_on_the_last_adoption() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    let cover = chat(&mut s, "cover", "封面排版", "标题用紫色")?;
+    let room = s.active;
+    let page = view(&s, json!({"seq":cover}));
+    let node = &item(&page, cover, "assistant")["node"];
+    view(
+        &s,
+        json!({"seq":cover,"action":"adopt","node":node,"revision":page["revision"]}),
+    );
+    s.manage("open", 0, "")?;
+    let text = "继续计算光路偏差";
+    let current = s.begin("optics", text)?;
+    let tx = s.db.unchecked_transaction()?;
+    let v = crate::changes::prime(&tx, s.active, current, text, false)?;
+    tx.commit()?;
+    assert!(!json!(v).to_string().contains("紫色"));
+    s.navigate(room)?;
+    let page = view(&s, json!({"seq":cover}));
+    view(
+        &s,
+        json!({"seq":cover,"action":"split","node":node,"revision":page["revision"]}),
+    );
+    assert!(crate::changes::check(&s.db, current, false)?);
+    Ok(())
+}
+
+#[test]
+fn retired_finding_keeps_later_independent_conversation_open() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    let room = crate::discovery::deliver(&s.db, 0, "old", "文件密标题", "仅存在于已撤回原稿")
+        .unwrap()
+        .unwrap();
+    s.db.execute(
+        "INSERT INTO source_news(room,asset,idx,line) VALUES(?,15,0,1)",
+        [room],
+    )?;
+    s.navigate(room)?;
+    let remote = s.thread()?.unwrap();
+    let old = s.begin(&remote, "请解释这条提醒")?;
+    s.db.execute(
+        "INSERT INTO prior_reads SELECT ?,initial FROM discoveries WHERE room=?",
+        [old, room],
+    )?;
+    s.finish(old, "回答含已撤回的资料", "complete")?;
+    s.db.execute("UPDATE source_news SET retired=1 WHERE room=?", [room])?;
+    let new = s.begin(&remote, "另一个问题，镜头预算三千")?;
+    s.finish(new, "先列出镜头指标", "complete")?;
+    let present = view(&s, json!({"seq":new}));
+    assert_eq!(
+        item(&present, new, "user")["excerpt"],
+        "另一个问题，镜头预算三千"
+    );
+    for v in [present, view(&s, json!({"action":"timeline","seq":new}))] {
+        assert!(
+            !v.to_string().contains("已撤回的资料")
+                && !v.to_string().contains("已撤回原稿")
+                && !v.to_string().contains("文件密标题"),
+            "{v}"
+        );
+    }
+    Ok(())
+}
+
 fn item<'a>(v: &'a Value, seq: i64, kind: &str) -> &'a Value {
     v["items"]
         .as_array()
@@ -24,6 +136,185 @@ fn item<'a>(v: &'a Value, seq: i64, kind: &str) -> &'a Value {
         .iter()
         .find(|r| r["kind"] == kind && r["seq"] == seq)
         .unwrap_or_else(|| panic!("missing {kind} of {seq} in {v}"))
+}
+
+#[test]
+fn discovery_can_follow_a_middle_stage_and_search_only_live_owner_scopes() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    let independent = chat(&mut s, "screen", "甲屏幕宽 935.2 毫米", "显示区参数")?;
+    let secret = chat(&mut s, "secret", "另有屏幕秘密", "隐藏")?;
+    s.db.execute(
+        "INSERT INTO local_context SELECT room FROM turns WHERE seq=?",
+        [secret],
+    )?;
+    s.project_select(-1, "仿真")?;
+    let project = s.project;
+    crate::discovery::authorize(&s.db, project, true)?;
+    let a = chat(&mut s, "A", "屏幕方案的目标", "原型")?;
+    let mid = chat(&mut s, "B", "比较候选", "试试增大公差，未采纳")?;
+    let c = chat(&mut s, "C", "验证另一项", "测试记录有待核对")?;
+    s.db.execute(
+        "INSERT INTO prior_reads VALUES(?,?),(?,?)",
+        [mid, a, c, mid],
+    )?;
+    let read = |q: Value| crate::memory::query(&s.db, project, &json!({"trace":q}));
+    let index = read(json!({}))?;
+    let node = index["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["turn"] == mid && v["kind"] == "assistant")
+        .context("missing middle")?["node"]
+        .clone();
+    let links = read(json!({"near":node}))?;
+    for direction in ["in", "out"] {
+        assert!(
+            links["nodes"].as_array().unwrap().iter().any(|v| v["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["direction"] == direction && e["role"] == "read")),
+            "{links}"
+        );
+    }
+    let mut v = read(json!({"outside":true,"query":"屏幕"}))?;
+    assert!(!v.to_string().contains("935.2"));
+    assert!(exploration::set(&s.db, 1, true)?);
+    assert!(!exploration::set(&s.db, 1, false)?);
+    v = read(json!({"outside":true,"query":"屏幕"}))?;
+    assert!(
+        v.to_string().contains("935.2") && !v.to_string().contains("秘密"),
+        "{v}"
+    );
+    let n = v["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["turn"] == independent && v["kind"] == "user")
+        .unwrap()["node"]
+        .clone();
+    assert!(read(json!({"node":n}))?.to_string().contains("935.2"));
+    let proposal = read(json!({"node":node}))?;
+    assert_eq!(proposal["nodes"][0]["adopted"], false);
+    let refs = json!({"sources":[{"node":node,"quote":"增大公差"},{"node":n,"quote":"935.2 毫米"}],"method":"公差","test":"扫描公差"});
+    let path = crate::discovery::branches::choose(&s.db, project, &refs)?
+        .context("proposal evidence")?
+        .save(&s.db, None)?;
+    let finding = crate::discovery::deliver(
+        &s.db,
+        project,
+        "selected",
+        "已选提示",
+        "根据两边条件提出新证据",
+    )?
+    .unwrap();
+    crate::discovery::branches::connect(&s.db, path, finding)?;
+    assert!(crate::work::status(&s.db, finding)?.is_object());
+    s.db.execute(
+        "INSERT INTO experiments(project,turn,key,plan,origin,background,state)
+         VALUES(?,0,'follow','{}','',1,'queued')",
+        [project],
+    )?;
+    let experiment = s.db.last_insert_rowid();
+    s.db.execute(
+        "INSERT INTO work_probes(experiment,item,step,program,hypothesis,distinction)
+       SELECT ?,id,1,'sim','tilt','new' FROM work_items WHERE room=?",
+        [experiment, finding],
+    )?;
+    s.db.execute(
+        "INSERT INTO lab_sources VALUES(?,?)",
+        [experiment, independent],
+    )?;
+    let visible = || {
+        s.db.query_row(
+            "SELECT count(*) FROM research_inputs WHERE experiment=? AND turn=?",
+            [experiment, independent],
+            |r| r.get::<_, i64>(0),
+        )
+    };
+    assert_eq!(visible()?, 1);
+    assert!(exploration::set(&s.db, 2, false)?);
+    assert_eq!(visible()?, 0);
+    assert_eq!(
+        s.db.query_row(
+            "SELECT state FROM experiments WHERE id=?",
+            [experiment],
+            |r| r.get::<_, String>(0)
+        )?,
+        "paused"
+    );
+    assert!(crate::work::status(&s.db, finding)?.is_null());
+    assert_eq!(read(json!({"node":n}))?["nodes"], json!([]));
+    assert!(crate::discovery::branches::choose(&s.db, project, &refs)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn withdrawing_a_notice_keeps_even_an_assistant_prefixed_manual_name() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    let room = crate::discovery::deliver(&s.db, 0, "named", "标题", "原始资料")?.unwrap();
+    s.db.execute(
+        "INSERT INTO source_news(room,asset,idx,line) VALUES(?,18,0,1)",
+        [room],
+    )?;
+    s.manage("rename", room, "助手 · 我的独立话题")?;
+    s.db.execute("UPDATE source_news SET retired=1 WHERE room=?", [room])?;
+    assert_eq!(
+        s.db.query_row("SELECT title FROM rooms WHERE id=?", [room], |r| r
+            .get::<_, String>(0))?,
+        "助手 · 我的独立话题"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_correction_distinguishes_knowledge_date_from_effective_time() -> Result<()> {
+    for (quote, kind, when) in [
+        ("当时拆的是 HUD，打印机是听错了", "mistake", None),
+        ("今天才告诉你，上周卖掉了打印机", "change", Some("上周")),
+        ("现在没有打印机", "current_only", Some("现在")),
+        ("如果我上周卖掉了打印机呢？", "unknown", None),
+        ("不是听错了，换个假设", "unknown", None),
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let mut s = Store::open(tmp.path())?;
+        let a = chat(&mut s, "design", "打印机支架", "用手上的打印机")?;
+        let room = s.active;
+        let b = chat(&mut s, "correction", quote, "记录")?;
+        s.db.execute(
+            "UPDATE history_events SET created=1700000123 WHERE turn=? AND kind='user'",
+            [b],
+        )?;
+        s.navigate(room)?;
+        let old = view(&s, json!({"seq":a}));
+        let node = item(&old, a, "assistant")["node"].clone();
+        let page = view(
+            &s,
+            json!({"action":"correct","seq":a,"source":b,"node":node,"revision":old["revision"]}),
+        );
+        let source = item(&page, b, "user");
+        let frame = &source["timing"];
+        assert_eq!(frame["kind"], kind, "{quote}: {source}");
+        assert_eq!(frame["effective"], json!(when));
+        assert_eq!(frame["recorded_at"], 1700000123);
+        assert_ne!(item(&page, a, "assistant")["reviewed"], 1700000123);
+        assert_eq!(item(&page, a, "assistant")["corrected"], true);
+        tick(&s.db)?;
+        drop(s);
+        let mut s = Store::open(tmp.path())?;
+        s.manage("open", 0, "")?;
+        let current = s.begin("reader", "按现有条件继续做打印机支架")?;
+        let mut item = json!({});
+        crate::changes::annotate(&s.db, current, a, false, &mut item)?;
+        assert_eq!(&item["reviews"][0]["replacement"]["timing"], frame);
+        let tx = s.db.unchecked_transaction()?;
+        let start = crate::changes::prime(&tx, s.active, current, "打印机支架", false)?;
+        tx.commit()?;
+        assert!(json!(start).to_string().contains(kind));
+    }
+    Ok(())
 }
 
 #[test]

@@ -54,7 +54,7 @@ pub(super) fn prepare(v: &Value, a: &Edition, b: &Edition) -> Result<Vec<Value>>
             let page = book.pages.get(&origin).context("invalid locator")?;
             let mut record = json!({"key":key,"task":task,"why":text(q,"why",680)?,
                 "pair":i+1,"topic":topic,"level":level,"edition":edition,"page":page.0,"until":page.1,"pages":book.count,
-                "asset":origin.0,"part":origin.1});
+                "asset":origin.0,"part":origin.1,"guidePage":book.guide_page(origin,q)});
             for name in &PHASES[1..] {
                 record[*name] = options(q, name)?;
             }
@@ -67,6 +67,7 @@ pub(super) fn prepare(v: &Value, a: &Edition, b: &Edition) -> Result<Vec<Value>>
 fn located(q: &Value, page: i64) -> bool {
     let first = q["page"].as_i64().unwrap_or(1);
     (first..=q["until"].as_i64().unwrap_or(first)).contains(&page)
+        || q["guidePage"].as_i64() == Some(page)
 }
 
 struct Entry {
@@ -105,6 +106,9 @@ impl State {
         let mut causes = HashMap::new();
         let mut i = 0;
         for (idx, e) in entries.iter().enumerate() {
+            if e.cmd == "preference" {
+                continue;
+            }
             if e.cmd == "cause" {
                 causes.insert((e.choice / 10) as usize, (e.choice % 10) as usize);
                 continue;
@@ -149,6 +153,17 @@ impl State {
 pub(super) fn view(db: &Connection, id: i64) -> Result<Value> {
     let s = State::load(db, id)?;
     let mut out = json!({"revision":s.entries.len(),"count":s.prompts.len()});
+    out["preference"] = match s
+        .entries
+        .iter()
+        .rev()
+        .find(|e| e.cmd == "preference")
+        .map(|e| e.choice)
+    {
+        Some(1) => json!("a"),
+        Some(2) => json!("b"),
+        _ => Value::Null,
+    };
     if s.prompts.is_empty() {
         out["stage"] = json!("print");
     } else if let Some((i, q, stage)) = s.active() {
@@ -195,6 +210,8 @@ pub(super) fn record(db: &Connection, note: i64, device: &str, v: &Value) -> Res
                         .contains(&value) => {}
             _ => anyhow::bail!("unexpected answer"),
         }
+    } else if cmd == "preference" {
+        ensure!((0..=2).contains(&value), "invalid layout preference");
     } else {
         let i = usize::try_from(value / 10)?;
         ensure!(

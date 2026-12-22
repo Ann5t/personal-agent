@@ -77,7 +77,7 @@ impl Pending {
 
     fn open(&mut self, s: &mut Session, work: &Path, previous: Option<String>) -> Result<()> {
         let instructions = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             reader::RULES,
             REPLY_MATH,
             recall::RULES,
@@ -87,8 +87,10 @@ impl Pending {
             crate::workroom::RULES,
             execution::bench::RULES,
             crate::changes::RULES,
+            crate::changes::DATES,
             crate::routes::RULES,
-            crate::methods::RULES
+            crate::methods::RULES,
+            crate::documents::RULES
         );
         let tools = json!([
             reader::spec(),
@@ -97,6 +99,7 @@ impl Pending {
             crate::routes::spec(),
             crate::routes::guide_spec(),
             crate::methods::spec(),
+            crate::documents::spec(),
             personal::spec(),
             execution::spec(),
             execution::lab::spec(),
@@ -204,6 +207,9 @@ impl Pending {
             input.insert(0, context);
         }
         if let Some(context) = crate::methods::index(&snapshot, room, seq, arg)? {
+            input.insert(0, context);
+        }
+        if let Some(context) = crate::methods::invite(&snapshot, room, seq, queued.is_none())? {
             input.insert(0, context);
         }
         recall::bind(&snapshot, room, &thread)?;

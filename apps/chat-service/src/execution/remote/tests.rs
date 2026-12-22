@@ -524,6 +524,97 @@ fn attach_worker(
     );
     Ok(rx)
 }
+#[tokio::test]
+async fn spare_trials_need_their_own_device_grant_and_run_on_separate_seats() -> Result<()> {
+    use crate::{discovery, execution::lab};
+    let d = tempfile::tempdir()?;
+    let mut s = Store::open(d.path())?;
+    let pool = Pool::default();
+    let hub = &pool.workers;
+    let db = &s.db;
+    discovery::authorize(db, 0, true)?;
+    db.execute("INSERT INTO lab_access VALUES(0,1,1)", [])?;
+    let mut one = add_worker(hub, db, "one", 4)?;
+    let mut two = add_worker(hub, db, "two", 5)?;
+    let enable = |id: &str| routing::allow_automatic(db, id, &stamp(db, id)?);
+    let access = |db: &Connection| {
+        lab::command(db, 0, true, &json!({"project":0,"action":"list"}))["page"]["access"].clone()
+    };
+    let switch = |db: &Connection, a: &Value, action: &str| {
+        lab::command(
+            db,
+            0,
+            true,
+            &json!({
+            "action":action,"project":0,"grant":a["revision"],"scope_revision":a["scope_revision"],"pool_revision":a["pool_revision"]}),
+        )
+    };
+    assert!(enable("one")?);
+    let old = access(db);
+    assert_eq!(old["pool"], false);
+    assert!(enable("two")?);
+    assert!(switch(db, &old, "pool")["page"].is_null());
+    let current = access(db);
+    assert_eq!(switch(db, &current, "pool")["page"]["access"]["pool"], true);
+    let mut third = add_worker(hub, db, "third", 0)?;
+    assert!(enable("third")?);
+    discovery::tests::independent_trials(&mut s)?;
+    let db = &s.db;
+    // This test exercises the real dispatch path. Distinguish a failed
+    // precondition on either volume from a broken permission or seat.
+    ensure!(
+        lab::space::ready(db.path().context("experiment database")?, 0),
+        "test needs free space on both the database and temporary volumes (up to 10 GiB + 8 MiB reserved)"
+    );
+    let mut runner = lab::Runner::default();
+    for _ in 0..2 {
+        runner.kick();
+        runner.poll(db, &pool, false)?;
+    }
+    let seats = || {
+        db.query_row(
+            "SELECT count(DISTINCT device) FROM dispatchable WHERE run<0",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+    };
+    assert_eq!(seats()?, 2);
+    let (a, b) = tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        (one.recv().await.unwrap(), two.recv().await.unwrap())
+    })
+    .await?;
+    assert_ne!(a.id, b.id);
+    assert!(a.id < 0 && b.id < 0 && third.try_recv().is_err());
+    assert_eq!(
+        switch(db, &access(db), "host")["page"]["access"]["pool"],
+        false
+    );
+    assert_eq!(seats()?, 0);
+    runner.kick();
+    runner.poll(db, &pool, false)?;
+    assert!(a.cancel.load(Ordering::Acquire) && b.cancel.load(Ordering::Acquire));
+    assert_eq!(
+        switch(db, &access(db), "pool")["page"]["access"]["pool"],
+        true
+    );
+    assert_eq!(seats()?, 0);
+    drop((a, b));
+    tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        while runner.busy() {
+            runner.kick();
+            runner.poll(db, &pool, false).unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    assert_eq!(
+        db.query_row("SELECT sum(completed) FROM experiments", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}
+
 #[test]
 fn idle_seats_are_reserved_once_and_queued_work_cannot_gain_new_permission() -> Result<()> {
     use crate::execution::Destination;

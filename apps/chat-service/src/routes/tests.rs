@@ -707,6 +707,56 @@ fn pick_study_text(ui: &Value, wanted: &Value) -> i64 {
 }
 
 #[test]
+fn guided_page_requires_both_formula_and_condition_in_printed_book() -> Result<()> {
+    for (lines, condition, shift, found) in [
+        (32, "同一段时间", 0, true),
+        (63, "同一段时间", 1, false),
+        (32, "任意时长", 0, false),
+    ] {
+        let (_dir, s, turn) = case()?;
+        let mut v = papers(&s.db, turn)?;
+        v["notes"][0]["formula"] = json!("量除以时间");
+        v["notes"][0]["condition"] = json!(condition);
+        v["notes"][0]["explain"] = json!("先统一区间。\n".repeat(lines));
+        let id = call(&s.db, 1, turn, &v)?["id"].clone();
+        s.finish(turn, "两组", "complete")?;
+        let printed = study_owner(&s, &json!({"id":id,"cmd":"b"}));
+        let book = printed["download"]["html"].as_str().unwrap();
+        let page = |tag: &str| book.split_once(tag).unwrap().0.matches("<section ").count() as i64;
+        let note = page("关系　量除以时间");
+        let source = page("第99课《速度》");
+        assert!(note + shift < source);
+        let mut rev = 0;
+        for i in 0..4 {
+            let req = |cmd: &str, choice: i64, revision: i64| json!({"id":id,"cmd":cmd,"choice":choice,"revision":revision});
+            let mut p = study_owner(&s, &req("begin", 0, rev));
+            assert_eq!(p["notes"][0]["study"]["stage"], "page");
+            rev += 1;
+            let q = &v["pairs"][i / 2]["questions"][i % 2];
+            p = study_owner(&s, &req("page", if i == 2 { note + shift } else { 0 }, rev));
+            rev += 1;
+            for name in ["formula", "condition", "answer"] {
+                let pick = pick_study_text(&p["notes"][0]["study"], &q[name][0]);
+                p = study_owner(&s, &req("pick", pick, rev));
+                rev += 1;
+            }
+        }
+        let result = study_owner(&s, &json!({"action":"list"}));
+        let trial = &result["notes"][0]["study"]["attempts"][2];
+        assert_eq!(trial["expectedPage"], source);
+        assert_eq!(
+            trial["guidePage"].as_i64(),
+            (condition == "同一段时间").then_some(note)
+        );
+        assert_eq!(
+            trial["located"], found,
+            "guide={note} source={source} shift={shift}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn study_tries_are_counterbalanced_and_retries_do_not_erase_a_wrong_first_page() -> Result<()> {
     check_study_scores(1)?;
     check_study_scores(0)
@@ -722,6 +772,7 @@ fn check_study_scores(wrong_page: i64) -> Result<()> {
     let id = call(db, 1, turn, &v)?["id"].clone();
     s.finish(turn, "两组", "complete")?;
     let turn = s.begin("private-room", "请根据误翻情况改进资料")?;
+    let db = &s.db;
     let mut rev = 0;
     let mut printed_pages = vec![];
     for (i, edition) in ["a", "b", "b", "a"].into_iter().enumerate() {
@@ -807,6 +858,37 @@ fn check_study_scores(wrong_page: i64) -> Result<()> {
         study_owner(&s, &json!({"id":id,"cmd":"begin","revision":rev}))["ok"],
         false
     );
+    let owner = |device: &str, r: i64, value: i64| {
+        command(
+            &mut Worker::default(),
+            db,
+            1,
+            0,
+            device,
+            &json!({"room":1,"project":0,"action":"study","cmd":"preference","id":id,"choice":value,"revision":r}),
+        )
+    };
+    let change = owner("phone", rev + 1, 2);
+    let updated = &change["notes"][0]["study"];
+    assert_eq!(updated["preference"], "b");
+    assert_eq!(updated["versions"], ui["versions"]);
+    assert_eq!(updated["attempts"][3]["located"], false);
+    assert_eq!(owner("desk", rev + 1, 1)["ok"], false);
+    assert_eq!(
+        study::feedback(db, id.as_i64().unwrap())?.unwrap()["preference"],
+        "b"
+    );
+    // Even an explicit preference cannot bless a damaged copy.
+    db.execute(
+        "UPDATE study_books SET b=replace(b,'href=\"#p2\"','href=\"#p1\"')||'x' WHERE note=?",
+        [id.as_i64().unwrap()],
+    )?;
+    assert_eq!(study_owner(&s, &json!({"id":id,"cmd":"b"}))["ok"], false);
+    assert_eq!(study_owner(&s, &json!({"id":id,"cmd":"a"}))["ok"], true);
+    let cleared = owner("desk", rev + 2, 0);
+    let state = &cleared["notes"][0]["study"];
+    assert!(state["preference"].is_null());
+    assert_eq!(state["versions"], ui["versions"]);
     Ok(())
 }
 

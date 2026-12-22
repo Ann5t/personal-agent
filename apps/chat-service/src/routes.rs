@@ -9,7 +9,9 @@ mod records;
 pub(crate) use records::{bind as bind_source, notice_link};
 mod review;
 mod study;
+mod supply;
 pub(crate) use study::spec as guide_spec;
+pub(crate) use supply::tick as update_steps;
 
 // Used only by the separate, owner-invoked CLI experiment with a reviewed
 // query file. There is no equivalent raw dispatch op on a device connection.
@@ -37,6 +39,7 @@ pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch(include_str!("routes/checks.sql"))?;
     db.execute_batch(include_str!("routes/schema.sql"))?;
     db.execute_batch(include_str!("routes/study/schema.sql"))?;
+    db.execute_batch(include_str!("routes/supply/schema.sql"))?;
     Ok(())
 }
 

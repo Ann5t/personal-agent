@@ -12,9 +12,47 @@ mod owner;
 #[cfg(test)]
 mod tests;
 pub use context::prime;
+pub(crate) use context::{index_decision, keys};
+pub(crate) use guard::check_lookup;
 pub use guard::{allowed, check, refresh};
-pub(crate) use guard::{automatic_ok, current};
-pub use model::{RULES, call, spec};
+pub(crate) use guard::{automatic_ok, current, impact};
+
+// A newly proposed route from old evidence must also obey a stop that
+// predates the creation of the route. Read only subsequent instructions
+// in its own scope. The original remains available as history.
+pub(crate) fn stopped_since(
+    db: &Connection,
+    project: i64,
+    source: i64,
+    topic: &str,
+) -> Result<bool> {
+    let mut query = db.prepare_cached(
+        "SELECT t.prompt,t.room=(SELECT room FROM turns WHERE seq=?2) FROM change_stream e JOIN turns t ON t.seq=e.source
+         JOIN rooms r ON r.id=t.room
+         WHERE e.project=?1 AND e.kind='message' AND e.event>(
+            SELECT coalesce(min(event),0) FROM change_stream WHERE source=?2 AND kind='message')
+         AND r.folder!='trash' AND r.project=e.project AND t.state='complete'
+         AND t.seq!=?2 AND t.room NOT IN (SELECT room FROM local_context)
+         AND (instr(t.prompt,'停') OR instr(t.prompt,'取消') OR instr(t.prompt,'别')
+          OR instr(t.prompt,'不要') OR instr(t.prompt,'不再') OR t.prompt LIKE '%stop %'
+          OR t.prompt LIKE '%pause %' OR t.prompt LIKE '%cancel %')",
+    )?;
+    let mut rows = query.query([project, source])?;
+    while let Some(r) = rows.next()? {
+        let note = r.get::<_, String>(0)?;
+        if guard::impact(topic, &note) == Some("hold")
+            || (r.get::<_, Option<bool>>(1)? == Some(true)
+                && matches!(
+                    crate::work::speech::command(&note),
+                    Some("stop" | "stop_branch")
+                ))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+pub use model::{DATES, RULES, call, spec};
 pub use owner::{command, status};
 
 pub fn local_room(db: &Connection, room: i64) -> Result<bool> {
@@ -130,7 +168,8 @@ fn annotate_at(
             d["state"] = json!("superseded");
             if let Some(replacement) = r.get::<_, Option<i64>>(5)? {
                 reference(db, turn, replacement)?;
-                d["replacement"] = json!({"turn":replacement,"user":r.get::<_,String>(6)?,"partial":r.get::<_,bool>(7)?});
+                d["replacement"] = json!({"turn":replacement,"user":r.get::<_,String>(6)?,"partial":r.get::<_,bool>(7)?,
+                    "timing":crate::history_graph::timing::source(db,replacement)?});
             }
         } else {
             d["state"] = json!("adopted");

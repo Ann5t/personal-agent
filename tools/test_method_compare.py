@@ -155,6 +155,51 @@ def fake_book():
 
 
 class CompareMethods(unittest.TestCase):
+    def test_only_the_matched_verified_report_registers_the_retest(self):
+        from unittest.mock import patch
+        data = fake_book()
+        question = next(c["question"] for c in data["cases"] if c["kind"]=="regression")
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript("""CREATE TABLE method_replay_inputs(note,revision,turn,prompt);
+            CREATE TABLE method_exams(note,fingerprint,version,service,model,receipt,held,improved,errors,summary);
+            CREATE TABLE method_retests(exam,revision);""")
+        with db:
+            db.execute("INSERT INTO method_replay_inputs VALUES(2,5,16,?)", (question,))
+        stamp = dict(note=2, version=1, service="fixture", fingerprint="sample", model="test")
+        result = dict(qualified=True, arms={}, held=3, improved=1, errors=0)
+        with patch.object(compare, "read_card", return_value=({}, stamp, "origin")):
+            with self.assertRaisesRegex(ValueError, "运行时"):
+                compare.save(db, stamp, result, "stale", data, [4])
+            compare.save(db, stamp, dict(result, qualified=False, errors=1), "wrong", data, [5])
+            compare.save(db, stamp, result, "pass", data, [5])
+        self.assertEqual(db.execute("SELECT * FROM method_retests").fetchall(), [(2,5)])
+
+    def test_recheck_keeps_signs_and_cannot_be_counted_as_a_new_problem(self):
+        data = fake_book()
+        known = next(c for c in data["cases"] if c["kind"] == "regression")
+        known["question"] = "偏移 -1.5 mm，能否装配？"
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE method_replay_inputs(note,revision,turn,prompt)")
+        db.execute("INSERT INTO method_replay_inputs VALUES(1,3,6,?)", (known["question"],))
+        self.assertEqual(compare.replays(db, 1, data), [3])
+        other = copy.deepcopy(known)
+        other["question"] = other["question"].replace("-", "+")
+        self.assertEqual(compare.replays(db, 1, {"cases": [other]}), [])
+        db.execute("INSERT INTO method_replay_inputs VALUES(1,4,7,?)", (known["question"],))
+        self.assertEqual(compare.replays(db, 1, data), [])
+        known["recheck_turn"] = 6
+        self.assertEqual(compare.replays(db, 1, data), [3])
+        self.assertNotIn("recheck_turn", exam.packet(data, known, "method"))
+        known["recheck_turn"] = 10
+        with self.assertRaisesRegex(ValueError, "原消息"):
+            compare.replays(db, 1, data)
+        del known["recheck_turn"]
+        known["kind"] = "holdout"
+        with self.assertRaisesRegex(ValueError, "回归题"):
+            compare.replays(db, 1, data)
+
     def test_an_extra_source_cannot_carry_a_known_answer_into_a_new_case(self):
         data = sample()
         known, held, other = data["cases"][:3]
@@ -193,6 +238,7 @@ class CompareMethods(unittest.TestCase):
             (root / f"chat-{compare.PREVIEW}.lock").touch()
             db = sqlite3.connect(args.db)
             db.execute("CREATE TABLE method_seen(digest TEXT PRIMARY KEY)")
+            db.execute("CREATE TABLE method_replay_inputs(note,revision,turn,prompt)")
             db.close()
             with patch.object(compare, "read_card", return_value=(data["method"], {}, "原始问题")), \
                     patch("private_model.ask", side_effect=InterruptedError) as model:

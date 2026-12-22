@@ -2,6 +2,8 @@
 //! No repository, shell, network, private project files or execution tools.
 use super::*;
 mod pages;
+mod probes;
+mod signals;
 
 pub(crate) struct Check {
     pub(crate) id: i64,
@@ -110,10 +112,12 @@ impl Check {
             )
         } else if matches!(response, Review::Invalid) {
             ("failed", "核对未通过，返回格式或引用原文有误。")
+        } else if let Review::Waiting(why) = response {
+            ("done", why)
         } else if state == "complete" && !answer.trim().is_empty() {
             let text = match response {
                 Review::Text(t) => Some(t),
-                Review::Empty | Review::Invalid => None,
+                Review::Empty | Review::Invalid | Review::Waiting(_) => None,
             };
             gap = if self.reading.unread > 0 {
                 format!("仅核对部分内容，还有 {} 字未读。", self.reading.unread)
@@ -174,6 +178,7 @@ impl Check {
 }
 
 enum Review {
+    Waiting(&'static str),
     Empty,
     Invalid,
     Text(String),
@@ -190,6 +195,9 @@ fn format_result_with_matching_quote(
     if v.is_empty() {
         return Ok(Review::Empty);
     }
+    if v.contains_key("experiment") {
+        return probes::suggest(db, check, &Value::Object(v));
+    }
     let (Some(quote), Some(result)) = (
         v.get("quote").and_then(Value::as_str).map(str::trim),
         v.get("result").and_then(Value::as_str).map(str::trim),
@@ -199,8 +207,16 @@ fn format_result_with_matching_quote(
     if v.len() != 2
         || !(4..=320).contains(&quote.chars().count())
         || result.is_empty()
-        || !check.quoted(db, quote)?
+        || result.chars().count() > 3000
     {
+        return Ok(Review::Invalid);
+    }
+    if probes::observed(db, check.id, quote)? {
+        return Ok(Review::Text(format!(
+            "据离线实验记录「{quote}」\n\n{result}"
+        )));
+    }
+    if !check.quoted(db, quote)? {
         return Ok(Review::Invalid);
     }
     Ok(Review::Text(format!("据原文「{quote}」\n\n{result}")))
@@ -227,17 +243,18 @@ fn inputs_current(db: &Connection, id: i64, source: i64, basis: Option<i64>) -> 
     Ok(true)
 }
 
-// Only new evidence from this finding can schedule another check. Reading,
-// asking about progress or an unrelated project change does not qualify.
 fn schedule(db: &Connection) -> Result<()> {
+    signals::collect(db)?;
     // Incorporate supplements that arrived while a check waited for headroom.
     // An issued check owns its immutable snapshot and is never replaced here.
     db.execute("UPDATE work_steps SET state='interrupted',reason='已有新补充，合并核对',ended=unixepoch()
        WHERE mode='spare' AND state='queued' AND issued IS NULL AND basis IS NOT NULL
-       AND EXISTS(SELECT 1 FROM work_items w JOIN rooms r ON r.id=w.room
+       AND (EXISTS(SELECT 1 FROM work_items w JOIN rooms r ON r.id=w.room
          JOIN follows f ON f.project=r.project AND f.allowed JOIN turns t ON t.room=r.id
          JOIN turn_trace u ON u.turn=t.seq WHERE w.id=work_steps.item AND t.seq>work_steps.basis
-           AND t.prompt!='' AND t.state='complete' AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq))",[])?;
+           AND t.prompt!='' AND t.state='complete' AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq))
+        OR EXISTS(SELECT 1 FROM fresh_work_clues c WHERE c.item=work_steps.item AND NOT EXISTS(
+          SELECT 1 FROM work_supplements u WHERE u.step=work_steps.id AND u.turn=c.turn)))",[])?;
     let candidate = db
         .query_row(
             "WITH latest AS (
@@ -249,8 +266,12 @@ fn schedule(db: &Connection) -> Result<()> {
           FROM work_visible w JOIN follows f ON f.project=w.project AND f.allowed=1
           JOIN discoveries d ON d.initial=w.source JOIN devices h ON h.id=w.watcher AND h.revoked=0
           JOIN rooms r ON r.id=w.room
-          WHERE w.watching AND NOT EXISTS(SELECT 1 FROM work_steps WHERE item=w.id AND ended IS NULL))
-         SELECT id,watcher,revision,basis FROM latest l WHERE (checked IS NULL OR checked<basis)
+          WHERE w.watching AND NOT EXISTS(SELECT 1 FROM work_steps WHERE item=w.id AND ended IS NULL)
+            AND NOT EXISTS(SELECT 1 FROM work_probes p JOIN experiments e ON p.experiment=e.id
+                WHERE p.item=w.id AND e.state IN ('queued','running')))
+         SELECT id,watcher,revision,basis FROM latest l WHERE (checked IS NULL OR checked<basis OR
+            EXISTS(SELECT 1 FROM fresh_work_clues c WHERE c.item=l.id) OR
+            EXISTS(SELECT 1 FROM work_observations o WHERE o.item=l.id AND NOT o.used))
           AND NOT EXISTS (SELECT 1 FROM work_blocked x WHERE x.turn IN (l.source,l.basis))
          ORDER BY touched,id LIMIT 1",
             [],
@@ -265,9 +286,10 @@ fn schedule(db: &Connection) -> Result<()> {
         )
         .optional()?;
     if let Some((item, device, revision, basis)) = candidate {
-        db.execute("INSERT OR IGNORE INTO work_steps(item,device,scope,source_revision,mode,state,basis)
-            SELECT ?,?,?,?,'spare','queued',? FROM work_visible WHERE id=? AND revision=? AND watching",
-            params![item,device,CHECK,revision,basis,item,revision])?;
+        db.execute("INSERT OR IGNORE INTO work_steps(item,device,scope,source_revision,mode,state,basis,observation)
+            SELECT ?,?,?,?,'spare','queued',?,(SELECT max(experiment) FROM work_observations o WHERE o.item=w.id)
+             FROM work_visible w WHERE id=? AND revision=? AND watching",
+            params![item,device,"根据当前证据复核这条发现，比较反例与可行的验证办法",revision,basis,item,revision])?;
     }
     Ok(())
 }
@@ -321,6 +343,9 @@ fn candidate(
     let mut steps = db.prepare_cached(
         "SELECT a.id,a.device,a.room,a.attempt+1,a.mode='spare',a.source,a.basis
         FROM work_allowed a WHERE (a.mode='normal' OR ?1) AND a.state='queued' AND a.retry_at<=unixepoch()
+        AND (a.mode='normal' OR NOT EXISTS(
+          SELECT 1 FROM research_findings f JOIN research_paths p ON p.id=f.path
+          JOIN occupied_research o ON o.project=p.project AND o.root=p.root WHERE f.room=a.room))
         AND NOT EXISTS (SELECT 1 FROM work_supplements u JOIN work_blocked b ON b.turn=u.turn WHERE u.step=a.id)
         AND NOT EXISTS(SELECT 1 FROM work_blocked h WHERE h.turn IN (a.source,a.basis))
         ORDER BY a.mode, CASE WHEN a.mode='normal' THEN a.attempt ELSE a.id<=?2 END, a.id LIMIT 12",

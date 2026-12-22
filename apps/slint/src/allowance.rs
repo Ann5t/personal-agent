@@ -3,12 +3,13 @@ use super::*;
 use slint::Model;
 
 fn describe(w: &Value) -> String {
-    let number = |key: &str| {
+    let percent = |key: &str| {
         w[key]
             .as_f64()
-            .map(|v| format!("{v:.0}"))
+            .map(|v| if v.fract()==0. {format!("{v:.0}%")} else {format!("{v:.1}%")})
             .unwrap_or_else(|| "待确认".into())
     };
+    let samples=w["samples"].as_i64().unwrap_or_default();
     let read = |key: &str| w[key].as_str().unwrap_or("待确认");
     let minutes = w["minutes"].as_i64().unwrap_or(0);
     let span = if minutes % 1440 == 0 {
@@ -19,23 +20,26 @@ fn describe(w: &Value) -> String {
         format!("{minutes} 分钟")
     };
     let mut line = format!(
-        "{} · {span}窗口\n已用 {}%　预留 {}%　待核账 {}%　误差留量 {}%\n",
+        "{} · {span}窗口\n已用 {}　预留 {}　待核账 {}　误差留量 {}\n",
         read("limit"),
-        number("used"),
-        number("reserve"),
-        number("held"),
-        number("guard")
+        percent("used"),
+        percent("reserve"),
+        percent("held"),
+        percent("guard")
     );
+    match w["reserved_for"].as_str(){
+        Some("peak")=>line.push_str("按近 30 天同类窗口的日常用量峰值预留，含并行任务。\n"),
+        Some("queue")=>line.push_str("预留量已提高，供排队中的任务使用。\n"),
+        _=>{}
+    }
     if let Some(expected) = w["expected"].as_f64() {
         line.push_str(&format!(
-            "参考 {} 次记录，估计一次需 {expected:.0}%，扣除各项后剩 {}%。",
-            number("samples"),
-            number("free")
+            "可用 {}　预计单次 {expected:.0}%（{samples} 次记录）",
+            percent("free")
         ));
     } else {
         line.push_str(&format!(
-            "可比较记录 {} 次，至少需要 3 次。",
-            number("samples")
+            "可单独核算的记录有 {samples} 次，至少需要 3 次。"
         ));
     }
     line.push_str(&format!(
@@ -78,8 +82,18 @@ pub fn update(ui: &Chat, v: &Value) {
             row.needle = "未授权".into();
         } else if let Some(msg) = v["projects"][row.id.to_string()].as_str() {
             row.needle = msg.into();
+        } else {
+            row.needle = "正在核对跟进状态".into();
         }
     }
+    let watching=scopes.iter().filter(|r|r.followed).collect::<Vec<_>>();
+    ui.set_review_status(match watching.as_slice() {
+        []=>Default::default(),
+        [only]=>format!("{} · {}",only.title,only.needle).into(),
+        [first,..] if watching.iter().all(|r|r.needle==first.needle) =>
+            format!("正在留意 {} 处内容，{}",watching.len(),first.needle).into(),
+        _=>format!("正在留意 {} 处内容，点「跟进范围」查看各自的进度。",watching.len()).into()
+    });
     ui.set_scopes(Rc::new(VecModel::from(scopes)).into());
 }
 pub fn install(ui: &Chat) {
@@ -96,6 +110,13 @@ pub fn install(ui: &Chat) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn peak_explains_why_more_than_the_selected_minimum_is_reserved() {
+        let text=describe(&json!({"minutes":120,"limit":"普通额度","samples":3,"used":38.5,
+            "reserve":69,"reserved_for":"peak","expected":5,"free":0}));
+        assert!(text.contains("预留 69%") && text.contains("已用 38.5%") && text.contains("含并行任务"));
+        assert!(!text.contains("待确认%"));
+    }
     #[test]
     fn a_window_of_three_hours_is_not_a_weekly_allowance() {
         let msg = describe(

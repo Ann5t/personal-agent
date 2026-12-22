@@ -85,7 +85,17 @@ EOF
     systemctl --user disable --now "$unit.service"
     rm -- "$service"
     systemctl --user daemon-reload ;;
- status) exec systemctl --user status "$unit.service" --no-pager ;;
+ status)
+    result=0
+    "$app" --status "$db" || result=$?
+    if [ -f "$service" ] && grep -Fxq '# Personal Agent managed unit' "$service" &&
+        grep -Fxq "ExecStart=\"$base/bin/pa\" start" "$service" &&
+        command -v systemctl >/dev/null 2>&1 &&
+        systemctl --user show-environment >/dev/null 2>&1; then
+        state=$(systemctl --user is-active "$unit.service" 2>/dev/null) || :
+        printf '用户服务 %s  %s\n' "$unit" "${state:-unknown}"
+    fi
+    exit "$result" ;;
  version|--version) exec "$app" --version ;;
  login) exec codex login ;;
  executor)

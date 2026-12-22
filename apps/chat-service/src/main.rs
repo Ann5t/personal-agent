@@ -7,6 +7,7 @@ mod changes;
 #[path = "../../diagnostics.rs"]
 mod diagnostics;
 mod discovery;
+mod documents;
 mod execution;
 mod find;
 mod history_graph;
@@ -15,6 +16,8 @@ mod isolation;
 mod lifecycle;
 mod margin;
 mod materials;
+#[path = "../../measurement.rs"]
+mod measurement;
 mod media;
 mod memory;
 mod methods;
@@ -23,6 +26,7 @@ mod mineru;
 mod pairing;
 mod peers;
 mod personal;
+mod print;
 mod progress;
 mod projects;
 mod push;
@@ -333,9 +337,22 @@ impl Session {
             );
             r["new"] = json!(r["answer_unread"] == true || fresh);
         }
-        let news=self.db.db.query_row("SELECT d.room,r.title FROM discoveries d JOIN rooms r ON r.id=d.room
-             LEFT JOIN news_state n ON n.room=d.room WHERE r.folder='inbox' AND n.opened IS NULL AND NOT EXISTS(SELECT 1 FROM source_news s WHERE s.room=d.room AND s.retired=1) ORDER BY d.initial DESC LIMIT 1",[],
-             |r|Ok(json!({"id":r.get::<_,i64>(0)?,"title":r.get::<_,String>(1)?}))).optional()?;
+        // Reading the original finding and reading each follow-up are
+        // separate actions. Use the same visible results as the feed.
+        let news = self
+            .db
+            .db
+            .prepare_cached(
+                "SELECT d.room,r.title FROM readable_findings f JOIN discoveries d ON d.room=f.room
+             JOIN rooms r ON r.id=d.room LEFT JOIN news_state n ON n.room=d.room
+             LEFT JOIN result_totals t ON t.room=d.room
+             WHERE n.opened IS NULL OR t.unread>0
+             ORDER BY CASE WHEN t.unread>0 THEN t.latest ELSE d.initial END DESC LIMIT 1",
+            )?
+            .query_row([], |r| {
+                Ok(json!({"id":r.get::<_,i64>(0)?,"title":r.get::<_,String>(1)?}))
+            })
+            .optional()?;
         let retries = discovery::retry::details(&self.db.db)?;
         let errors: Vec<_> = retries.iter().map(|v| &v["project"]).collect();
         let follows = self
@@ -378,7 +395,7 @@ impl Session {
             "event":"index","open_result":open_result,"result_notice":result_notice,"history_changes":changed_graph,"routes":routes,"change_status":change_status,
             "capabilities":capabilities(),"budget":allowance,"executors":executors,"host":host,
             "local_compute":execution::available(),"local_tools":local_tools,"passive":passive,
-            "projects":projects,"follows":follows,"background_errors":errors,"background_retries":retries,
+            "projects":projects,"follows":follows,"recall_scope":history_graph::exploration::setting(&self.db.db)?,"background_errors":errors,"background_retries":retries,
             "can_follow":std::env::var_os("PA_DISCOVERY_WORKER").is_some(),"news":news,
             "rooms":rooms,"active":self.db.active,"project":self.db.project
         }))
@@ -428,6 +445,9 @@ impl Session {
         let depth = view.depth;
         let jump = view.jump.take();
         let mut turns = self.db.read_window(depth + 1, through)?;
+        documents::decorate(&self.db.db, active, &mut turns)?;
+        methods::decorate(&self.db.db, active, &mut turns)?;
+        methods::impact::decorate(&self.db.db, active, &mut turns)?;
         let job = self.jobs.values().find(|g| g.room == active);
         if let Some(g) = job
             && let Some(row) = turns.iter_mut().find(|row| row["seq"] == g.seq)
@@ -541,6 +561,7 @@ impl Session {
                 || self.lab.busy()
                 || self.workroom.busy();
             self.budget_tick(busy)?;
+            self.next_revision(work)?;
             self.next_check(work)?;
             self.archive_poll()?;
             for room in self.routes.poll(&self.db.db)? {
@@ -609,6 +630,18 @@ impl Session {
                 }
             }
             if Instant::now() >= next_alert {
+                let today = self
+                    .db
+                    .db
+                    .query_row("SELECT unixepoch()", [], |r| r.get(0))?;
+                for room in documents::tracking::refresh(&self.db.db)? {
+                    if !self.updated.contains(&room) {
+                        self.updated.push(room);
+                    }
+                }
+                for room in routes::update_steps(&self.db.db, today)? {
+                    self.routes_changed(room);
+                }
                 if self.distribute().is_err() {
                     diagnostics::record("delivery_failed", None, None, None, None);
                 }
@@ -714,6 +747,26 @@ impl Session {
                     if self.db.device.is_empty() {
                         let op = v["op"].as_str().unwrap_or_default();
                         let device = v["device"].as_str().unwrap_or_default();
+                        if op == "--status" {
+                            // Report the owner's live socket, not the requesting
+                            // shell's PA_LISTEN or another install's user unit.
+                            let model = if self.isolation_failed {
+                                "isolation"
+                            } else if self.model_closed {
+                                "closed"
+                            } else if self.online {
+                                "online"
+                            } else {
+                                "login"
+                            };
+                            self.emit(
+                                id,
+                                json!({"event":"service_state","address":self.listener,
+                                "model":model,"version":env!("CARGO_PKG_VERSION")}),
+                            );
+                            self.views.remove(&id);
+                            continue;
+                        }
                         if op == "--pair" {
                             // Local owner socket only. Remote connections must attach first.
                             let reply = terminal_invite::issue(&self.db.db, self.listener, &v)
@@ -811,6 +864,7 @@ impl Session {
                 }
                 Some("steer") => "引导未确认，请核对当前回复。输入已保留。",
                 Some("stop") => "停止未确认，请核对任务状态。",
+                Some("document_save") => "打印版不可用，未完成下载。请重新打开原对话中的文稿。",
                 Some("send" | "queue" | "continue_queue") if self.isolation_failed => {
                     "无法隔离模型工具。请更新主服务的 Codex CLI 并重启主服务，输入和队列已保留。"
                 }
@@ -828,7 +882,7 @@ impl Session {
                 Some("send" | "queue") => "发送未确认，请核对历史。输入已保留。",
                 _ => "操作未完成，已重新读取当前状态。",
             };
-            self.emit(id, json!({"event":"notice","text":text,"request":v.get("key"),"rejected":rejected.then_some(&v["key"])}));
+            self.emit(id, json!({"event":"notice","text":text,"op":v.get("op"),"request":v.get("key"),"rejected":rejected.then_some(&v["key"])}));
         }
         Ok(())
     }
@@ -917,6 +971,42 @@ impl Session {
             }
         }
         match op {
+            "document" => {
+                let room = self.db.active;
+                let body = documents::command(&self.db.db, room, &self.db.device, v);
+                let changed = body.as_ref().is_ok_and(|b| b["changed"] == true);
+                let note = match body.as_ref().err().map(ToString::to_string).as_deref() {
+                    Some("owner changed the same part") => {
+                        "另一端刚刚改了同一段。你的文字还在，请对照新版再保存。"
+                    }
+                    Some("check the new wording" | "review the changed passage" | "refresh") => {
+                        "文稿已经更新，请对照新版后再操作。"
+                    }
+                    Some("empty draft" | "split into smaller volumes") => {
+                        "请补充正文或分册，再生成打印版。"
+                    }
+                    Some(_) => "无法处理这次修改，请检查文稿内容和当前访问权限。",
+                    None => "",
+                };
+                self.notify(json!({"event":"document","room":room,"ok":body.is_ok(),
+                    "note":note,"key":v["key"].as_str().filter(|k|k.len()<=128),
+                    "data":body.ok()}))?;
+                if changed {
+                    self.document_changed(v["doc"].as_i64().context("document")?, Some(client))?;
+                }
+            }
+            "document_save" => {
+                let paper = documents::download(&self.db.db, self.db.active, &self.db.device, v)?;
+                let ui = self.views[&client]
+                    .out
+                    .as_ref()
+                    .context("client disconnected")?;
+                for part in paper.as_bytes().chunks(49152) {
+                    ui.send(json!({"event":"part","data":STANDARD.encode(part)}).to_string())
+                        .context("download")?;
+                }
+                self.notify(json!({"event":"transferred"}))?;
+            }
             "routes" => {
                 let active = self.db.active;
                 let mut result = routes::command(
@@ -1059,6 +1149,18 @@ impl Session {
                 self.history(true)?;
             }
             "quota_refresh" | "quota_policy" => self.budget_request(v)?,
+            "recall_scope" => {
+                ensure!(
+                    matches!(arg, "allow" | "deny")
+                        && (arg == "deny" || std::env::var_os("PA_DISCOVERY_WORKER").is_some()),
+                    "not provisioned"
+                );
+                if !history_graph::exploration::set(&self.db.db, id, arg == "allow")? {
+                    self.notify(json!({"event":"feedback_changed"}))?;
+                }
+                self.updated.push(0);
+                self.history(true)?;
+            }
             "follow" => {
                 ensure!(
                     std::env::var_os("PA_DISCOVERY_WORKER").is_some()
@@ -1253,12 +1355,15 @@ impl Session {
                     "wrong view"
                 );
                 let key = v["key"].as_str().context("missing request id")?;
-                let signature = if op != "steer"
-                    && self.db.db.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM discoveries WHERE room=?)",
-                        [id],
-                        |r| r.get::<_, bool>(0),
-                    )? {
+                // Every queued instruction needs the same durable device, files
+                // and replay check, including in an ordinary conversation.
+                let signature = if op == "queue"
+                    || (op == "send"
+                        && self.db.db.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM discoveries WHERE room=?)",
+                            [id],
+                            |r| r.get::<_, bool>(0),
+                        )?) {
                     let Some(sig) = self.reply_signature(v)? else {
                         return Ok(());
                     };
@@ -1301,36 +1406,7 @@ impl Session {
                     }
                     return self.receive_reply(v, &sig, target);
                 }
-                if op != "queue" {
-                    return self.admit(work, v, target, None, Some(client));
-                }
-                let (_, seq) = self.running(id, v)?;
-                {
-                    let tx = self.db.db.unchecked_transaction()?;
-                    tx.execute(
-                        "INSERT INTO waiting(room,body) VALUES(?1,?2)",
-                        params![id, arg],
-                    )?;
-                    let waiting = tx.last_insert_rowid();
-                    let first = !tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM waiting WHERE room=? AND id<?)",
-                        [id, waiting],
-                        |r| r.get::<_, bool>(0),
-                    )?;
-                    if let Some(t) = target {
-                        t.queue(&tx, waiting)?;
-                    }
-                    tx.execute(
-                        "INSERT INTO waiting_trace(message,tag) VALUES(?,?)",
-                        params![waiting, diagnostics::trace_id(key)],
-                    )?;
-                    tx.commit()?;
-                    if first {
-                        self.chain.insert(seq);
-                    }
-                    diagnostics::record("queued", Some(key), None, None, None);
-                }
-                self.accept(client, v)?;
+                return self.admit(work, v, target, None, Some(client));
             }
             "queue_view" | "queue_edit" | "queue_cancel" => self.queue_control(id, v)?,
             "continue_queue" => {
@@ -1802,6 +1878,24 @@ impl Session {
         Ok(())
     }
     // Other threads can stream even while an RPC on the foreground thread is pending.
+    fn document_changed(&mut self, doc: i64, acknowledged: Option<usize>) -> Result<()> {
+        let mut q = self
+            .db
+            .db
+            .prepare_cached("SELECT DISTINCT entry FROM document_views WHERE doc=?")?;
+        for room in q.query_map([doc], |r| r.get::<_, i64>(0))? {
+            let room = room?;
+            if !self.updated.contains(&room) {
+                self.updated.push(room)
+            }
+            for (_, view) in self.views.iter_mut().filter(|(id, v)| {
+                Some(**id) != acknowledged && v.active == room && !v.device.is_empty()
+            }) {
+                view.deliver(json!({"event":"document_changed","room":room,"doc":doc}).to_string());
+            }
+        }
+        Ok(())
+    }
     fn routes_changed(&mut self, room: i64) {
         if !self.updated.contains(&room) {
             self.updated.push(room);
@@ -1830,7 +1924,9 @@ impl Session {
             let p = &m["params"];
             if matches!(
                 p["tool"].as_str(),
-                Some("plan_route" | "study_guide" | "method_book" | "check_changes")
+                Some(
+                    "plan_route" | "study_guide" | "method_book" | "check_changes" | "shared_draft"
+                )
             ) {
                 let job = p["threadId"]
                     .as_str()
@@ -1844,6 +1940,7 @@ impl Session {
                     match tool {
                         Some("check_changes") => changes::call(db, room, seq, args).ok(),
                         Some("method_book") => methods::call(db, room, seq, args).ok(),
+                        Some("shared_draft") => documents::call(db, room, seq, args).ok(),
                         Some("study_guide") => {
                             let mut args = args.clone();
                             args.as_object_mut()?
@@ -1868,12 +1965,21 @@ impl Session {
                         seq,
                         match tool {
                             Some("method_book") => "method",
-                            Some("study_guide") => "guide",
+                            Some("study_guide" | "shared_draft") => "guide",
                             _ => "route",
                         },
                         None,
                     )?;
-                    if !matches!(p["arguments"]["action"].as_str(), Some("trials" | "read")) {
+                    if tool == Some("shared_draft") {
+                        if matches!(
+                            p["arguments"]["action"].as_str(),
+                            Some("create" | "update" | "publish" | "wait" | "use")
+                        ) && let Some(doc) = answer.as_ref().and_then(|a| a["doc"].as_i64())
+                        {
+                            self.document_changed(doc, None)?;
+                        }
+                    } else if !matches!(p["arguments"]["action"].as_str(), Some("trials" | "read"))
+                    {
                         self.routes_changed(room);
                     }
                 }
@@ -1881,6 +1987,7 @@ impl Session {
                 let body=answer.map(|value|value.to_string()).unwrap_or_else(||
                     match tool {
                         Some("check_changes") => "Unavailable. Do not infer the source or resume a blocked step.",
+                        Some("shared_draft") => "No change. List and read the correct revision and targeted parts. Check changes, scope, size, and current user request. Never assume publication.",
                         Some("study_guide")=>"No book saved. Use text-indexed materials and valid part numbers, quote only the current prompt, keep questions distinct, or split long material into named volumes with first/last.",
                         Some("method_book")=>"No change. Check the source and current scope. Read before use. Only owners enable a trial. Candidates can be inspected without using them.",
                         _=>"No record or external action. Check fields, scope, changes and existing evidence."}.into());
@@ -2551,7 +2658,19 @@ mod tests {
         assert_eq!(
             events
                 .iter()
-                .filter(|e| e["event"] == "accepted" && e["destination"] == room)
+                .filter(|e| e["event"] == "accepted"
+                    && e["destination"] == room
+                    && e["replay"] != true)
+                .count(),
+            1
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e["event"] == "accepted"
+                    && e["key"] == "once"
+                    && e["replay"] == true
+                    && e["status"] == "queued")
                 .count(),
             1
         );

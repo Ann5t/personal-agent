@@ -14,24 +14,28 @@ CREATE TABLE work_steps(
  scope TEXT NOT NULL, source_revision INTEGER NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('normal','spare')),
  state TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 0, issued INTEGER, ended INTEGER,
  created INTEGER NOT NULL DEFAULT(unixepoch()), output INTEGER, reason TEXT NOT NULL DEFAULT '',
- until_event TEXT NOT NULL DEFAULT 'one_check', charge TEXT, basis INTEGER,
+ until_event TEXT NOT NULL DEFAULT 'one_check', charge TEXT, basis INTEGER, observation INTEGER,
  input_bytes INTEGER NOT NULL DEFAULT 0,failures INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0);
 -- The first finding and newest update live on the step. Retain intervening
 -- supplements by id and Unicode offsets, never a second copy of the text.
-CREATE TABLE work_supplements(step INTEGER,turn INTEGER,at_char INTEGER NOT NULL,until_char INTEGER NOT NULL,
+CREATE TABLE work_supplements(step INTEGER,turn INTEGER,at_char INTEGER NOT NULL,until_char INTEGER NOT NULL,external INTEGER NOT NULL,
  PRIMARY KEY(step,turn)) WITHOUT ROWID;
 CREATE INDEX work_by_supplement ON work_supplements(turn,step);
 CREATE INDEX work_by_position ON work_supplements(step,until_char);
 CREATE TRIGGER work_capture AFTER INSERT ON work_steps WHEN NEW.basis IS NOT NULL BEGIN
  INSERT INTO work_supplements
- SELECT NEW.id,seq,finish-size,finish FROM (
-    SELECT t.seq,length(t.prompt)+length(t.reply) AS size,
-           sum(length(t.prompt)+length(t.reply)) OVER(ORDER BY t.seq) AS finish
+ SELECT NEW.id,seq,finish-size,finish,external FROM (
+    SELECT seq,size,external,sum(size) OVER(ORDER BY seq) AS finish FROM (
+    SELECT t.seq,length(t.prompt)+length(t.reply) AS size,0 AS external
     FROM work_items w JOIN turns t ON t.room=w.room JOIN turn_trace u ON u.turn=t.seq
-    WHERE w.id=NEW.item AND t.seq>coalesce(w.checked,w.source) AND t.seq<NEW.basis
+    WHERE w.id=NEW.item AND t.seq>CASE WHEN NEW.mode='normal' THEN w.source ELSE coalesce(w.checked,w.source) END
+        AND t.seq<NEW.basis
         AND t.state='complete' AND t.prompt!=''
         AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)
-        AND NOT EXISTS(SELECT 1 FROM change_steps WHERE turn=t.seq AND (late OR stale)));
+        AND NOT EXISTS(SELECT 1 FROM change_steps WHERE turn=t.seq AND (late OR stale))
+    UNION ALL
+    SELECT c.turn,length(t.prompt)+length(t.reply),1 FROM fresh_work_clues c JOIN turns t ON t.seq=c.turn
+      WHERE NEW.mode='spare' AND c.item=NEW.item));
 END;
 CREATE TRIGGER work_release AFTER DELETE ON work_steps BEGIN
  DELETE FROM work_supplements WHERE step=OLD.id;
@@ -57,10 +61,13 @@ CREATE VIEW work_allowed AS
  FROM work_steps s JOIN work_visible w ON w.id=s.item JOIN devices d ON d.id=s.device AND d.revoked=0
  JOIN rooms r ON r.id=w.room
  WHERE s.ended IS NULL AND s.state IN ('queued','running','returning') AND
+ (s.observation IS NULL OR EXISTS(SELECT 1 FROM work_observations o WHERE o.item=w.id AND o.experiment=s.observation)) AND
  (s.basis IS NULL OR EXISTS(SELECT 1 FROM turns t WHERE t.room=w.room AND t.seq=s.basis AND t.state='complete'
    AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=s.basis))) AND
  NOT EXISTS(SELECT 1 FROM work_supplements e WHERE e.step=s.id AND NOT EXISTS(
-    SELECT 1 FROM turns t WHERE t.seq=e.turn AND t.room=w.room AND t.state='complete'
+    SELECT 1 FROM turns t WHERE t.seq=e.turn AND t.state='complete'
+     AND ((NOT e.external AND t.room=w.room) OR (e.external AND s.mode='spare' AND EXISTS(
+          SELECT 1 FROM live_work_clues c WHERE c.item=s.item AND c.turn=e.turn)))
      AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq))) AND
  (s.mode='normal' OR (w.watching AND EXISTS(SELECT 1 FROM follows f WHERE f.project=w.project AND f.allowed=1)
    AND (s.basis IS NULL OR s.basis=w.source OR EXISTS(SELECT 1 FROM follows f WHERE f.project=r.project AND f.allowed=1))));
@@ -73,12 +80,16 @@ CREATE VIEW work_blocked AS
 CREATE VIEW work_obsolete AS
  SELECT s.id FROM work_steps s JOIN work_items w ON w.id=s.item
  WHERE s.ended IS NULL AND s.state='queued' AND (
+   (s.observation IS NOT NULL AND NOT EXISTS(SELECT 1 FROM work_observations WHERE experiment=s.observation))
+   OR
    EXISTS(SELECT 1 FROM change_steps WHERE turn IN (w.source,s.basis) AND (late OR stale))
    OR EXISTS(SELECT 1 FROM stale_personal WHERE turn IN (w.source,s.basis))
    OR (s.basis IS NOT NULL AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.seq=s.basis AND t.room=w.room))
    OR EXISTS(SELECT 1 FROM work_supplements e WHERE e.step=s.id AND
        (EXISTS(SELECT 1 FROM change_steps WHERE turn=e.turn AND (late OR stale))
-        OR NOT EXISTS(SELECT 1 FROM turns t WHERE t.seq=e.turn AND t.room=w.room))));
+        OR NOT EXISTS(SELECT 1 FROM turns t WHERE t.seq=e.turn AND
+           ((NOT e.external AND t.room=w.room) OR (e.external AND EXISTS(
+            SELECT 1 FROM live_work_clues c WHERE c.item=s.item AND c.turn=e.turn)))))));
 -- Advance once an issued step ends, including recovery after a lost reply.
 -- A later manual check of an older source cannot rewind the cursor.
 CREATE TRIGGER work_consumed AFTER UPDATE OF ended ON work_steps
@@ -95,12 +106,13 @@ CREATE VIEW work_references AS
  JOIN turns dest ON dest.seq=x.seq AND dest.room=x.room
  JOIN turns t ON t.seq IN (w.source,s.basis) AND t.room=w.room AND t.seq<x.seq
  UNION ALL SELECT s.id,s.output,u.turn FROM work_steps s JOIN work_supplements u ON u.step=s.id
- JOIN work_items w ON w.id=s.item JOIN turns t ON t.seq=u.turn AND t.room=w.room
+ JOIN work_items w ON w.id=s.item JOIN turns t ON t.seq=u.turn AND (t.room=w.room OR u.external)
  JOIN discovery_results x ON x.seq=s.output AND x.room=w.room AND x.origin='check/'||s.id
  WHERE u.turn<x.seq;
 CREATE TRIGGER work_link_output AFTER UPDATE OF output ON work_steps
  WHEN NEW.output IS NOT NULL BEGIN
  INSERT OR IGNORE INTO prior_reads(turn,source) SELECT turn,source FROM work_references WHERE step=NEW.id;
+ INSERT OR IGNORE INTO prior_reads(turn,source) SELECT NEW.output,turn FROM lab_sources WHERE experiment=NEW.observation;
 END;
 
 -- Scope changes never turn a stale request back into permission to run.

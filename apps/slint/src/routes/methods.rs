@@ -57,6 +57,24 @@ fn uses(lines: &mut Vec<RouteLine>, m: &Value, active: bool) {
             continue;
         }
         if used {
+            let taste = t(&a["taste"]);
+            lines.push(line(
+                "个人感受",
+                match taste {
+                    "like" => "你觉得顺手",
+                    "dislike" => "你觉得不方便",
+                    _ => "未评价，不影响客观对照",
+                },
+            ));
+            if taste != "like" {
+                lines.push(button("like", "我觉得顺手", seq));
+            }
+            if taste != "dislike" {
+                lines.push(button("dislike", "我用着不方便", seq));
+            }
+            if !taste.is_empty() {
+                lines.push(button("clear_taste", "撤回个人感受", seq));
+            }
             lines.push(button("good", "对这次有帮助", seq));
             lines.push(button(
                 "failed",
@@ -155,6 +173,10 @@ fn exam(lines: &mut Vec<RouteLine>, m: &Value, active: bool) {
         return;
     }
     let e = &m["exam"];
+    let unresolved = n(&e["unresolved"]);
+    if unresolved > 0 {
+        lines.push(line("需要复测",&format!("还有 {unresolved} 条反例。请用出错时的条件复测，并用新题独立验证。之前的好评会保留。")));
+    }
     if m["localOnly"] == true {
         lines.push(line(
             "只用本对话",
@@ -172,8 +194,10 @@ fn exam(lines: &mut Vec<RouteLine>, m: &Value, active: bool) {
         "版本或运行环境已变，需要重新对照。"
     } else if e["qualified"] != true {
         "未证明有改进。留在本对话，先看错误和遗漏。"
+    } else if unresolved > 0 {
+        "这批题有改进，仍有反例未复测。"
     } else if e["feedback"] != true {
-        "还需要本人实际使用后的有效反馈。"
+        "新题上已有改进。你的使用感受另记，允许同项目查阅原记录还需实际使用反馈。"
     } else {
         "这些题上有改进。扩大范围只会让同项目的其他对话也能查阅做法和依据。"
     };
@@ -237,6 +261,19 @@ fn exam(lines: &mut Vec<RouteLine>, m: &Value, active: bool) {
     if !rows.is_empty() {
         lines.push(line("正确数、耗时和令牌", &rows.join("\n")));
     }
+    if e["objective"] == true {
+        lines.push(line("这项对照能说明什么","只说明本版在这批独立题目上的表现。实物效果、在新项目的表现和你的感受都需要各自的证据。"));
+    }
+    if m["shared"] == true {
+        lines.push(line(
+            "其他项目可以先问你",
+            "只介绍做法和独立对照。要等你在那次对话里答复后才采用。",
+        ));
+        lines.push(button("unshare", "停止跨项目提议", 0));
+    } else if active && m["portable"].is_object() {
+        lines.push(line("要让其他项目先问你吗","匹配时可以介绍名称、适用条件和对照数字。仅同意后提供原理、步骤、验证、例外与反例。先检查上面这些文字，不会带去原项目的资料、消息或权限。"));
+        lines.push(button("suggest_other", "其他项目可以先问我", n(&e["id"])));
+    }
     if active && m["localOnly"] != true && e["eligible"] == true && m["policy"] == "trial" {
         lines.push(button("broaden", "允许同项目对话查阅", n(&e["id"])));
     }
@@ -269,6 +306,23 @@ pub(super) fn card(v: &Value) -> RouteCard {
     };
     let mut lines = vec![];
     if !m.is_null() {
+        for item in m["impacts"].as_array().into_iter().flatten() {
+            let status = match t(&item["kind"]) {
+                "number" => "数值需要修正",
+                "route" => "路线可能改变",
+                "unchanged" => "未见影响",
+                _ => "证据不足",
+            };
+            lines.push(line(
+                &format!("消息 {} · {status}", item["turn"]),
+                &format!(
+                    "{}\n{} · 复核记录 {}",
+                    t(&item["detail"]),
+                    t(&item["at"]),
+                    item["report"]
+                ),
+            ));
+        }
         lines.push(line(
             "使用范围",
             "方法只供参考。试用不代表已经验证，没有运行设备、外发或购买权限。",

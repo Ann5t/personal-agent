@@ -7,6 +7,7 @@ export struct RouteLine { title:string, body:string, copy:string, action:string,
 export struct RouteCard {
     id:int, order:int, header:string, title:string, summary:string, pending:bool, can-next:bool, source-offset:int, source-next:int, late:bool, open-label:string, study:bool, method:bool, exercise:bool, enter-page:bool, limit:int,
     token:string, address:string, version:int, lines:[RouteLine],
+    build-version:int,
 }
 export struct RoutePage { opened:bool, room:int, project:int, key:string, notice:string, page-error:string, download:string,
     cursor:int, next:int, focus:int, records:[RouteCard], selected:RouteCard }
@@ -17,6 +18,8 @@ component Detail inherits Text {
 
 export component RoutePanel inherits Rectangle {
     in property<RoutePage> data;
+    in property<[RouteLine]> related;
+    callback related-chat(int);
     in property<bool> online;
     in property<bool> writable;
     in property<length> cap;
@@ -86,7 +89,21 @@ export component RoutePanel inherits Rectangle {
                         if !root.online:Detail {text:"已断开，重连后请刷新核对。";color:Ink.warning;}
                         if root.data.notice!="":Detail {text:root.data.notice;color:Ink.warning;}
                         if root.data.key!="":Detail {text:"正在核对记录…";color:Ink.dim;}
-                        if root.data.records.length==0 && root.data.key=="" && root.data.notice=="":Detail {
+                        if root.position==0 && root.related.length>0 && root.data.cursor==0:VerticalLayout {
+                            spacing:9px;
+                            Detail {text:"这次变动影响的方案";font-weight:600;font-size:16px;}
+                            for dep in root.related:VerticalLayout {
+                                spacing:5px;
+                                Detail {text:dep.title;font-weight:600;}
+                                Detail {text:dep.body;color:Ink.dim;}
+                                HorizontalLayout {
+                                    Tool {label:"看原对话";enabled:root.free;go=>{root.related-chat(dep.choice);}}
+                                    Rectangle {horizontal-stretch:1;}
+                                }
+                                Rectangle {height:1px;background:Ink.rule;}
+                            }
+                        }
+                        if root.related.length==0 && root.data.records.length==0 && root.data.key=="" && root.data.notice=="":Detail {
                             text:"这里还没有方案或查询。可以在对话中请助手比较做法，或提出需要查证的问题。";color:Ink.dim;}
                         for item in (root.position==0 ? root.data.records : [root.data.selected]):VerticalLayout {
                             spacing:8px;
@@ -112,7 +129,7 @@ export component RoutePanel inherits Rectangle {
                                     }
                                     if line.cmd!="" && root.writable:HorizontalLayout {
                                         Tool {label:line.action;enabled:root.free;selected:line.selected;
-                                            go=>{root.action((item.method?"method-":"study-")+line.cmd,item.order,line.choice);}}
+                                            go=>{root.action((item.method?"method-":item.build-version>0?"supply-":"study-")+line.cmd,item.order,line.choice);}}
                                         Rectangle {horizontal-stretch:1;}
                                     }
                                     if line.choice>0 && line.cmd=="" && root.writable:HorizontalLayout {

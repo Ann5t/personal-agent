@@ -130,8 +130,15 @@ CREATE TRIGGER history_trial_finished AFTER UPDATE OF state ON trials
  INSERT INTO history_events(turn,kind,ref,created)
   SELECT turn,'trial',NEW.id,unixepoch() FROM experiments WHERE id=NEW.experiment AND turn>0;
 END;
+CREATE TRIGGER history_watch_observation AFTER UPDATE OF state ON experiments
+ WHEN NEW.state IN ('target','ended','flat','limit') AND OLD.state!=NEW.state BEGIN
+ INSERT OR IGNORE INTO history_events(turn,kind,ref,created)
+  SELECT w.source,'observation',t.id,unixepoch() FROM work_probes p
+  JOIN work_items w ON w.id=p.item JOIN trials t ON t.experiment=p.experiment
+  WHERE p.experiment=NEW.id AND t.state='ok';
+END;
 CREATE TRIGGER history_drop_trial AFTER DELETE ON trials BEGIN
- DELETE FROM history_events WHERE kind='trial' AND ref=OLD.id;
+ DELETE FROM history_events WHERE kind IN ('trial','observation') AND ref=OLD.id;
 END;
 CREATE TRIGGER history_run_input AFTER INSERT ON calculation_inputs BEGIN
  INSERT INTO history_events(turn,kind,ref)

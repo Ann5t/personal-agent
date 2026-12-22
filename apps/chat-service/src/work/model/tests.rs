@@ -1,4 +1,5 @@
 use super::*;
+mod sequence;
 
 fn watch(project: bool) -> Result<(tempfile::TempDir, Store, i64, i64)> {
     let tmp = tempfile::tempdir()?;
@@ -116,6 +117,90 @@ fn stopping_or_finishing_one_assignment_never_rewinds_a_previous_follow_up() -> 
         schedule(&s.db)?;
         assert!(pending(&s.db)?.is_empty(), "stop={stop}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_project_finding_uses_relevant_sibling_evidence_without_opening_private_chat() -> Result<()> {
+    let (tmp, mut s, room, project) = watch(true)?;
+    let _private = supplement(&mut s)?;
+    schedule(&s.db)?;
+    s.db.execute(
+        "UPDATE work_steps SET issued=unixepoch(),state='done',ended=unixepoch()",
+        [],
+    )?;
+    // Age actual persisted activity, including the last charged step. Merely
+    // running the scheduler sixty times would still be a same-day test.
+    for day in 1..=60 {
+        s.db.execute_batch(
+            "UPDATE work_items SET touched=touched-86400;
+           UPDATE work_steps SET created=created-86400,issued=issued-86400,ended=ended-86400;
+           UPDATE history_events SET created=created-86400;
+           UPDATE news_state SET opened=opened-86400;",
+        )?;
+        if day == 30 || day == 60 {
+            drop(s);
+            s = Store::open(tmp.path())?;
+            s.active = room;
+        }
+        schedule(&s.db)?;
+        assert!(pending(&s.db)?.is_empty());
+    }
+    let (steps, age, issued): (i64, i64, i64) = s.db.query_row(
+        "SELECT count(*),unixepoch()-max(ended),count(issued) FROM work_steps",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    assert_eq!((steps, issued), (1, 1));
+    assert!(age >= 60 * 86_400);
+    let extra = |s: &mut Store, prompt: &str, tag: &str, local: bool| -> Result<i64> {
+        s.project = project;
+        s.manage("open", 0, "")?;
+        let seq = s.begin(tag, prompt)?;
+        s.db.execute("INSERT INTO turn_trace(turn,tag) VALUES(?,'new')", [seq])?;
+        if local {
+            s.db.execute("INSERT INTO local_context VALUES(?)", [s.active])?;
+        }
+        s.finish(seq, "同项目的另一处回复", "complete")?;
+        Ok(seq)
+    };
+    extra(&mut s, "初始材料中的条件是隐藏的 680 毫米", "hidden", true)?;
+    extra(&mut s, "下周运动会买蓝色横幅", "banner", false)?;
+    schedule(&s.db)?;
+    assert!(pending(&s.db)?.is_empty());
+    let source = extra(&mut s, "初始材料中的条件改成 935.2 毫米", "update", false)?;
+    let origin_room = s.active;
+    schedule(&s.db)?;
+    let (c, input) =
+        candidate(&s.db, true, &mut 0, |_, _| Ok(true))?.context("new evidence ignored")?;
+    assert!(c.spare && input.contains("935.2 毫米"), "{input}");
+    assert!(
+        !input.contains("680 毫米") && !input.contains("横幅") && !input.contains("需要撤回"),
+        "{input}"
+    );
+    assert!(c.quoted(&s.db, "改成 935.2 毫米")?);
+    s.db.execute(
+        "UPDATE work_steps SET issued=unixepoch(),attempt=1,state='running' WHERE id=?",
+        [c.id],
+    )?;
+    let mut ses = Session::new(s, mpsc::channel().1);
+    c.finish(
+        &mut ses,
+        "complete",
+        r#"{"quote":"改成 935.2 毫米","result":"需复核实际宽度"}"#,
+    )?;
+    let s = &mut ses.db;
+    assert!(s.db.query_row("SELECT EXISTS(SELECT 1 FROM prior_reads p JOIN work_steps s ON s.output=p.turn WHERE p.source=?)",[source],|r|r.get::<_,bool>(0))?);
+    assert_eq!(status(&s.db, room)?["has_result"], true);
+    extra(s, "初始材料中的条件改成 935.2 毫米。", "repeat", false)?;
+    schedule(&s.db)?;
+    assert!(pending(&s.db)?.is_empty());
+    s.manage("move", origin_room, "trash")?;
+    assert!(s.db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM stale_personal p JOIN work_steps s ON p.turn=s.output)",
+        [],
+        |r| r.get::<_, bool>(0)
+    )?);
     Ok(())
 }
 
@@ -361,6 +446,65 @@ impl Model {
             .map(|s| serde_json::from_slice(s).unwrap())
             .collect()
     }
+}
+
+#[test]
+fn assignment_wire_includes_sent_supplements_from_the_other_device() -> Result<()> {
+    let (tmp, mut store, room, project) = watch(true)?;
+    store
+        .db
+        .execute("INSERT INTO devices VALUES('phone','mobile',0,0)", [])?;
+    store.device = "phone".into();
+    let extra = supplement(&mut store)?;
+    let remote = store.thread()?.unwrap();
+    let reply = store.begin(&remote, "再补一个硬指标，投影宽度要有 935.2 毫米。")?;
+    store.db.execute(
+        "INSERT INTO turn_trace(turn,tag) VALUES(?,'mobile')",
+        [reply],
+    )?;
+    store.finish(reply, "会一起核对。", "complete")?;
+    store.device = "desk".into();
+    assert!(!discovery::allowed(&store.db, 0) && discovery::allowed(&store.db, project));
+    let scope = "请按刚补充的硬指标重新核对原方案";
+    change(
+        &store.db,
+        &Change {
+            device: "desk",
+            request: "one",
+            room,
+            item: 1,
+            expected: 2,
+            step: 0,
+            action: "assign",
+            scope,
+        },
+    )?;
+    let mut s = Session::new(store, mpsc::channel().1);
+    let wire = Model::default();
+    s.model = Box::new(wire.clone());
+    s.online = true;
+    s.next_check(tmp.path())?;
+    s.acknowledge(
+        tmp.path(),
+        json!({"id":1,"result":{"thread":{"id":"check","ephemeral":true},"model":MODEL}}),
+    )?;
+    let packets = wire.packets();
+    let start = &packets.last().unwrap()["params"]["input"][0]["text"];
+    let fields: Value = serde_json::from_str(start.as_str().unwrap())?;
+    assert_eq!(fields["request"], scope);
+    assert_eq!(
+        fields["update"],
+        "再补一个硬指标，投影宽度要有 935.2 毫米。"
+    );
+    assert_eq!(
+        fields["earlier_updates"][0]["question"],
+        "补充一条需要撤回的依据"
+    );
+    assert!(start.as_str().unwrap().contains("初始材料中的条件"));
+    s.db.db
+        .execute("INSERT INTO stale_personal VALUES(?)", [extra])?;
+    assert!(pages::page(&s.db.db, 1, 0).is_err());
+    Ok(())
 }
 
 #[test]

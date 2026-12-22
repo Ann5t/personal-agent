@@ -34,6 +34,23 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
      CREATE INDEX lab_ready ON experiments(state,background,touched);
      CREATE INDEX lab_turn ON experiments(turn);
      CREATE TABLE lab_access(project INTEGER PRIMARY KEY,allowed INTEGER NOT NULL,revision INTEGER NOT NULL);
+     -- Joining the normal automatic pool never grants access to spare trials.
+     -- The owner opts in for a scope AND a particular generation of devices.
+     CREATE TABLE lab_pool(project INTEGER,ticket TEXT,PRIMARY KEY(project,ticket)) WITHOUT ROWID;
+     CREATE TABLE lab_tickets(experiment INTEGER,ticket TEXT,PRIMARY KEY(experiment,ticket)) WITHOUT ROWID;
+     CREATE VIEW lab_permitted AS
+        SELECT t.experiment,t.ticket,w.device FROM lab_tickets t
+        JOIN experiments e ON e.id=t.experiment
+        JOIN lab_pool p ON p.project=e.project AND p.ticket=t.ticket
+        JOIN automatic_workers w ON w.ticket=t.ticket;
+     CREATE TRIGGER retire_lab_worker AFTER DELETE ON automatic_workers BEGIN
+        DELETE FROM lab_pool WHERE ticket=OLD.ticket;
+        DELETE FROM lab_tickets WHERE ticket=OLD.ticket;
+     END;
+     CREATE TRIGGER retire_lab_grant AFTER DELETE ON lab_pool BEGIN
+        DELETE FROM lab_tickets WHERE ticket=OLD.ticket AND experiment IN
+             (SELECT id FROM experiments WHERE project=OLD.project);
+     END;
      CREATE TABLE lab_inputs(
         experiment INTEGER NOT NULL,asset INTEGER NOT NULL,title TEXT NOT NULL,bytes INTEGER NOT NULL,digest TEXT NOT NULL,
         PRIMARY KEY(experiment,asset)) WITHOUT ROWID;
@@ -49,6 +66,7 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         DELETE FROM turns WHERE seq IN (SELECT seq FROM discovery_results WHERE origin='lab/' || old.id);
      END;
      CREATE TRIGGER forget_lab AFTER DELETE ON experiments BEGIN
+        DELETE FROM lab_tickets WHERE experiment=OLD.id;
         UPDATE turns SET reply='这份实验记录已删除。'
          WHERE seq IN (SELECT initial FROM discoveries WHERE fingerprint='lab/' || old.id);
         DELETE FROM lab_sources WHERE experiment=old.id;
@@ -67,6 +85,7 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         DELETE FROM experiments WHERE id IN (SELECT experiment FROM lab_inputs WHERE asset=old.id);
      END;
      CREATE TRIGGER forget_lab_project AFTER DELETE ON projects BEGIN
+        DELETE FROM lab_pool WHERE project=OLD.id;
         DELETE FROM experiments WHERE project=old.id;
         DELETE FROM lab_access WHERE project=old.id;
      END;
@@ -84,6 +103,7 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         UPDATE lab_access SET allowed=0,revision=revision+1 WHERE project=new.project;
      END;
      CREATE TRIGGER suspend_lab AFTER UPDATE OF allowed ON lab_access WHEN new.allowed=0 BEGIN
+        DELETE FROM lab_pool WHERE project=NEW.project;
         UPDATE experiments SET state='paused',reason='已关闭主动实验',rev=rev+1,control=control+1
         WHERE background=1 AND project=new.project AND state IN ('queued','running');
      END;
@@ -105,7 +125,9 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         WHERE (r.ticket='' AND EXISTS(SELECT 1 FROM turn_targets tt WHERE tt.turn=a.turn AND tt.device=d.id AND tt.arch=e.arch AND tt.stamp=r.stamp))
           OR (r.ticket!='' AND EXISTS(
            SELECT 1 FROM automatic_workers w JOIN automatic_turn x ON x.turn=a.turn
-           WHERE w.device=d.id AND w.ticket=r.ticket AND w.ticket IN (SELECT value FROM json_each(x.tickets))));")?;
+           WHERE w.device=d.id AND w.ticket=r.ticket AND w.ticket IN (SELECT value FROM json_each(x.tickets))))
+          OR (a.turn=0 AND r.ticket!='' AND EXISTS(SELECT 1 FROM lab_permitted x
+              WHERE x.experiment=a.experiment AND x.device=d.id AND x.ticket=r.ticket));")?;
     evidence::schema(db)?;
     Ok(())
 }
@@ -136,7 +158,12 @@ pub(crate) fn active(db: &Connection, project: i64) -> bool {
     )
     .unwrap_or(false)
 }
-pub(crate) fn automatic(db: &Connection, project: i64, plan: &Value) -> Result<bool> {
+pub(crate) fn automatic(
+    db: &Connection,
+    project: i64,
+    plan: &Value,
+    root: Option<&str>,
+) -> Result<bool> {
     if !active(db, project)
         || !crate::projects::active(db, project)?
         || plan::validate(plan, true).is_err()
@@ -147,10 +174,14 @@ pub(crate) fn automatic(db: &Connection, project: i64, plan: &Value) -> Result<b
         "research/{project}/{}",
         key(plan["question"].as_str().unwrap_or_default().trim())
     );
-    Ok(db.execute("INSERT OR IGNORE INTO experiments(project,turn,key,plan,origin,background,state,checked)
+    Ok(db.execute(
+        "INSERT OR IGNORE INTO experiments(project,turn,key,plan,origin,background,state,checked)
       SELECT ?1,0,?2,?3,'auto',1,'queued',(SELECT revision FROM changes_latest)
-      WHERE NOT EXISTS(SELECT 1 FROM experiments WHERE project=?1 AND background=1 AND state IN ('running','queued'))",
-      params![project,identity,plan.to_string()])?==1)
+      WHERE NOT EXISTS(SELECT 1 FROM experiments e LEFT JOIN research_paths p ON p.experiment=e.id
+       WHERE e.project=?1 AND e.background=1 AND e.state IN ('running','queued')
+       AND (?4 IS NULL OR p.root IS NULL OR p.root=?4))",
+        params![project, identity, plan.to_string(), root],
+    )? == 1)
 }
 
 pub(crate) fn propose(db: &Connection, room: i64, turn: i64, message: &Value) -> Result<Value> {

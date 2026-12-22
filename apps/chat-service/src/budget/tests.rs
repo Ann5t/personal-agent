@@ -21,8 +21,8 @@ fn limits(now: i64, short: f64, long: f64) -> Book {
 fn evidence(db: &Connection, b: &Book) -> Result<()> {
     for i in 1..=3 {
         for w in &b.windows {
-            db.execute("INSERT INTO quota_samples(ticket,account,bucket,label,length,category,bytes,points,observed,ordinary)
-                VALUES(?,?,?,?,?,'review',8192,1,?,1)",params![i,b.account,w.limit,w.label,w.minutes,b.observed])?;
+            db.execute("INSERT INTO quota_samples(ticket,account,bucket,label,length,category,bytes,points,observed)
+                VALUES(?,?,?,?,?,'review',8192,1,?)",params![i,b.account,w.limit,w.label,w.minutes,b.observed])?;
         }
     }
     Ok(())
@@ -34,6 +34,125 @@ fn enable(db: &Connection, b: &Book, now: i64) -> Result<()> {
     )?;
     Ok(())
 }
+
+#[test]
+fn ordinary_reserve_is_independent_of_concurrency_and_receipt_order() -> Result<()> {
+    for batches in [vec![1; 23], vec![1, 1, 1, 20], vec![1, 1, 1, 10, 10]] {
+        let (_tmp, s) = seeded()?;
+        let db = &s.db;
+        let at = now();
+        let mut b = limits(at - 90000, 1., 1.);
+        let mut next = 0;
+        for batch in &batches {
+            let sent = b.observed + 1;
+            for _ in 0..*batch {
+                next += 1;
+                record(
+                    db,
+                    &b,
+                    Call {
+                        ticket: &format!("ordinary/{next}"),
+                        owner: "",
+                        category: "chat",
+                        bytes: 512,
+                        at: sent,
+                    },
+                    None,
+                )?;
+            }
+            db.execute(
+                "UPDATE quota_calls SET closed=?,state='spent' WHERE state='sent'",
+                [sent + 2],
+            )?;
+            let before = b.clone();
+            b.observed = sent + 36;
+            for w in &mut b.windows {
+                w.observed = b.observed;
+                w.used += 3. * f64::from(*batch);
+            }
+            publish_book(db, &before, &b, b.observed, true)?;
+            publish_book(db, &b, &b, b.observed, true)?;
+        }
+        let mut fresh = limits(at, 38., 20.);
+        fresh.windows[0].reset = b.windows[0].reset + 12 * 7200;
+        fresh.windows[1].reset = b.windows[1].reset + 86400;
+        enable(db, &fresh, at)?;
+        let estimate = assess(db, "review", 512, at)?;
+        for w in &fresh.windows {
+            assert_eq!(ordinary_peak(db, &fresh, w, at)?, 69., "{batches:?}");
+        }
+        assert_eq!(estimate.rows[0]["reserve"], 69.0);
+        assert_eq!(estimate.rows[0]["reserved_for"], "peak");
+        assert_eq!(
+            estimate.rows[0]["samples"],
+            if batches.len() == 23 { 23 } else { 3 }
+        );
+        assert!(!estimate.allowed, "{batches:?}");
+    }
+    Ok(())
+}
+#[test]
+fn overlapping_normal_calls_debit_increments_once_without_seeding_single_call_prices() -> Result<()>
+{
+    let (_tmp, s) = seeded()?;
+    let db = &s.db;
+    let at = now() - 500;
+    let mut b = limits(at, 8., 8.);
+    let update = |book: &mut Book, dt: i64, used: f64| -> Result<()> {
+        let old = book.clone();
+        book.observed = at + dt;
+        for w in &mut book.windows {
+            w.used = used;
+            w.observed = book.observed;
+        }
+        publish_book(db, &old, book, book.observed, true)
+    };
+    let send = |book: &Book, ticket: &str| {
+        record(
+            db,
+            book,
+            Call {
+                ticket,
+                category: "chat",
+                bytes: 500,
+                owner: "",
+                at: book.observed + 1,
+            },
+            None,
+        )
+    };
+    let close = |ticket: &str, t: i64| {
+        db.execute(
+            "UPDATE quota_calls SET closed=?,state='spent' WHERE ticket=?",
+            params![at + t, ticket],
+        )
+    };
+    let peak = |b: &Book| ordinary_peak(db, b, &b.windows[0], at + 500);
+    send(&b, "one")?;
+    update(&mut b, 20, 11.)?;
+    send(&b, "two")?;
+    close("one", 30)?;
+    update(&mut b, 65, 15.)?;
+    assert_eq!(peak(&b)?, 7.);
+    close("two", 85)?;
+    update(&mut b, 125, 18.)?;
+    assert_eq!(peak(&b)?, 10.);
+    assert_eq!(
+        estimate(db, &b, &b.windows[0], "review", 512, at + 500)?.0,
+        0
+    );
+    update(&mut b, 175, 25.)?;
+    send(&b, "three")?;
+    close("three", 180)?;
+    update(&mut b, 220, 27.)?;
+    assert_eq!(peak(&b)?, 12.);
+    let mut other = b.clone();
+    other.account = "different".into();
+    assert_eq!(peak(&other)?, 0.);
+    assert_eq!(ordinary_peak(db, &b, &b.windows[0], at + 32 * 86400)?, 0.);
+    Ok(())
+}
+
 #[test]
 fn every_window_needs_headroom_and_normal_requests_bypass_uncertain_estimates() -> Result<()> {
     let (_tmp, s) = seeded()?;
@@ -119,6 +238,51 @@ fn user_work_and_spending_elsewhere_interrupt_idle_admission() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn method_review_cannot_spend_main_allowance_or_claim_after_withdrawal() -> Result<()> {
+    use crate::methods::impact::{Packet, samples};
+    let (_tmp, s, _) = samples()?;
+    let db = &s.db;
+    let at = now();
+    let packet = Packet::next(db, 1)?.context("actual usage")?;
+    let size = packet.data.to_string().len() + 2048;
+    let rev: i64 = db.query_row("SELECT revision FROM follows WHERE project=1", [], |r| {
+        r.get(0)
+    })?;
+    let mut command = std::process::Command::new("not-executed");
+    let _guard = Review::open(db, 1, rev, 0, &mut command)?;
+    let key = command
+        .get_envs()
+        .next()
+        .unwrap()
+        .1
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let request = json!({"quota":"claim","kind":"review","size":size,"method_review":packet.stamp});
+    let claim = || worker::claim(db, key, 1, &request, |_| true);
+    assert!(claim()?["lease"].is_null());
+    let low = limits(at, 10., 98.);
+    enable(db, &low, at)?;
+    evidence(db, &low)?;
+    assert!(claim()?["lease"].is_null());
+    enable(db, &limits(at, 10., 10.), at)?;
+    db.execute("UPDATE quota_runtime SET busy=1", [])?;
+    assert!(claim()?["lease"].is_null());
+    db.execute("UPDATE quota_runtime SET busy=0", [])?;
+    db.execute("UPDATE devices SET revoked=1", [])?;
+    assert!(claim()?["lease"].is_null());
+    db.execute("UPDATE devices SET revoked=0", [])?;
+    assert!(claim()?["lease"].is_string());
+    assert_eq!(
+        db.query_row("SELECT group_concat(mode) FROM quota_calls", [], |r| r
+            .get::<_, String>(
+            0
+        ))?,
+        "spare"
+    );
+    Ok(())
+}
 #[test]
 fn credential_only_works_for_the_current_scope_and_exit_keeps_unconfirmed_charges() -> Result<()> {
     let (_tmp, s) = seeded()?;
@@ -412,7 +576,11 @@ fn long_pending_check_reports_its_own_sample_band_and_a_paused_batch_skips_work(
     assert_eq!(v["windows"][0]["samples"], 0);
     assert!(v["windows"][0]["free"].is_null());
     let state = crate::work::status(db, room)?;
-    assert!(state["label"].as_str().unwrap().contains(COLD));
+    let label = state["label"].as_str().unwrap();
+    assert!(
+        label.contains(COLD) && label.contains("自动核对") && !label.contains("字节"),
+        "{label}"
+    );
     db.execute("UPDATE quota_runtime SET busy=1", [])?;
     assert!(Batch::open(db)?.is_none());
     Ok(())

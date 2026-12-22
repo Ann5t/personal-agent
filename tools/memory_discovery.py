@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from datetime import datetime
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -29,6 +30,10 @@ class NoProgress(ValueError):
     """The history reader is revisiting old evidence without advancing."""
 
 
+TRACE = """
+脉图可从中途、末端或早先搁置的方案开始。返回 {"trace":{},"carry":"待核对点"} 看最近节点，trace 里可给 query 查词、near 节点号看同阶段和进出关系、node 节点号读原文。outside_available 为真时可按需在 trace 里加 outside=true 查其他可用范围。翻页照抄 trace_next。边的 read 是读过，resume 是接续，branch 是人工关联，correction 指向后来的更正。这些边和总结都不证明试验做过。核对用户选择、原始结果和后续反例，区分记录时间与事实时间。对比不同对象，不能只凭同名。只把真正看过的节点原文按 {"node":编号,"quote":"逐字依据"} 写入 evidence。必须有本范围的起点，旧提议不能冒充用户原话。修正前的内容不可作当前依据。"""
+
+
 class HistoryWindow:
     """Only the current page is sent to the model. All original text stays reachable."""
     page_size = 12000
@@ -37,6 +42,7 @@ class HistoryWindow:
         self.reader = reader
         self.read = {}
         self.previews = set()
+        self.traces = {}
         self.repeats = 0
         self.fill(data, {}, "catalog")
 
@@ -56,6 +62,10 @@ class HistoryWindow:
         return True
 
     def fill(self, data, request, field="result"):
+        if "trace" in request:
+            return self.trace_page(data, request)
+        data.pop("trace", None)
+        data.pop("trace_next", None)
         advanced = False
         ids, query = request.get("ids", []), request.get("query", "")
         index, pos = request.get("index", 0), request.get("position", 0)
@@ -102,13 +112,72 @@ class HistoryWindow:
             data["carry"] = request.get("carry", "")
             # Re-reading is useful for comparison. Never count changing the
             # query, cursor or scratch notes as evidence by itself.
-            self.repeats = 0 if advanced else self.repeats + 1
-            if self.repeats >= 3:
-                raise NoProgress("no new history")
-            if self.repeats:
-                data["progress_warning"] = "没有读到新内容。请改查其他原文、按下一页继续，或根据已有依据结束。"
-            else:
-                data.pop("progress_warning", None)
+            self.check_progress(data, advanced)
+
+    def check_progress(self, data, advanced):
+        self.repeats = 0 if advanced else self.repeats + 1
+        if self.repeats >= 3:
+            raise NoProgress("no new history")
+        if self.repeats:
+            data["progress_warning"] = "没有读到新内容。请改查其他原文、按下一页继续，或根据已有依据结束。"
+        else:
+            data.pop("progress_warning", None)
+
+    def trace_page(self, data, request):
+        spec = request["trace"]
+        if not isinstance(spec, dict) or not hasattr(self.reader, "trace"):
+            raise ValueError("graph not available")
+        for k in ("near", "node", "after"):
+            if k in spec and (type(spec[k]) is not int or spec[k] <= 0):
+                raise ValueError("invalid graph cursor")
+        page = self.reader.trace(spec)
+        advanced = False
+        for k in ("result", "result_next", "trace_next"):
+            data.pop(k, None)
+        if spec.get("node"):
+            start = request.get("position", 0)
+            if type(start) is not int or start < 0:
+                raise ValueError("invalid graph position")
+            for row in page["nodes"]:
+                original = row["text"]
+                if row["node"] != spec["node"] or start > len(original):
+                    raise ValueError("changed graph source")
+                end = min(start + self.page_size, len(original))
+                row.update(text=original[start:end], position=start, length=len(original))
+                # Turn ids and node ids have separate namespaces.
+                key = -row["node"]
+                digest = hashlib.sha256(original.encode()).digest()
+                if key in self.traces and digest != self.traces[key]:
+                    raise ValueError("changed graph source")
+                self.traces[key] = digest
+                advanced |= self._passage(key, start, end)
+                if end < len(original):
+                    data["trace_next"] = dict(trace=spec, position=end)
+        else:
+            for row in page["nodes"]:
+                preview = (-row["node"], row["revision"], row["preview"])
+                if preview not in self.previews:
+                    self.previews.add(preview)
+                    advanced = True
+            if page.get("before"):
+                data["trace_next"] = dict(trace=dict(spec, after=page["before"]))
+        data["trace"] = page
+        data["carry"] = request.get("carry", "")
+        self.check_progress(data, advanced)
+
+    def verify(self, ref):
+        if "node" not in ref:
+            return assert_source(self.reader, self.read, ref)
+        node = ref["node"]
+        if type(node) is not int or node <= 0 or "id" in ref or -node not in self.traces:
+            raise ValueError("unread evidence")
+        rows = self.reader.trace({"node": node})["nodes"]
+        if (not rows or rows[0]["node"] != node or rows[0].get("corrected") or
+                hashlib.sha256(rows[0]["text"].encode()).digest() != self.traces[-node]):
+            raise ValueError("changed graph source")
+        quote = ref["quote"]
+        if not quote.strip() or not any(quote in rows[0]["text"][a:b] for a,b in self.read[-node]):
+            raise ValueError("quote outside read passages")
 
 
 FEEDBACK = """feedback 中的 message 是本范围已有消息数组的下标，从 0 开始。useful 表示用户认为这条有用，less 表示希望减少类似打扰。少推不等于停用整个项目，也不排除已有计划发生实质改变时的必要提醒。只打开或未反馈不能推断偏好。不要把私人原话或反馈传给网络搜索。"""
@@ -118,10 +187,11 @@ def plan(reader, call=ask, known=(), *, feedback=()):
     data = dict(now=datetime.now().astimezone().isoformat(), known=known, feedback=feedback)
     window = HistoryWindow(reader, data)
     read, usage = window.read, []
-    if not data["catalog"]:
+    graph = hasattr(reader, "trace")
+    if not data["catalog"] and not graph:
         return dict(decision={"search": False, "reason": "无可读历史"}, read=[], count=0, usage=[])
     while True:
-        answer, actions, cost = call(RECALL + FEEDBACK + PAGING + PLAN +
+        answer, actions, cost = call(RECALL + FEEDBACK + PAGING + PLAN + (TRACE if graph else "") +
             "\n已送达的发现到此为止。即使换标题、换检索词，也不要再为同一条线索安排调查或实验。"
             "可依据其他独立问题或新证据提出不同的发现。", data, False)
         if actions:
@@ -132,10 +202,10 @@ def plan(reader, call=ask, known=(), *, feedback=()):
                 raise ValueError("invalid decision")
             refs = answer.get("evidence", [])
             for ref in refs:
-                assert_source(reader, read, ref)
+                window.verify(ref)
             if answer["search"] is True and not (refs and answer.get("queries")):
                 raise ValueError("missing verified history or search terms")
-            return dict(decision=answer, read=sorted(read), count=window.count, usage=usage)
+            return dict(decision=answer, read=sorted(k for k in read if k > 0), count=window.count, usage=usage)
         window.fill(data, answer)
 
 
@@ -173,6 +243,8 @@ def metered(broker, call, prompt, data, live):
     size = len(input_text(effective, data).encode("utf-8"))
     request = dict(quota="claim", kind="search" if live else "review", size=size)
     if not live and isinstance(data, dict):
+        if "method_review_stamp" in data:
+            request["method_review"] = data["method_review_stamp"]
         stable = {k: v for k, v in data.items() if k != "now"}
         request["page"] = hashlib.sha256(input_text(effective, stable).encode()).hexdigest()
     reply = broker(request)
@@ -192,6 +264,8 @@ def metered(broker, call, prompt, data, live):
     receipt = dict(quota="finish", lease=lease, state="spent", usage=tokens)
     if "page" in request and isinstance(result[0], dict) and not result[1]:
         receipt.update(page=request["page"], decision=result[0])
+        if "method_review" in request:
+            receipt["decision"] = dict(result[0], review=request["method_review"])
     broker(receipt)
     return result
 
@@ -216,6 +290,8 @@ def reader_process(command, *, statements=None):
             return request(dict(ids=ids, query=query))
 
         reader.quota = request
+        if statements is None and os.environ.get("PA_CHECK_SCOPE") == "1":
+            reader.trace = lambda spec: request({"trace": spec})
         yield reader
 
 

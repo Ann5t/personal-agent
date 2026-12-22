@@ -23,6 +23,19 @@ CREATE TABLE history_reviews(
  undoable INTEGER NOT NULL);
 CREATE INDEX history_reviewed ON history_reviews(node,id);
 CREATE INDEX history_correction ON history_reviews(correction,id) WHERE correction>0;
+-- Index the latest reviewed decision, not every word of every chat. A
+-- term match identifies a candidate only. Visibility is checked on read.
+CREATE TABLE decision_terms(
+ project INTEGER,term INTEGER,review INTEGER,
+ PRIMARY KEY(project,term,review)) WITHOUT ROWID;
+CREATE INDEX decision_revision ON decision_terms(review);
+CREATE TRIGGER decision_forgotten AFTER DELETE ON history_reviews BEGIN
+ DELETE FROM decision_terms WHERE review=OLD.id;
+END;
+CREATE TRIGGER correction_forgotten AFTER UPDATE OF correction ON history_reviews
+ WHEN NEW.correction<0 BEGIN
+ DELETE FROM decision_terms WHERE review=OLD.id;
+END;
 
 -- Only the local pointers used to render the stage summary are precomputed.
 -- Neighbours and their grants are resolved when the user opens the stage.
@@ -69,9 +82,12 @@ CREATE VIEW history_turns AS
  LEFT JOIN discovery_results x ON x.seq=t.seq AND x.room=r.id
  WHERE r.folder IN ('inbox','archive')
  AND (r.project=0 OR EXISTS(SELECT 1 FROM project_state p WHERE p.project=r.project AND p.folder='inbox'))
- AND (d.project IS NULL OR d.project=0 OR EXISTS(
-    SELECT 1 FROM project_state p WHERE p.project=d.project AND p.folder='inbox'))
- AND NOT EXISTS(SELECT 1 FROM source_news n WHERE n.room=r.id AND n.retired=1);
+ -- Withdrawing the original finding or its project does not withdraw
+ -- later independent turns in the conversation the owner started.
+ AND ((t.seq IS NOT d.initial AND x.seq IS NULL) OR (
+    (d.project IS NULL OR d.project=0 OR EXISTS(
+       SELECT 1 FROM project_state p WHERE p.project=d.project AND p.folder='inbox'))
+    AND NOT EXISTS(SELECT 1 FROM source_news n WHERE n.room=r.id AND n.retired=1)));
 
 CREATE VIEW history_nodes AS
  SELECT e.id AS node,t.project,t.origin,t.room,t.seq,
@@ -89,6 +105,8 @@ CREATE VIEW history_nodes AS
   WHEN 'approval' THEN EXISTS(SELECT 1 FROM experiments x WHERE x.id=e.ref AND x.turn=t.seq AND x.project=t.project)
   WHEN 'trial' THEN EXISTS(SELECT 1 FROM trials a JOIN experiments x ON x.id=a.experiment
     WHERE a.id=e.ref AND x.turn=t.seq AND x.project=t.project)
+  WHEN 'observation' THEN EXISTS(SELECT 1 FROM trials a JOIN work_observations x ON x.experiment=a.experiment
+    JOIN work_items w ON w.id=x.item WHERE a.id=e.ref AND w.source=t.seq AND w.project=t.origin)
   WHEN 'run' THEN EXISTS(SELECT 1 FROM calculations c WHERE c.id=e.ref AND c.turn=t.seq)
   WHEN 'assignment' THEN EXISTS(SELECT 1 FROM work_steps s JOIN work_visible w ON w.id=s.item
     WHERE s.id=e.ref AND w.source=t.seq)

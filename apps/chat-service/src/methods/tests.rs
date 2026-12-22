@@ -394,6 +394,79 @@ fn never_load_an_external_card_as_a_permission_and_invalidate_it_on_removal() ->
 }
 
 #[test]
+fn later_feedback_about_an_old_success_never_clears_a_newer_failure() -> Result<()> {
+    let (d, mut s, _) = sample()?;
+    s.project_select(-1, "通知核验")?;
+    let t = s.begin("one", "第一次装还不知道怎么开通知")?;
+    let (room, project) = (s.active, s.project);
+    let id = call(&s.db, room, t, &definition())?["id"].as_i64().unwrap();
+    s.finish(t, "可先试用", "complete")?;
+    let choose = |s: &Store, cmd: &str, rev: i64, arg: i64| {
+        owner(
+            &s.db,
+            room,
+            project,
+            "desk",
+            &json!({"id":id,"cmd":cmd,"revision":rev,"turn":arg}),
+        )
+    };
+    let use_once = |s: &mut Store, prompt: &str| -> Result<i64> {
+        let turn = s.begin("one", prompt)?;
+        call(&s.db, room, turn, &json!({"action":"read","id":id}))?;
+        call(
+            &s.db,
+            room,
+            turn,
+            &json!({"action":"use","id":id,"reason":"核对通知送达"}),
+        )?;
+        s.finish(turn, "请核对", "complete")?;
+        Ok(turn)
+    };
+    choose(&s, "trial", 0, 0)?;
+    let early = use_once(&mut s, "第一台手机通知到了吗")?;
+    let test = |s: &Store, key: &str| -> Result<i64> {
+        s.db.execute("INSERT INTO method_exams(note,fingerprint,version,service,model,receipt,held,improved,errors,summary)
+           SELECT note,fingerprint,version,?2,?3,?4,4,1,0,'{}' FROM method_defs WHERE note=?1",
+           params![id,env!("CARGO_PKG_VERSION"),crate::MODEL,hash(key)])?;
+        Ok(s.db.last_insert_rowid())
+    };
+    let first = test(&s, "fresh problems")?;
+    let failed = use_once(&mut s, "第二台设备没收到通知")?;
+    choose(&s, "failed", 1, failed)?;
+    choose(&s, "trial", 2, 0)?;
+    choose(&s, "good", 3, early)?;
+    assert!(!exams::eligible(&s.db, id)?);
+    assert!(choose(&s, "broaden", 4, first).is_err());
+    drop(s);
+    let s = Store::open(d.path())?;
+    let unrelated = test(&s, "other new problems")?;
+    assert!(choose(&s, "broaden", 4, unrelated).is_err());
+    let proof = exams::evidence(&s.db, id)?;
+    assert_eq!(proof["feedback"], true);
+    assert_eq!(proof["unresolved"], 1);
+    let input = s.db.query_row(
+        "SELECT revision,turn,prompt FROM method_replay_inputs WHERE note=?",
+        [id],
+        |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        },
+    )?;
+    assert_eq!(input, (2, failed, "第二台设备没收到通知".to_owned()));
+    s.db.execute("INSERT INTO method_retests VALUES(?,2)", [first])?;
+    assert!(!exams::eligible(&s.db, id)?);
+    let fresh = test(&s, "replayed the failing input and tried unseen problems")?;
+    s.db.execute("INSERT INTO method_retests VALUES(?,2)", [fresh])?;
+    assert_eq!(exams::evidence(&s.db, id)?["unresolved"], 0);
+    assert!(choose(&s, "broaden", 4, unrelated).is_err());
+    choose(&s, "broaden", 4, fresh)?;
+    Ok(())
+}
+
+#[test]
 fn project_hints_require_matched_holdouts_real_feedback_and_the_exact_review() -> Result<()> {
     let (_d, mut s, _) = sample()?;
     s.project_select(-1, "试验")?;

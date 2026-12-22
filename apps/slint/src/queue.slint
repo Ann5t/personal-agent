@@ -17,6 +17,7 @@ export component QueueEditor inherits Rectangle {
     private property<string> token;
     private property<string> original;
     private property<string> target;
+    private property<string> files;
     private property<string> ack;
     private property<bool> removing;
     private property<bool> leaving;
@@ -28,13 +29,13 @@ export component QueueEditor inherits Rectangle {
     callback request(string,int,int,string,string);
     visible:root.opened;
     background:Ink.night ? #0007 : #18243136;
-    public function show(id:int,which:int,pos:int,total:int,stamp:string,text:string,device:string,ack:string) {
+    public function show(id:int,which:int,pos:int,total:int,stamp:string,text:string,device:string,files:string,ack:string) {
         root.room=id;root.message=which;root.position=pos;root.count=total;
-        root.token=stamp;root.original=text;root.target=device;root.ack=ack;
+        root.token=stamp;root.original=text;root.target=device;root.files=files;root.ack=ack;
         root.removing=false;root.leaving=false;box.draft=text;box.move-end(0);keys.focus();
     }
     public function reset() {
-        root.room=0;root.original="";box.draft="";root.token="";root.leaving=false;root.removing=false;
+        root.room=0;root.original="";box.draft="";root.token="";root.target="";root.files="";root.leaving=false;root.removing=false;
     }
     public function close() {
         if root.removing {root.removing=false;}
@@ -76,10 +77,13 @@ export component QueueEditor inherits Rectangle {
             }
             if !root.compact || root.stale || root.target!="":Text {
                 text:root.stale ? "队列已有变化，当前内容不会覆盖新指令。" : root.removing ? "撤销后不会执行，其他指令顺序不变。" : root.leaving ? "原指令保持不变。" : root.target!="" ? "执行设备 · "+root.target : root.ack!="" ? root.ack : "保存后仍会暂停，点「继续队列」才开始。";
-                wrap:word-wrap;color:root.stale ? Ink.warning : Ink.dim;font-size:13px;
+                overflow:elide;horizontal-stretch:1;color:root.stale ? Ink.warning : Ink.dim;font-size:13px;
+            }
+            if root.files!="" && !root.stale:Text {
+                text:root.files;overflow:elide;horizontal-stretch:1;color:Ink.dim;font-size:13px;
             }
             Rectangle {
-                height:max(42px,min(168px,root.area - (root.compact ? 143px : 218px)));
+                height:max(42px,min(168px,root.area - (root.compact ? 143px : 218px) - (root.files!="" ? 25px : 0px)));
                 background:Ink.night ? #202627 : #fff;
                 border-width:1px;border-radius:10px;border-color:box.typing ? Ink.accent : Ink.rule;
                 box:=Compose {

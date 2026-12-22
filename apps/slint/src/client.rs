@@ -15,10 +15,13 @@ mod changes;
 mod compute;
 #[path = "../../diagnostics.rs"]
 mod diagnostics;
+mod documents;
 mod files;
 mod follow;
 mod lab;
 mod margin;
+#[path = "../../measurement.rs"]
+mod measurement;
 mod origins;
 #[cfg(not(pa_mobile))]
 mod page_clip;
@@ -29,6 +32,22 @@ mod playback;
 mod profiles;
 mod progress;
 mod receipts;
+
+fn queued_details(v: &Value) -> String {
+    let n = v["attachments"].as_i64().unwrap_or(0);
+    if n <= 0 {
+        return String::new();
+    }
+    let first = v["first_file"].as_str().unwrap_or_default().replace(['\n', '\r'], " ");
+    format!("{n} 个附件 · {first}")
+}
+
+#[test]
+fn queue_caption_is_specific_to_the_current_message() {
+    assert_eq!(queued_details(&json!({})), "");
+    assert_eq!(queued_details(&json!({"attachments":1,"first_file":"讲义.txt"})), "1 个附件 · 讲义.txt");
+    assert_eq!(queued_details(&json!({"attachments":2,"first_file":"课\n件","target":"书房"})), "2 个附件 · 课 件");
+}
 mod resume;
 mod routes;
 mod search;
@@ -84,7 +103,7 @@ fn user_turn(text: &str, anchor: slint::SharedString) -> Turn {
     first.mine = true;
     transcript::turn(first, parts.collect())
 }
-slint::slint! { #[edition = "1.19"] import {OriginEntry,OriginPage,Chat, ScreenEdge, Peer, Message, Room,FindingWork, Asset, Note, Cue, Turn, Equation, Run, CodeBand, LayoutResult, Pick, Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow, WindowDesk, PageClip} from "src/chat.slint"; export {OriginEntry,OriginPage,Chat,ScreenEdge,Peer,Message,Room,FindingWork,Asset,Note,Cue,Turn,Equation,Run,CodeBand, LayoutResult,Pick,Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow, WindowDesk, PageClip} }
+slint::slint! { #[edition = "1.19"] import {Manuscript,DocRow,DocIdea,DocPage,DocLink,OriginEntry,OriginPage,Chat, ScreenEdge, Peer, Message, Room,FindingWork, Asset, Note, Cue, Turn, Equation, Run, CodeBand, LayoutResult, Pick, Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow, WindowDesk, PageClip} from "src/chat.slint"; export {Manuscript,DocRow,DocIdea,DocPage,DocLink,OriginEntry,OriginPage,Chat,ScreenEdge,Peer,Message,Room,FindingWork,Asset,Note,Cue,Turn,Equation,Run,CodeBand, LayoutResult,Pick,Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow, WindowDesk, PageClip} }
 include!("direct.rs");
 fn hit_anchor(
     turns: &[Turn],
@@ -206,6 +225,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
     follow::install(ui);
     allowance::install(ui);
     origins::install(ui);
+    documents::install(ui);
     changes::install(ui);
     routes::install(ui);
     if cfg!(feature = "surface-lab") {
@@ -447,7 +467,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
         let draft=ui.get_draft();
         if ui.get_pairing() || !ui.get_connected() || !ui.get_ready() || !ui.get_writable() || draft.trim().is_empty(){return}
         let target=ui.get_compute_target();
-        if op=="steer" && !target.is_empty() {return}
+        if op=="steer" && (!target.is_empty() || !ui.get_pending().is_empty()) {return}
         if ui.get_only_here() && !ui.get_can_changes(){ui.set_status("主服务暂不支持只用本对话，请更新后重试。".into());return}
         if !write(json!({"op":op.as_str(),"id":ui.get_active(),"project":ui.get_project(),"local_context":ui.get_only_here(),"generation":ui.get_generation(),"text":draft.as_str(),"executor":target.as_str(),"automatic":ui.get_auto_compute() && target.is_empty() && op!="steer"})){
             failed(&ui,"连接已断开");return;
@@ -566,6 +586,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     }
                     Some("feedback_changed") => ui.set_feedback_notice("反馈或跟进范围已变化。请核对后再选。".into()),
                     Some("work_ack")=>follow::receive(&ui,&v),
+                    Some("document"|"document_changed")=>documents::receive(&ui,&v),
                     Some("history_graph")=>origins::receive(&ui,&v),
                     Some("changes")=>changes::receive(&ui,&v),
                     Some("routes")=>routes::receive(&ui,&v),
@@ -587,6 +608,10 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                                 ui.set_file_notice("已撤销。恢复的附件已退回本机草稿，发送前请核对。".into());
                                 "已撤销，附件已退回本机草稿。"
                             }
+                            Some("queue_cancel") if v["released"].as_i64().unwrap_or(0)>0=>{
+                                ui.set_file_notice("已撤销，附件已退回发送设备的草稿。".into());
+                                "附件已退回发送设备的草稿。"
+                            }
                             Some("queue_cancel")=>"已撤销一条指令，队列仍暂停。",
                             _=>"",
                         };
@@ -595,7 +620,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.invoke_show_queued(v["message"].as_i64().unwrap_or_default() as i32,
                             v["position"].as_i64().unwrap_or_default() as i32,count,stamp,
                             v["text"].as_str().unwrap_or_default().into(),
-                            v["target"].as_str().unwrap_or_default().into(),ack.into());
+                            v["target"].as_str().unwrap_or_default().into(),queued_details(&v).into(),ack.into());
                     }
                     Some("project_changed") => {
                         let project=v["project"].as_i64().unwrap_or_default() as i32;
@@ -729,6 +754,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_can_origins(false);
                         ui.set_can_changes(false);
                         routes::clear(&ui);
+                        documents::clear(&ui);
                         ui.set_change_count(0);
                         ui.set_only_here(false);
                         ui.set_can_budget(false);
@@ -778,6 +804,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_retry_hint(Default::default());
                         ui.set_unread_elsewhere(false);
                         ui.set_subscribed(false);
+                        ui.set_recall_setting(0);
+                        ui.set_recall_elsewhere(false);
                         ui.set_long_answer(false);
                         ui.set_calculation(false);
                         ui.set_evidence(false);
@@ -819,6 +847,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         margin::offline(&ui);
                         workroom::reset(&ui,&window_state);
                         lab::offline(&ui,&lab_state);
+                        documents::offline(&ui);
                         archive::offline(&ui);
                         ui.set_connected(false);
                         ui.set_ready(true);
@@ -841,6 +870,11 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         }
                     }
                     Some("notice") => {
+                        if v["op"]=="document_save" {
+                            transfer.borrow_mut().take();
+                            transfer_failed=false;
+                            documents::downloaded(&ui,true);
+                        }
                         let a=ui.global::<ArchiveDesk>();
                         if a.get_opened() && (a.get_waiting() || !a.get_transfer().is_empty()){
                             a.set_transfer("".into());a.set_ticket("".into());
@@ -898,6 +932,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         );
                         ui.set_ready(true);
                         if transfer_failed && a.get_opened(){a.set_notice("文件传输未完成，请重试。".into());}
+                        documents::downloaded(&ui,transfer_failed);
                         if transfer_failed { drops.clear(); } else { drops.next(&ui, &sending); }
                         transfer_failed = false;
                     }
@@ -959,6 +994,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         let mut panel=FindingWork::default();
                         let mut current_work=FindingWork::default();
                         ui.set_configured(v["can_follow"]==true);
+                        ui.set_recall_setting(json_i32(&v["recall_scope"]["revision"]));
+                        ui.set_recall_elsewhere(v["recall_scope"]["enabled"]==true);
                         ui.set_subscribed(v["follows"].as_array().is_some_and(|items|!items.is_empty()));
                         let (mut paused,mut delayed)=(false,false);
                         let mut scope = |id:i32,title:&str| {
@@ -1145,6 +1182,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                             ui.set_unconfirmed(false);
                         }
                         if entering {margin::reset(&ui);}
+                        documents::history(&ui,&v,entering);
                         let continuing = receipts::continue_editing(&ui, first_receipt.take(), &v);
                         initial = false;
                         ui.set_active(active);
@@ -1200,7 +1238,12 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                                 }
                                 history.push(question);
                             }
+                            if folder!="trash" {documents::entries(&mut history,row,seq);}
                             let mut body = row["reply"].as_str().unwrap_or_default().to_owned();
+                            if let Some(q)=row["method_question"].as_str().filter(|_|folder!="trash") {
+                                if !body.is_empty(){body.push_str("\n\n");}
+                                body.push_str(q);
+                            }
                             if row["state"] == "running" {
                                 ui.set_busy(true);
                                 ui.set_stoppable(v["stopping"] != true);
@@ -1244,7 +1287,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                                     (Some("saved"),false)=>"已记住 · 查看原话",
                                     (Some("read"),false)=>"参考了个人记忆",
                                     (Some(_),true)=>"查看记忆和相关对话",
-                                    _=>"回看了历史对话",
+                                    _=>"查看相关对话",
                                 };
                                 let mut trace=message(false,label);
                                 trace.kind="trace".into();
@@ -1268,6 +1311,18 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                                 }
                                 block.anchor = format!("{seq}/{index}").into();
                                 history.push(response(block))
+                            }
+                            if folder!="trash" {
+                                for link in row["method_links"].as_array().into_iter().flatten() {
+                                    if let (Some(room),Some(target),Some(label))=(link["room"].as_i64(),link["seq"].as_i64(),link["label"].as_str()){
+                                        let mut notice=message(false,label);
+                                        notice.kind="recheck".into();
+                                        notice.asset=room as i32;
+                                        notice.location=format!("{target}:2").into();
+                                        notice.anchor=format!("{seq}/recheck/{target}").into();
+                                        history.push(response(notice));
+                                    }
+                                }
                             }
                             for file in row["exports"].as_array().into_iter().flatten() {
                                 if let (Some(asset),Some(name))=(file["asset"].as_i64(),file["name"].as_str()) {

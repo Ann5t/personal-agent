@@ -9,6 +9,10 @@ CREATE INDEX changes_by_turn ON change_stream(source,kind);
 CREATE INDEX changes_by_ref ON change_stream(kind,ref);
 CREATE INDEX changes_running ON turns(seq) WHERE state='running';
 CREATE TABLE local_context(room INTEGER PRIMARY KEY);
+CREATE TRIGGER isolate_clues AFTER INSERT ON local_context BEGIN
+ DELETE FROM work_signals WHERE turn IN (SELECT seq FROM turns WHERE room=NEW.room);
+ DELETE FROM work_clues WHERE turn IN (SELECT seq FROM turns WHERE room=NEW.room);
+END;
 CREATE TABLE change_steps(
   turn INTEGER PRIMARY KEY, project INTEGER NOT NULL, room INTEGER NOT NULL,
   opened INTEGER NOT NULL, checked INTEGER NOT NULL, seen INTEGER NOT NULL,
@@ -45,8 +49,11 @@ CREATE TRIGGER changes_returned AFTER UPDATE OF late ON change_steps WHEN NEW.la
  INSERT INTO change_stamps VALUES(NEW.room,hex(randomblob(16)))
  ON CONFLICT(room) DO UPDATE SET token=excluded.token;
 END;
+-- Inside an INSERT trigger sqlite_sequence can still reflect the previous
+-- statement. Include the event just written, even in a multi-row batch.
 CREATE VIEW changes_latest AS
- SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='change_stream'),0) AS revision;
+ SELECT max(coalesce((SELECT seq FROM sqlite_sequence WHERE name='change_stream'),0),
+            coalesce((SELECT max(event) FROM change_stream),0)) AS revision;
 
 CREATE VIEW change_targets AS
  SELECT seq AS turn FROM turns WHERE state='running'

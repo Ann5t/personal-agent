@@ -6,8 +6,13 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 mod draft;
 mod exams;
+pub(crate) mod impact;
 mod recall;
 mod review;
+mod sharing;
+#[cfg(test)]
+mod transfer_tests;
+pub(crate) use sharing::{decorate, invite, layout, record_layout};
 #[cfg(test)]
 mod tests;
 pub use draft::spec;
@@ -20,6 +25,8 @@ pub const RULES: &str = r#"Use method_book when earlier practice, a correction, 
 
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch(include_str!("methods/schema.sql"))?;
+    db.execute_batch(include_str!("methods/sharing.sql"))?;
+    db.execute_batch(include_str!("methods/impact.sql"))?;
 
     Ok(())
 }

@@ -101,6 +101,34 @@ pub(super) struct Verdict {
     pub state: String,
     pub artifact: String,
 }
+
+#[test]
+fn rounded_summary_does_not_decide_a_borderline_trial() -> Result<()> {
+    let p = json!({"direction":"min","target":0.01,"rounds":2});
+    let verdict = assess(
+        &p,
+        1,
+        None,
+        0,
+        r#"{"score":0.010000000000000002,"note":"just above"}"#,
+    )?;
+    assert_eq!(crate::measurement::summary(verdict.score), "约 0.01");
+    assert!(verdict.score > 0.01);
+    assert_eq!(verdict.finish, "queued");
+    assert_eq!(
+        assess(
+            &p,
+            2,
+            Some(verdict.score),
+            1,
+            r#"{"score":0.01,"note":"exact"}"#
+        )?
+        .finish,
+        "target"
+    );
+    Ok(())
+}
+
 pub(super) fn assess(
     plan: &Value,
     step: i64,

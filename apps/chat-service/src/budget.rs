@@ -119,22 +119,52 @@ fn estimate(
 fn ordinary_peak(db: &Connection, b: &Book, w: &Window, at: i64) -> Result<f64> {
     // High-water usage of normal work in comparable reset-length periods.
     let high: f64 = db.query_row(
-        "SELECT coalesce(max(consumption),0) FROM (
-       SELECT sum(points) consumption FROM quota_samples WHERE account=? AND bucket=? AND label=? AND length=?
-       AND observed BETWEEN ? AND ? AND ordinary=1 GROUP BY (? - observed)/?)",
+        "SELECT coalesce(max(points),0) FROM quota_demand WHERE account=? AND bucket=? AND label=? AND length=?
+       AND observed BETWEEN ? AND ?",
         params![
             b.account,
             w.limit,
             w.label,
             w.minutes,
             at - 30 * 86400,
-            at,
-            w.reset,
-            w.minutes.saturating_mul(60)
+            at
         ],
         |r| r.get(0),
     )?;
     Ok(high.ceil())
+}
+
+// Include normal requests even when another normal or spare request makes
+// attribution ambiguous. Use the whole observed increase as a conservative
+// estimate. Overlapping receipts and repeated full readings share a mark.
+fn ordinary_demand(db: &Connection, b: &Book) -> Result<()> {
+    let mut oldest = db.prepare_cached(
+        "SELECT min(CASE WHEN h.resets=?5 THEN h.initial
+        WHEN h.resets<=?6 AND h.resets<?5 THEN 0 END)
+        FROM quota_calls c JOIN quota_holds h ON c.ticket=h.ticket
+        WHERE c.account=?1 AND c.state!='settled' AND c.mode='ordinary' AND c.opened<=?6
+          AND h.bucket=?2 AND h.label=?3 AND h.length=?4",
+    )?;
+    let mut save = db.prepare_cached(
+        "INSERT INTO quota_demand
+        VALUES(?1,?2,?3,?4,?5,?6,?7,max(0,?7-?8))
+        ON CONFLICT(account,bucket,label,length,resets) DO UPDATE SET
+          points=points+max(0,excluded.mark-max(mark,?8)),
+          mark=max(mark,excluded.mark),observed=excluded.observed
+        WHERE excluded.observed>=observed",
+    )?;
+    for w in &b.windows {
+        let initial: Option<f64> = oldest.query_row(
+            params![b.account, w.limit, w.label, w.minutes, w.reset, w.observed],
+            |r| r.get(0),
+        )?;
+        if let Some(initial) = initial {
+            save.execute(params![
+                b.account, w.limit, w.label, w.minutes, w.reset, w.observed, w.used, initial
+            ])?;
+        }
+    }
+    Ok(())
 }
 fn in_flight(db: &Connection, b: &Book, w: &Window) -> Result<f64> {
     // An in-flight call may cross a reset or be billed to a new group.
@@ -200,10 +230,15 @@ impl Forecast {
         let mut rows = vec![];
         for (w, &(high, held)) in b.windows.iter().zip(&self.reserves) {
             let (samples, bound) = estimate(db, b, w, category, bytes, self.at)?;
-            let reserve = high
-                .max(self.floor as f64)
-                .max(self.queued as f64 * bound)
-                .min(100.);
+            let pending = self.queued as f64 * bound;
+            let reserve = high.max(self.floor as f64).max(pending).min(100.);
+            let source = if reserve <= self.floor as f64 {
+                "floor"
+            } else if high >= pending {
+                "peak"
+            } else {
+                "queue"
+            };
             let free = 100. - w.used - reserve - held - GUARD;
             if why.is_empty() {
                 if samples < OBSERVATIONS {
@@ -213,7 +248,7 @@ impl Forecast {
                 }
             }
             rows.push(json!({"limit":w.limit,"name":w.label,"minutes":w.minutes,"reset":w.reset,
-            "used":w.used,"observed":w.observed,"reserve":reserve,"held":held,"guard":GUARD,
+            "used":w.used,"observed":w.observed,"reserve":reserve,"reserved_for":source,"held":held,"guard":GUARD,
             "samples":samples,"expected":(samples>=OBSERVATIONS).then_some(bound),"free":(samples>=OBSERVATIONS).then_some(free.max(0.))}));
         }
         if rows.is_empty() && why.is_empty() {
@@ -347,8 +382,9 @@ fn reconcile(db: &Connection, b: &Book, at: i64) -> Result<()> {
     if b.eligible(at, AGE).is_err() {
         return Ok(());
     }
+    ordinary_demand(db, b)?;
     let mut statement = db.prepare(
-        "SELECT ticket,category,bytes,mode='ordinary',isolated AND state='spent'
+        "SELECT ticket,category,bytes,isolated AND state='spent'
         FROM quota_calls WHERE account=? AND state IN ('spent','unknown') AND closed<=?",
     )?;
     let entries = statement
@@ -358,11 +394,10 @@ fn reconcile(db: &Connection, b: &Book, at: i64) -> Result<()> {
                 r.get::<_, String>(1)?,
                 r.get::<_, i64>(2)?,
                 r.get::<_, bool>(3)?,
-                r.get::<_, bool>(4)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (ticket, category, bytes, ordinary, isolated) in entries {
+    for (ticket, category, bytes, isolated) in entries {
         if isolated {
             for w in &b.windows {
                 let mark: Option<f64> = db
@@ -375,7 +410,7 @@ fn reconcile(db: &Connection, b: &Book, at: i64) -> Result<()> {
                     .optional()?;
                 if let Some(initial) = mark.filter(|v| *v <= w.used) {
                     db.execute(
-                        "INSERT OR IGNORE INTO quota_samples VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        "INSERT OR IGNORE INTO quota_samples VALUES(?,?,?,?,?,?,?,?,?)",
                         params![
                             ticket,
                             b.account,
@@ -385,8 +420,7 @@ fn reconcile(db: &Connection, b: &Book, at: i64) -> Result<()> {
                             category,
                             bytes,
                             w.used - initial,
-                            b.observed,
-                            ordinary
+                            b.observed
                         ],
                     )?;
                 }
@@ -539,10 +573,10 @@ impl Batch {
             self.decisions.insert(band, q.reason);
         }
         let reason = &self.decisions[&band];
-        let label = if reason.is_empty() {
-            String::new()
+        let label = if reason == COLD {
+            format!("{reason}。照常使用就好，确认有余量后会自动核对")
         } else {
-            format!("本次核对输入 {size} 字节，{reason}")
+            reason.to_owned()
         };
         db.execute(
             "UPDATE work_steps SET reason=?1,input_bytes=?2 WHERE id=?3 AND state='queued'

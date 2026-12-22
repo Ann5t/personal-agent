@@ -64,6 +64,10 @@ pub fn main() -> Result<()> {
                 "data"
             }),
     };
+    if mode == "--status" {
+        // This check must never start a service, create data or mint an invite.
+        return status(&dir);
+    }
     if mode == "--memory-read" {
         let project = args
             .next()
@@ -197,6 +201,50 @@ pub fn main() -> Result<()> {
     }
     Ok(())
 }
+fn status(dir: &Path) -> Result<()> {
+    ensure!(
+        dir.is_dir() && crate::store::current_directory(dir)?,
+        "本版主服务还未启动。请运行 pa start，或用 pa enable 启用后台服务。"
+    );
+    let mut socket = dial(dir).map_err(|_| {
+        anyhow::anyhow!("未连上本版主服务。启动中请稍后再试，未启动请运行 pa start 或 pa enable。")
+    })?;
+    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+    writeln!(socket, "{}", json!({"op":"--status"}))?;
+    let mut line = String::new();
+    BufReader::new(socket.take(2048))
+        .read_line(&mut line)
+        .context("主服务还没有响应，请稍后重试 pa status。")?;
+    let answer: Value = serde_json::from_str(&line)?;
+    let version = env!("CARGO_PKG_VERSION");
+    ensure!(
+        answer["event"] == "service_state" && answer["version"] == version,
+        "无法确认主服务版本。"
+    );
+    let Some(addr) = answer["address"].as_str() else {
+        anyhow::bail!("当前是本机调试进程，没有对外连接入口。请先关闭调试进程，再运行 pa start。");
+    };
+    let listener: std::net::SocketAddr = addr.parse()?;
+    println!("主服务 {version} 正在运行，监听 {listener}。");
+    if listener.ip().is_unspecified() {
+        println!(
+            "连接手机请用实际可达的地址运行 pa pair 手机可达的地址:{}。",
+            listener.port()
+        );
+    } else if listener.ip().is_loopback() {
+        println!("仅本机可直接连接。在同一台电脑上运行 pa invite-file。");
+    } else {
+        println!("连接手机请运行 pa pair，确认它能访问此监听地址。");
+    }
+    match answer["model"].as_str() {
+        Some("online") => println!("上次检查时模型已连接。"),
+        Some("login") => println!("尚未确认登录。用 pa login 登录，回到对话重发时会重新检查。"),
+        Some("isolation") => println!("模型工具隔离未就绪。请更新 Codex CLI 并重启主服务。"),
+        _ => println!("模型进程未连接。请检查 Codex CLI 后重启主服务。"),
+    }
+    Ok(())
+}
+
 fn serve(dir: &Path, address: Option<&str>) -> Result<()> {
     let db = Store::open(dir)?;
     crate::diagnostics::init(dir);

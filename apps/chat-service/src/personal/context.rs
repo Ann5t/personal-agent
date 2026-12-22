@@ -18,7 +18,8 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         END;
         CREATE TRIGGER refresh_discovery AFTER INSERT ON stale_personal BEGIN
             UPDATE follows SET revision=revision+1 WHERE project=(
-                SELECT r.project FROM turns t JOIN rooms r ON r.id=t.room WHERE t.seq=NEW.turn);
+                SELECT r.project FROM turns t JOIN rooms r ON r.id=t.room WHERE t.seq=NEW.turn
+                AND NOT EXISTS(SELECT 1 FROM local_context WHERE room=t.room));
         END;
         CREATE TRIGGER invalidate_context AFTER INSERT ON stale_personal BEGIN
             INSERT OR IGNORE INTO stale_personal

@@ -2,6 +2,7 @@ import {ScrollView} from "std-widgets.slint";
 import {Ink, Pick} from "transcript.slint";
 import {Tool} from "chrome.slint";
 import {Compose} from "compose.slint";
+import {Manuscript} from "documents.slint";
 
 export struct MarginCard {id:int,anchor:string,document:bool,label:string,count:int,busy:bool}
 export struct Reply {id:int,question:string,answer:string,state:string,range:string,can-apply:bool,status:string}
@@ -142,6 +143,12 @@ export component MarginPanel inherits Rectangle {
             min-height:0px;vertical-stretch:1;horizontal-scrollbar-policy:always-off;content-width:self.visible-width;
             VerticalLayout {
                 alignment:start;width:parent.content-width;padding-top:12px;spacing:6px;
+                if Manuscript.links.length>0:CopyText {text:"对话里的文稿";muted:true;}
+                for doc in Manuscript.links:Tool {
+                    wide:true;icon:@image-url("icons/document.svg");selected:true;label:doc.title+" · "+doc.summary;enabled:root.online;
+                    go=>{Notebook.close();Manuscript.open(doc.doc,0);}
+                }
+                if Manuscript.links.length>0:CopyText {text:"只在这里讨论";muted:true;}
                 if Notebook.cards.length==0:CopyText {text:Ink.touch ? "长按回答中的文字，选「旁问」单独追问，或选「写文档」接着改。收起后可在这里找回。" : "拖选回答中的文字，选「旁问」单独追问，或选「写文档」接着改。收起后可在这里找回。";muted:true;}
                 for card in Notebook.cards:Rectangle {
                     height:Ink.target + 32px;border-radius:10px;background:row.has-hover ? Ink.wash : Ink.soft;

@@ -62,6 +62,9 @@ pub(crate) fn worker_op(path: &Path, project: i64, v: &Value) -> Result<Value> {
     if v["quota"] == "propose_lookup" {
         return crate::routes::from_watch(&db, &key, project, v);
     }
+    if v["quota"] == "branch" {
+        return crate::discovery::branches::inspect(&db, &key, project, v);
+    }
     claim(&db, &key, project, v, execution::spare_ready)
 }
 pub(super) fn claim(
@@ -129,6 +132,13 @@ pub(super) fn claim(
         |r| r.get::<_, bool>(0),
     )?;
     if !granted || !crate::projects::active(&tx, project)? {
+        return Ok(json!({}));
+    }
+    if let Some(stamp) = v["method_review"].as_str()
+        && (asset != 0
+            || category != "review"
+            || !crate::methods::impact::valid(&tx, project, stamp)?)
+    {
         return Ok(json!({}));
     }
     if category == "review"

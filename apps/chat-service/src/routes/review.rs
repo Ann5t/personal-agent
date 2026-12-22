@@ -19,7 +19,8 @@ pub fn summary(db: &Connection, room: i64, project: i64) -> Result<Value> {
         AND (r.project=0 OR EXISTS(SELECT 1 FROM project_state p WHERE p.project=r.project AND p.folder='inbox'))
         GROUP BY r.id ORDER BY max(q.id) DESC LIMIT 20")?;
     let watch=stmt.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"title":r.get::<_,String>(1)?,"pending":r.get::<_,i64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(json!({"room":room,"pending":count,"recent":recent,"watch":watch}))
+    let builds = supply::related(db, room)?;
+    Ok(json!({"room":room,"pending":count,"recent":recent,"watch":watch,"fabrication":builds}))
 }
 
 fn historical((raw, late): (String, bool)) -> Result<Value> {
@@ -42,6 +43,7 @@ fn note(db: &Connection, id: i64) -> Result<Value> {
         .query_row([id],|r|Ok((r.get(0)?,r.get(1)?)))?;
     let mut note = historical(row)?;
     records::enrich(db, &mut note)?;
+    supply::attach(db, &mut note)?;
     Ok(note)
 }
 
@@ -79,7 +81,7 @@ fn check(db: &Connection, id: i64, offset: usize) -> Result<Value> {
        EXISTS(SELECT 1 FROM change_steps s WHERE s.turn=public_checks.turn AND s.late)
        FROM public_checks WHERE id=?")?.query_row([id],|r|Ok((r.get(0)?,r.get(1)?)))?;
     let mut item = historical(row)?;
-    if item["late"] == true {
+    if item["late"] == true || (item["can_next"] == true && !supply::lookup_active(db, id)?) {
         item["can_next"] = json!(false);
     }
     batch(&mut item, offset)?;
@@ -179,8 +181,8 @@ fn preview_next(db: &Connection, room: i64, project: i64, device: &str, v: &Valu
     ensure!(tx.execute("UPDATE public_checks SET more=0 WHERE id=? AND more=1 AND state='done'
       AND project=? AND (origin='chat' OR EXISTS(SELECT 1 FROM follows f WHERE f.project=public_checks.project AND f.allowed=1))
       AND NOT EXISTS(SELECT 1 FROM change_steps s WHERE s.turn=public_checks.turn AND (s.late OR s.stale))",params![id,project])?==1, "expired");
-    tx.execute("INSERT INTO public_checks(project,room,turn,origin,scope,provider,term,address,reason,token,page)
-        SELECT project,room,turn,origin,scope,provider,term,?,reason,?,page+1 FROM public_checks WHERE id=?",
+    tx.execute("INSERT INTO public_checks(project,room,turn,origin,scope,provider,term,address,reason,token,page,series)
+        SELECT project,room,turn,origin,scope,provider,term,?,reason,?,page+1,series FROM public_checks WHERE id=?",
         params![next,uuid::Uuid::new_v4().to_string(),id])?;
     let order = tx.query_row(
         "SELECT seq FROM route_index WHERE lookup=?",
@@ -266,6 +268,7 @@ pub fn command(
         let mut blocked = false;
         let mut focus = None;
         match v["action"].as_str() {
+            Some("supply") => supply::owner(db, room, project, device, v)?,
             Some("method") => crate::methods::owner(db, room, project, device, v)?,
             Some("study") => {
                 file = study::command(db, room, project, device, v)?;
@@ -308,7 +311,7 @@ pub fn command(
 }
 
 pub fn context(db: &Connection, room: i64) -> Result<Option<Value>> {
-    let mut items = vec![];
+    let mut items = supply::related(db, room)?;
     let mut stmt=db.prepare_cached("SELECT i.note,i.lookup FROM route_index i JOIN rooms r ON i.room=r.id AND i.project=r.project
         JOIN turns t ON t.room=i.room AND t.state='complete' LEFT JOIN route_notes n ON n.id=i.note
         LEFT JOIN public_checks p ON p.id=i.lookup AND p.state='done'

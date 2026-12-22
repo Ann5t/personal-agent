@@ -211,6 +211,48 @@ fn another_rooms_late_directive_reaches_the_right_inflight_request() -> Result<(
 }
 
 #[test]
+fn interlock_disagreement_cannot_grant_a_check() -> Result<()> {
+    let mut h = Harness::new()?;
+    let wire = Requests::default();
+    h.service.model = Box::new(wire.clone());
+    let room = discovery::deliver(&h.service.db.db, 0, "news", "两条线索", "A 和 B")?.unwrap();
+    h.attach(1, room);
+    for (i, text) in [
+        "只验证 A 方案我不同意",
+        "只核对 A 这件事我反对",
+        "只检查这个我觉得不行",
+    ]
+    .iter()
+    .enumerate()
+    {
+        h.ui(
+            1,
+            json!({"op":"send","id":room,"key":format!("no-{i}"),"text":text}),
+        );
+    }
+    let s = h.run()?;
+    let db = &s.db.db;
+    assert!(!String::from_utf8(wire.0.borrow().clone())?.contains("turn/start"));
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM turns WHERE reply LIKE '%反对%'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        3
+    );
+    for table in ["work_steps", "work_actions", "waiting"] {
+        assert_eq!(
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                .get::<_, i64>(0))?,
+            0,
+            "{table}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn spoken_control_preserves_interest_and_progress_does_not_call_the_model() -> Result<()> {
     let mut h = Harness::new()?;
     let room = discovery::deliver(&h.service.db.db, 0, "news", "两条线索", "A 和 B")?.unwrap();
@@ -289,6 +331,87 @@ fn completion_cannot_restart_a_stopped_or_failed_queue() -> Result<()> {
         assert!(s.jobs.is_empty());
         assert!(s.chain.is_empty());
     }
+    Ok(())
+}
+
+#[test]
+fn two_device_queue_attaches_the_draft_once_to_its_own_instruction() -> Result<()> {
+    let mut h = Harness::new()?;
+    let wire = Requests::default();
+    h.service.model = Box::new(wire.clone());
+    let store = &mut h.service.db;
+    let first = store.begin("previous", "资料整理")?;
+    store.finish(first, "好", "complete")?;
+    let room = store.active;
+    store.device = "1".to_owned();
+    let file = store.upload("桌面讲义.txt", false)?;
+    store.append(file, "光路复核".as_bytes())?;
+    store.finish_upload(file, 12)?;
+    h.attach(1, room);
+    h.attach(2, room);
+    h.ui(
+        2,
+        json!({"op":"send","id":room,"text":"手机先问","key":"phone"}),
+    );
+    h.connected(1, "fresh");
+    h.started(2, "a");
+    let queued =
+        json!({"op":"queue","id":room,"generation":first+1,"text":"电脑看附件","key":"queue-1"});
+    h.ui(1, queued.clone());
+    h.ui(1, queued);
+    h.ui(
+        1,
+        json!({"op":"queue","id":room,"generation":first+1,"text":"无关追问","key":"queue-2"}),
+    );
+    for (id, name) in [(2, "a"), (3, "b"), (4, "c")] {
+        if id > 2 {
+            h.started(id, name);
+        }
+        h.complete("fresh", name, "completed");
+    }
+    let session = h.run()?;
+    let db = &session.db.db;
+    let requests = String::from_utf8(wire.0.borrow().clone())?
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<serde_json::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|v| v["method"] == "turn/start")
+        .map(|v| v["params"]["input"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(requests.len(), 3);
+    for (index, input) in requests.iter().enumerate() {
+        let new: Vec<i64> = input
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| {
+                p["text"]
+                    .as_str()?
+                    .strip_prefix("Reference catalog only.")?
+                    .rsplit_once('\n')
+            })
+            .flat_map(|(_, s)| serde_json::from_str::<Vec<Value>>(s).unwrap())
+            .filter(|f| f["scope"] == "new attachment")
+            .map(|f| f["asset"].as_i64().unwrap())
+            .collect();
+        assert_eq!(
+            new,
+            if index == 1 { vec![file] } else { vec![] },
+            "request {index}"
+        );
+    }
+    assert!(!requests[0].to_string().contains("桌面讲义"));
+    assert_eq!(
+        db.query_row("SELECT turn FROM assets WHERE id=?", [file], |r| r
+            .get::<_, i64>(0))?,
+        first + 2
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM reply_files", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
     Ok(())
 }
 

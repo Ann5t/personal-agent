@@ -418,12 +418,22 @@ fn automatic_routing_does_not_send_plain_progress_or_control_to_the_model() -> R
         status(&s.db.db, room)
     };
     let auto = || Some(execution::remote::Target::Auto(vec!["desk".into()]));
-    for text in ["汇报进度", "汇报一下进度", "进度怎么样了？", "看看进度"] {
+    for text in [
+        "汇报进度",
+        "汇报一下进度",
+        "进度怎么样了？",
+        "看看进度",
+        "现在怎么样",
+        "现在怎么样了？",
+    ] {
         let flag = send(text, auto())?;
         assert_eq!(flag["state"], "queued");
         assert_eq!(flag["revision"], 2);
     }
-    assert_eq!(send("停止", auto())?["state"], "cancelled");
+    assert_eq!(send("替我跟进。", auto())?["watch"], true);
+    let stopped = send("停止这个探索", auto())?;
+    assert_eq!(stopped["state"], "cancelled");
+    assert_eq!(stopped["watch"], false);
     assert_eq!(send("替我跟进", auto())?["watch"], true);
     assert_eq!(send("取消关注", auto())?["watch"], false);
     send(

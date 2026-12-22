@@ -89,6 +89,19 @@ pub(in crate::routes) fn receipts(
 // The independent notification is a pointer, not access to the original
 // conversation. Only the person at the client can follow this link.
 pub(crate) fn notice_link(db: &Connection, room: i64) -> Result<Option<Value>> {
+    if let Some(link) = db
+        .prepare_cached(
+            "SELECT e.id,e.project FROM work_visible w JOIN work_probes p ON w.id=p.item
+        JOIN experiments e ON e.id=p.experiment AND e.project=w.project
+        WHERE w.room=? ORDER BY e.id DESC LIMIT 1",
+        )?
+        .query_row([room], |r| {
+            Ok(json!({"experiment":r.get::<_,i64>(0)?,"project":r.get::<_,i64>(1)?,"room":0}))
+        })
+        .optional()?
+    {
+        return Ok(Some(link));
+    }
     Ok(db.prepare_cached("SELECT e.id,e.project,coalesce(t.room,0)
         FROM discoveries d JOIN readable_findings f ON f.room=d.room
         JOIN experiments e ON e.id=CAST(substr(d.fingerprint,5) AS INTEGER)

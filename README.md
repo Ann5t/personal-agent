@@ -1,22 +1,26 @@
 # 个人助手
 
-Personal Agent 是运行在自己电脑或服务器上的 AI 助手。电脑交办任务，关掉聊天窗口，手机还能看进度、改要求、接着读。主服务需保持在线。
+Personal Agent 是自托管的 AI 助手。电脑上交办的事，关掉窗口也能在手机上看进度、补材料、改要求。主服务需要保持在线。
 
-[**下载预览版 0.18.0-preview.2**](https://github.com/Ann5t/personal-agent/releases/tag/v0.18.0-preview.2) · [开发进度](docs/开发进度.md) · [本版变化](docs/releases/0.18.0-preview.2.md) · [所有版本](https://github.com/Ann5t/personal-agent/releases)
+[**下载预览版 0.19.0-preview.1**](https://github.com/Ann5t/personal-agent/releases/tag/v0.19.0-preview.1) · [开发进度](docs/开发进度.md) · [本版变化](docs/releases/0.19.0-preview.1.md) · [所有版本](https://github.com/Ann5t/personal-agent/releases)
 
-**本版可以这样试**　在两段对话里分别讨论方案和动手验证。改主意时，点「这次依据」看哪些步骤受影响。想让助手留意一个发现，点「替我跟进」。[查看完整用法](docs/长期协作.md)
+**换预览版会从空白开始。** 请先另存要保留的内容，再[停止旧服务](docs/独立服务端与直连.md#服务端维护)。新旧版各用自己的目录。旧对话、资料、草稿和备份不会带入。主服务、客户端和执行端要换到同一版，重新登录和配对。
 
 ## 试用新版
 
-1. **准备主服务**　[下载 Linux x64 服务端](https://github.com/Ann5t/personal-agent/releases/download/v0.18.0-preview.2/personal-agent-0.18.0-preview.2-server-linux-x64.tar.gz)。需要支持工具隔离的 Codex CLI 和 Python 3.11+。Windows 可用 WSL。
-2. **装客户端**　[Android 8+ APK](https://github.com/Ann5t/personal-agent/releases/download/v0.18.0-preview.2/personal-agent-0.18.0-preview.2-android.apk)　·　[Windows x64 ZIP](https://github.com/Ann5t/personal-agent/releases/download/v0.18.0-preview.2/personal-agent-0.18.0-preview.2-windows-x64.zip)　·　[Linux x64 安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.18.0-preview.2/personal-agent-0.18.0-preview.2-linux-x64.run)
+1. **准备主服务**　[下载 Linux x64 服务端](https://github.com/Ann5t/personal-agent/releases/download/v0.19.0-preview.1/personal-agent-0.19.0-preview.1-server-linux-x64.tar.gz)。需要 glibc 2.34+、Python 3.11+ 和支持工具隔离的 Codex CLI。Windows 可用 WSL。
+2. **装客户端**　[Android 8+ APK](https://github.com/Ann5t/personal-agent/releases/download/v0.19.0-preview.1/personal-agent-0.19.0-preview.1-android.apk)　·　[Windows x64 ZIP](https://github.com/Ann5t/personal-agent/releases/download/v0.19.0-preview.1/personal-agent-0.19.0-preview.1-windows-x64.zip)　·　[Linux x64 安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.19.0-preview.1/personal-agent-0.19.0-preview.1-linux-x64.run)
 3. **[连接第一台设备](docs/独立服务端与直连.md#初次使用)**　手机扫服务端 `pa pair` 显示的二维码。同机电脑打开 `pa invite-file` 生成的邀请文件。
 
-**预览版换版后从空白开始。** [停止原服务](docs/独立服务端与直连.md#服务端维护)，用空目录安装同版的主服务、客户端和执行端，重新登录和配对。新版不读取旧对话、资料、草稿或备份。要留的内容请事先另存。
+手机熄屏后提醒可能延迟。后台探索需要单独允许，余量估计无法保证套餐一定够用。[实测范围](docs/日用版交付核对.md#连续协作与实验)　·　[构建与验签](tools/preview/README.md)
 
-手机熄屏后提醒可能延迟。[实测范围](docs/日用版交付核对.md)　·　[构建与验签](tools/preview/README.md)
+## 两段对话，接着改一份稿
 
-![在助手中把这次核对交回空闲跟进，仍保留关注](docs/screens/preview/follow-arrangement.png)
+在同一项目里，请助手整理一份讲义。看到文稿卡片后，另开一段对话说「给刚才的讲义补上单位」。从两处打开，都能看到新版本。手动改过的段落遇到冲突，可以逐条选用建议。[试试共同编辑和打印](docs/长期协作.md#在两处对话改同一份稿)
+
+![同一份讲义保留完整稿，收到纸张限制后另出考场摘录](docs/screens/preview/study-drafts.png)
+
+图中是用示例材料和模拟回复运行的 Windows 客户端。另一个对话补充了纸张限制，[点开摘录](docs/screens/preview/study-print.png)可以核对 A4 页数。
 
 ## 正式版 0.16.16
 

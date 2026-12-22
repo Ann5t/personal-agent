@@ -99,7 +99,7 @@ struct Statement {
     previous: Option<i64>,
 }
 
-fn safe_text(s: &str) -> bool {
+pub(crate) fn safe_text(s: &str) -> bool {
     let lower = s.to_lowercase();
     !s.is_empty()
         && !s.contains(['\n', '\r', '@', '\\', '/', '\0', '<', '>', '\u{202e}'])
@@ -358,7 +358,7 @@ fn search(db: &Connection, turn: i64, args: &Value) -> Result<Value> {
     let mut next = None;
     {
         let mut q = tx.prepare(
-            "SELECT id,topic,kind,quote FROM available_statements
+            "SELECT id,topic,kind,quote,min(source) FROM available_statements
            GROUP BY id ORDER BY id DESC",
         )?;
         let mut rows = q.query([])?;
@@ -382,7 +382,14 @@ fn search(db: &Connection, turn: i64, args: &Value) -> Result<Value> {
                 next = items.last().map(|v: &Value| v["id"].clone());
                 break;
             }
-            items.push(json!({"id":id,"topic":topic,"kind":kind,"statement":quote}));
+            let created = tx
+                .prepare_cached(
+                    "SELECT created FROM history_events WHERE turn=?1 AND ref=?1 AND kind='user'",
+                )?
+                .query_row([row.get::<_, i64>(4)?], |r| r.get::<_, i64>(0))
+                .optional()?;
+            items.push(json!({"id":id,"topic":topic,"kind":kind,"statement":quote,
+                "timing":crate::history_graph::timing::frame(&quote,created)}));
             tx.execute(
                 "INSERT OR IGNORE INTO personal_reads VALUES(?,?)",
                 [turn, id],

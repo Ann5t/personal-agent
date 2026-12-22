@@ -15,7 +15,7 @@ const MAX_REPORT: u64 = 1024 * 1024;
 
 #[derive(Default)]
 pub struct Runner {
-    live: Option<Trial>,
+    live: Vec<Trial>,
     next: Option<Instant>,
 }
 struct Trial {
@@ -39,15 +39,18 @@ impl Drop for Trial {
 fn active_run(db: &Connection, id: i64) -> Result<bool> {
     let exp = db
         .query_row(
-            "SELECT a.experiment FROM lab_active a WHERE a.id=?1 AND NOT EXISTS(
+            "SELECT a.experiment,a.turn FROM lab_active a WHERE a.id=?1 AND NOT EXISTS(
        SELECT 1 FROM run_routes rt WHERE rt.run=-a.id AND rt.device!='' AND NOT EXISTS(
          SELECT 1 FROM dispatchable WHERE run=-a.id))",
             [id],
-            |r| r.get::<_, i64>(0),
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
         )
         .optional()?;
     match exp {
-        Some(exp) => crate::changes::automatic_ok(db, exp, false),
+        Some((exp, 0)) => {
+            Ok(control::source_ok(db, exp)? && crate::changes::automatic_ok(db, exp, false)?)
+        }
+        Some((_, turn)) => crate::changes::allowed(db, turn, false),
         None => Ok(false),
     }
 }
@@ -114,11 +117,15 @@ pub(super) fn next_ready(
 ) -> Result<Option<i64>> {
     let mut q = db.prepare_cached(
         "SELECT e.id,e.background,coalesce(json_extract(e.plan,'$.bench.device'),t.device,
-                CASE WHEN a.turn IS NULL THEN '' END),
+                CASE WHEN a.turn IS NULL AND NOT (e.turn=0 AND e.background AND EXISTS(
+                    SELECT 1 FROM lab_permitted p WHERE p.experiment=e.id)) THEN '' END),
                 (unixepoch()-e.touched NOT BETWEEN 0 AND 30 AND json_extract(e.plan,'$.bench.tool') IS 'serial')
          FROM experiments e LEFT JOIN turn_targets t ON t.turn=e.turn
          LEFT JOIN automatic_turn a ON a.turn=e.turn
          WHERE e.state='queued' AND (e.background=0 OR ?=0)
+         AND (e.background=0 OR NOT EXISTS (
+             SELECT 1 FROM research_paths p JOIN occupied_research o
+             ON o.project=p.project AND o.root=p.root AND o.running WHERE p.experiment=e.id))
          ORDER BY e.background,e.touched,e.id",
     )?;
     let mut rows = q.query([foreground])?;
@@ -146,6 +153,7 @@ fn start(
     hub: &remote::Registry,
     foreground: bool,
     local_busy: bool,
+    local_idle: fn() -> bool,
 ) -> Result<Option<Trial>> {
     let Some(id) = next_ready(db, foreground, local_busy, |id| {
         hub.state(id) == (true, true)
@@ -183,6 +191,10 @@ fn start(
         return Ok(None);
     }
     let plan: Value = serde_json::from_str(&raw)?;
+    if turn == 0 && !control::source_ok(db, experiment)? {
+        skip(db, experiment, "原始依据已不可用，请核对后再继续")?;
+        return Ok(None);
+    }
     if turn == 0 && !crate::changes::automatic_ok(db, experiment, true)? {
         return Ok(None);
     }
@@ -218,7 +230,15 @@ fn start(
         serde_json::from_str(&carry)?
     };
     let code = plan::program(&plan, step, &last, best)?;
-    let target = Target::for_turn(db, turn)?;
+    let target = if turn == 0 && background {
+        let permits = db
+            .prepare_cached("SELECT ticket FROM lab_permitted WHERE experiment=? ORDER BY ticket")?
+            .query_map([experiment], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        (!permits.is_empty()).then_some(Target::Auto(permits))
+    } else {
+        Target::for_turn(db, turn)?
+    };
     let mut digests = vec![];
     let mut bytes = 0u64;
     for id in &inputs {
@@ -239,7 +259,10 @@ fn start(
         skip(db, experiment, "主服务存储不足，已有记录保留")?;
         return Ok(None);
     }
-    if background && execution::available() && !remote::routing::idle() {
+    // A busy host should not be used as a fallback for an idle, approved
+    // remote worker. Keep local-only work queued until the host is idle.
+    let local_busy = local_busy || background && execution::available() && !local_idle();
+    if local_busy && target.is_none() && instrument.is_none() {
         return Ok(None);
     }
     if let Some(Target::Pinned { device, .. }) = &target
@@ -457,7 +480,7 @@ impl Runner {
     pub fn suspend(&mut self, db: &Connection) {
         // A damaged plan or failed result write cannot take down the chat service
         // or silently replay an operation. Keep the last confirmed checkpoint.
-        self.live = None;
+        self.live.clear();
         self.next = Some(Instant::now() + Duration::from_secs(5));
         let _=db.execute_batch("UPDATE experiments SET state='paused',reason='运行中断，请检查后继续',rev=rev+1
             WHERE state='running' OR (NOT EXISTS(SELECT 1 FROM trials WHERE state='running')
@@ -465,7 +488,7 @@ impl Runner {
             UPDATE trials SET state='unknown' WHERE state='running';");
     }
     pub fn busy(&self) -> bool {
-        self.live.is_some()
+        !self.live.is_empty()
     }
     pub fn kick(&mut self) {
         self.next = None;
@@ -476,55 +499,122 @@ impl Runner {
         pool: &execution::Pool,
         foreground: bool,
     ) -> Result<bool> {
+        self.poll_with_capacity(db, pool, foreground, remote::routing::idle)
+    }
+    pub(crate) fn poll_with_capacity(
+        &mut self,
+        db: &Connection,
+        pool: &execution::Pool,
+        foreground: bool,
+        local_idle: fn() -> bool,
+    ) -> Result<bool> {
         let now = Instant::now();
         if self.next.is_some_and(|t| t > now) {
             return Ok(false);
         }
         self.next = Some(now + Duration::from_millis(if self.busy() { 90 } else { 1000 }));
-        let Some(live) = self.live.as_mut() else {
-            self.live = start(
-                db,
-                &pool.workers,
-                foreground,
-                pool.pending.values().any(|p| p.local),
-            )?;
-            if self.busy() {
+        let mut notify = false;
+        // Poll every active device before attempting another dispatch. There
+        // is one local seat. Each remote seat is acquired by the registry and
+        // cannot be reused before the result or cancellation comes back.
+        for i in (0..self.live.len()).rev() {
+            if let Some(arrived) = poll_one(db, &mut self.live[i], foreground)? {
+                self.live.swap_remove(i);
+                notify |= arrived;
+                self.kick();
+            }
+        }
+        if self.next.is_some() {
+            let local_busy = pool.pending.values().any(|p| p.local) || super::local_busy(db)?;
+            if let Some(trial) = start(db, &pool.workers, foreground, local_busy, local_idle)? {
+                self.live.push(trial);
                 self.next = Some(now + Duration::from_millis(90));
             }
-            return Ok(false);
-        };
-        live.background = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM experiments WHERE id=? AND background=1)",
-            [live.experiment],
-            |r| r.get(0),
-        )?;
-        match live.recv.try_recv() {
-            Err(mpsc::TryRecvError::Empty) => {
-                let why=if !active_run(db,live.id)?{Some("stopped")}
+        }
+        Ok(notify)
+    }
+}
+
+fn poll_one(db: &Connection, live: &mut Trial, foreground: bool) -> Result<Option<bool>> {
+    live.background = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM experiments WHERE id=? AND background=1)",
+        [live.experiment],
+        |r| r.get(0),
+    )?;
+    match live.recv.try_recv() {
+        Err(mpsc::TryRecvError::Empty) => {
+            let why=if !active_run(db,live.id)?{Some("stopped")}
                     else if live.start.elapsed()>=Duration::from_secs(live.plan["seconds"].as_u64().unwrap_or_default()){Some("timeout")}
                     else if live.background && (foreground || db.query_row("SELECT EXISTS(SELECT 1 FROM experiments WHERE background=0 AND state='queued')",[],|r|r.get::<_,bool>(0))?){Some("yield")}
                     else{None};
-                if let Some(reason) = why {
-                    live.reason.get_or_insert(reason);
-                    live.cancel.store(true, Ordering::Release);
-                }
-                Ok(false)
+            if let Some(reason) = why {
+                live.reason.get_or_insert(reason);
+                live.cancel.store(true, Ordering::Release);
             }
-            response => {
-                let mut trial = self.live.take().unwrap();
-                let (ended, result) = response
-                    .unwrap_or_else(|_| (Instant::now(), Err(anyhow::anyhow!("lost runner"))));
-                let elapsed = ended.saturating_duration_since(trial.start);
-                if elapsed
-                    >= Duration::from_secs(trial.plan["seconds"].as_u64().unwrap_or_default())
-                {
-                    trial.reason.get_or_insert("timeout");
-                }
-                self.kick();
-                finish(db, &trial, elapsed, result)
+            Ok(None)
+        }
+        response => {
+            let (ended, result) =
+                response.unwrap_or_else(|_| (Instant::now(), Err(anyhow::anyhow!("lost runner"))));
+            let elapsed = ended.saturating_duration_since(live.start);
+            if elapsed >= Duration::from_secs(live.plan["seconds"].as_u64().unwrap_or_default()) {
+                live.reason.get_or_insert("timeout");
             }
+            finish(db, live, elapsed, result).map(Some)
         }
     }
+}
+
+#[test]
+fn interlock_same_room_pause_cancels_live_trial_and_rejects_late_result() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut s = crate::Store::open(d.path())?;
+    let plan = super::tests::sample();
+    let turn = s.begin("lab", "测试幂级数")?;
+    s.finish(turn, "已提交", "complete")?;
+    s.db.execute(
+        "INSERT INTO experiments(project,turn,key,plan,origin,background,state)
+        VALUES(0,?,'test',?,'user',0,'running')",
+        params![turn, plan.to_string()],
+    )?;
+    s.db.execute(
+        "INSERT INTO trials(experiment,step,state) VALUES(1,1,'running')",
+        [],
+    )?;
+    let (send, recv) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut runner = Runner::default();
+    runner.live.push(Trial {
+        id: 1,
+        experiment: 1,
+        step: 1,
+        project: 0,
+        plan,
+        background: false,
+        cancel: cancel.clone(),
+        recv,
+        start: Instant::now(),
+        reason: None,
+    });
+    let pool = execution::Pool::default();
+    assert!(active_run(&s.db, 1)?);
+    s.begin("lab", "暂停所有实验")?;
+    runner.poll(&s.db, &pool, false)?;
+    assert!(cancel.load(Ordering::Acquire));
+    let body = json!({"score":0.3,"state":0.3,"note":"改善","artifact":"下一轮"}).to_string();
+    send.send((Instant::now(), Ok((true, body)))).unwrap();
+    for _ in 0..2 {
+        runner.kick();
+        runner.poll(&s.db, &pool, false)?;
+    }
+    assert!(!runner.busy());
+    assert!(s.db.query_row(
+        "SELECT state='paused' AND best IS NULL AND completed=0 AND
+        (SELECT count(*)=1 AND max(score) IS NULL FROM trials) FROM experiments WHERE id=1",
+        [],
+        |r| r.get::<_, bool>(0)
+    )?);
+    Ok(())
 }
 
 #[test]

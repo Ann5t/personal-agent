@@ -20,6 +20,23 @@ CREATE TABLE method_reviews(
  feedback TEXT NOT NULL, device TEXT NOT NULL, created INTEGER NOT NULL DEFAULT(unixepoch()),
  PRIMARY KEY(family,revision)) WITHOUT ROWID;
 CREATE INDEX method_latest_review ON method_reviews(note,turn,revision DESC);
+-- Keep only the fact that a revision was challenged if the underlying
+-- attempt disappears. A lost source is never proof of a successful retest.
+CREATE TABLE method_challenges(
+ note INTEGER NOT NULL,revision INTEGER NOT NULL,
+ PRIMARY KEY(note,revision)) WITHOUT ROWID;
+CREATE TRIGGER method_challenge AFTER INSERT ON method_reviews
+ WHEN NEW.feedback IN ('failed','wrong','missed') BEGIN
+ INSERT INTO method_challenges VALUES(NEW.note,NEW.revision);
+END;
+CREATE VIEW method_cases AS
+ SELECT m.note,c.note AS original,c.revision,v.turn
+ FROM method_defs m JOIN method_challenges c ON c.note IN (
+     WITH RECURSIVE lineage(id) AS (
+       SELECT m.note UNION
+       SELECT d.parent FROM lineage a JOIN method_defs d ON d.note=a.id WHERE d.parent IS NOT NULL
+     ) SELECT id FROM lineage)
+ LEFT JOIN method_reviews v ON v.family=m.family AND v.revision=c.revision AND v.note=c.note;
 CREATE VIEW available_methods AS
  SELECT n.id,n.room,n.turn,n.project,n.created,n.document,m.family,m.version,m.parent,m.asset,m.trial,m.kind,
     m.fingerprint,m.body,s.revision,s.active,s.previous,s.policy
@@ -30,6 +47,19 @@ CREATE VIEW available_methods AS
  AND NOT EXISTS(SELECT 1 FROM stale_personal p WHERE p.turn=n.turn)
  AND NOT EXISTS(SELECT 1 FROM change_steps c WHERE c.turn=n.turn AND c.stale)
  AND (n.project=0 OR EXISTS(SELECT 1 FROM project_state ps WHERE ps.project=n.project AND ps.folder='inbox'));
+-- Only the local comparison runner needs to match the supplied question.
+-- Tombstoned and out-of-scope uses cannot be claimed as reproductions.
+CREATE VIEW method_replay_sources AS
+ SELECT m.id AS note,t.seq AS turn,t.prompt
+ FROM available_methods m JOIN rooms r ON r.project=m.project AND r.folder='inbox'
+ JOIN turns t ON t.room=r.id AND t.state='complete'
+ WHERE (r.id=m.room OR r.id NOT IN (SELECT room FROM local_context))
+ AND NOT EXISTS(SELECT 1 FROM stale_personal p WHERE p.turn=t.seq)
+ AND NOT EXISTS(SELECT 1 FROM unavailable_senders s WHERE s.turn=t.seq)
+ AND NOT EXISTS(SELECT 1 FROM project_folders WHERE room=r.id);
+CREATE VIEW method_replay_inputs AS
+ SELECT c.note,c.revision,c.turn,t.prompt
+ FROM method_cases c JOIN method_replay_sources t ON c.note=t.note AND t.turn=c.turn;
 CREATE TRIGGER method_close_turn AFTER DELETE ON turns BEGIN
  DELETE FROM method_turns WHERE turn=old.seq;
  DELETE FROM method_reviews WHERE turn=old.seq;
@@ -47,6 +77,7 @@ CREATE TRIGGER method_forget_record AFTER DELETE ON method_defs BEGIN
  DELETE FROM history_events WHERE kind='method' AND ref=old.note;
  DELETE FROM method_turns WHERE note=old.note;
  DELETE FROM method_reviews WHERE note=old.note;
+ DELETE FROM method_challenges WHERE note=old.note;
  UPDATE method_state SET active=0,policy='off',revision=revision+1 WHERE active=old.note;
  UPDATE method_state SET previous=0 WHERE previous=old.note;
  DELETE FROM method_state WHERE family=old.family AND NOT EXISTS(SELECT 1 FROM method_defs WHERE family=old.family);
@@ -88,6 +119,12 @@ CREATE TABLE method_exams(
  errors INTEGER NOT NULL, summary TEXT NOT NULL CHECK(json_valid(summary)),
  created INTEGER NOT NULL DEFAULT(unixepoch()));
 CREATE INDEX method_reports ON method_exams(note,id DESC);
+CREATE TABLE method_retests(
+ exam INTEGER NOT NULL,revision INTEGER NOT NULL,
+ PRIMARY KEY(exam,revision)) WITHOUT ROWID;
+CREATE TRIGGER method_drop_retests AFTER DELETE ON method_exams BEGIN
+ DELETE FROM method_retests WHERE exam=OLD.id;
+END;
 CREATE TABLE method_seen(
  digest TEXT PRIMARY KEY, first_seen INTEGER NOT NULL DEFAULT(unixepoch())) WITHOUT ROWID;
 CREATE TRIGGER method_erase_exams AFTER DELETE ON method_defs BEGIN

@@ -184,6 +184,24 @@ pub fn install(ui: &Chat, sending: Upload) -> Rc<RefCell<Option<Download>>> {
         if !ui.get_ready() || ui.get_busy() {
             return;
         }
+        if op=="document_save" {
+            let n=ui.global::<crate::Manuscript>();
+            let p=n.get_page();
+            if !n.get_opened() || p.id!=id || p.sha.is_empty() || n.get_room()!=ui.get_active(){return}
+            let name=format!("文稿-{}-第{}版.html",p.id,p.version);
+            let Some((path,file))=Native::destination(&ui,&name) else{return};
+            *dest.borrow_mut()=Some(Download{target:path,file,remaining:p.size.parse().unwrap_or(u64::MAX)});
+            ui.set_ready(false);
+            n.set_downloading(true);
+            n.set_notice("正在下载打印版…".into());
+            if !write(json!({"op":"document_save","room":ui.get_active(),"doc":id,"version":p.version,"sha":p.sha.as_str()})){
+                n.set_downloading(false);
+                dest.borrow_mut().take();
+                ui.set_ready(true);
+                n.set_notice("连接已断开，请重试。".into());
+            }
+            return;
+        }
         if matches!(op.as_str(),"pick"|"share"){
             Native::pick(&ui,&sending,op=="share");
             return;

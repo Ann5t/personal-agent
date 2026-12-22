@@ -15,7 +15,7 @@ fn has(text: &str, terms: &[&str]) -> bool {
 // Only a clear, targeted stop gets an immediate interlock. A plan, an
 // example, a progress question or a suggested alternative stays advisory.
 // Model interpretation of otherwise ambiguous prose is a separate input.
-pub(super) fn impact(task: &str, message: &str) -> Option<&'static str> {
+pub(crate) fn impact(task: &str, message: &str) -> Option<&'static str> {
     let message = message.trim().to_lowercase();
     let mut result = None;
     let mut conditional = false;
@@ -260,6 +260,12 @@ fn evaluate(
     save: bool,
 ) -> Result<Option<&'static str>> {
     match e.kind.as_str() {
+        "method_error" if uses(db, turn, e.source)? => Ok(Some("revised")),
+        // The original comparison can still receive an approved public
+        // search. Work relying on that comparison needs a fresh decision.
+        "supply" if (turn != e.source || room == 0) && uses(db, turn, e.source)? => {
+            Ok(Some("revised"))
+        }
         "review" if uses(db, turn, e.source)? => {
             // Re-evaluate the newest state of just the node the user changed.
             // Different nodes and later revisions have independent lifetimes.
@@ -285,16 +291,25 @@ fn evaluate(
             Ok(Some("revised"))
         }
         "flag" if e.reference == turn => Ok(Some("question")),
-        "message" | "queued" if e.source != turn && e.room != room => {
+        "message" | "queued" if e.source != turn => {
             let message: Option<String> = if e.kind == "queued" {
-                db.prepare_cached("SELECT substr(w.body,1,6000) FROM waiting w JOIN rooms r ON r.id=w.room WHERE w.id=?1 AND r.folder='inbox'")?
+                db.prepare_cached("SELECT w.body FROM waiting w JOIN rooms r ON r.id=w.room WHERE w.id=?1 AND r.folder='inbox'")?
                     .query_row([e.reference],|r|r.get(0)).optional()?
             } else {
-                db.prepare_cached("SELECT substr(t.prompt,1,6000) FROM history_turns h JOIN turns t ON t.seq=h.seq
-                    WHERE h.seq=?1 AND h.origin=h.project AND NOT h.stale")?
-                    .query_row([e.source],|r|r.get(0)).optional()?
+                db.prepare_cached(
+                    "SELECT t.prompt FROM history_turns h JOIN turns t ON t.seq=h.seq
+                    WHERE h.seq=?1 AND h.origin=h.project AND NOT h.stale",
+                )?
+                .query_row([e.source], |r| r.get(0))
+                .optional()?
             };
-            Ok(message.as_deref().and_then(|raw| impact(task, raw)))
+            Ok(message
+                .as_deref()
+                .and_then(|raw| match crate::work::speech::command(raw) {
+                    Some("status") => None,
+                    Some("stop" | "stop_branch") if e.room == room => Some("hold"),
+                    _ => impact(task, raw).filter(|level| e.room != room || *level != "uncertain"),
+                }))
         }
         _ => Ok(None),
     }
@@ -408,6 +423,35 @@ fn refresh_once(db: &Connection, seen: &mut i64) -> Result<Vec<i64>> {
 
 // Used on the service loop, including within the same transaction as the
 // action. Re-read the gap even if an earlier UI or model already checked it.
+// The owner sees the new constraint before approving the exact, generic
+// query it caused. That one informational message no longer needs a second
+// approval for this lookup. Never dismiss it for the underlying work.
+pub(crate) fn check_lookup(db: &Connection, turn: i64, query: i64) -> Result<bool> {
+    let source = db
+        .query_row(
+            "SELECT b.source FROM build_requests q JOIN build_visible b
+        ON q.note=b.note AND q.stamp=b.stamp AND q.check_id=b.lookup
+        WHERE q.id=? AND b.turn=? AND b.state='source' AND b.source IS NOT NULL",
+            [query, turn],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?;
+    if let Some(source) = source {
+        advance(db, turn, current(db)?)?;
+        if db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM change_steps a WHERE a.turn=?1
+             AND NOT a.stale AND NOT a.late AND NOT EXISTS(SELECT 1 FROM change_holds h
+             JOIN change_stream m ON m.event=h.event WHERE h.turn=a.turn AND NOT
+             (h.level='uncertain' AND m.kind='message' AND m.source=?2)))",
+            [turn, source],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(true);
+        }
+    }
+    check(db, turn, true)
+}
+
 pub fn check(db: &Connection, turn: i64, critical: bool) -> Result<bool> {
     if turn <= 0 {
         return Ok(true);
@@ -440,7 +484,7 @@ pub(crate) fn automatic_ok(db: &Connection, experiment: i64, save: bool) -> Resu
     };
     let mut q=db.prepare_cached("SELECT event,source,kind,ref,room FROM change_stream
        WHERE project=?1 AND event>?2 AND event<=?3 AND
-        (kind IN ('message','queued') OR (kind IN ('review','preference') AND EXISTS(
+        (kind IN ('message','queued') OR (kind IN ('review','preference','method_error','supply') AND EXISTS(
           SELECT 1 FROM lab_sources s WHERE s.experiment=?4 AND s.turn=change_stream.source))) ORDER BY event")?;
     let mut events = q.query([project, from, to, experiment])?;
     let mut ok = true;
@@ -453,7 +497,7 @@ pub(crate) fn automatic_ok(db: &Connection, experiment: i64, save: bool) -> Resu
             room: r.get(4)?,
         };
         // A queued instruction has source=0. Give it a distinct consumer.
-        let consumer = if e.kind == "review" {
+        let consumer = if matches!(e.kind.as_str(), "review" | "method_error" | "supply") {
             e.source
         } else {
             -experiment

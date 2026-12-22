@@ -255,13 +255,28 @@ def main():
         env = dict(os.environ, TEMP=tmp, TMP=tmp, TMPDIR=tmp, CARGO_TERM_COLOR="never")
         if sys.platform.startswith("linux"):
             env["PA_TEST_SANDBOX"] = "1"
-            suite(SERVICE, env, ["large_utf8_tail"], [
+            suite(SERVICE, env, ["large_utf8_tail", "held_out_positions_can_disprove_a_successful_fit"], [
+                "a_project_finding_uses_relevant_sibling_evidence_without_opening_private_chat",
                 "first_phone_needs_no_attached_client",
                 "stop_covers_worker_before_parent_death_handler_is_ready", "isolated_python_with_cancellation",
                 "real_inputs_results_and_cancellation", "workbook_after_restart_keeps_sheet_and_cell_addresses",
                 "separate_tasks_deduplicate_snapshots_and_survive_reopen",
                 "foreign_store_is_refused_before_any_write",
                 "even_the_same_schema_from_a_different_preview_is_not_reused",
+                "a_watched_lab_can_learn_twice_without_another_message",
+                "opened_finding_keeps_the_sidebar_dot_until_its_last_result_is_read",
+                "a_late_answer_never_overrides_a_stop_takeover_revocation_or_missing_source",
+                "a_correction_distinguishes_knowledge_date_from_effective_time",
+                "public_estimates_require_matching_lines_and_closed_cases_keep_their_receipts",
+                "stale_edit_becomes_a_review_and_independent_changes_survive",
+                "reading_a_handoff_leaves_a_scoped_reference_but_never_an_assignment",
+                "an_instruction_inside_a_forward_cannot_use_foreground_edit_tools",
+                "a_late_upload_cannot_revive_an_expired_exam_in_either_registration_order",
+                "another_project_can_ask_but_only_the_answered_turn_can_use_the_method",
+                "a_personal_taste_cannot_prove_or_overrule_an_error",
+                "a_version_leads_only_to_real_uses_and_to_traceable_dependencies",
+                "from_old_error_to_corrected_method_in_a_new_project",
+                "restored_plans_remain_visible_but_only_a_current_owner_can_restart",
             ])
         elif args.service_only:
             raise ValueError("The full service suite requires Linux")

@@ -124,7 +124,4 @@ mv -fT -- "$stage/app.svg" "$base/app.svg"
 mv -fT -- "$stage/install-chat.sh" "$base/install-chat.sh"
 mv -fT -- "$entry" "$menu"
 entry=
-if command -v fc-list >/dev/null 2>&1 && [ -z "$(fc-list :lang=zh family)" ]; then
-    echo "未检测到中文字体。请先安装中文字体，如 Noto Sans CJK。" >&2
-fi
 printf '请从应用菜单打开 Personal Agent 预览 %s，或运行 %s\n' "$version" "$app"

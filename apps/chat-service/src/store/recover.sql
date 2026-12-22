@@ -25,3 +25,12 @@ UPDATE public_checks SET state='withdrawn' WHERE state='approved';
 UPDATE quota_runtime SET book='{}',beat=0,busy=1,resource_ok=0,blocked=0,reason='',refresh=0,scope='';
 DELETE FROM quota_workers;
 UPDATE quota_calls SET state='unknown',closed=unixepoch() WHERE state='sent';
+-- A local revision is committed atomically with its receipt. Retry unsent
+-- work only. Do not charge twice for an interrupted model request.
+UPDATE document_tasks SET state='check',reason='上次请求已发出，结果未确认。可核对后重试'
+ WHERE state='running' AND id IN (SELECT task FROM document_runs WHERE state='sent');
+UPDATE document_runs SET state='interrupted' WHERE state='sent';
+DELETE FROM document_runs WHERE state='preparing';
+DELETE FROM document_reads WHERE turn<0;
+UPDATE document_tasks SET state='open',dirty=1 WHERE state='running';
+UPDATE document_tasks SET dirty=1 WHERE state='open';

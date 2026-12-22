@@ -36,7 +36,7 @@ fn num(v: &Value) -> i64 {
 }
 fn score(v: &Value) -> String {
     v.as_f64()
-        .map(|f| f.to_string())
+        .map(crate::measurement::summary)
         .unwrap_or_else(|| "暂无".to_owned())
 }
 fn status(v: &Value) -> &'static str {
@@ -89,11 +89,11 @@ fn conditions(p: &Value) -> String {
     } else {
         "≥"
     };
-    let goal = if p["target"].is_number() {
+    let goal = if let Some(target) = p["target"].as_f64() {
         format!(
             "{} {marker} {} 时停止",
             clean(&p["metric"]),
-            score(&p["target"])
+            crate::measurement::exact(target)
         )
     } else {
         format!(
@@ -223,6 +223,17 @@ fn render_list(ui: &Chat, state: &mut State) {
     a.set_more((state.offset as i64 + rows.len() as i64) < num(&v["count"]));
     a.set_rows(Rc::new(VecModel::from(rows)).into());
     a.set_enabled_here(v["access"]["enabled"] == true);
+    a.set_other_computers(v["access"]["pool"] == true);
+    a.set_available_computers(
+        v["access"]["workers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("、")
+            .into(),
+    );
     a.set_eligible(v["access"]["eligible"] == true);
     a.set_why(s(&v["access"]["why"]).into());
     a.set_tab(0);
@@ -321,7 +332,13 @@ fn render_detail(ui: &Chat, state: &State) {
                 s(&v["reason"])
             }
         } else if !running && !paused && v["state"] != "target" && v["state"] != "proposal" {
-            if p["target"].is_number() {
+            if v["best"]
+                .as_f64()
+                .zip(p["target"].as_f64())
+                .is_some_and(|(best, limit)| crate::measurement::close_to_limit(best, limit))
+            {
+                "摘要显示的是近似值。原始值仍未达标，详见最佳轮的「本轮依据」。"
+            } else if p["target"].is_number() {
                 "未达到设定目标。"
             } else {
                 "未设目标值，请结合每轮结果判断。"
@@ -465,7 +482,7 @@ fn request(ui: &Chat, state: &mut State, action: &str, direction: &str) {
         };
     let cmd = json!({"op":"lab","action":action,"project":state.scope,"experiment":state.id,
         "control":v["control"],"review":v["plan"]["bench"]["ticket"],"trial":trial,"direction":direction,"offset":state.offset,"ticket":ticket,
-        "grant":v["access"]["revision"],"scope_revision":v["access"]["scope_revision"],
+        "grant":v["access"]["revision"],"scope_revision":v["access"]["scope_revision"],"pool_revision":v["access"]["pool_revision"],
         "busy":v["busy"],"rev":v["rev"]});
     if action != "poll" {
         a.set_notice("".into());
@@ -671,7 +688,7 @@ pub fn install(ui: &Chat) -> Panel {
             a.set_confirm("".into());
         } else if matches!(
             op.as_str(),
-            "on" | "off" | "delete" | "take" | "return" | "start" | "resume"
+            "on" | "off" | "pool" | "host" | "delete" | "take" | "return" | "start" | "resume"
         ) {
             state.poll = None;
             a.set_notice("".into());

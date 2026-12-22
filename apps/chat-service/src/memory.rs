@@ -15,6 +15,9 @@ pub(crate) fn query(db: &Connection, project: i64, req: &Value) -> Result<Value>
     if let Some(hosts) = req.get("public_hosts") {
         return previous_sources(db, project, hosts);
     }
+    if let Some(request) = req.get("trace") {
+        return crate::history_graph::exploration::read(db, project, request);
+    }
     let ids = req["ids"].as_array().context("ids")?;
     ensure!(
         ids.iter().all(|id| id.as_i64().is_some_and(|n| n > 0)),

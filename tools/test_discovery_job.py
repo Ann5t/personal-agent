@@ -10,6 +10,29 @@ def reader(ids, query):
 
 
 class WorkerTest(unittest.TestCase):
+    def test_method_recheck_must_pay_for_exact_private_payload_before_inference(self):
+        from memory_discovery import metered, NoAllowance
+        packet = {"method_review": {"note": 2, "uses": [{"input": "private-80"}]}, "check": "sha"}
+        broker = Mock(side_effect=[{}, {"lease": "test"}, {"ok": True}])
+        model = Mock(return_value=({"fault": None}, [], {"input_tokens": 152}))
+
+        def review(prompt, payload, live):
+            self.assertFalse(live)
+            return metered(broker, model, prompt, payload, live)
+
+        forbidden = Mock(side_effect=AssertionError("outside request"))
+        with self.assertRaises(NoAllowance):
+            from_inbox(forbidden, packet, review, admit_branch=forbidden, lookup=forbidden)
+        model.assert_not_called()
+        result = from_inbox(forbidden, packet, review, admit_branch=forbidden, lookup=forbidden)
+        self.assertEqual(result["checked"], "sha")
+        self.assertEqual(result["usage"][0]["input_tokens"], 152)
+        self.assertEqual(broker.call_args_list[1].args[0]["method_review"], "sha")
+        self.assertEqual(broker.call_args.args[0]["decision"]["review"], "sha")
+        self.assertNotIn("private-80", str(broker.call_args_list))
+        model.assert_called_once()
+        forbidden.assert_not_called()
+
     def test_charge_exact_turn_text_including_policy_newline_and_unicode(self):
         from explore import ask, POLICY
         from memory_discovery import metered
@@ -103,10 +126,10 @@ class WorkerTest(unittest.TestCase):
             (dict(ids=[1]), [], {}),
             (dict(search=True,queries=["换个名字"],evidence=[ref],next=NEXT,
                   experiment={"title": "也换一个标题"}), [], {})])
-        seen=Mock(return_value=True)
+        admit=Mock(return_value=False)
         with patch.dict("os.environ", PA_LAB_FORMAT="experiment"):
-            report=run(reader,[],call,already_delivered=seen)
-        self.assertTrue(seen.called)
+            report=run(reader,[],call,admit_branch=admit)
+        admit.assert_called_once_with(dict(sources=[ref]))
         self.assertEqual(call.call_count,2)
         self.assertFalse(any(c.args[2] for c in call.call_args_list))
         self.assertEqual(report["items"],[])
@@ -163,7 +186,7 @@ class WorkerTest(unittest.TestCase):
         self.assertNotIn("experiment", explore(False))
         self.assertNotIn("experiment", explore(True, False))
         self.assertEqual(explore(True)["experiment"], dict(title="限定实验"))
-        self.assertEqual(explore(True)["evidence"][0][0], 1)
+        self.assertEqual(explore(True)["branch"]["sources"][0]["id"], 1)
 
     def test_external_action_in_private_planning_aborts_the_pass(self):
         with self.assertRaises(ValueError):

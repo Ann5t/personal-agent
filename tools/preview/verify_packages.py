@@ -120,6 +120,16 @@ def windows(path, work, version):
     print("Windows install, replacement, version and uninstall verified")
 
 
+def check_glibc(versions, minor):
+    # Includes weak references. The dynamic loader still checks version needs at startup.
+    needed = re.findall(r"\bName:\s+GLIBC_(\S+)", versions)
+    require(needed, "No glibc version needs found")
+    for version in needed:
+        require(re.fullmatch(r"\d+\.\d+(?:\.\d+)?", version)
+                and tuple(map(int, version.split("."))) <= (2, minor, 0),
+                f"GLIBC_{version} is outside the documented glibc 2.{minor} baseline")
+
+
 def linux(path, work, version, env):
     data = Path(env["XDG_DATA_HOME"])
     name = "io.github.ann5t.personalagent.chat.v" + version.replace(".", "_").replace("-", "_")
@@ -130,6 +140,7 @@ def linux(path, work, version, env):
     source = work / "desktop/linux"
     legal(source, path.parent)
     payload = source / binary.name
+    check_glibc(run("readelf", "--version-info", payload, env={**env, "LC_ALL": "C"}), 35)
     expected = payload.read_bytes()
     payload.write_bytes(b"previous")
     run("sh", source / "install-chat.sh", env=env)
@@ -155,6 +166,7 @@ def server(path, work, version, env):
                 "Unexpected server package")
         archive.extractall(work, filter="data")
     legal(package, path.parent)
+    check_glibc(run("readelf", "--version-info", package / binary, env={**env, "LC_ALL": "C"}), 34)
     instructions = (package / "README.txt").read_text("utf-8")
     require("仅供同版恢复" in instructions and "空目录安装" in instructions and "数据库升级" not in instructions,
             "The package must describe a fresh start and same-build recovery")

@@ -2,6 +2,37 @@ use super::*;
 use crate::{Store, discovery, execution::Pool};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
+mod calibration;
+
+// Plans with no recorded origin must remain mutually exclusive.
+fn automatic(db: &Connection, project: i64, plan: &Value) -> Result<bool> {
+    super::automatic(db, project, plan, None)
+}
+
+#[test]
+fn resuming_a_second_route_respects_the_first_until_its_trial_has_stopped() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut s = Store::open(d.path())?;
+    discovery::authorize(&s.db, 0, true)?;
+    s.db.execute("INSERT INTO lab_access VALUES(0,1,1)", [])?;
+    discovery::tests::independent_trials(&mut s)?;
+    let db = &s.db;
+    let ready = || engine::next_ready(db, false, false, |_| false);
+    db.execute_batch(
+        "UPDATE experiments SET state='running' WHERE id=1;
+        INSERT INTO trials(experiment,step,state) VALUES(1,1,'running');",
+    )?;
+    assert_eq!(ready()?, Some(2));
+    db.execute("UPDATE research_paths SET root=(SELECT root FROM research_paths WHERE experiment=1) WHERE experiment=2",[])?;
+    assert_eq!(ready()?, None);
+    db.execute("UPDATE experiments SET state='paused' WHERE id=1", [])?;
+    assert_eq!(ready()?, None);
+    db.execute("UPDATE trials SET state='stopped'", [])?;
+    assert_eq!(ready()?, Some(2));
+    Ok(())
+}
+
 pub(super) fn sample() -> Value {
     json!({"title":"幂级数逼近","question":"能否将误差降到 0.02 以下？","metric":"误差",
            "direction":"min","rounds":8,"patience":2,"target":0.02,"seconds":12,
@@ -29,6 +60,54 @@ fn propose_one(s: &mut Store, p: &Value) -> Result<i64> {
     s.finish(t, "请复核", "complete")?;
     assert!(propose(&s.db, s.active, t, &arg).is_err());
     Ok(exp)
+}
+
+#[test]
+fn interlock_stops_before_dispatch_in_either_room_even_after_a_long_supplement() -> Result<()> {
+    for (other, prompt, hold) in [
+        (false, "暂停所有实验".to_owned(), true),
+        (true, "暂停所有实验".to_owned(), true),
+        (true, "附录。".repeat(2001) + "暂停所有实验", true),
+        (false, "请先停一下".to_owned(), true),
+        (true, "请先停一下".to_owned(), false),
+        (false, "不要暂停所有实验".to_owned(), false),
+        (false, "如果误差不变，就暂停所有实验".to_owned(), false),
+        (false, "解释一下「暂停所有实验」".to_owned(), false),
+        (false, "现在怎么样".to_owned(), false),
+    ] {
+        let d = tempfile::tempdir()?;
+        let mut s = Store::open(d.path())?;
+        s.project_select(-1, "研究")?;
+        let e = propose_one(&mut s, &sample())?;
+        assert_eq!(act(&s, e, 1, "start")["page"]["state"], "queued");
+        let turn: i64 =
+            s.db.query_row("SELECT turn FROM experiments WHERE id=?", [e], |r| r.get(0))?;
+        if other {
+            s.manage("open", 0, "")?;
+        }
+        let t = s.begin(if other { "control" } else { "subject" }, &prompt)?;
+        s.finish(t, "已收到", "complete")?;
+        assert_eq!(
+            crate::changes::allowed(&s.db, turn, false)?,
+            !hold,
+            "other={other} len={}",
+            prompt.len()
+        );
+        let mut seen = -1;
+        crate::changes::refresh(&s.db, &mut seen)?;
+        assert_eq!(crate::changes::check(&s.db, turn, false)?, !hold);
+        if hold {
+            let mut runner = Runner::default();
+            runner.poll(&s.db, &Pool::default(), false)?;
+            assert!(!runner.busy());
+            assert_eq!(act(&s, e, 2, "detail")["page"]["state"], "paused");
+            assert_eq!(
+                s.db.query_row("SELECT count(*) FROM trials", [], |r| r.get::<_, i64>(0))?,
+                0
+            );
+        }
+    }
+    Ok(())
 }
 
 #[test]

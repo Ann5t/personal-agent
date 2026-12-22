@@ -36,6 +36,14 @@ fn row(v: &Value) -> OriginEntry {
     if !reviewed.is_empty() {
         stamp.push_str(&format!("　修改于 {reviewed}"))
     }
+    let effective=text(&v["timing"]["effective"]);
+    match text(&v["timing"]["kind"]) {
+        "mistake" => stamp.push_str("　可能是当初理解有误"),
+        "change" if !effective.is_empty() => stamp.push_str(&format!("　原话提到的变化时间「{effective}」")),
+        "change" => stamp.push_str("　可能有变化，时间不详"),
+        "current_only" => stamp.push_str("　只说明当时的现状，更早的情况不详"),
+        _=>{}
+    }
     let joined = text(&v["joined"]);
     if !joined.is_empty() {
         stamp.push_str(&format!("　关联于 {joined}"))
@@ -307,6 +315,13 @@ pub fn install(ui: &Chat) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_time_reference_is_read_against_the_date_of_the_original() {
+        let v=row(&json!({"kind":"user","recorded":"12 月 20 日","timing":{"kind":"change","effective":"上周"}}));
+        assert!(v.stamp.contains("12 月 20 日")&&v.stamp.contains("上周"));
+        let v=row(&json!({"kind":"user","timing":{"kind":"mistake"}}));
+        assert!(v.stamp.contains("可能是当初理解有误"));
+    }
     #[test]
     fn an_unreviewed_experiment_is_not_a_decision_and_missing_dates_remain_unknown() {
         let proposal = row(&json!({"kind":"proposal","can_edit":true,"experiment":7}));

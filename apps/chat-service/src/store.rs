@@ -128,11 +128,13 @@ pub(crate) fn initialize(db: &Connection) -> Result<()> {
     crate::discovery::results::schema(db)?;
     crate::work::schema(db)?;
     crate::execution::schema(db)?;
+    db.execute_batch(include_str!("work/probes.sql"))?;
     crate::budget::schema(db)?;
     crate::history_graph::schema(db)?;
     crate::changes::schema(db)?;
     crate::routes::schema(db)?;
     crate::methods::schema(db)?;
+    crate::documents::schema(db)?;
     Ok(())
 }
 
@@ -260,6 +262,12 @@ impl Store {
             params![room, prompt],
         )?;
         let id = t.last_insert_rowid();
+        if !self.device.is_empty() {
+            t.execute(
+                "INSERT INTO turn_senders VALUES(?,?)",
+                params![id, self.device],
+            )?;
+        }
         if let Some(target) = target {
             target.attach(t, id)?;
         }
@@ -479,7 +487,8 @@ impl Store {
             "SELECT prompt,CASE WHEN seq=(SELECT d.initial FROM discoveries d JOIN source_news n
                   ON d.room=n.room WHERE d.room=?1 AND n.retired=1)
                   THEN '这条提醒已更新或来源已移除。请到助手查看最新消息。' ELSE reply END,
-             state,seq,EXISTS(SELECT 1 FROM prior_reads p WHERE p.turn=turns.seq
+             state,seq,EXISTS(SELECT 1 FROM prior_reads p JOIN turns src ON src.seq=p.source WHERE p.turn=turns.seq
+                 AND (src.room=?1 OR NOT EXISTS(SELECT 1 FROM local_context WHERE room IN(src.room,?1)))
                  AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=p.source)),
              (SELECT tag FROM turn_trace WHERE turn=turns.seq)
              FROM turns WHERE room=?1 AND seq<=?3 ORDER BY seq DESC LIMIT ?2",

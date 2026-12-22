@@ -14,6 +14,7 @@ export component AssistantFeed inherits Rectangle {
     in property<int> quota-floor;
     in property<bool> can-budget;
     in property<string> quota-label;
+    in property<string> review-status;
     in property<string> quota-detail;
     in property<bool> quota-known;
     private property<bool> showing-budget;
@@ -21,6 +22,9 @@ export component AssistantFeed inherits Rectangle {
     in property<bool> available;
     in property<bool> configured;
     in property<bool> subscribed;
+    in property<bool> elsewhere;
+    in property<bool> can-choose-sources;
+    callback recall(bool);
     in property<bool> sidebar;
     in property<length> inset-left;
     in property<length> inset-right;
@@ -106,6 +110,9 @@ export component AssistantFeed inherits Rectangle {
                     if !root.editing && root.entries.length==0 && !root.retry-needed:VerticalLayout {
                         padding-top:30px;spacing:10px;
                         Text {text:"还没有新发现";font-size:16px;font-weight:600;color:Ink.text;}
+                        if root.subscribed && root.configured && root.can-budget: Text {
+                            text:root.review-status;color:Ink.dim;font-size:14px;wrap:word-wrap;
+                        }
                         if !root.subscribed || !root.configured:Text {text:root.configured?"在「跟进范围」里选择想让助手留意的项目。":"当前服务端未启用后台探索。";font-size:14px;color:Ink.dim;wrap:word-wrap;}
                     }
                     if !root.editing:VerticalLayout {
@@ -227,11 +234,39 @@ export component AssistantFeed inherits Rectangle {
                             }
                             Text {text:root.quota-detail!=""?root.quota-detail:"暂时没有可核对的套餐窗口。";
                                 wrap:word-wrap;color:Ink.text;font-size:14px;}
-                            Text {text:"来源为主服务登录的 Codex 账号，按主服务时间显示。各项都按该窗口总量计算。预留也会参考待办和近 30 天的正常用量。一次核对按同类最大消耗再加 2 个百分点估计，联网或较长输入还需另查。其他客户端仍可同时使用这个账号。";
+                            Text {text:"按主服务的 Codex 账号和时间显示，百分比以各窗口总量为准。单次估计取同类最高用量再加 2 个百分点。联网和长输入另算，其他客户端也可能同时消耗额度。";
                                 wrap:word-wrap;color:Ink.dim;font-size:13px;}
                         }
                         Rectangle {height:1px;background:Ink.rule;}
                         Rectangle {height:14px;}
+                        if root.can-choose-sources && (root.configured || root.elsewhere):VerticalLayout {
+                            spacing:6px;padding-bottom:14px;
+                            Text {text:"查找相关依据";color:Ink.text;font-weight:600;font-size:16px;}
+                            Text {text:root.elsewhere?"可把其他对话和项目里的相关原话、提案与实验记录交给当前模型。已撤权的范围和「只用本对话」除外。":"目前只查这项跟进所在的范围。允许跨范围回看后，当前模型也能按需读取其他对话和项目的记录。";
+                                wrap:word-wrap;color:Ink.dim;font-size:14px;}
+                            Rectangle {
+                                height:Ink.target;border-radius:9px;
+                                background:access.pressed?Ink.active-row:access.has-hover?Ink.soft:transparent;
+                                HorizontalLayout {
+                                    padding-left:10px;padding-right:12px;spacing:8px;
+                                    Text {text:"允许跨范围回看";horizontal-stretch:1;font-size:15px;color:Ink.text;vertical-alignment:center;}
+                                    Rectangle {width:20px;
+                                        Rectangle {width:19px;height:19px;border-radius:6px;
+                                            background:root.elsewhere?Ink.accent:transparent;border-color:root.elsewhere?Ink.accent:Ink.dim;border-width:1px;
+                                            if root.elsewhere:Image {source:@image-url("icons/tick.svg");width:15px;height:15px;colorize:Ink.paper;}
+                                        }
+                                    }
+                                }
+                                access:=TouchArea {
+                                    enabled:root.available;mouse-cursor:pointer;accessible-role:checkbox;
+                                    accessible-label:"允许跨范围回看";accessible-checked:root.elsewhere;
+                                    accessible-action-default=>{if self.enabled {root.recall(!root.elsewhere);}}
+                                    clicked=>{root.recall(!root.elsewhere);}
+                                }
+                            }
+                            Text {text:"回看不会开启新的跟进、实验或联网权限。";wrap:word-wrap;color:Ink.dim;font-size:13px;}
+                            Rectangle {height:1px;background:Ink.rule;}
+                        }
                         Text {text:"允许留意的内容";color:Ink.text;font-weight:600;font-size:16px;}
                         Rectangle {height:8px;}
                         Text {text:root.configured ? "所选对话和资料会交给当前模型。需要联网查询时，助手会先列出查询词和地址，等你确认。" : "当前服务端没有安装后台探索组件。";

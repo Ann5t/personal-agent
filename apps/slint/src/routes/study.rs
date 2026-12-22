@@ -84,22 +84,30 @@ fn review(lines: &mut Vec<RouteLine>, data: &Value) {
             continue;
         }
         let mut body = format!(
-            "{}\n首次填写 {} · 本册定位 {} 页 · {}\n材料 {} 第 {} 段",
+            "{}\n首次填写 {} · {}\n原文在本册第 {} 页 · 材料 {} 第 {} 段",
             t(&q["task"]),
             if n(&q["page"]) == 0 {
                 "未找到".into()
             } else {
                 format!("{} 页", q["page"])
             },
+            elapsed(&q["pageMs"]),
             if n(&q["through"]) > n(&q["expectedPage"]) {
                 format!("{}–{}", q["expectedPage"], q["through"])
             } else {
                 q["expectedPage"].to_string()
             },
-            elapsed(&q["pageMs"]),
             q["asset"],
             q["part"]
         );
+        if let Some(page) = q["guidePage"]
+            .as_i64()
+            .filter(|&p| p != i64::from(n(&q["expectedPage"])))
+        {
+            body.push_str(&format!(
+                "\n第 {page} 页导读也有公式和适用条件，翻到这里同样算找对。"
+            ));
+        }
         if q["paired"] != true {
             body += "\n配对题见过，本题单列。";
         }
@@ -179,12 +187,36 @@ pub(super) fn card(v: &Value) -> RouteCard {
         if phase == "review" {
             review(&mut lines, s);
         }
-        lines.push(line("打印整套资料","在浏览器打开导出的 HTML。选择 A4、原尺寸，关闭浏览器页眉和页脚。打印前请核对原件中的图表、公式和转写。"));
+        let count = n(&d["checkedLinks"]);
+        let checked = if count > 0 {
+            format!("两册的 {count} 条目录链接和页码已核对。")
+        } else {
+            String::new()
+        };
+        lines.push(line("打印整套资料",&format!("{checked}在浏览器打开导出的 HTML。选择 A4、原尺寸，关闭浏览器页眉和页脚。打印前请核对原件中的图表、公式和转写。")));
         downloads(&mut lines, d);
         if phase == "ready" {
             lines.push(line(&format!("第 {} / {} 题 · 准备好 {}",s["index"],s["count"],edition(t(&s["edition"]))),
                 "先保存或打印两册，拿好指定版本再开始。每一步只记录第一次回答，全部做完才显示参考选项。计时包含中途离开。做过的题请标记，整组将不参加比较。"));
             lines.push(button("begin", "开始这道题", 0));
+        }
+        if matches!(phase, "review" | "print") {
+            let chosen = t(&s["preference"]);
+            let status = match chosen {
+                "a" => "你觉得原序版更顺手",
+                "b" => "你觉得导读版更顺手",
+                _ => "哪一册更顺手？",
+            };
+            lines.push(line(status, "可选。只记这次感受，不改变练习成绩。"));
+            for (tag, choice, label) in [
+                ("a", 1, "原序版更顺手"),
+                ("b", 2, "导读版更顺手"),
+                ("", 0, "清除这次评价"),
+            ] {
+                if tag != chosen {
+                    lines.push(button("preference", label, choice));
+                }
+            }
         }
         overview(&mut lines, d);
         t(&d["goal"]).to_owned()

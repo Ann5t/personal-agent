@@ -251,8 +251,12 @@ fn purge(tx: &Connection, id: i64) -> Result<Vec<i64>> {
             tx.execute("DELETE FROM nav_order WHERE item=?", [room])?;
             tx.execute("DELETE FROM rooms WHERE id=?", [room])?;
         } else {
-            tx.execute("UPDATE rooms SET title=coalesce((SELECT substr(prompt,1,32) FROM turns
-                WHERE room=?1 ORDER BY seq LIMIT 1),'独立对话') WHERE id=?1 AND title LIKE '助手 · %'",[room])?;
+            tx.execute(
+                "UPDATE rooms SET title=coalesce((SELECT substr(prompt,1,32) FROM turns
+                WHERE room=?1 ORDER BY seq LIMIT 1),'独立对话') WHERE id=?1 AND EXISTS(
+                  SELECT 1 FROM news_state WHERE room=?1 AND generated_title)",
+                [room],
+            )?;
             tx.execute("DELETE FROM source_news WHERE room=?", [room])?;
             tx.execute("DELETE FROM news_state WHERE room=?", [room])?;
             tx.execute("DELETE FROM finding_feedback WHERE room=?", [room])?;

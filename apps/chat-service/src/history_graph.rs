@@ -6,12 +6,15 @@ use serde_json::{Value, json};
 
 mod browse;
 mod detail;
+pub(crate) mod exploration;
 #[cfg(test)]
 mod tests;
+pub(crate) mod timing;
 
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch(include_str!("history_graph/schema.sql"))?;
     db.execute_batch(include_str!("history_graph/capture.sql"))?;
+    db.execute_batch(include_str!("history_graph/exploration.sql"))?;
 
     Ok(())
 }
@@ -173,6 +176,7 @@ impl Scope {
                 r.undoable
             ],
         )?;
+        crate::changes::index_decision(db, self.node, self.project, self.latest)?;
         Ok(())
     }
 

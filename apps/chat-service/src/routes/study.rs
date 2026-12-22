@@ -90,9 +90,24 @@ pub(super) fn create(
     } else {
         ""
     };
+    let Some(topics) = crate::methods::layout(db, room, turn)? else {
+        return Ok(
+            json!({"blocked":true,"recorded":false,"reason":"Waiting for the owner's current layout choice. Only check sources."}),
+        );
+    };
     let sources = sources::collect(db, room, turn, v)?;
-    let a = paper::render(goal, feedback, &sources, false)?;
-    let b = paper::render(goal, feedback, &sources, true)?;
+    let entries = paper::note_count(&sources);
+    if topics > 0 && (entries == 0 || entries.div_ceil(paper::INDEX) > topics) {
+        return Ok(
+            json!({"blocked":true,"recorded":false,"topics":entries,"perPage":paper::INDEX,
+          "reason":if entries==0 {"An approved index needs anchored topics. Read the sources and supply notes."} else {"The owner allowed only one page. Report the number of topics, ask before changing the scope. Do not drop topics."}}),
+        );
+    }
+    let a = paper::render(goal, feedback, &sources, false, 0)?;
+    let b = paper::render(goal, feedback, &sources, true, topics)?;
+    if topics > 0 {
+        crate::methods::record_layout(db, turn)?;
+    }
     let questions = quiz::prepare(v, &a, &b)?;
     let incomplete = sources.iter().any(|s| s.partial);
     let material = sources
@@ -100,7 +115,8 @@ pub(super) fn create(
         .map(|s| s.reference.clone())
         .collect::<Vec<_>>();
     let doc = json!({"kind":"guide","goal":goal,"a":a.count,"b":b.count,"materials":material,"partial":incomplete,
-        "judgement":format!("{}份资料 · 原序版 {} 页 · 导读版 {} 页 · {} 组配对练习",material.len(),a.count,b.count,questions.len()/2),
+        "checkedLinks":a.links+b.links,"editionHash":{"a":digest(&a.html),"b":digest(&b.html)},
+        "judgement":format!("{}份资料 · 原序版 {} 页 · 导读版 {} 页{} · {} 组配对练习",material.len(),a.count,b.count,if topics>0{"（含题型索引）"}else{""},questions.len()/2),
         "missing":"请核对原件中的图表、公式、转写和练习答案。"});
     db.execute(
         "INSERT INTO route_notes(project,room,turn,document) VALUES(?,?,?,?)",
@@ -144,7 +160,17 @@ pub(super) fn command(
             params![cmd, cmd, id],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
         )?;
-        Some(json!({"id":id,"edition":cmd,"html":html,"pages":pages,"sha":digest(&html)}))
+        let hash = digest(&html);
+        let original: String = tx.query_row(
+            "SELECT json_extract(document,'$.editionHash.'||?) FROM route_notes WHERE id=?",
+            params![cmd, id],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            original == hash,
+            "printed copy differs from the checked edition"
+        );
+        Some(json!({"id":id,"edition":cmd,"html":html,"pages":pages,"sha":hash}))
     } else {
         quiz::record(&tx, id, device, v)?;
         None
@@ -169,15 +195,17 @@ pub(super) fn attach(db: &Connection, p: &mut Value) -> Result<()> {
 pub(super) fn feedback(db: &Connection, note: i64) -> Result<Option<Value>> {
     let result = quiz::view(db, note)?;
     if result["stage"] != "review" {
-        return Ok(None);
+        return Ok(result["preference"].as_str().map(|tag|json!({"preference":tag,"scope":"Owner preference for this layout only. No performance evidence."})));
     }
     let details=result["attempts"].as_array().into_iter().flatten().filter(|q|q["excluded"]==false)
         .map(|q|json!({"topic":q["topic"],"level":q["level"],"edition":q["edition"],"paired":q["paired"],
-            "pair":q["pair"],"page":q["page"],"expectedPage":q["expectedPage"],"through":q["through"],
+            "pair":q["pair"],"page":q["page"],"expectedPage":q["expectedPage"],"through":q["through"],"guidePage":q["guidePage"],
             "asset":q["asset"],"part":q["part"],"found":q["located"],"formula":q["formula"]["ok"],
             "condition":q["condition"]["ok"],"answer":q["answer"]["ok"],"pageMs":q["pageMs"],"totalMs":q["ms"],
             "ownerNote":match q["cause"].as_i64(){Some(1)=>"目录",Some(2)=>"页眉",Some(3)=>"关键词",Some(4)=>"解释",Some(5)=>"其他",_=>""}
         })).collect::<Vec<_>>();
-    Ok(Some(json!({"paired":result["versions"],"attempts":details,
-        "limits":"First reported lookup on paper. Elapsed time includes interruptions. Question matching and answer key are provisional. Preserve the old layout. Use new unseen tasks for a revision."})))
+    Ok(Some(
+        json!({"paired":result["versions"],"attempts":details,"preference":result["preference"],
+        "limits":"First reported lookup on paper. Elapsed time includes interruptions. Question matching and answer key are provisional. Preserve the old layout. Use new unseen tasks for a revision."}),
+    ))
 }

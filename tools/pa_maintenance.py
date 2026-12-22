@@ -149,6 +149,33 @@ def prepare_copy(db, *, restored=False):
         db.execute("delete from assets where id in (select id from discard)")
         db.execute("drop table discard")
         db.execute("update uploads set device=''")
+        # A backup preserves the manuscript, its provenance and printing
+        # receipts. Even re-pairing a known client cannot restart a promise.
+        db.execute("""update document_tasks set state='closed',dirty=0,
+                   reason=case when state='check' or exists (
+                       select 1 from document_runs r where r.task=document_tasks.id and r.state='sent')
+                     then '恢复前的请求可能已发出，请先核对结果。需要跟进时重新交办。'
+                     else '恢复后已结束。如需继续跟进，请重新交办。' end
+                   where state in ('open','running','check')""")
+        db.execute("update document_tasks set device=''")
+        db.execute("update document_runs set state='interrupted' where state='sent'")
+        db.execute("delete from document_runs where state='preparing'")
+        for table in ("document_reads", "document_intents", "document_requests", "portable_methods"):
+            db.execute(f"delete from {table}")
+        db.execute("delete from method_questions where applied is null")
+        db.execute("update method_reviews set device=''")
+        db.execute("update exploration_recall set enabled=0,rev=rev+1 where enabled")
+        db.execute("""insert into build_log(note,kind)
+                      select note,'paused' from build_steps where mode='active'""")
+        db.execute("""update build_steps set mode='paused',rev=rev+1,lookup=null,
+                      revisit=null,dirty=0 where mode='active'""")
+        db.execute("update build_log set device=null")
+        # The two archival markers cannot be paired device identifiers.
+        # A second copy must not revive a previously revoked source.
+        for table in ("turn_senders", "build_steps"):
+            db.execute(f"""update {table} set device=case when device='' or
+                        device in (select id from devices where not revoked)
+                        then '' else 'withdrawn' end""")
         db.execute("update work_items set watching=0,watcher='',revision=revision+1 where watching")
         db.execute("""update work_steps set state='interrupted',reason='副本已暂停，需重新交办',
                       ended=unixepoch() where ended is null""")
@@ -175,7 +202,7 @@ def prepare_copy(db, *, restored=False):
         for table in ("discovery_receipts", "push_dispatch", "drafts_owner", "automatic_workers",
                       "executor_bindings", "enrolled", "executors", "devices", "seen", "actions",
                       "bindings", "work_actions", "quota_runtime", "quota_policy", "quota_workers",
-                      "quota_holds", "quota_calls", "quota_samples", "quota_deferred", "review_progress"):
+                      "quota_holds", "quota_calls", "quota_samples", "quota_demand", "quota_deferred", "review_progress"):
             db.execute(f"delete from {table}")
         db.execute("insert into quota_runtime(id) values(1)")
         pause_background_work(db)
@@ -244,6 +271,23 @@ _REVIEW = {
     "method_defs": "note fingerprint version", "method_reviews": "note revision feedback",
     "personal_sources": "entry source", "margin_versions": "margin revision body origin",
     "margin_posts": "id margin question answer", "route_notes": "id room turn document",
+    "method_exams": "id note version fingerprint receipt summary",
+    "method_challenges": "note revision", "method_retests": "exam revision",
+    "method_tastes": "note turn choice revision", "method_impact": "id note turn issue output kind detail linked",
+    "method_questions": "asked note destination topic signal answer mode applied decision effect",
+    "research_paths": "id project root method probe previous experiment",
+    "research_findings": "room path", "research_basis": "path turn quote statement",
+    "work_probes": "experiment item step hypothesis distinction",
+    "documents": "id project source goal version", "document_versions": "doc version author detail pages",
+    "document_edits": "doc part version anchor kind body kept owner",
+    "document_reviews": "id doc part version based proposed reason decision",
+    "document_links": "doc turn version reason", "document_prints": "doc version sha pages bytes",
+    "document_citations": "turn doc version", "prior_reads": "turn source",
+    "document_tasks": "id doc origin kind request needs cue deadline state",
+    "document_runs": "id task fingerprint state version companion",
+    "document_bases": "run asset turn digest part quote",
+    "build_steps": "note part tool spec drawing due mode",
+    "build_offers": "id origin check_id evidence recorded", "build_archive": "note offer",
     "trial_receipts": "trial program_digest output_digest success",
     "experiments": "id plan state", "trials": "id state", "public_checks": "id state",
 }

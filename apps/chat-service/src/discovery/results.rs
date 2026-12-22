@@ -265,6 +265,33 @@ mod tests {
     }
 
     #[test]
+    fn opened_finding_keeps_the_sidebar_dot_until_its_last_result_is_read() -> Result<()> {
+        for read in 0..=2 {
+            let snapshots = events(2, |room, seq, requests| {
+                requests.push(json!({"op":"activate","id":room,"sequence":seq}));
+                requests.push(json!({"op":"observed","id":room,"sequence":seq}));
+                requests.push(json!({"op":"open","id":room}));
+                for n in 1..=read {
+                    requests.push(json!({"op":"read_result","id":room,"text":(seq+n).to_string()}));
+                    requests.push(json!({"op":"observed","id":room,"sequence":seq+n}));
+                    requests
+                        .push(json!({"op":"close_result","id":room,"text":(seq+n).to_string()}));
+                }
+            })?;
+            let last = snapshots.iter().rfind(|e| e["event"] == "index").unwrap();
+            let row = &last["rooms"][0];
+            assert_eq!(row["opened"], true);
+            assert_eq!(row["result_unread"], 2 - read);
+            if read < 2 {
+                assert_eq!(last["news"]["id"], row["id"]);
+            } else {
+                assert!(last["news"].is_null());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn index_is_bounded_and_expansion_only_reads_the_requested_page() -> Result<()> {
         let run = |n| {
             events(n, |room, seq, v| {

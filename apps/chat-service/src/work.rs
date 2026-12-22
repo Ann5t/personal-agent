@@ -15,6 +15,7 @@ mod tests;
 const CHECK: &str = "只核对这条发现一次，指出依据、可能的反例和仍需验证之处";
 pub fn schema(tx: &Connection) -> Result<()> {
     tx.execute_batch(include_str!("work/schema.sql"))?;
+    tx.execute_batch(include_str!("work/signals.sql"))?;
     Ok(())
 }
 
@@ -25,10 +26,18 @@ pub fn status(db: &Connection, room: i64) -> Result<Value> {
 /// None selects only assistant findings, so the index never loads ordinary histories.
 pub(super) fn statuses(db: &Connection, room: Option<i64>) -> Result<HashMap<i64, Value>> {
     let mut q=db.prepare_cached("SELECT w.id,w.revision,w.watching,w.project,w.source,
-      s.id,s.state,s.mode,substr(s.scope,1,160),s.ended,s.reason,
+      s.id,s.state,s.mode,substr(s.scope,1,160),s.ended,
+      CASE WHEN e.id IS NULL THEN s.reason ELSE CASE e.state
+        WHEN 'queued' THEN '离线对照正在排队'
+        WHEN 'running' THEN '正在做离线对照，已完成 '||e.completed||' 轮'
+        WHEN 'paused' THEN '离线对照已暂停。'||e.reason
+        WHEN 'failed' THEN '离线对照未完成。'||e.reason
+        ELSE '已有实验记录，待核对' END END,
       EXISTS(SELECT 1 FROM follows f WHERE f.project=w.project AND f.allowed=1), w.room, s.issued IS NOT NULL,s.output IS NOT NULL
       FROM work_visible w
       LEFT JOIN work_steps s ON s.id=(SELECT id FROM work_steps WHERE item=w.id ORDER BY id DESC LIMIT 1)
+      LEFT JOIN work_probes wp ON wp.step=s.id
+      LEFT JOIN experiments e ON e.id=wp.experiment
       WHERE w.room IN (SELECT ?1 WHERE ?1 IS NOT NULL UNION ALL SELECT room FROM discoveries WHERE ?1 IS NULL)
       ORDER BY w.room,(s.id IS NOT NULL AND s.ended IS NULL) DESC,w.source DESC
       LIMIT CASE WHEN ?1 IS NULL THEN -1 ELSE 1 END")?;
@@ -198,14 +207,33 @@ fn change(tx: &Connection, c: &Change<'_>) -> Result<bool> {
             } else {
                 scope.trim()
             };
+            // A device selects a finding, not a copy of its first message.
+            // Freeze the last actually sent update in the same transaction
+            // as the assignment. Unsent drafts and control taps stay out.
+            let basis: Option<i64> = tx.query_row(
+                "SELECT max(t.seq) FROM turns t JOIN turn_trace u ON u.turn=t.seq
+                 WHERE t.room=? AND t.seq>? AND t.prompt!='' AND t.state='complete'",
+                params![room, source],
+                |r| r.get(0),
+            )?;
+            if let Some(latest) = basis {
+                ensure!(
+                    can_inspect(tx, latest)? && crate::changes::check(tx, latest, false)?,
+                    "changed"
+                );
+            }
             tx.execute(
-                "INSERT INTO work_steps(item,device,scope,source_revision,mode,state)
-                   VALUES(?,?,?,?,'normal','queued')",
-                params![item, device, scope, rev],
+                "INSERT INTO work_steps(item,device,scope,source_revision,mode,state,basis)
+                   VALUES(?,?,?,?,'normal','queued',?)",
+                params![item, device, scope, rev, basis],
             )?;
             current = Some(tx.last_insert_rowid());
         }
         "stop" if current == Some(step) => stop(tx, step, sent)?,
+        "stop_branch" if current == Some(step) => {
+            watch = false;
+            stop(tx, step, sent)?;
+        }
         "return" if current == Some(step) && normal => {
             ensure!(
                 active.as_ref().is_some_and(|r| r.2 != "stopping"),

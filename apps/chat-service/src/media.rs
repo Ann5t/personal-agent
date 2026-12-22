@@ -431,7 +431,7 @@ mod tests {
         )?;
         for i in 1..=3 {
             db.execute(
-                "INSERT INTO quota_samples VALUES(?,?,'codex','primary',120,'review',512,1,?,1)",
+                "INSERT INTO quota_samples VALUES(?,?,'codex','primary',120,'review',512,1,?)",
                 params![i, account, at],
             )?;
         }

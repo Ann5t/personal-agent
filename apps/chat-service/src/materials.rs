@@ -646,6 +646,7 @@ impl Store {
              FROM assets a LEFT JOIN uploads u ON u.asset=a.id
              WHERE a.id=?1 AND a.project=?2 AND (room=?3 OR room IS NULL)
              AND turn IS NULL AND NOT EXISTS(SELECT 1 FROM drafts_owner WHERE asset=a.id AND device!=?4)
+             AND NOT EXISTS(SELECT 1 FROM reply_files WHERE asset=a.id)
              AND (kind!='loading' OR u.device=?4 OR u.device IS NULL)",
             params![id, self.project, self.active, self.device], |r| r.get(0)
         )?;

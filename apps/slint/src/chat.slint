@@ -1,3 +1,5 @@
+import {Manuscript,DocRow,DocIdea,DocPage,DocLink,DocBasis,DocumentPanel} from "documents.slint";
+export {Manuscript,DocRow,DocIdea,DocPage,DocLink,DocBasis}
 import {PageClip,ClipPanel} from "page-clip.slint";
 export {PageClip}
 import {WindowDesk,WindowPanel} from "workroom.slint";
@@ -42,6 +44,8 @@ export component Chat inherits Window {
  in property<bool> can-origins;
  in property<int> route-count;
  in property<bool> has-routes;
+ in property<[RouteLine]> affected-plans;
+ in property<string> route-step;
  in property<[Room]> watched-queries;
  in-out property<RoutePage> route-page;
  callback route-action(string,int,int);
@@ -114,7 +118,7 @@ export component Chat inherits Window {
  private property<string> measured-answer;
  private property<length> answer-bottom;
  public pure function tail-visible()->bool {
-    return !root.route-page.opened && !root.origin-page.opened && root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && root.viewing-task==0 && !root.disabled-device && !root.pairing && !root.show-assistant && !root.library && !root.previewing
+    return !Manuscript.opened && !root.route-page.opened && !root.origin-page.opened && root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && root.viewing-task==0 && !root.disabled-device && !root.pairing && !root.show-assistant && !root.library && !root.previewing
       && !computers.opened && !prefs.opened && !root.options && (!root.sidebar || root.split) && !target-dialog.opened
       && (!root.newer || root.answer-anchor!="") && !root.busy && root.writable && root.mode==0 && !root.reflow && view.visible-height>10px
       && (root.answer-anchor=="" ? view.content-height + view.content-y<=view.visible-height + 5px :
@@ -123,7 +127,7 @@ export component Chat inherits Window {
  }
  private property<bool> alert-ready:root.alert-room>0 && root.can-alert();
  public pure function can-alert()->bool {
-    return !root.route-page.opened && !root.origin-page.opened && root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && root.viewing-task==0 && !root.disabled-device && !root.pairing && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && !root.options
+    return !Manuscript.opened && !root.route-page.opened && !root.origin-page.opened && root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && root.viewing-task==0 && !root.disabled-device && !root.pairing && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && !root.options
       && !Pick.selected && root.mode==0 && !root.editing-project && root.moving==0
       && (root.sidebar || (!root.short-input && !root.previewing && !root.show-assistant));
  }
@@ -212,7 +216,7 @@ export component Chat inherits Window {
  private property<length> bubble-width:root.can-annotate ? min(268px,root.main-width - 16px) : 136px;
  private property<length> bubble-x: clamp((Pick.ax + Pick.bx)/2 - root.bubble-width/2,main.absolute-position.x + root.left-reserve + 8px,root.width - root.safe-right*1px - root.bubble-width - 8px);
  private property<length> bubble-y:clamp(Pick.top-y>=root.upper + 94px ? Pick.top-y - 90px : Pick.bottom-y + 44px,root.upper + 3px,root.lower - 49px);
- private property<bool> floating:!WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && !root.show-assistant && Pick.selected && !root.library && !root.previewing && (!root.sidebar || root.split);
+ private property<bool> floating:!Manuscript.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && !root.show-assistant && Pick.selected && !root.library && !root.previewing && (!root.sidebar || root.split);
  public function in-tools(x:float,y:float)->bool {
     return root.floating && x*1px>=bubble-x && x*1px<=bubble-x + root.bubble-width && y*1px>=bubble-y && y*1px<=bubble-y + 46px;
  }
@@ -228,6 +232,7 @@ export component Chat inherits Window {
  }
  public function keyboard-at(x:float,y:float)->int {
     if root.blocked || project-dialog.opened || root.storage-error!="" {return 0;}
+    if Manuscript.opened {return document-pane.input-at(x,y) ? 1 : 0;}
     if root.work-sheet.item>0 {return finding-pane.input-at(x,y) ? 1 : 0;}
     if root.route-page.opened {return route-pane.input-at(x,y) ? 4 : 0;}
     if root.origin-page.opened || root.result-room>0 || root.viewing-task>0 {return 0;}
@@ -269,7 +274,7 @@ export component Chat inherits Window {
     return editor.typing;
  }
  public function in-chat(x:float,y:float)->bool {
-    return !root.route-page.opened && !root.origin-page.opened && root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && !root.disabled-device && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && !root.show-assistant && !root.pairing && (!root.sidebar || root.split) && !root.library && !root.previewing && x*1px>=view.absolute-position.x && x*1px<=view.absolute-position.x+view.width && y*1px>=view.absolute-position.y && y*1px<view.absolute-position.y+view.height;
+    return !Manuscript.opened && !root.route-page.opened && !root.origin-page.opened && root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && !root.disabled-device && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && !root.show-assistant && !root.pairing && (!root.sidebar || root.split) && !root.library && !root.previewing && x*1px>=view.absolute-position.x && x*1px<=view.absolute-position.x+view.width && y*1px>=view.absolute-position.y && y*1px<view.absolute-position.y+view.height;
  }
  title:"Personal Agent · 聊天";
  icon:@image-url("icons/app.svg");
@@ -460,6 +465,7 @@ export component Chat inherits Window {
  in property<int> quota-floor;
  in property<int> quota-revision;
  in property<string> quota-label;
+ in property<string> review-status;
  in property<string> quota-detail;
  in property<string> quota-scope;
  callback quota-change(int);
@@ -478,11 +484,13 @@ export component Chat inherits Window {
  in property<bool> configured;
  in property<string> retry-hint;
  in property<bool> subscribed;
+ in property<bool> recall-elsewhere;
+ in property<int> recall-setting;
  in-out property<string> feedback-notice;
  private property<bool> show-assistant;
  in-out property<bool> hover-file;
  public function accepts-drop()->bool {
-    return !root.route-page.opened && !root.origin-page.opened && root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && root.on-project && !root.show-assistant && (!root.drawer || root.split) && root.connected && !root.busy && root.project>0;
+    return !Manuscript.opened && !root.route-page.opened && !root.origin-page.opened && root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && root.on-project && !root.show-assistant && (!root.drawer || root.split) && root.connected && !root.busy && root.project>0;
  }
  private property<int> moving;
  private property<string> ghost;
@@ -532,7 +540,7 @@ export component Chat inherits Window {
  }
  public function drag-handle(x:float,y:float)->bool {
     if Notebook.opened {return margins.document-at(x,y);}
-    return !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && root.sidebar && root.can-sort && x*1px>=tree.absolute-position.x && x*1px<tree.absolute-position.x+tree.width && y*1px>=tree.absolute-position.y && y*1px<tree.absolute-position.y+tree.height;
+    return !PageClip.opened && !Manuscript.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && !computers.opened && !prefs.opened && !target-dialog.opened && !project-dialog.opened && !queue-dialog.opened && root.sidebar && root.can-sort && x*1px>=tree.absolute-position.x && x*1px<tree.absolute-position.x+tree.width && y*1px>=tree.absolute-position.y && y*1px<tree.absolute-position.y+tree.height;
  }
  in property<int> revision;
  callback expand(int,bool);
@@ -569,6 +577,7 @@ export component Chat inherits Window {
  private property<bool> fresh:root.active==0 && root.messages.length==0 && !root.library && !root.busy && root.pending=="" && root.connected;
  public function back()->bool {
     if root.route-page.opened {route-pane.back();return true;}
+    if Manuscript.opened {Manuscript.back();return true;}
     if root.origin-page.opened {origin-pane.back();return true;}
     if root.work-sheet.item>0 {root.close-work();return true;}
     if root.requested-result-room>0 {root.manage("close_result",root.requested-result-room,root.requested-result-id);return true;}
@@ -631,9 +640,9 @@ export component Chat inherits Window {
  in property <bool> queue-paused;
  in property <string> queue-stamp;
  callback inspect-queue(string,int,int,string,string);
- public function show-queued(which:int,pos:int,total:int,stamp:string,text:string,device:string,ack:string) {
+ public function show-queued(which:int,pos:int,total:int,stamp:string,text:string,device:string,files:string,ack:string) {
     if total==0 {queue-dialog.reset();}
-    else {queue-dialog.show(root.active,which,pos,total,stamp,text,device,ack);}
+    else {queue-dialog.show(root.active,which,pos,total,stamp,text,device,files,ack);}
  }
  in property <int> generation;
  callback save-draft(string);
@@ -646,7 +655,7 @@ export component Chat inherits Window {
     root.resume-at=offset<root.byte-count(root.draft) ? offset : -1;
     if focus && root.draft!="" {root.focus-after-open=true;}
  }
- private property<bool> editor-available:root.work-sheet.item==0 && !root.route-page.opened && !root.origin-page.opened && root.writable && root.has-editor && root.mode==0 && !root.drawer && !root.show-assistant && !root.pairing && !root.blocked
+ private property<bool> editor-available:root.work-sheet.item==0 && !Manuscript.opened && !root.route-page.opened && !root.origin-page.opened && root.writable && root.has-editor && root.mode==0 && !root.drawer && !root.show-assistant && !root.pairing && !root.blocked
         && !root.editing-project && !root.previewing && !prefs.opened && !Notebook.opened && !ArchiveDesk.opened && !WindowDesk.opened && !LabDesk.opened
         && !queue-dialog.opened && !project-dialog.opened && !computers.opened && !target-dialog.opened && !PageClip.opened;
  out property<bool> editing-draft:editor.typing && editor.writable && root.has-editor && !root.pairing && !root.blocked && !root.show-assistant && (!root.sidebar || root.split);
@@ -1272,7 +1281,7 @@ export component Chat inherits Window {
            x:-5px;y:clamp(root.highlight-ratio * parent.height,2px,max(2px,parent.height - self.height));
            border-radius:2px;background:Ink.accent;
         }
-        height:msg.kind=="export" ? Ink.target + 14px : msg.kind=="website" ? Ink.target + 2px : msg.asset>0 ? max(Ink.target,34px) : turn.height + (margin!=0 ? Ink.target : 0px);
+        height:msg.kind=="manuscript" ? Ink.target + 30px : msg.kind=="export" ? Ink.target + 14px : msg.kind=="website" ? Ink.target + 2px : msg.asset>0 ? max(Ink.target,34px) : turn.height + (margin!=0 ? Ink.target : 0px);
         property <int> tick: root.scan;
         changed tick => {
           if root.seek!="" {
@@ -1308,6 +1317,25 @@ export component Chat inherits Window {
               icon:@image-url("icons/history.svg");label:"查看经过和用量";muted:true;
               enabled:root.ready && root.connected;
               go=>{root.view-steps(entry.short-task,0);}
+          }
+          if entry.first.kind=="manuscript":Rectangle {
+            height:Ink.target + 26px;
+            x:0px;width:min(root.space,510px);border-radius:10px;
+            background:open-doc.pressed ? Ink.active-row : open-doc.has-hover ? Ink.wash : Ink.soft;
+            HorizontalLayout {
+                padding-left:12px;padding-right:12px;spacing:11px;
+                Image {width:20px;source:@image-url("icons/document.svg");colorize:Ink.accent;}
+                VerticalLayout {
+                  padding-top:8px;padding-bottom:8px;horizontal-stretch:1;
+                  Text {text:entry.first.body;vertical-alignment:center;overflow:elide;font-size:15px;font-weight:600;color:Ink.text;}
+                  Text {text:entry.first.label;vertical-alignment:center;overflow:elide;font-size:13px;color:Ink.dim;}
+                }
+                Image {width:16px;source:@image-url("icons/right.svg");colorize:Ink.dim;}
+            }
+            open-doc:=TouchArea {mouse-cursor:pointer;enabled:root.connected && root.ready;
+              clicked=>{Pick.clear-range();Manuscript.open(entry.first.asset,round(entry.first.location.to-float()));}}
+            accessible-role:button;accessible-label:"打开文稿 "+entry.first.body+" "+entry.first.label;
+            accessible-action-default=>{if root.connected && root.ready {Manuscript.open(entry.first.asset,round(entry.first.location.to-float()));}}
           }
           if entry.first.kind=="website":Rectangle {
             height:Ink.target;
@@ -1369,7 +1397,12 @@ export component Chat inherits Window {
                  enabled:root.ready && !root.busy && root.connected;go=>{root.file("download",entry.first.asset);}}
              }
           }
-          if entry.first.asset>0 && entry.first.kind!="origin" && entry.first.kind!="progress" && entry.first.kind!="trace" && entry.first.kind!="calculation" && entry.first.kind!="export":Rectangle {
+          if entry.first.kind=="recheck":Tool {
+              x:0px;width:min(root.space,self.caption-width + 44px);wide:true;forward:true;selected:true;
+              height:max(Ink.target,34px);label:entry.first.body;enabled:root.ready && root.connected;
+              go=>{root.manage("original",entry.first.asset,entry.first.location);}
+          }
+          if entry.first.asset>0 && entry.first.kind!="recheck" && entry.first.kind!="manuscript" && entry.first.kind!="origin" && entry.first.kind!="progress" && entry.first.kind!="trace" && entry.first.kind!="calculation" && entry.first.kind!="export":Rectangle {
             x:2px;width:min(root.space, citation-label.preferred-width + 110px);height:30px;
             background:link.has-hover ? Ink.rule : Ink.link-paper;
             border-color:Ink.rule;border-width:1px;border-radius:6px;
@@ -1422,9 +1455,9 @@ export component Chat inherits Window {
     }
     if root.has-routes && root.change-count==0 && (!root.library || root.on-project) && root.current-folder!="trash" && !root.show-assistant && !root.editing-project:HorizontalLayout {
       padding-left:root.compose-inner;padding-right:root.compose-inner;spacing:6px;
-      Text {text:root.route-count>0?root.route-count+" 条公开查询待确认":root.active==0?"助手的查证记录":"可回看方案与来源";
-        font-size:13px;overflow:elide;color:root.route-count>0?Ink.warning:Ink.dim;vertical-alignment:center;horizontal-stretch:1;}
-      Tool {label:"路线与查证";selected:root.route-count>0;muted:!self.selected;enabled:root.ready && root.connected;
+      Text {text:root.route-count>0?root.route-count+" 条公开查询待确认":root.affected-plans.length>0?root.affected-plans.length+" 份方案的条件有变":root.route-step!=""?root.route-step:root.active==0?"助手的查证记录":"可回看方案与来源";
+        font-size:13px;overflow:elide;color:root.route-count>0 || root.affected-plans.length>0 || root.route-step!=""?Ink.warning:Ink.dim;vertical-alignment:center;horizontal-stretch:1;}
+      Tool {label:"路线与查证";selected:root.route-count>0 || root.affected-plans.length>0;muted:!self.selected;enabled:root.ready && root.connected;
         go=>{Pick.clear-range();root.route-action("open",0,0);}}
     }
     if !root.library && root.can-changes && root.change-count>0 && root.active>0:HorizontalLayout {
@@ -1456,7 +1489,7 @@ export component Chat inherits Window {
       Text {text:root.file-notice;wrap:word-wrap;color:Ink.warning;vertical-alignment:center;horizontal-stretch:1;}
       Tool {label:"关闭提示";icon:@image-url("icons/close.svg");compact:true;go=>{root.file-notice="";}}
     }
-    if root.pending!="" && (!root.library || root.on-project):Tool {wide:true;label:(root.waiting?"正在解析 · ":"待发送 · ")+root.pending;icon:@image-url("icons/clip.svg");go=>{root.overview=false;root.library=true;}}
+    if root.pending!="" && (!root.library || root.on-project):Tool {wide:true;label:(root.waiting?"正在解析 · ":root.busy?"随这条消息排队 · ":"待发送 · ")+root.pending;icon:@image-url("icons/clip.svg");go=>{root.overview=false;root.library=true;}}
     if root.has-editor && root.touch-mode && root.compute-target!="":HorizontalLayout {
       padding-left:root.compose-inner;padding-right:root.compose-inner;
       Tool {wide:true;label:root.compute-label;icon:@image-url("icons/computer.svg");selected:true;quiet:true;
@@ -1567,7 +1600,7 @@ export component Chat inherits Window {
         if root.touch-mode && root.can-choose && root.compute-target=="":Tool {
           compact:true;icon:@image-url("icons/computer.svg");label:root.compute-label;muted:!root.auto-compute;
           enabled:root.ready || !root.connected;go=>{computers.show();}}
-        if root.can-guide && root.compute-target=="":Tool {label:"引导";enabled:root.ready && root.stoppable;go=>{root.send("steer");}}
+        if root.can-guide && root.compute-target=="" && root.pending=="":Tool {label:"引导";enabled:root.ready && root.stoppable;go=>{root.send("steer");}}
         Tool {
          property<bool> stopping:root.connected && root.busy && !root.has-words;
          label:self.stopping?"停止":root.can-guide?"排队":"发送";
@@ -1590,7 +1623,11 @@ export component Chat inherits Window {
     visible:root.show-assistant;assistant-focus:=FocusScope {}
     assistant:=AssistantFeed {
         can-budget:root.can-budget;
+        elsewhere:root.recall-elsewhere;
+        can-choose-sources:root.recall-setting>0;
+        recall(value)=>{root.manage("recall_scope",root.recall-setting,value?"allow":"deny");}
         quota-floor:root.quota-floor;quota-label:root.quota-label;quota-detail:root.quota-detail;
+        review-status:root.review-status;
         quota-known:root.quota-scope!="";quota-change(value)=>{root.quota-change(value);}
         watched:root.watched-items;
         checks:root.watched-queries;
@@ -1736,6 +1773,8 @@ export component Chat inherits Window {
     page(latest)=>{root.view-steps(root.viewing-task,latest ? 0 : root.task-next);}
  }
  route-pane:=RoutePanel {
+    related:root.affected-plans;
+    related-chat(id)=>{root.route-page={};root.open-chat(id);}
     visible:root.route-page.opened && !root.disabled-device && !root.pairing;
     data:root.route-page;online:root.ready && root.connected;writable:root.active==0 || root.writable;
     width:root.width;height:root.height;cap:root.under-top;foot:root.under-bottom;left:root.safe-left*1px;right:root.safe-right*1px;
@@ -1749,6 +1788,30 @@ export component Chat inherits Window {
     action(cmd,idx)=>{root.origin-action(cmd,idx);}
     resolve(cmd)=>{root.review-change(cmd);}
     close=>{root.origin-page={};}
+ }
+ if Manuscript.opened && !root.disabled-device && !root.pairing:Rectangle {
+    background:root.width>850px ? #00000055 : Ink.paper;
+    TouchArea {clicked=>{Manuscript.back();}}
+ }
+ document-pane:=DocumentPanel {
+    visible:Manuscript.opened && !root.disabled-device && !root.pairing;
+    width:root.width>850px ? 744px : root.width;
+    height:max(0px,root.pane-height - root.bottom-gap - root.top-gap);
+    x:(root.width - self.width)/2;y:root.under-top + root.top-gap;
+    left:root.safe-left*1px;right:root.safe-right*1px;
+    online:root.connected && root.ready;files:root.supports-files && !root.busy;
+    continuing:root.writable && root.pending=="";
+    download=>{root.file("document_save",Manuscript.page.id);}
+    original(src)=>{
+        Manuscript.reset();
+        if src.asset>0 && (src.room==0 || src.room==root.active) {
+            root.before-reference=view.content-height+view.content-y<=view.visible-height+2px ? -1 : -view.content-y/1px;
+            root.follow=root.before-reference<0;
+            root.citing=true;root.library=true;root.manage("preview",src.asset,""+max(1,src.part));
+        } else if src.room>0 && src.turn>0 {
+            root.manage("original",src.room,src.turn+":1");
+        }
+    }
  }
  computers:=DeviceChooser {
     width:root.width;height:root.height;cap:root.under-top;foot:root.under-bottom;left:root.safe-left*1px;right:root.safe-right*1px;

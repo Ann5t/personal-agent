@@ -7,4 +7,5 @@ CREATE TABLE public_checks(
  receipt INTEGER,response TEXT,
  page INTEGER NOT NULL DEFAULT 1 CHECK(page>=1),
  more INTEGER NOT NULL DEFAULT 0,
- UNIQUE(turn,origin,provider,term,page));
+ series INTEGER NOT NULL DEFAULT 0,
+ UNIQUE(turn,origin,provider,term,series,page));

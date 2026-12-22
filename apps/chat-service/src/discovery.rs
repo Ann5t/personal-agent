@@ -1,4 +1,5 @@
 //! One scheduler per server. Read grants belong to the user, not to a particular client.
+pub(crate) mod branches;
 pub mod feedback;
 pub mod notes;
 pub mod replies;
@@ -13,14 +14,6 @@ pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE discoveries(
         room INTEGER PRIMARY KEY, project INTEGER NOT NULL, fingerprint TEXT UNIQUE, initial INTEGER NOT NULL);
         CREATE TABLE exploration(project INTEGER PRIMARY KEY, due INTEGER, stamp TEXT, usage TEXT);
-        CREATE TABLE delivered_evidence(project INTEGER,turn INTEGER,digest TEXT,
-             PRIMARY KEY(project,turn,digest)) WITHOUT ROWID;
-        CREATE TRIGGER forget_delivered_evidence AFTER DELETE ON turns BEGIN
-            DELETE FROM delivered_evidence WHERE turn=OLD.seq;
-        END;
-        CREATE TRIGGER forget_project_evidence AFTER DELETE ON projects BEGIN
-            DELETE FROM delivered_evidence WHERE project=OLD.id;
-        END;
         CREATE TABLE follows(project INTEGER PRIMARY KEY,allowed INTEGER NOT NULL,revision INTEGER NOT NULL DEFAULT 1);
         CREATE TABLE discovery_failures(
             project INTEGER PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 1,
@@ -34,23 +27,36 @@ pub fn schema(db: &Connection) -> Result<()> {
         CREATE TRIGGER forget_source_news AFTER DELETE ON rooms BEGIN
           DELETE FROM source_news WHERE room=old.id;
         END;
-        CREATE TABLE news_state(room INTEGER PRIMARY KEY,opened INTEGER,created INTEGER NOT NULL DEFAULT (unixepoch()));
+        CREATE TABLE news_state(room INTEGER PRIMARY KEY,opened INTEGER,created INTEGER NOT NULL DEFAULT (unixepoch()),
+            generated_title INTEGER NOT NULL DEFAULT 1);
+        CREATE TRIGGER news_renamed AFTER UPDATE OF title ON rooms BEGIN
+          UPDATE news_state SET generated_title=0 WHERE room=NEW.id;
+        END;
+        CREATE TRIGGER news_untitle AFTER UPDATE OF retired ON source_news
+        WHEN OLD.retired=0 AND NEW.retired=1 BEGIN
+          UPDATE rooms SET title='原提醒已撤回' WHERE id=NEW.room AND EXISTS(
+            SELECT 1 FROM news_state WHERE room=NEW.room AND generated_title);
+        END;
 
         CREATE TRIGGER forget_news AFTER DELETE ON rooms BEGIN
           DELETE FROM discoveries WHERE room=old.id;
           DELETE FROM news_state WHERE room=old.id;
         END;
         CREATE TRIGGER changed_history AFTER UPDATE OF state ON turns
-        WHEN new.state='complete' AND new.prompt!='' BEGIN
+        WHEN new.state='complete' AND old.state!='complete' AND new.prompt!=''
+          AND NOT EXISTS(SELECT 1 FROM local_context WHERE room=new.room) BEGIN
           UPDATE follows SET revision=revision+1 WHERE project=(SELECT project FROM rooms WHERE id=new.room);
         END;
         CREATE TRIGGER changed_scope AFTER UPDATE OF folder,project ON rooms
-        WHEN old.project!=new.project OR (old.folder='trash')!=(new.folder='trash') BEGIN
+        WHEN (old.project!=new.project OR (old.folder='trash')!=(new.folder='trash'))
+          AND NOT EXISTS(SELECT 1 FROM local_context WHERE room=new.id) BEGIN
           UPDATE follows SET revision=revision+1 WHERE project IN(old.project,new.project);
         END;
-        CREATE TRIGGER deleted_history AFTER DELETE ON rooms BEGIN
+        CREATE TRIGGER deleted_history BEFORE DELETE ON rooms
+        WHEN NOT EXISTS(SELECT 1 FROM local_context WHERE room=old.id) BEGIN
           UPDATE follows SET revision=revision+1 WHERE project=old.project;
         END;")?;
+    branches::schema(db)?;
     replies::schema(db)?;
     feedback::schema(db)?;
     Ok(())
@@ -189,32 +195,24 @@ fn publish(db: &mut Connection, project: i64, expected: &str, out: &Value) -> Re
     )?;
     let mut changed = out["lookup"] == "pending";
     let items = out["items"].as_array().context("items")?;
+    let choice = branches::choose(&tx, project, &out["branch"])?;
     // A proposal is speculative only up to delivery. Do not turn a
     // delivered suggestion (including a duplicate) into a standing order.
     if items.is_empty()
         && let Some(plan) = out.get("experiment")
+        && let Some(route) = &choice
+        && crate::execution::lab::automatic(&tx, project, plan, Some(&route.root))?
     {
-        let evidence = out["evidence"]
-            .as_array()
-            .filter(|entries| !entries.is_empty())
-            .context("evidence")?;
-        if crate::execution::lab::automatic(&tx, project, plan)? {
-            let exp = tx.last_insert_rowid();
-            for entry in evidence {
-                let seq = entry[0].as_i64().context("source")?;
-                ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM history_turns h JOIN turns t ON t.seq=h.seq
-                    JOIN rooms r ON r.id=t.room WHERE h.seq=?1 AND h.project=?2 AND h.origin=h.project
-                    AND r.folder='inbox' AND h.state='complete' AND t.prompt!='' AND NOT h.stale)",
-                    [seq,project],|r|r.get::<_,bool>(0))?,"source");
-                tx.execute("INSERT OR IGNORE INTO lab_sources VALUES(?,?)", [exp, seq])?;
-            }
-            let start = out["started_at_event"].as_i64().context("start")?;
-            tx.execute("UPDATE experiments SET checked=? WHERE id=?", [start, exp])?;
-            crate::changes::automatic_ok(&tx, exp, true)?;
-            changed = true;
-        }
+        let exp = tx.last_insert_rowid();
+        route.save(&tx, Some(exp))?;
+        let start = out["started_at_event"].as_i64().context("start")?;
+        tx.execute("UPDATE experiments SET checked=? WHERE id=?", [start, exp])?;
+        crate::changes::automatic_ok(&tx, exp, true)?;
+        changed = true;
     }
+    let mut published = None;
     for item in items {
+        let Some(route) = &choice else { break };
         let title = item["title"].as_str().context("title")?;
         let text = item["text"].as_str().context("text")?;
         let mut body = text.to_owned();
@@ -222,22 +220,14 @@ fn publish(db: &mut Connection, project: i64, expected: &str, out: &Value) -> Re
             body.push_str("\n\n");
             body.push_str(url.as_str().context("source")?);
         }
-        let key = format!("{project}:{:?}", Sha256::digest(text.trim().as_bytes()));
-        changed |= deliver(&tx, project, &key, title, &body)?.is_some();
-    }
-    if !items.is_empty() {
-        for entry in out["evidence"].as_array().into_iter().flatten() {
-            let turn = entry[0].as_i64().context("source")?;
-            let digest = entry[1]
-                .as_str()
-                .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-                .context("evidence")?;
-            tx.execute(
-                "INSERT OR IGNORE INTO delivered_evidence(project,turn,digest)
-                SELECT r.project,t.seq,? FROM turns t JOIN rooms r ON r.id=t.room
-                WHERE r.project=? AND t.seq=? AND t.state='complete' AND t.prompt!=''",
-                params![digest, project, turn],
-            )?;
+        let key = format!("{project}:{}", branches::key(text));
+        if let Some(room) = deliver(&tx, project, &key, title, &body)? {
+            let path = match published {
+                Some(path) => path,
+                None => *published.insert(route.save(&tx, None)?),
+            };
+            branches::connect(&tx, path, room)?;
+            changed = true;
         }
     }
     tx.execute(
@@ -281,7 +271,12 @@ fn pass(db: &mut Connection, project: i64, worker: &str, before: &str) -> Result
         params![project, crate::changes::current(db)?],
         |r| r.get::<_, i64>(0),
     )?;
-    let history = feedback::inbox(db, project)?;
+    let audit = crate::methods::impact::Packet::next(db, project)?;
+    let history = if let Some(job) = &audit {
+        json!({"method_review":job.data,"check":job.stamp})
+    } else {
+        json!(feedback::inbox(db, project)?)
+    };
     let mut command =
         Command::new(std::env::var_os("PA_DISCOVERY_PYTHON").unwrap_or_else(|| "python".into()));
     let guard = budget::Review::open(db, project, before.parse()?, 0, &mut command)?;
@@ -330,11 +325,12 @@ fn pass(db: &mut Connection, project: i64, worker: &str, before: &str) -> Result
             Pass::Quiet
         });
     }
-    Ok(if publish(db, project, before, &report)? {
-        Pass::Updated
+    let updated = if let Some(job) = audit {
+        job.finish(db, before, &report)?
     } else {
-        Pass::Quiet
-    })
+        publish(db, project, before, &report)?
+    };
+    Ok(if updated { Pass::Updated } else { Pass::Quiet })
 }
 
 pub fn record_usage(event: &'static str, usage: &Value) {
@@ -426,16 +422,181 @@ pub fn start(path: std::path::PathBuf) -> Receiver<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    fn branch(turn: i64, quote: &str, method: &str, test: &str) -> Value {
+        json!({"sources":[{"id":turn,"quote":quote}],"method":method,"test":test})
+    }
+    #[test]
+    fn isolated_messages_do_not_schedule_a_project_pass() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let mut s = Store::open(d.path())?;
+        authorize(&s.db, 0, true)?;
+        let before = stamp(&s.db, 0)?;
+        publish(&mut s.db, 0, &before, &json!({"items":[]}))?;
+        for i in 0..3 {
+            let t = s.begin("local", &format!("只在这里讨论 {i}"))?;
+            if i == 0 {
+                s.db.execute("INSERT INTO local_context VALUES(?)", [s.active])?;
+                s.db.execute("UPDATE change_steps SET isolated=1 WHERE turn=?", [t])?;
+            }
+            s.finish(t, "回答", "complete")?;
+            let after = stamp(&s.db, 0)?;
+            assert_eq!(after, before, "isolated turn {i}");
+            assert!(matches!(
+                pass(&mut s.db, 0, "must-not-run", &after)?,
+                Pass::Quiet
+            ));
+        }
+        let private = s.active;
+        s.db.execute("UPDATE rooms SET folder='trash' WHERE id=?", [private])?;
+        assert_eq!(stamp(&s.db, 0)?, before);
+        let last =
+            s.db.query_row("SELECT last_seq FROM rooms WHERE id=?", [private], |r| {
+                r.get(0)
+            })?;
+        s.purge(private, last)?;
+        assert_eq!(stamp(&s.db, 0)?, before);
+        drop(s);
+        let mut s = Store::open(d.path())?;
+        let t = s.begin("shared", "新公开材料")?;
+        s.finish(t, "回答", "complete")?;
+        assert_ne!(stamp(&s.db, 0)?, before);
+        Ok(())
+    }
+    fn simulated_trial(turn: i64, text: &str, at: i64) -> Value {
+        json!({"items":[],"started_at_event":at,
+          "branch":branch(turn,text,"调节转速","测量投影偏差"),
+          "experiment":{"title":"另一种叫法","question":"旋转投影中比较转速和误差","metric":"误差","direction":"min",
+          "rounds":4,"target":0.02,"patience":2,"seconds":12,"inputs":[],"fixed":false,
+          "program":"print(json.dumps(dict(score=1,note='转速',state=1)))"}})
+    }
+    pub(crate) fn independent_trials(s: &mut Store) -> Result<()> {
+        for (name, method) in [("旋转投影误差", "转速"), ("材料检索时长", "索引")] {
+            let turn = s.begin("ideas", name)?;
+            s.finish(turn, "记录", "complete")?;
+            let mut v = simulated_trial(turn, name, crate::changes::current(&s.db)?);
+            v["branch"] = branch(turn, name, method, name);
+            v["experiment"]["question"] = name.into();
+            let expected = stamp(&s.db, 0)?;
+            assert!(publish(&mut s.db, 0, &expected, &v)?);
+        }
+        Ok(())
+    }
+    #[test]
+    fn independent_problems_can_use_different_seats_but_a_stopped_root_cannot_reopen() -> Result<()>
+    {
+        let d = tempfile::tempdir()?;
+        let mut s = Store::open(d.path())?;
+        authorize(&s.db, 0, true)?;
+        s.db.execute("INSERT INTO lab_access VALUES(0,1,1)", [])?;
+        let mut subjects = vec![];
+        for text in ["检查旋转投影的误差", "双目视差独立评估", "开卷资料检索"]
+        {
+            let turn = s.begin("ideas", text)?;
+            s.finish(turn, "记录", "complete")?;
+            subjects.push((turn, text));
+        }
+        let mut a = simulated_trial(
+            subjects[0].0,
+            subjects[0].1,
+            crate::changes::current(&s.db)?,
+        );
+        let key = stamp(&s.db, 0)?;
+        assert!(publish(&mut s.db, 0, &key, &a)?);
+        a["branch"]["sources"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":subjects[1].0,"quote":subjects[1].1}));
+        a["branch"]["method"] = "双目视差".into();
+        a["branch"]["test"] = "独立测量深度".into();
+        a["branch"]["difference"] = "不同设备".into();
+        a["experiment"]["question"] = "独立测量深度".into();
+        assert!(!publish(&mut s.db, 0, &key, &a)?);
+        let mut c = simulated_trial(
+            subjects[2].0,
+            subjects[2].1,
+            crate::changes::current(&s.db)?,
+        );
+        c["branch"]["method"] = "检索".into();
+        c["branch"]["test"] = "定位耗时".into();
+        c["experiment"]["question"] = "定位耗时".into();
+        assert!(publish(&mut s.db, 0, &key, &c)?);
+        assert_eq!(
+            s.db.query_row(
+                "SELECT count(DISTINCT root) FROM occupied_research",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            2
+        );
+        s.db.execute("UPDATE experiments SET state='flat' WHERE id=1", [])?;
+        assert!(branches::choose(&s.db, 0, &a["branch"])?.is_some());
+        let stop = s.begin("ideas", "停止旋转投影")?;
+        s.finish(stop, "收到", "complete")?;
+        let key = stamp(&s.db, 0)?;
+        assert!(!publish(&mut s.db, 0, &key, &a)?);
+        Ok(())
+    }
+
+    #[test]
+    fn an_ignored_branch_is_not_an_invitation_to_experiment_under_a_new_name() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let mut s = Store::open(d.path())?;
+        s.project_select(-1, "投影")?;
+        let p = s.project;
+        authorize(&s.db, p, true)?;
+        s.db.execute("INSERT INTO lab_access VALUES(?,1,1)", [p])?;
+        let prompt = "用旋转投影做三维重建，先比较转速和误差。";
+        let src = s.begin("primary", prompt)?;
+        s.finish(src, "先评估", "complete")?;
+        let mut first = simulated_trial(src, prompt, 0);
+        first["items"] = json!([{"title":"方案 B","text":"调节转速，测量投影偏差。","urls":[]}]);
+        let fkey = stamp(&s.db, p)?;
+        assert!(publish(&mut s.db, p, &fkey, &first)?);
+        s.manage("open", 0, "")?;
+        let quote = prompt.trim_end_matches('。');
+        let twin = s.begin("elsewhere", quote)?;
+        s.finish(twin, "转述", "complete")?;
+        let key = stamp(&s.db, p)?;
+        let at = crate::changes::current(&s.db)?;
+        for id in [src, twin] {
+            let mut old = simulated_trial(id, quote, at);
+            old["branch"]["method"] = "调 节 转 速！".into();
+            assert!(!publish(&mut s.db, p, &key, &old)?, "old {id}");
+            old["branch"]["method"] = "换一种说法".into();
+            assert!(!publish(&mut s.db, p, &key, &old)?);
+        }
+        assert_eq!(
+            s.db.query_row("SELECT count(*) FROM experiments", [], |r| r
+                .get::<_, i64>(0))?,
+            0
+        );
+        let t = s.begin("elsewhere", "还可以用双目视差独立验证深度")?;
+        s.finish(t, "记录", "complete")?;
+        let mut b2 = simulated_trial(src, quote, crate::changes::current(&s.db)?);
+        b2["branch"] = json!({"sources":[{"id":src,"quote":quote},{"id":t,"quote":"双目视差独立验证深度"}],
+            "method":"双目视差","test":"比较深度估计","difference":"不调转速，使用两路视角的数据"});
+        b2["experiment"]["question"] = "双目视差的深度估计".into();
+        let key = stamp(&s.db, p)?;
+        assert!(publish(&mut s.db, p, &key, &b2)?);
+        assert!(!publish(&mut s.db, p, &key, &b2)?);
+        assert_eq!(
+            s.db.query_row("SELECT count(*) FROM experiments", [], |r| r
+                .get::<_, i64>(0))?,
+            1
+        );
+        Ok(())
+    }
     #[test]
     fn delivering_a_finding_ends_its_retry_even_after_restart() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let mut s = Store::open(tmp.path())?;
+        let seq = s.begin("start", "对比两组数据")?;
+        s.finish(seq, "准备中", "complete")?;
         authorize(&s.db, 0, true)?;
         let key = stamp(&s.db, 0)?;
-        let mut response =
-            json!({"next":1,"items":[{"title":"方案 A","text":"比对两组数据","urls":[]}]});
+        let mut response = json!({"next":1,"branch":branch(seq,"对比两组数据","测量","差异"),"items":[{"title":"方案 A","text":"比对两组数据","urls":[]}]});
         assert!(publish(&mut s.db, 0, &key, &response)?);
         drop(s);
         let mut s = Store::open(tmp.path())?;
@@ -446,8 +607,13 @@ mod tests {
         response["items"][0]["title"] = json!("改标题");
         assert!(!publish(&mut s.db, 0, &key, &response)?);
         assert!(pending(&s.db)?.is_empty());
-        assert_eq!(s.index()?.len(), 1);
-        assert_eq!(s.index()?[0]["continued"], false);
+        let discoveries = s
+            .index()?
+            .into_iter()
+            .filter(|v| v["assistant"] == true)
+            .collect::<Vec<_>>();
+        assert_eq!(discoveries.len(), 1);
+        assert_eq!(discoveries[0]["continued"], false);
         Ok(())
     }
     #[test]
@@ -499,7 +665,7 @@ mod tests {
         authorize(&s.db, p, true)?;
         assert_eq!(pending(&s.db)?, vec![p]);
         let key = stamp(&s.db, p)?;
-        let report = json!({"next":4102444800_i64,"items":[{"title":"note","text":"message","urls":["https://example.org"]}]});
+        let report = json!({"next":4102444800_i64,"branch":branch(seq,"original","check","sample"),"items":[{"title":"note","text":"message","urls":["https://example.org"]}]});
         assert!(publish(&mut s.db, p, &key, &report)?);
         assert!(pending(&s.db)?.is_empty());
         drop(s);

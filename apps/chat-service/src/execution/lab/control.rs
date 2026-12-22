@@ -43,6 +43,38 @@ fn allow_background(db: &Connection, project: i64, snapshot: &Value, enabled: bo
     Ok(())
 }
 
+fn set_workers(db: &Connection, project: i64, v: &Value, enable: bool) -> Result<()> {
+    let before = grant(db, project)?;
+    ensure!(
+        before["enabled"] == true && v["grant"] == before["revision"],
+        "stale"
+    );
+    db.execute("DELETE FROM lab_pool WHERE project=?", [project])?;
+    if enable {
+        ensure!(
+            v["pool_revision"] == before["pool_revision"]
+                && v["scope_revision"] == before["scope_revision"],
+            "stale"
+        );
+        ensure!(
+            db.execute(
+                "INSERT INTO lab_pool SELECT ?,ticket FROM automatic_workers",
+                [project]
+            )? > 0,
+            "stale"
+        );
+    }
+    db.execute(
+        "UPDATE lab_access SET revision=revision+1 WHERE project=?",
+        [project],
+    )?;
+    db.execute(
+        "UPDATE follows SET revision=revision+1 WHERE project=?",
+        [project],
+    )?;
+    Ok(())
+}
+
 fn grant(db: &Connection, project: i64) -> Result<Value> {
     let (enabled, rev) = db
         .query_row(
@@ -68,18 +100,46 @@ fn grant(db: &Connection, project: i64) -> Result<Value> {
     } else {
         ""
     };
+    let mut q = db.prepare_cached(
+        "SELECT w.ticket,coalesce(n.label,w.device),p.ticket IS NOT NULL
+        FROM automatic_workers w LEFT JOIN enrolled n ON n.id=w.device
+        LEFT JOIN lab_pool p ON p.ticket=w.ticket AND p.project=? ORDER BY w.ticket",
+    )?;
+    let seats = q
+        .query_map([project], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let linked = seats.iter().any(|s| s.2);
+    let labels = seats
+        .iter()
+        .filter(|s| !linked || s.2)
+        .map(|s| s.1.clone())
+        .collect::<Vec<_>>();
     Ok(
         json!({"enabled":enabled && scope.is_some(),"revision":rev,"scope_revision":scope,
+              "workers":labels,"pool":linked,"pool_revision":key(&serde_json::to_string(&seats)?),
               "why":why,"eligible":why.is_empty()}),
     )
 }
 
-fn source_ok(db: &Connection, exp: i64) -> Result<bool> {
+pub(super) fn source_ok(db: &Connection, exp: i64) -> Result<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM experiments e WHERE e.id=? AND NOT EXISTS(
             SELECT 1 FROM lab_sources s WHERE s.experiment=e.id AND NOT EXISTS(
                SELECT 1 FROM history_turns h JOIN rooms r ON r.id=h.room WHERE h.seq=s.turn
-               AND h.project=e.project AND h.state='complete' AND NOT h.stale AND r.folder='inbox'))
+               AND h.state='complete' AND NOT h.stale AND r.folder='inbox'
+               AND (h.project=e.project OR EXISTS(
+                SELECT 1 FROM research_inputs a WHERE a.experiment=e.id AND a.turn=s.turn)
+               OR EXISTS(
+                SELECT 1 FROM work_probes p JOIN work_visible w ON w.id=p.item
+                WHERE p.experiment=e.id AND w.project=e.project AND w.room=h.room
+                AND (w.source=h.seq OR EXISTS(SELECT 1 FROM follows WHERE project=h.project AND allowed))))
+               AND (e.turn>0 OR NOT EXISTS(SELECT 1 FROM local_context WHERE room=h.room))))
            AND (e.turn=0 OR EXISTS(
           SELECT 1 FROM turns t JOIN rooms r ON t.room=r.id AND t.seq=e.turn
           WHERE t.state='complete' AND r.folder='inbox' AND r.project=e.project)))",
@@ -372,6 +432,10 @@ fn request(db: &Connection, project: i64, paired: bool, v: &Value) -> Result<Val
     }
     let mut data = match action {
         "list" => list(&tx, project, v)?,
+        "pool" | "host" => {
+            set_workers(&tx, project, v, action == "pool")?;
+            list(&tx, project, v)?
+        }
         "on" | "off" => {
             allow_background(&tx, project, v, action == "on")?;
             list(&tx, project, v)?
@@ -422,7 +486,16 @@ pub(super) fn completed(
     background: bool,
     outcome: &str,
 ) -> Result<bool> {
-    if background && outcome != "target" {
+    // A watched experiment returns to its existing item, including when
+    // it disproves a hypothesis. Only the follow-up can decide to notify.
+    if background
+        && (outcome != "target"
+            || db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM work_probes WHERE experiment=?)",
+                [exp],
+                |r| r.get::<_, bool>(0),
+            )?)
+    {
         return Ok(false);
     }
     let reason = match outcome {
@@ -455,9 +528,15 @@ pub(super) fn completed(
     };
     let conclusion = if outcome == "target" {
         "仅代表本次程序记录的结果。"
+    } else if plan["target"]
+        .as_f64()
+        .is_some_and(|n| crate::measurement::close_to_limit(best, n))
+    {
+        "摘要显示的是近似值。按原始记录仍未达到目标。"
     } else {
         "本次没有确认达到目标。"
     };
+    let best = crate::measurement::summary(best);
     let body = if let Some(b) = plan.get("bench") {
         let note = match b["tool"].as_str() {
             Some("serial") => "已取得串口读数",
@@ -482,5 +561,18 @@ pub(super) fn completed(
     {
         return discovery::results::publish(db, room, &key, &body);
     }
-    Ok(discovery::deliver(db, project, &key, "实验结果", &body)?.is_some())
+    let Some(room) = discovery::deliver(db, project, &key, "实验结果", &body)? else {
+        return Ok(false);
+    };
+    if let Some(path) = db
+        .query_row(
+            "SELECT id FROM research_paths WHERE experiment=?",
+            [exp],
+            |r| r.get(0),
+        )
+        .optional()?
+    {
+        discovery::branches::connect(db, path, room)?;
+    }
+    Ok(true)
 }

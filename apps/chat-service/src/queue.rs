@@ -41,6 +41,7 @@ pub(super) fn check(db: &Connection, room: i64, token: &str) -> Result<()> {
 fn inspect(store: &Store, room: i64, v: &Value) -> Result<Value> {
     let db = &store.db;
     let mut returned = 0;
+    let mut released = 0;
     let op = v["op"].as_str().context("operation")?;
     let pos = v["position"]
         .as_i64()
@@ -71,6 +72,11 @@ fn inspect(store: &Store, room: i64, v: &Value) -> Result<Value> {
                 params![text, room, id],
             )?;
         } else {
+            released = tx.query_row(
+                "SELECT count(*) FROM reply_files WHERE message=?",
+                [id],
+                |r| r.get::<_, i64>(0),
+            )?;
             // A restored queue keeps its files, but deliberately loses all
             // device identities. Reclaim only unowned drafts before dequeue.
             returned = tx.execute(
@@ -86,7 +92,7 @@ fn inspect(store: &Store, room: i64, v: &Value) -> Result<Value> {
     let count = tx.query_row("SELECT count(*) FROM waiting WHERE room=?", [room], |r| {
         r.get::<_, i64>(0)
     })?;
-    let mut item = json!({"event":"queue_item","room":room,"count":count,"stamp":stamp(&tx,room)?,"action":op,"returned":returned});
+    let mut item = json!({"event":"queue_item","room":room,"count":count,"stamp":stamp(&tx,room)?,"action":op,"returned":returned,"released":released});
     if count > 0 {
         let position = pos.min(count - 1);
         let (id, body) = tx.query_row(
@@ -98,6 +104,13 @@ fn inspect(store: &Store, room: i64, v: &Value) -> Result<Value> {
         item["position"] = json!(position);
         item["message"] = json!(id);
         item["text"] = json!(body);
+        let (files, first) = tx.query_row(
+            "SELECT count(*), substr(min(a.name),1,80) FROM reply_files f JOIN assets a ON a.id=f.asset
+            WHERE f.message=? AND a.room=? AND a.turn IS NULL", [id, room],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
+        )?;
+        item["attachments"] = json!(files);
+        item["first_file"] = json!(first);
         item["target"] = json!(target.map(|t| t.caption()).unwrap_or_default());
     }
     tx.commit()?;
@@ -140,8 +153,13 @@ mod tests {
           INSERT INTO reply_files VALUES(1,1),(2,1),(3,2)",
         )?;
         let cancel = json!({"op":"queue_cancel","position":0,"message":1,"stamp":stamp(db,1)?});
+        let page = inspect(&store, 1, &json!({"op":"queue_view","position":0}))?;
+        assert_eq!(page["attachments"], 2);
+        assert_eq!(page["first_file"], "old");
         let reply = inspect(&store, 1, &cancel)?;
         assert_eq!(reply["returned"], 1);
+        assert_eq!(reply["released"], 2);
+        assert_eq!(reply["attachments"], 1);
         assert_eq!(reply["text"], "keep");
         assert!(inspect(&store, 1, &cancel).is_err());
         assert_eq!(

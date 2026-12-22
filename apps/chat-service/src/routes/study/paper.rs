@@ -4,60 +4,47 @@ use std::fmt::Write;
 
 pub(super) struct Edition {
     pub html: String,
+    pub links: usize,
     pub visible: String,
     pub count: usize,
     pub pages: HashMap<Anchor, (i64, i64)>,
+    guides: HashMap<Anchor, Guide>,
+}
+
+struct Guide {
+    page: usize,
+    formula: String,
+    condition: String,
+}
+
+impl Edition {
+    pub fn guide_page(&self, anchor: Anchor, question: &Value) -> Option<usize> {
+        let guide = self.guides.get(&anchor)?;
+        // Case and signs can change a formula. Never grade on a topic,
+        // keyword or an explanation that happens to be next to the answer.
+        let matches = |field: &str, printed: &str| {
+            question[field][0]
+                .as_str()
+                .is_some_and(|v| v.trim() == printed.trim())
+        };
+        (matches("formula", &guide.formula) && matches("condition", &guide.condition))
+            .then_some(guide.page)
+    }
 }
 
 #[derive(Default)]
 struct Sheet {
     title: String,
     source: String,
+    topic: Option<String>,
     lines: Vec<String>,
     index: String,
     anchors: Vec<Anchor>,
 }
 const ROWS: usize = 31;
-const INDEX: usize = 22;
+pub(super) const INDEX: usize = 22;
 
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
-fn clip(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        s.into()
-    } else {
-        format!("{}…", s.chars().take(n - 1).collect::<String>())
-    }
-}
-
-fn wrap_at(chars: &[char]) -> usize {
-    let mut cells = 0;
-    let mut boundary = 0;
-    for (i, &c) in chars.iter().enumerate() {
-        cells += match c {
-            'i' | 'l' | ' ' | '.' | ',' => 4,
-            'm' | 'w' | 'M' | 'W' | '@' => 10,
-            'A'..='Z' => 8,
-            _ if c.is_ascii() => 6,
-            _ => 10,
-        };
-        if cells > 368 {
-            return if c.is_ascii_alphanumeric() && boundary > i / 2 {
-                boundary
-            } else {
-                i
-            };
-        }
-        if c.is_whitespace() || c == '-' || !c.is_ascii() {
-            boundary = i + 1;
-        }
-    }
-    chars.len()
-}
+use crate::print::{clip, escape, wrap_at};
 
 struct Layout {
     guided: bool,
@@ -65,6 +52,7 @@ struct Layout {
     sheets: Vec<Sheet>,
     current: Sheet,
     serial: usize,
+    guides: HashMap<Anchor, Guide>,
 }
 
 impl Layout {
@@ -195,7 +183,11 @@ impl Layout {
                 page = p.page;
             }
             if let Some(n) = note {
+                // A long derivation may span pages. The index opens the start
+                // of the section. Grading still requires both facts on one page.
+                self.current.topic = Some(clip(text(n, "topic", 56)?, 34));
                 self.paragraph("key", "助手导读 · 请核对原式和条件", None)?;
+                let mut start = 0;
                 for (k, tag) in [
                     ("topic", "要点"),
                     ("keys", "查找"),
@@ -203,11 +195,25 @@ impl Layout {
                     ("condition", "适用"),
                     ("explain", "理解"),
                 ] {
+                    if k == "formula" {
+                        start =
+                            self.sheets.len() + 1 + usize::from(self.current.lines.len() >= ROWS);
+                    }
                     self.paragraph(
                         "hint",
                         &format!("{tag}　{}", n[k].as_str().context("note")?),
                         None,
                     )?;
+                    if k == "condition" && start == self.sheets.len() + 1 {
+                        self.guides.insert(
+                            (s.asset, p.part),
+                            Guide {
+                                page: start,
+                                formula: n["formula"].as_str().context("formula")?.into(),
+                                condition: n[k].as_str().context("condition")?.into(),
+                            },
+                        );
+                    }
                 }
                 self.paragraph("key", "材料转录", None)?;
             }
@@ -219,11 +225,35 @@ impl Layout {
     }
 }
 
+// Keep section numbers in reading order (2 before 10, 2.3 before 2.11).
+// A topic can contain several runs or numbers longer than any integer type.
+fn topic_order(label: &str) -> Vec<u8> {
+    let mut key = Vec::new();
+    for part in label
+        .as_bytes()
+        .chunk_by(|a, b| a.is_ascii_digit() == b.is_ascii_digit())
+    {
+        if part[0].is_ascii_digit() {
+            let first = part
+                .iter()
+                .position(|b| *b != b'0')
+                .unwrap_or(part.len() - 1);
+            key.push(b'0');
+            key.extend((part.len() - first).to_be_bytes());
+            key.extend(&part[first..]);
+        } else {
+            key.extend(part);
+        }
+    }
+    key
+}
+
 pub(super) fn render(
     goal: &str,
     feedback: &str,
     materials: &[Source],
     guided: bool,
+    topic_limit: usize,
 ) -> Result<Edition> {
     let version = if guided {
         "B  导读版"
@@ -236,6 +266,7 @@ pub(super) fn render(
         sheets: vec![],
         current: Sheet::default(),
         serial: 1,
+        guides: HashMap::new(),
     };
     plan.page("本册范围", version, "材料、版本和个人反馈");
     plan.paragraph("key", goal, None)?;
@@ -277,7 +308,23 @@ pub(super) fn render(
         plan.add(s)?;
     }
     let mut pages: HashMap<Anchor, (i64, i64)> = HashMap::new();
-    let index_len = plan.sheets.len().div_ceil(INDEX);
+    let primary = plan.sheets.len().div_ceil(INDEX);
+    let mut topics = vec![];
+    if topic_limit > 0 {
+        for (i, sheet) in plan.sheets.iter().enumerate() {
+            if let Some(title) = &sheet.topic {
+                topics.push((title.clone(), i + 1));
+            }
+        }
+        ensure!(
+            !topics.is_empty()
+                && topics.len() == note_count(materials)
+                && topics.len().div_ceil(INDEX) <= topic_limit,
+            "fit approved topic index"
+        );
+    }
+    topics.sort_by_cached_key(|(label, _)| topic_order(label));
+    let index_len = primary + topics.len().div_ceil(INDEX);
     let count = plan.sheets.len() + index_len;
     let mut out = String::from(
         "<!doctype html><html lang=zh-CN><meta charset=utf-8><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><title>",
@@ -297,8 +344,12 @@ pub(super) fn render(
         heading(
             &mut out,
             current,
-            &format!("目录  {current} / {index_len}"),
-            "按右侧页码翻本册  ·  页眉标注原材料位置",
+            &format!("目录  {current} / {primary}"),
+            &if topics.is_empty() {
+                "按右侧页码翻本册  ·  页眉标注原材料位置".to_owned()
+            } else {
+                format!("题型索引见第 {} 页  ·  正文保留原顺序", primary + 1)
+            },
         );
         for (offset, sheet) in chunk.iter().enumerate() {
             let page = index_len + i * INDEX + offset + 1;
@@ -311,22 +362,128 @@ pub(super) fn render(
         }
         footer(&mut out, current);
     }
-    for (i, sheet) in plan.sheets.into_iter().enumerate() {
+    for (i, chunk) in topics.chunks(INDEX).enumerate() {
+        let current = primary + i + 1;
+        heading(
+            &mut out,
+            current,
+            &format!("题型索引  {} / {}", i + 1, index_len - primary),
+            "从题型查找公式、条件和出处",
+        );
+        for (label, offset) in chunk {
+            let page = index_len + offset;
+            write!(
+                out,
+                "<a class=\"entry\" href=\"#p{page}\"><b>{}</b><span>{page}</span></a>",
+                escape(label)
+            )
+            .unwrap();
+        }
+        footer(&mut out, current);
+    }
+    for (i, sheet) in plan.sheets.iter().enumerate() {
         let page = index_len + i + 1;
         heading(&mut out, page, &sheet.title, &sheet.source);
-        for line in sheet.lines {
-            out += &line;
+        for line in &sheet.lines {
+            out += line;
         }
-        for a in sheet.anchors {
+        for &a in &sheet.anchors {
             pages.entry(a).or_insert((page as i64, page as i64)).1 = page as i64;
         }
         footer(&mut out, page);
     }
     out += "</body></html>";
+    let links = verify_links(&out, &plan.sheets, primary, index_len)?;
+    for guide in plan.guides.values_mut() {
+        guide.page += index_len;
+    }
     Ok(Edition {
         html: out,
+        links,
         visible: plan.visible,
         count,
         pages,
+        guides: plan.guides,
     })
+}
+
+pub(super) fn note_count(materials: &[Source]) -> usize {
+    materials
+        .iter()
+        .flat_map(|source| &source.passages)
+        .filter(|p| p.note.is_some())
+        .count()
+}
+
+// Inspect the finished HTML, including the printed number, independently of
+// the loop that chose each href. Text fields are escaped before insertion.
+fn verify_links(html: &str, sheets: &[Sheet], primary: usize, start: usize) -> Result<usize> {
+    let total = sheets.len() + start;
+    let mut seen = HashSet::new();
+    let mut count = 0;
+    for (i, section) in html.split("<section id=\"p").skip(1).enumerate() {
+        let n = i + 1;
+        ensure!(
+            section.starts_with(&format!("{n}\">"))
+                && section.contains(&format!("<span>{n} / {total}</span></footer>")),
+            "incorrect folio"
+        );
+        count += 1;
+        if n > start {
+            ensure!(
+                section.contains(&format!(
+                    "<h1>{}</h1>",
+                    escape(&sheets.get(n - start - 1).context("excess page")?.title)
+                )),
+                "incorrect page heading"
+            );
+            continue;
+        }
+        let topic = n > primary;
+        for link in section.split("<a class=\"entry\" href=\"#p").skip(1) {
+            let (raw, text) = link.split_once("\"><b>").context("index link")?;
+            let dst: usize = raw.parse()?;
+            ensure!(
+                dst > start && dst <= total && seen.insert((topic, dst)),
+                "incorrect index target"
+            );
+            let sheet = &sheets[dst - start - 1];
+            let label = if topic {
+                sheet.topic.as_ref().context("missing topic")?
+            } else {
+                &sheet.index
+            };
+            ensure!(
+                text.starts_with(&format!("{}</b><span>{dst}</span></a>", escape(label))),
+                "index does not match page"
+            );
+        }
+    }
+    let expected = sheets.len()
+        + if start > primary {
+            sheets.iter().filter(|s| s.topic.is_some()).count()
+        } else {
+            0
+        };
+    ensure!(count == total && seen.len() == expected, "incomplete index");
+    Ok(expected)
+}
+
+#[test]
+fn a_broken_link_or_wrong_printed_number_does_not_pass_inspection() {
+    let sheets = [Sheet {
+        title: "章节".into(),
+        index: "原材料".into(),
+        ..Default::default()
+    }];
+    let html = r##"<section id="p1"><a class="entry" href="#p2"><b>原材料</b><span>2</span></a><footer><span>1 / 2</span></footer></section><section id="p2"><h1>章节</h1><footer><span>2 / 2</span></footer></section>"##;
+    assert_eq!(verify_links(html, &sheets, 1, 1).unwrap(), 1);
+    for (old, new) in [
+        ("#p2", "#p1"),
+        ("原材料", "别的章节"),
+        (">2<", ">3<"),
+        ("2 / 2", "1 / 2"),
+    ] {
+        assert!(verify_links(&html.replace(old, new), &sheets, 1, 1).is_err());
+    }
 }

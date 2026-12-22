@@ -4,6 +4,8 @@ use crate::Chat;
 use slint::ComponentHandle;
 
 pub fn run() -> Result<(), slint::PlatformError> {
+    #[cfg(pa_linux_face)]
+    super::fonts::prepare()?;
     let ui = super::open()?;
     let _timer = crate::install_chat(&ui);
     let result = ui.run();

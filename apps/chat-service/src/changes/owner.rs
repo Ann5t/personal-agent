@@ -78,6 +78,31 @@ fn entry(db: &Connection, room: i64, after: i64, skip: i64) -> Result<Value> {
         info["hidden"] = json!(true);
         return Ok(info);
     }
+    if kind == "supply" {
+        info["reason"] = json!("加工条件有变。请在「路线与查证」核对清单，再决定是否继续。");
+        info["excerpt"] = json!(
+            db.query_row(
+                "SELECT step FROM build_visible WHERE note=? AND project=?",
+                [reference, project],
+                |r| r.get::<_, String>(0)
+            )
+            .optional()?
+        );
+        return Ok(info);
+    }
+    if kind == "method_error" {
+        info["reason"] = json!("这一步引用的旧结论有了更正。请先核对影响。");
+        info["excerpt"] = json!(
+            db.query_row(
+                "SELECT substr(i.detail,1,500) FROM method_impact i
+            JOIN history_turns h ON h.seq=i.turn AND h.origin=? AND NOT h.stale WHERE i.id=?",
+                [project, reference],
+                |r| r.get::<_, String>(0)
+            )
+            .optional()?
+        );
+        return Ok(info);
+    }
     if kind == "preference" {
         info["excerpt"]=json!(db.query_row(
             "SELECT substr(p.body,1,320) FROM route_preferences p JOIN history_turns h ON h.seq=p.turn

@@ -53,6 +53,7 @@ pub(super) fn finish(s: &State, out: &mut Value) {
             }
             trial["expectedPage"] = q["page"].clone();
             trial["through"] = q["until"].clone();
+            trial["guidePage"] = q["guidePage"].clone();
         }
         trials.push(trial);
     }

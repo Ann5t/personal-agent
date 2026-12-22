@@ -48,6 +48,12 @@ public final class ChatActivity extends Reader {
     private native void typeText(String text);
     private native boolean composeDraft(String text,boolean commit,boolean continuing);
     private BaseInputConnection currentInput;
+    private long createdInput, firstValidInput;
+    private void restartEditor(View view,InputMethodManager ime){
+        currentInput=null;
+        firstValidInput=createdInput+1;
+        ime.restartInput(view);
+    }
     // Some keyboards finish a word only after the IME is hidden. Let Slint
     // receive the last visible word before it handles Send or changes focus.
     private void finishWord(boolean restart){
@@ -58,8 +64,7 @@ public final class ChatActivity extends Reader {
             View view=getCurrentFocus();
             if(view!=null){
                 // Ignore delayed commits for the word we just finalized.
-                currentInput=null;
-                getSystemService(InputMethodManager.class).restartInput(view);
+                restartEditor(view,getSystemService(InputMethodManager.class));
             }
         }
     }
@@ -151,7 +156,7 @@ public final class ChatActivity extends Reader {
     private void showEditor(View view,InputMethodManager ime,int next){
         if(next!=keyboard){
             keyboard=next;
-            ime.restartInput(view);
+            restartEditor(view,ime);
         }
         ime.showSoftInput(view,InputMethodManager.SHOW_IMPLICIT);
     }
@@ -249,9 +254,25 @@ public final class ChatActivity extends Reader {
         info.imeOptions=EditorInfo.IME_FLAG_NO_EXTRACT_UI | (keyboard==ADDRESS ? EditorInfo.IME_ACTION_NEXT
             : (keyboard==CODE || keyboard==LOCATION) ? EditorInfo.IME_ACTION_DONE : EditorInfo.IME_ACTION_NONE);
         if(keyboard==CODE)info.imeOptions|=EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
-        finishWord(false);
-        currentInput=new BaseInputConnection(view,true){
-            private boolean previewing;
+        // A keyboard switch can create a spare connection *after* the one
+        // Android actually serves. Creation alone must not steal input.
+        final long order=++createdInput;
+        return new BaseInputConnection(view,true){
+            private boolean previewing,closed;
+            private boolean activate(){
+                if(closed || order<firstValidInput)return false;
+                if(this!=currentInput){
+                    finishWord(false);
+                    firstValidInput=order;
+                    currentInput=this;
+                }
+                return true;
+            }
+            @Override public void closeConnection(){
+                super.closeConnection();
+                closed=true;
+                if(this==currentInput)currentInput=null;
+            }
             private void preview(){
                 String word=getEditable().toString();
                 previewing=keyboard==1 && composeDraft(word,false,previewing) && !word.isEmpty();
@@ -267,16 +288,16 @@ public final class ChatActivity extends Reader {
                 view.invalidate();
             }
             @Override public boolean setComposingText(CharSequence text,int cursor){
-                if(this!=currentInput || !super.setComposingText(text,cursor))return false;
+                if(!activate() || !super.setComposingText(text,cursor))return false;
                 preview();
                 return true;
             }
             @Override public boolean performContextMenuAction(int id){
-                if(id==android.R.id.paste || id==android.R.id.pasteAsPlainText)return pasteText();
+                if(id==android.R.id.paste || id==android.R.id.pasteAsPlainText)return activate() && pasteText();
                 return super.performContextMenuAction(id);
             }
             @Override public boolean performEditorAction(int action){
-                if(this!=currentInput)return false;
+                if(!activate())return false;
                 finishComposingText();
                 if(keyboard==ADDRESS && action==EditorInfo.IME_ACTION_NEXT){
                     typeText("\n");
@@ -291,7 +312,7 @@ public final class ChatActivity extends Reader {
                 return super.performEditorAction(action);
             }
             @Override public boolean commitText(CharSequence text,int cursor){
-                if(this!=currentInput)return false;
+                if(!activate())return false;
                 commit(text.toString());
                 return true;
             }
@@ -301,7 +322,7 @@ public final class ChatActivity extends Reader {
                 return true;
             }
             @Override public boolean deleteSurroundingText(int before,int after){
-                if(this!=currentInput)return false;
+                if(!activate())return false;
                 if(getEditable().length()!=0){
                     boolean result=super.deleteSurroundingText(before,after);
                     preview();
@@ -311,7 +332,6 @@ public final class ChatActivity extends Reader {
                 return after==0;
             }
         };
-        return currentInput;
     }
 
     private native long action();

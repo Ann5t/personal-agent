@@ -230,6 +230,12 @@ pub fn call(db: &Connection, room: i64, turn: i64, v: &Value) -> Result<Value> {
         "closed"
     );
     let action = text(v, "action", 10)?;
+    if matches!(action, "read" | "use" | "skip" | "effect")
+        && let Some(result) = sharing::borrowed(&tx, room, turn, v)?
+    {
+        tx.commit()?;
+        return Ok(result);
+    }
     let cursor = v["cursor"].as_i64().filter(|i| *i > 0).unwrap_or(i64::MAX);
     let result = match action {
         "offer" => {

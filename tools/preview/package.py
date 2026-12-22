@@ -27,7 +27,7 @@ INSTRUCTIONS = {
 预览版各自安装。请打开带本版版本号的快捷方式。用本包卸载时加 -Uninstall。
 """,
     "linux": """在终端运行 sh install-chat.sh，在应用菜单打开 Personal Agent 预览。
-预览版各自安装。卸载本版时加 --uninstall。
+预览版各自安装。客户端内含中文字体，无需另外安装。卸载本版时加 --uninstall。
 """,
     "server": """需要 Linux x64、glibc 2.34+、Python 3.11+ 和支持工具隔离的 Codex CLI。
 已验证 Linux CLI 0.179.0 的隔离能力。若提示无法隔离，请更新 CLI 和配套工具后重启服务。
@@ -63,12 +63,21 @@ def payload(platform, files):
     return {**files, "README.txt": instructions.encode("utf8")}
 
 
+def check_build_paths(data, name):
+    # Stripped Rust panic locations can still contain the builder's home directory.
+    for prefix in (":\\Users\\", "/Users/", "/home/"):
+        if prefix.encode() in data or prefix.encode("utf-16le") in data:
+            raise ValueError(f"{name} contains a build user path. Rebuild with --remap-path-prefix.")
+
+
 def content(path):
     if isinstance(path, bytes):
         return path
     if path.is_symlink() or not path.is_file() or not path.stat().st_size:
         raise ValueError("Invalid input " + str(path))
     data = path.read_bytes()
+    if path.suffix.lower() == ".exe" or path.name in ("personal-agent-slint", "agent-chat-service"):
+        check_build_paths(data, path.name)
     if path.suffix in (".py", ".sh", ".ps1"):
         data = data.replace(b"\r\n", b"\n")
     return data
@@ -101,6 +110,8 @@ def stage(folder, args):
         font = source.read("NotoSansSC.ttf")
         if hashlib.sha256(font).hexdigest() != FONT_HASH:
             raise ValueError("Wrong server font")
+        if (args.linux / "personal-agent-slint").read_bytes().count(font) != 1:
+            raise ValueError("Build the Linux client with READING_FONT set to the pinned NotoSansSC.ttf")
         helpers["NotoSansSC.ttf"] = font
         helpers["OFL.txt"] = TOOLS / "notices/preview/OFL.txt"
     tar(release / (stem + "server-linux-x64.tar.gz"), "server", {
@@ -119,7 +130,9 @@ def stage(folder, args):
         if app.testzip() or any(app.read("assets/" + name) != content(path) for name, path in notices.items()):
             raise ValueError("Stale Android resources")
         for arch in ("arm64-v8a", "x86_64"):
-            if app.read(f"lib/{arch}/libreading.so").count(font) != 1:
+            native = app.read(f"lib/{arch}/libreading.so")
+            check_build_paths(native, arch + "/libreading.so")
+            if native.count(font) != 1:
                 raise ValueError(f"Expected exactly one CJK font in {arch}")
     for path, name in ((args.apk, "android.apk"), (args.dependencies, "client-dependencies.zip")):
         shutil.copyfile(path, release / (stem + name))

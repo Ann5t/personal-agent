@@ -90,6 +90,7 @@ pub(super) fn inbox(db: &Connection, project: i64) -> Result<Vec<Value>> {
         JOIN follows f ON f.project=d.project AND f.allowed=1
         LEFT JOIN news_state n ON n.room=d.room LEFT JOIN finding_feedback v ON v.room=d.room
         WHERE d.project=? AND r.folder!='trash' AND t.state='complete'
+        AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=d.initial)
         AND NOT EXISTS(SELECT 1 FROM source_news s WHERE s.room=d.room AND s.retired=1)
         ORDER BY d.initial DESC",
     )?;
@@ -108,13 +109,15 @@ mod tests {
     fn reaction_clears_only_the_finding_and_does_not_force_an_extra_search() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let mut s = Store::open(tmp.path())?;
+        let source = s.begin("other", "时间有变化")?;
+        s.finish(source, "核对", "complete")?;
         authorize(&s.db, 0, true)?;
         let stamp = stamp(&s.db, 0)?;
         publish(
             &mut s.db,
             0,
             &stamp,
-            &json!({"items":[{"title":"改期","text":"改在下周","urls":[]}],"next":4102444800_i64}),
+            &json!({"branch":{"sources":[{"id":source,"quote":"时间有变化"}]},"items":[{"title":"改期","text":"改在下周","urls":[]}],"next":4102444800_i64}),
         )?;
         let room =
             s.db.query_row("SELECT room FROM discoveries", [], |r| r.get::<_, i64>(0))?;
@@ -207,8 +210,8 @@ mod tests {
         let mut s = Store::open(tmp.path())?;
         authorize(&s.db, 0, true)?;
         let before = stamp(&s.db, 0)?;
-        let report = json!({"items":[{"title":"下雨","text":"活动移入室内","urls":[]}],"next":4102444800_i64});
         let seq = s.begin("t", "有新变化")?;
+        let report = json!({"branch":{"sources":[{"id":seq,"quote":"有新变化"}]},"items":[{"title":"下雨","text":"活动移入室内","urls":[]}],"next":4102444800_i64});
         assert!(!publish(&mut s.db, 0, &before, &report)?);
         assert!(inbox(&s.db, 0)?.is_empty());
         s.finish(seq, "收到", "complete")?;

@@ -5,6 +5,7 @@ use super::{json_i32 as n, json_text as t};
 mod methods;
 mod records;
 mod study;
+mod supply;
 
 fn button(cmd: &str, label: &str, choice: i32) -> RouteLine {
     RouteLine {
@@ -35,12 +36,17 @@ fn note(v: &Value) -> RouteCard {
     }
     let d = &v["document"];
     let choice = n(&v["choice"]);
-    let mut lines = vec![
+    let mut lines = supply::lines(&v["build"]);
+    let changed = v["build"].is_object() && !matches!(t(&v["build"]["state"]), "planned" | "draft");
+    if changed {
+        lines.push(line("原方案 · 保留当时的判断", t(&d["judgement"])));
+    }
+    lines.extend([
         line("依据", t(&d["facts"])),
         line("原理", t(&d["principle"])),
         line("仍是假设", t(&d["assumptions"])),
         line("比较方案", "这里只记录倾向，不会自动运行、购买或联系他人。"),
-    ];
+    ]);
     for (i, o) in d["options"].as_array().into_iter().flatten().enumerate() {
         let index = i as i32 + 1;
         let selected = index == choice;
@@ -66,7 +72,7 @@ fn note(v: &Value) -> RouteCard {
             t(&o["undo"])
         );
         lines.push(RouteLine {
-            choice: if v["late"] == true && !selected {
+            choice: if (changed || v["late"] == true) && !selected {
                 0
             } else {
                 index
@@ -82,7 +88,7 @@ fn note(v: &Value) -> RouteCard {
         ("relay", "请你转达", "复制转达内容"),
         ("inquiry", "询价草稿 · 未发送", "复制草稿"),
     ] {
-        let msg = t(&d[name]);
+        let msg = if changed { "" } else { t(&d[name]) };
         if !msg.is_empty() {
             lines.push(RouteLine {
                 copy: msg.into(),
@@ -95,6 +101,13 @@ fn note(v: &Value) -> RouteCard {
         id: n(&v["id"]),
         order: n(&v["order"]),
         version: n(&v["revision"]),
+        build_version: n(&v["build"]["revision"]),
+        open_label: if v["build"].is_object() {
+            "查看加工清单"
+        } else {
+            ""
+        }
+        .into(),
         header: format!(
             "比较记录 {} · {} · {}",
             n(&v["id"]),
@@ -107,7 +120,12 @@ fn note(v: &Value) -> RouteCard {
         )
         .into(),
         title: t(&d["goal"]).into(),
-        summary: t(&d["judgement"]).into(),
+        summary: if v["build"].is_object() {
+            t(&v["build"]["title"])
+        } else {
+            t(&d["judgement"])
+        }
+        .into(),
         lines: Rc::new(VecModel::from(lines)).into(),
         ..Default::default()
     }
@@ -178,7 +196,12 @@ fn query(v: &Value) -> RouteCard {
                 });
             }
         }
-    } else if matches!(state, "failed" | "withdrawn" | "unknown") {
+    } else if state == "withdrawn" {
+        lines.push(line(
+            "已撤回这次查询",
+            "原条件或权限发生了变化。先核对当前方案，需要时再发起查询。",
+        ));
+    } else if matches!(state, "failed" | "unknown") {
         lines.push(line("没有重试", "可检查网络或变动，回到对话重新提出查询。"));
     }
     let via = if v["origin"] == "watch" {
@@ -213,6 +236,8 @@ fn query(v: &Value) -> RouteCard {
 }
 
 pub fn clear(ui: &Chat) {
+    ui.set_affected_plans(Default::default());
+    ui.set_route_step("".into());
     ui.set_has_routes(false);
     ui.set_route_count(0);
     ui.set_watched_queries(Default::default());
@@ -226,11 +251,15 @@ pub fn update(ui: &Chat, v: &Value) {
         return;
     }
     let p = ui.get_route_page();
-    if p.opened && (v["active"] != p.room || v["project"] != p.project || info["recent"].is_null())
+    let related = supply::updates(ui, info);
+    if p.opened
+        && (v["active"] != p.room
+            || v["project"] != p.project
+            || (info["recent"].is_null() && !related))
     {
         ui.set_route_page(Default::default());
     }
-    ui.set_has_routes(n(&info["recent"]) > 0);
+    ui.set_has_routes(n(&info["recent"]) > 0 || related);
     ui.set_route_count(n(&info["pending"]));
     let rooms = info["watch"]
         .as_array()
@@ -409,6 +438,9 @@ pub fn install(ui: &Chat) {
             "open" | "newest" => request(&ui, json!({"action":"list"}), 0, 0),
             "reload" => request(&ui, json!({"action":"list"}), p.focus, p.cursor),
             "more" => request(&ui, json!({"action":"list"}), 0, p.next),
+            cmd if cmd.starts_with("supply-") && current() && p.selected.build_version>0 => {
+                request(&ui,json!({"action":"supply","id":p.selected.id,"revision":p.selected.build_version,"cmd":&cmd[7..]}),order,p.cursor);
+            }
             cmd if cmd.starts_with("method-") && current() && p.selected.method => {
                 request(
                     &ui,

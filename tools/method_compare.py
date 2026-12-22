@@ -69,17 +69,49 @@ def read_card(db, note, expected):
     return card, stamp, entry[5]
 
 
-def save(db, stamp, result, checksum):
+def replays(db, note, data):
+    """Bind only a reproduced failing input to its own decision.
+
+    Questions are compared locally. Never add former questions, feedback,
+    correct answers or failure identifiers to the material sent to a model.
+    """
+    inputs = list(db.execute("""SELECT revision,turn,prompt FROM method_replay_inputs
+                                WHERE note=? ORDER BY revision""", (note,)))
+    known = {exam.normalized(row[2]) for row in inputs}
+    matched = set()
+    for case in data["cases"]:
+        turn = case.get("recheck_turn")
+        if case["kind"] == "holdout":
+            if turn is not None or exam.normalized(case["question"]) in known:
+                raise ValueError("有过失败反馈的问题仅能作为回归题")
+            continue
+        # Do not erase signs, decimal points, case, or units when recognizing
+        # a replay. Collisions in the looser holdout test must not clear it.
+        eligible = [(rev, seq) for rev, seq, text in inputs
+                    if text.strip() == case["question"].strip()]
+        if turn is not None:
+            if type(turn) is not int or not any(seq == turn for _, seq in eligible):
+                raise ValueError("复测题目与原消息或当前可见范围不符")
+            eligible = [pair for pair in eligible if pair[1] == turn]
+        if len({seq for _, seq in eligible}) == 1:
+            matched.update(rev for rev, _ in eligible)
+    return sorted(matched)
+
+
+def save(db, stamp, result, checksum, data, matched):
     with db:
         db.execute("BEGIN IMMEDIATE")
         _, latest, _ = read_card(db, stamp["note"], stamp["fingerprint"])
-        if stamp != latest:
+        if stamp != latest or matched != replays(db, stamp["note"], data):
             raise ValueError("运行时方法、项目或决定已变化。记录仅留在本机，不登记")
-        db.execute("""INSERT INTO method_exams(
+        report = db.execute("""INSERT INTO method_exams(
             note,fingerprint,version,service,model,receipt,held,improved,errors,summary)
             VALUES(:note,:fingerprint,:version,:service,:model,:receipt,:held,:improved,:errors,:summary)""",
             dict(stamp, receipt=checksum, held=result["held"], improved=result["improved"],
                  errors=result["errors"], summary=json.dumps(result["arms"], ensure_ascii=False)))
+        if result["qualified"]:
+            db.executemany("INSERT INTO method_retests(exam,revision) VALUES(?,?)",
+                           ((report.lastrowid, revision) for revision in matched))
 
 
 def _name(value):
@@ -198,6 +230,7 @@ def compare(args):
                    for case in data["cases"] if case["kind"] == "holdout"):
                 raise ValueError("原对话的提问不能当作独立测试")
         exam.validate(data)
+        matched = replays(db, args.note, data) if register else []
         header = dict(format=FORMAT, time=int(time.time()), version=data["revision"],
                       set_digest=exam.digest(data), method_digest=exam.digest(data["method"]),
                       instruction_digest=exam.digest(exam.FORMAT), stamp=stamp,
@@ -223,7 +256,7 @@ def compare(args):
         if register:
             if any("usage_unknown" in r["errors"] for r in rows):
                 raise ValueError("缺少用量。保存原始结果，但不登记本次成绩")
-            save(db, stamp, result, checksum)
+            save(db, stamp, result, checksum, data, matched)
         for name, a in result["arms"].items():
             print(f'{name:<8} {a["passed"]}/{a["total"]}  {a["tokens"]} tokens  '
                   f'{a["elapsed_ms"]} ms  {a["misses"]}')

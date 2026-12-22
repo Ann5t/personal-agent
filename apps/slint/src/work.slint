@@ -60,18 +60,22 @@ export component FindingPanel inherits Rectangle {
                             label:"替我跟进，有结果告诉我";wide:true;selected:true;
                             go=>{root.choose("watch","");}
                         }
-                        if root.item.can-assign:Tool {wide:true;label:"现在交办";go=>{root.specify();}}
+                        if !root.item.manual && !root.item.normal && !root.item.stopping:Text {
+                            text:"只用余量核对获准范围内的新依据。已开启主动实验时，也可继续做离线对照。";
+                            font-size:13px;color:Ink.dim;wrap:word-wrap;
+                        }
+                        if root.item.can-assign:Tool {wide:true;label:"现在交办 · 用正常额度";go=>{root.specify();}}
                         if !root.item.manual && root.item.normal && !root.item.stopping && (!root.item.issued || root.item.allowed):Tool {
                             label:"交回空闲跟进，保留关注";wide:true;selected:true;go=>{root.choose("return","");}
                         }
                         if root.item.watching && !root.item.stopping:Tool {
-                            label:"取消跟进";wide:true;go=>{root.choose("unwatch","");}
+                            label:root.item.normal?"取消后续跟进":"不再跟进";wide:true;go=>{root.choose("unwatch","");}
                         }
                         if root.item.normal && root.item.watching:Text {
                             text:"取消跟进后，这次交办仍会继续。";color:Ink.dim;font-size:13px;wrap:word-wrap;
                         }
                         if root.item.active && !root.item.stopping:Tool {
-                            label:"停止任务";wide:true;go=>{root.choose("stop","");}
+                            label:root.item.watching?"停止这一步，保留关注":"停止这一步";wide:true;go=>{root.choose("stop","");}
                         }
                         if !root.item.manual && !root.item.allowed:Text {
                             text:root.item.normal && root.item.issued?"跟进范围已关闭，这一步已发出，仍按原交办等待结果。你可以停止这一步。":"跟进范围尚未开放。关注会保留，开放前不会自动调查。";
@@ -80,7 +84,7 @@ export component FindingPanel inherits Rectangle {
                     }
                     if root.entry:VerticalLayout {
                         spacing:10px;
-                        Text {text:root.item.manual?"只查最近一轮已完成的问答，结果放回这里。使用正常额度，不开启后台跟进。":"核对已有内容，找出依据、反例和缺口。完成后"+(root.item.watching?"仍只用余量跟进。":"就停。");
+                        Text {text:root.item.manual?"只查最近一轮已完成的问答，结果放回这里。使用正常额度，不开启后台跟进。":"用正常额度核对已有内容，找出依据、反例和缺口。完成后"+(root.item.watching?"仍只用余量跟进。":"就停。");
                             color:Ink.dim;font-size:14px;wrap:word-wrap;}
                         if root.too-long(scope.text):Text {text:"请把范围缩短到 240 个字以内。";color:Ink.warning;font-size:13px;}
                     }
