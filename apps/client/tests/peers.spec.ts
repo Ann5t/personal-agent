@@ -63,9 +63,17 @@ test('窄屏和缩放图片都能读取同一邀请，错误图片不会发起�
     let count = 0
     for (const width of [315, 220, 262, 280, 298, 320, 362]) {
       await qr.evaluate((el, width) => {
-        ;(el as SVGSVGElement).style.width = width + 'px'
+        // A device-status update resets the SVG's inline width. Keep the
+        // measured bounds fixed until Playwright finishes taking the screenshot.
+        const { style } = el as SVGSVGElement
+        style.minWidth = style.maxWidth = width + 'px'
       }, width)
-      await choose(await qr.screenshot())
+      const image = await qr.screenshot()
+      // PNG width and height may include one edge pixel at a fractional origin.
+      for (const offset of [16, 20]) {
+        expect([width, width + 1]).toContain(image.readUInt32BE(offset))
+      }
+      await choose(image)
       await expect(mobile.getByRole('alert')).toContainText('停止在核对前 ' + ++count)
       expect(match).toBe(true)
     }
