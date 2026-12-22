@@ -3,10 +3,10 @@
 <p align="center">自托管 AI 助手，电脑交办，手机接着做。</p>
 
 <p align="center">
-  <a href="https://github.com/Ann5t/personal-agent/releases"><b>下载已发布版本</b></a> · <a href="docs/独立服务端与直连.md">本版安装说明</a>
+  <a href="https://github.com/Ann5t/personal-agent/releases/download/v0.20.0-preview.1/personal-agent-0.20.0-preview.1-windows-x64-setup.exe"><b>Windows&nbsp;x64</b></a> · <a href="https://github.com/Ann5t/personal-agent/releases/download/v0.20.0-preview.1/personal-agent-0.20.0-preview.1-linux-x64.run"><b>Linux&nbsp;x64</b></a> · <a href="https://github.com/Ann5t/personal-agent/releases/download/v0.20.0-preview.1/personal-agent-0.20.0-preview.1-android-arm64.apk"><b>Android&nbsp;ARM64</b></a>
 </p>
 
-<p align="center">下文适用于 0.20.0-preview.1。<a href="docs/独立服务端与直连.md#预览版换版">换版前请另存重要内容</a>。</p>
+<p align="center"><a href="https://github.com/Ann5t/personal-agent/releases/tag/v0.20.0-preview.1">预览版 0.20.0-preview.1</a> · 先装电脑端。<a href="docs/独立服务端与直连.md#预览版换版">换版前请另存重要内容</a>。</p>
 
 [![电脑上整理的几何光学复习稿，手机补充考试限制后保留全文，另出一份双面 A4 摘录](docs/screens/preview/continuity.png)](docs/长期协作.md#另一段对话改了条件)
 
@@ -26,17 +26,18 @@
 
 需要可登录 Codex 的 ChatGPT 账号。只在保存工作区的电脑上设置一次，之后可以从手机连接。**预览版换版从空白开始**，旧版用户请先[另存内容并停止旧服务](docs/独立服务端与直连.md#预览版换版)。
 
-**Windows x64**　打开安装程序，选「在这台电脑开始」。无需先装 WSL，也不用给自己发连接码。
+**Windows x64 · 15.9 MB**　打开[安装程序](https://github.com/Ann5t/personal-agent/releases/download/v0.20.0-preview.1/personal-agent-0.20.0-preview.1-windows-x64-setup.exe)，选「在这台电脑开始」。无需先装 WSL，也不用给自己发连接码。
 
-**Linux x64**　在安装包所在的目录运行下面这行。用桌面选 `1`，只想给手机提供主服务选 `2`。通过 SSH 也能操作。
+**Linux x64 · 36.9 MB**　复制下面的命令下载并打开安装菜单。已下载 [安装包](https://github.com/Ann5t/personal-agent/releases/download/v0.20.0-preview.1/personal-agent-0.20.0-preview.1-linux-x64.run) 时只运行最后一行。用桌面选 `1`，只想给手机提供主服务选 `2`。通过 SSH 也能操作。
 
 ```sh
+curl -fLO https://github.com/Ann5t/personal-agent/releases/download/v0.20.0-preview.1/personal-agent-0.20.0-preview.1-linux-x64.run &&
 sh personal-agent-0.20.0-preview.1-linux-x64.run
 ```
 
 程序会检查本机代理和运行环境。可直接联网，也可选检测到的 Clash / Mihomo 端口。缺少 Codex CLI 或 Python 时，先显示大小，经你确认再补齐。两项都缺时约需另下 160 MB。可以先跳过登录，发消息前再登录 ChatGPT。
 
-**Android ARM64**　让电脑保持在线。在电脑「设置 → 连接聊天设备」里选择手机可达的地址，按提示生成二维码。手机打开应用扫码，核对地址后连接。相机不可用时可以手输连接码。锁屏提醒可能延迟。
+**Android ARM64 · 25.7 MB**　让电脑保持在线。在电脑「设置 → 连接聊天设备」里选择手机可达的地址，按提示生成二维码。手机打开应用扫码，核对地址后连接。相机不可用时可以手输连接码。锁屏提醒可能延迟。
 
 试着在电脑上新建项目，发一句「请帮我列一份复习提纲」。在手机上打开这个项目，能看到刚才的对话就连好了。
 
@@ -45,8 +46,9 @@ sh personal-agent-0.20.0-preview.1-linux-x64.run
 <details>
 <summary>已有主服务、更多安装包和旧版说明</summary>
 
-- 仅作客户端时，Windows 选 ZIP，Linux 在菜单里选 `3`。x86_64 的 Android 设备用通用包 `android.apk`。
-- [预览版 0.19.0-preview.1](https://github.com/Ann5t/personal-agent/releases/tag/v0.19.0-preview.1) 请使用 [0.19 同版手册](https://github.com/Ann5t/personal-agent/blob/v0.19.0-preview.1/docs/独立服务端与直连.md)。
+- [Windows 连接包](https://github.com/Ann5t/personal-agent/releases/download/v0.20.0-preview.1/personal-agent-0.20.0-preview.1-windows-x64.zip)只含客户端。Linux 在安装菜单选 `3`。
+- [Android 通用包](https://github.com/Ann5t/personal-agent/releases/download/v0.20.0-preview.1/personal-agent-0.20.0-preview.1-android.apk)支持 ARM64 和 x86_64，最低 Android 8。
+- [Linux x64 独立服务端](https://github.com/Ann5t/personal-agent/releases/download/v0.20.0-preview.1/personal-agent-0.20.0-preview.1-server-linux-x64.tar.gz)供无桌面的主机使用。解压后进入 `server` 目录运行 `sh pa-server.sh`。
 - [正式版 0.16.16](https://github.com/Ann5t/personal-agent/releases/tag/v0.16.16) 使用旧版界面和协议，保留[同版安装与使用手册](https://github.com/Ann5t/personal-agent/blob/v0.16.16/README.md)。
 
 </details>
