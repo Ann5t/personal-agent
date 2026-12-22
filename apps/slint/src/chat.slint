@@ -13,6 +13,8 @@ export {Notebook, MarginCard, Reply, Change}
 import {ScreenEdge} from "regions.slint";
 export {ScreenEdge}
 import {Preferences,Peer,ServerChoice} from "settings.slint";
+import {HostSetup,SetupPanel} from "setup.slint";
+export {HostSetup}
 export {Peer}
 import {DeviceChooser,Executor} from "compute.slint";
 export {Executor}
@@ -366,6 +368,8 @@ export component Chat inherits Window {
  in property <string> title-text:"新对话";
  in property<bool> reconnecting;
  in property<bool> draft-unsaved;
+ private property<bool> local-paused:HostSetup.local && HostSetup.paused && !root.connected && !root.pair-issue;
+ private property<bool> local-issue:HostSetup.local && (HostSetup.paused || HostSetup.startup-error) && !root.connected && !root.pair-issue;
  private property<bool> inline-status:root.touch-mode && root.reconnecting && !root.opening-reply && root.writable && root.draft=="";
  in property<bool> draft-composing;
  private property<bool> has-words: root.draft!="" || (root.draft-composing && root.editing-draft);
@@ -576,6 +580,7 @@ export component Chat inherits Window {
  }
  private property<bool> fresh:root.active==0 && root.messages.length==0 && !root.library && !root.busy && root.pending=="" && root.connected;
  public function back()->bool {
+    if HostSetup.opened {HostSetup.answer("0");return true;}
     if root.route-page.opened {route-pane.back();return true;}
     if Manuscript.opened {Manuscript.back();return true;}
     if root.origin-page.opened {origin-pane.back();return true;}
@@ -597,6 +602,7 @@ export component Chat inherits Window {
     if root.pairing {
         if root.connecting {return true;}
         if root.manual-pair && root.invited-host=="" {root.leave-manual();return true;}
+        if HostSetup.remote && !root.switching && root.invited-host=="" {HostSetup.remote=false;return true;}
         if root.switching {
             if root.choosing-server {root.finish-pairing();} else {root.begin-switch();}
             return true;
@@ -763,6 +769,7 @@ export component Chat inherits Window {
  private property<bool> request-input;
  private property<bool> choosing-method:!root.manual-pair && root.invited-host=="" && !root.blocked
     && (root.touch-mode ? root.supports-scan : root.supports-files);
+ private property<bool> local-start:HostSetup.available && !root.switching && !HostSetup.remote && root.choosing-method;
  public function enter-manual(focus:bool) {
     root.manual-pair=true;root.pair-error="";
     if focus {root.request-input=true;address-field.focus();}
@@ -1514,7 +1521,13 @@ export component Chat inherits Window {
       if root.unconfirmed:Tool {label:"已核对";muted:true;go=>{root.confirm-review();}}
       if !root.unconfirmed:Tool {label:"关闭提示";icon:@image-url("icons/close.svg");compact:true;go=>{root.receipt-note="";}}
     }
-    if root.draft-unsaved || root.can-guide || (root.status!="" && !root.inline-status):VerticalLayout {
+    if root.local-issue || (HostSetup.local && root.connected && root.ready && !root.busy && HostSetup.needs-login):HorizontalLayout {
+      padding-left:max(0px,root.dock-edge - root.edge - root.left-reserve);
+      padding-right:max(0px,root.dock-edge - root.edge - root.right-reserve);spacing:8px;
+      Text {text:root.local-paused?"本机主服务已暂停，草稿会保留。":root.local-issue?"本机主服务未能启动。请检查地址和运行组件。":"登录后就能发送消息。";vertical-alignment:center;wrap:word-wrap;color:Ink.dim;font-size:13px;horizontal-stretch:1;}
+      Tool {label:root.local-paused?"启动主服务":root.local-issue?"管理主服务":"登录 ChatGPT";selected:true;go=>{HostSetup.start(root.local-paused?"activate":root.local-issue?"settings":"signin");}}
+    }
+    if root.draft-unsaved || root.can-guide || (root.status!="" && !root.inline-status && !root.local-issue):VerticalLayout {
       padding-left:max(0px,root.dock-edge - root.edge - root.left-reserve);
       padding-right:max(0px,root.dock-edge - root.edge - root.right-reserve);
       padding-top:root.short-input ? 3px : 0px;
@@ -1534,7 +1547,7 @@ export component Chat inherits Window {
         }
         if root.can-guide:Tool {label:"停止";icon:@image-url("icons/stop.svg");enabled:root.stoppable;go=>{root.stop();}}
       }
-      if !(root.connected && root.busy && root.has-progress) && (!root.pair-issue || root.connected || root.draft-unsaved) && root.status!="" && !root.inline-status && !root.can-guide:Text {
+      if !root.local-issue && !(root.connected && root.busy && root.has-progress) && (!root.pair-issue || root.connected || root.draft-unsaved) && root.status!="" && !root.inline-status && !root.can-guide:Text {
         text:root.reconnecting && root.opening-reply ? (root.draft=="" ? "重连后将打开通知中的回复" : "重连后打开通知中的回复，草稿不会自动发送")
           : root.reconnecting && root.writable && root.draft!="" ? "重连中，草稿不会自动发送" : root.status;
         color:root.connected && root.busy ? Ink.dim : Ink.warning;wrap:word-wrap;
@@ -1935,19 +1948,29 @@ export component Chat inherits Window {
         Tool {label:"取消";muted:true;enabled:!root.connecting;go=>{root.finish-pairing();}}
     }
     if !root.switching && (root.pane-height>210px || root.blocked):Text {
-        text:root.blocked ? "这台设备已停用" : root.invited-host!="" ? "确认连接" : (root.manual-pair || fields.visible) ? "输入连接码" : "连接到服务端";color:Ink.text;font-size:21px;font-weight:600;
+        text:root.blocked ? "这台设备已停用" : root.invited-host!="" ? "确认连接" : (root.manual-pair || fields.visible) ? "输入连接码" : root.local-start ? "在哪里保存你的工作？" : "连接已有主服务";color:Ink.text;font-size:21px;font-weight:600;
     }
     if root.blocked:Text {
         text:"请在其他设备的设置中恢复这台设备。恢复后会自动重连。";
         font-size:14px;color:Ink.dim;wrap:word-wrap;
     }
     if root.blocked && root.current-server!="":Tool {label:"更换服务端";wide:true;go=>{root.begin-switch();}}
-    if root.choosing-method:VerticalLayout {
+    if root.local-start:VerticalLayout {
+        spacing:10px;
+        if root.pane-height>260px:Text {
+            text:"在这台电脑保存对话和资料。以后想在手机上接着用，也可以从这里邀请。";
+            wrap:word-wrap;color:Ink.dim;font-size:14px;
+        }
+        Tool {wide:true;primary:true;enabled:!root.connecting;label:root.connecting?"正在连接…":HostSetup.configured?"打开本机工作区":"在这台电脑开始";go=>{root.pair-error="";HostSetup.start("desktop");}}
+        Tool {wide:true;forward:true;enabled:!root.connecting;label:"连接已有主服务";go=>{root.pair-error="";HostSetup.remote=true;}}
+        if HostSetup.configured && root.pane-height>320px:Tool {wide:true;muted:true;label:"管理本机主服务";go=>{HostSetup.start("settings");}}
+    }
+    if root.choosing-method && !root.local-start:VerticalLayout {
         spacing:8px;
         if root.pane-height>248px:Text {
             text:root.touch-mode
-              ? "在服务端运行 pa pair，扫描终端里的二维码。"
-              : "在服务端运行 pa invite-file，打开生成的 .pa1 文件。";
+              ? "扫描主机管理菜单或已连接设备上的二维码。"
+              : "从主机的管理菜单或已连接设备上获取连接码，也可以直接打开邀请文件。";
             wrap:word-wrap;color:Ink.dim;font-size:14px;
         }
         if root.touch-mode && root.pane-height>368px && root.pair-error=="":Text {
@@ -1958,14 +1981,18 @@ export component Chat inherits Window {
             wide:true;primary:true;enabled:!root.connecting;label:"扫描二维码";
             icon:@image-url("icons/scan.svg");go=>{root.pair-error="";root.scan-invite();}
         }
+        if !root.touch-mode && HostSetup.available:Tool {
+            wide:true;primary:true;label:"输入连接码";enabled:!root.connecting;go=>{root.enter-manual(true);}
+        }
         if !root.touch-mode:Tool {
-            wide:true;primary:true;enabled:!root.connecting;icon:@image-url("icons/document.svg");label:"打开邀请文件";
+            wide:true;primary:!HostSetup.available;enabled:!root.connecting;icon:@image-url("icons/document.svg");label:"打开邀请文件";
             go=>{root.pair-error="";root.import-invite();}
         }
-        Tool {wide:true;muted:true;label:root.touch-mode ? "其他连接方式" : "输入连接码";enabled:!root.connecting;go=>{root.enter-manual(!root.touch-mode);}}
+        if root.touch-mode || !HostSetup.available:Tool {wide:true;muted:true;label:root.touch-mode ? "其他连接方式" : "输入连接码";enabled:!root.connecting;go=>{root.enter-manual(!root.touch-mode);}}
+        if HostSetup.remote && !root.switching:Tool {wide:true;label:"返回";muted:true;enabled:!root.connecting;go=>{HostSetup.remote=false;root.pair-error="";}}
     }
     if fields.visible && root.pane-height>336px:Text {
-        text:"在服务端运行 pa pair --code，或在已连接设备的「设置 → 连接聊天设备」中查看地址和连接码。";
+        text:"在已连接设备的「设置 → 连接聊天设备」中查看地址和连接码。Linux 主机也可用管理菜单。";
         wrap:word-wrap;color:Ink.dim;font-size:14px;
     }
     if root.invited-host!="" && !root.blocked:HorizontalLayout {
@@ -2032,4 +2059,5 @@ export component Chat inherits Window {
         else {root.connecting=true;root.choose-server(i);}
     }
  }
+ if HostSetup.opened:SetupPanel {width:root.width;height:root.height;}
 }

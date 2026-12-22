@@ -13,7 +13,7 @@ export const sumsName = 'SHA256SUMS.txt'
 export function names(version) {
   if (!/^\d+\.\d+\.\d+-preview\.\d+$/.test(version)) throw Error('Expected version number with preview suffix')
   const base = 'personal-agent-' + version + '-'
-  const files = ['android.apk', 'linux-x64.run', 'windows-x64.zip', 'server-linux-x64.tar.gz', 'client-dependencies.zip']
+  const files = ['android.apk', 'android-arm64.apk', 'linux-x64.run', 'windows-x64-setup.exe', 'windows-x64.zip', 'server-linux-x64.tar.gz', 'client-dependencies.zip']
   files.push('browser-clip.zip')
   return files.map(file => base + file).concat(['LICENSE', 'COPYING', 'THIRD-PARTY.txt']).sort()
 }

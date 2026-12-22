@@ -243,6 +243,8 @@ fn start_direct(ui: &Chat, events: mpsc::SyncSender<Value>) {
     ui.set_opening_reply(profile.is_some() && attention::pending().is_some());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     Native::invitations(ui);
+    #[cfg(not(pa_mobile))]
+    local_setup::install(ui, profile.as_ref());
     let select = tx.clone();
     ui.on_choose_server(move |i| {
         let _ = select.send(profiles::Request::Saved(i as usize));

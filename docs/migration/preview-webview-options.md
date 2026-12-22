@@ -46,7 +46,7 @@
 ### 2.2 静态阅读 HTML：默认安全，但不是渲染
 
 - **源码事实**（[`crates/domain/src/pages.rs:19-61`](../../crates/domain/src/pages.rs#L19-L61)）：文案卡显示由 `<title>`/`<h1>` 得到的标题；正文从源文件**前 96 KiB**（按 UTF-8 字符边界截断）用 `dom_query` 解析，移除 `style, script, template, iframe, object, noscript, svg, canvas, [hidden], [aria-hidden=true]`，取 `body.formatted_text()`，合并空白后最多约 **2200 字符、24 行**，超出以省略号结尾。
-- **这不是网页渲染**：不加载图片/样式表/字体，不执行 JS，也不是完整文本提取；依赖 JS 渲染的内容不会出现，CSS 隐藏的内容反而可能被读出（[开发与验证.md:166](../开发与验证.md#L166) 也明确承认）。没有正文时显示“这份网页没有可直接阅读的正文”。
+- **这不是网页渲染**：不加载图片/样式表/字体，不执行 JS，也不是完整文本提取；依赖 JS 渲染的内容不会出现，CSS 隐藏的内容反而可能被读出（[开发与验证.md:166](https://github.com/Ann5t/personal-agent/blob/v0.16.16/docs/开发与验证.md#让原文易读核实本机模型返回的事实) 也明确承认）。没有正文时显示“这份网页没有可直接阅读的正文”。
 - 详情页另有“查看源代码”的现有文本文件视图，**可在任意端安全显示源码**；它不是“运行”。文件详情只为最新、未归档的 `.html/.htm` 显示“预览网页”按钮（[`files.tsx:622-648`](../../apps/client/src/files.tsx#L622-L648)）。
 - **在 Slint 里的含义**：需要的只是文本排版、滚动和可选的源码文本区；三端都能做，不需要 WebView、不需要图片解码、不需要脚本引擎。可以作为所有端、尤其 Android 的默认回退。
 
@@ -66,7 +66,7 @@
 - 每次预览起新临时 profile/新 browser context（`disposeOnDetach`），会话内由内存提供 HTML；关闭后临时目录销毁。没有日常浏览器账号、历史、扩展或下载。见 [`browser.py:165-190`](../../crates/runner/src/browser.py#L165-L190)、[`preview.rs:46-164`](../../crates/runner/src/preview.rs#L46-L164)。
 - 服务端只用 CDP 的**继承管道**（`--remote-debugging-pipe`，不是调试端口）；启动参数包括 `--headless=new`、临时 `--user-data-dir`、关闭后台网络/sync/扩展/更新、`--host-resolver-rules=MAP * ~NOTFOUND`、禁 QUIC 等。Windows 用 Job 限制进程数/内存（36、1536）；Linux 用独立进程组（[`preview.rs:56-164, 196-218`](../../crates/runner/src/preview.rs#L56-L164)）。
 - 返回的 HTML 带 CSP：`sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; script-src 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; worker-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'`，另有 Permissions-Policy 禁用相机/麦克风/定位/支付/USB/剪贴板等（[`browser.py:14-32`](../../crates/runner/src/browser.py#L14-L32)）。`allow-scripts` 意味着**页面内脚本会运行**，只是处在不透明 origin 的沙盒中；这正是 UI 要“只选可信内容”的原因。
-- 外部网络：初始文档由管道返回，之后只兑现同源、内存中的白名单资源（图片/样式/脚本/字体等），其余请求拦截并计数；单文件模式下加载完后 `Network.setBlockedURLs(['*'])` 并设置离线网络。文档也明确承认**没有操作系统级的整机断网保证**，浏览器进程自身仍可能有后台流量（[开发与验证.md:158-160](../开发与验证.md#L158-L160)）。这是旧承诺的边界，不应在 Slint 版被夸大成“绝对断网”。
+- 外部网络：初始文档由管道返回，之后只兑现同源、内存中的白名单资源（图片/样式/脚本/字体等），其余请求拦截并计数；单文件模式下加载完后 `Network.setBlockedURLs(['*'])` 并设置离线网络。文档也明确承认**没有操作系统级的整机断网保证**，浏览器进程自身仍可能有后台流量（[开发与验证.md:158-160](https://github.com/Ann5t/personal-agent/blob/v0.16.16/docs/开发与验证.md#单文件网页预览)）。这是旧承诺的边界，不应在 Slint 版被夸大成“绝对断网”。
 - 只读的“观察”模式与自动检查不同：对用户一次性预览，页面外部的 `observe` 从用户路径不可达；只有内置的离线 `check_webpage` 才会用隔离世界读取文字/控件。
 
 **会话与安全状态机（事实）**：
@@ -292,7 +292,7 @@
 - 协议与限制：[`crates/protocol/src/preview.rs`](../../crates/protocol/src/preview.rs)、[`crates/protocol/src/windows.rs`](../../crates/protocol/src/windows.rs)、[`crates/domain/src/static_page.rs`](../../crates/domain/src/static_page.rs)、[`crates/domain/src/pages.rs`](../../crates/domain/src/pages.rs)、[`crates/storage/src/documents.rs`](../../crates/storage/src/documents.rs)。
 - 宿主与引擎：[`apps/hub/src/devices/preview/mod.rs`](../../apps/hub/src/devices/preview/mod.rs)、[`broker.rs`](../../apps/hub/src/devices/preview/broker.rs)、[`worker.rs`](../../apps/hub/src/devices/preview/worker.rs)、[`apps/hub/src/devices/windows/`](../../apps/hub/src/devices/windows/)、[`apps/hub/src/public/browser.rs`](../../apps/hub/src/public/browser.rs)、[`crates/runner/src/`](../../crates/runner/src/)、[`apps/hub/src/assistant/workspace/site.rs`](../../apps/hub/src/assistant/workspace/site.rs)。
 - 测试：[`apps/client/tests/preview.spec.ts`](../../apps/client/tests/preview.spec.ts)（含第 149 行网页工程）、[`apps/client/tests/live.spec.ts`](../../apps/client/tests/live.spec.ts)、[`apps/hub/src/devices/preview/tests.rs`](../../apps/hub/src/devices/preview/tests.rs)、[`apps/hub/src/devices/windows/tests.rs`](../../apps/hub/src/devices/windows/tests.rs)。
-- 旧文档：[`docs/产品与交互.md`](../产品与交互.md)（P9/P10）、[`docs/开发与验证.md`](../开发与验证.md)（单文件网页预览、缩放、设备执行）、[`docs/slint-migration.md`](../slint-migration.md)、[`GLOSSARY.md`](../../GLOSSARY.md)、[README.md](../../README.md#L344-L348)。
+- 旧文档：[`docs/产品与交互.md`](../产品与交互.md)（P9/P10）、[`docs/开发与验证.md`](../开发与验证.md)（单文件网页预览、缩放、设备执行）、[`docs/slint-migration.md`](../slint-migration.md)、[`GLOSSARY.md`](../../GLOSSARY.md)、[README.md](https://github.com/Ann5t/personal-agent/blob/v0.16.16/README.md#在手机上试一下网页)。
 - 旧宿主本身的 WebView：[`apps/hub/src/desktop/windows.rs`](../../apps/hub/src/desktop/windows.rs)、[`desktop/linux.rs`](../../apps/hub/src/desktop/linux.rs)、[`apps/android/.../MainActivity.java`](../../apps/android/src/main/java/io/github/ann5t/personalagent/MainActivity.java)。
 
 ### 9.2 外部资料（均在 2026-12-15 核对）

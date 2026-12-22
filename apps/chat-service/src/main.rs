@@ -35,6 +35,7 @@ mod reader;
 mod reading;
 mod recall;
 mod routes;
+mod setup;
 mod store;
 mod terminal_invite;
 mod versions;
@@ -496,6 +497,16 @@ impl Session {
         }
         Ok(())
     }
+    fn owner_busy(&self) -> bool {
+        self.margins.busy()
+            || !self.jobs.is_empty()
+            || !self.pending.is_empty()
+            || self.runs.busy()
+            || self.routes.busy()
+            || self.archive_job.is_some()
+            || self.lab.busy()
+            || self.workroom.busy()
+    }
     fn login(&mut self) -> Result<()> {
         self.isolation_failed = true;
         self.rpc("initialize",json!({"capabilities":{"experimentalApi":true},"clientInfo":{"name":"personal_agent_chat","version":env!("CARGO_PKG_VERSION")}}))?;
@@ -552,14 +563,7 @@ impl Session {
                 self.updated.push(room);
                 self.lab.kick();
             }
-            let busy = self.margins.busy()
-                || !self.jobs.is_empty()
-                || !self.pending.is_empty()
-                || self.runs.busy()
-                || self.routes.busy()
-                || self.archive_job.is_some()
-                || self.lab.busy()
-                || self.workroom.busy();
+            let busy = self.owner_busy();
             self.budget_tick(busy)?;
             self.next_revision(work)?;
             self.next_check(work)?;
@@ -747,6 +751,17 @@ impl Session {
                     if self.db.device.is_empty() {
                         let op = v["op"].as_str().unwrap_or_default();
                         let device = v["device"].as_str().unwrap_or_default();
+                        // The direct transport rejects owner commands before and after
+                        // attachment. Only an authenticated local manager can stop.
+                        if op == "--stop-owner" {
+                            if self.owner_busy() {
+                                self.emit(id, json!({"event":"busy"}));
+                                self.views.remove(&id);
+                                continue;
+                            }
+                            self.emit(id, json!({"event":"stopping"}));
+                            return Ok(());
+                        }
                         if op == "--status" {
                             // Report the owner's live socket, not the requesting
                             // shell's PA_LISTEN or another install's user unit.
@@ -2296,6 +2311,9 @@ impl Session {
 }
 
 fn main() -> Result<()> {
+    if std::env::args_os().nth(1).is_some_and(|v| v == "--setup") {
+        return setup::run();
+    }
     if std::env::args_os().nth(1).is_some_and(|v| v == "--version") {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return Ok(());

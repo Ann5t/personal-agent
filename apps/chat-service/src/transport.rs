@@ -17,7 +17,10 @@ pub(super) fn dial(dir: &Path) -> Result<TcpStream> {
     );
     let secret = endpoint.next().context("endpoint")?;
     ensure!(secret.len() == 32 && endpoint.next().is_none(), "endpoint");
-    let mut stream = TcpStream::connect(("127.0.0.1", port.parse::<u16>()?))?;
+    let mut stream = TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], port.parse::<u16>()?)),
+        Duration::from_millis(450),
+    )?;
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     stream.write_all(secret.as_bytes())?;
     let mut ack = [0];
@@ -201,7 +204,7 @@ pub fn main() -> Result<()> {
     }
     Ok(())
 }
-fn status(dir: &Path) -> Result<()> {
+pub(super) fn inspect(dir: &Path) -> Result<Value> {
     ensure!(
         dir.is_dir() && crate::store::current_directory(dir)?,
         "本版主服务还未启动。请运行 pa start，或用 pa enable 启用后台服务。"
@@ -221,6 +224,12 @@ fn status(dir: &Path) -> Result<()> {
         answer["event"] == "service_state" && answer["version"] == version,
         "无法确认主服务版本。"
     );
+    Ok(answer)
+}
+
+fn status(dir: &Path) -> Result<()> {
+    let answer = inspect(dir)?;
+    let version = env!("CARGO_PKG_VERSION");
     let Some(addr) = answer["address"].as_str() else {
         anyhow::bail!("当前是本机调试进程，没有对外连接入口。请先关闭调试进程，再运行 pa start。");
     };
@@ -232,7 +241,9 @@ fn status(dir: &Path) -> Result<()> {
             listener.port()
         );
     } else if listener.ip().is_loopback() {
-        println!("仅本机可直接连接。在同一台电脑上运行 pa invite-file。");
+        println!(
+            "仅本机可直接连接。Linux 可用 pa invite-file 生成本机邀请。手机访问请在主服务管理中选择「连接手机与访问范围」。"
+        );
     } else {
         println!("连接手机请运行 pa pair，确认它能访问此监听地址。");
     }
@@ -277,11 +288,30 @@ fn serve(dir: &Path, address: Option<&str>) -> Result<()> {
             addr,
             session.runs.workers.clone(),
         )?);
+        if let Some(bound) = session.listener
+            && !bound.ip().is_loopback()
+            && !bound.ip().is_unspecified()
+            && std::env::var_os("PA_KEEP_LOOPBACK").is_some()
+        {
+            // Enabling a second device must not strand a local desktop profile.
+            crate::direct::start(
+                dir,
+                &format!("127.0.0.1:{}", bound.port()),
+                session.runs.workers.clone(),
+            )?;
+        }
     }
     // Clients may request an invitation as soon as the local endpoint
     // appears. The certificate and the requested listener must be ready first.
     addr.persist(dir.join("owner.addr"))?;
-    let model = Command::new("codex")
+    let mut model_command =
+        Command::new(std::env::var_os("PA_MODEL_CLI").unwrap_or_else(|| "codex".into()));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        model_command.creation_flags(0x08000000);
+    }
+    let model = model_command
         .args(["app-server", "--stdio"])
         .current_dir(work.path())
         .env_remove("MINERU_TOKEN")

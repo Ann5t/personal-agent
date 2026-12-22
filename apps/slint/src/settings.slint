@@ -1,6 +1,7 @@
 import {ScrollView} from "std-widgets.slint";
 import {Ink} from "transcript.slint";
 import {Tool} from "chrome.slint";
+import {HostSetup} from "setup.slint";
 import {ReadingTrack} from "compose.slint";
 
 export struct Peer { code:string, name:string, online:bool, local:bool, platform:string, blocked:bool, last:string, executor:bool, automatic:bool, can-schedule:bool, stamp:string }
@@ -197,18 +198,19 @@ export component Preferences inherits Rectangle {
                             height:Ink.target + 8px;spacing:8px;
                             VerticalLayout {
                                 alignment:center;spacing:2px;horizontal-stretch:1;min-width:0px;
-                                Text {text:root.online?"当前服务端":"服务端未连接";font-size:14px;color:Ink.text;}
+                                Text {text:root.online?"当前服务端":HostSetup.local && HostSetup.paused?"本机主服务已暂停":"服务端未连接";font-size:14px;color:Ink.text;}
                                 Text {text:root.server;font-size:12px;color:Ink.dim;overflow:elide;}
                             }
                             Tool {label:"更换";selected:true;quiet:true;enabled:!root.unsaved;go=>{root.close();root.change-server();}}
                         }
                         if root.unsaved:Text {text:"请先保存草稿，再更换服务端。";color:Ink.warning;wrap:word-wrap;font-size:13px;}
+                        if HostSetup.configured:Tool {wide:true;label:"管理本机主服务";forward:true;go=>{HostSetup.start("settings");}}
                         Rectangle {height:9px;}
                         HorizontalLayout {
                             height:Ink.target;
                             Text {text:"我的设备";font-weight:600;font-size:14px;horizontal-stretch:1;color:Ink.text;vertical-alignment:center;}
-                            Tool {label:"连接聊天设备";enabled:root.online;go=>{root.start-invite(false);}}
-                            Tool {label:"添加计算设备";enabled:root.online;go=>{root.start-invite(true);}}
+                            Tool {label:"连接聊天设备";enabled:root.online;go=>{if HostSetup.local-only {HostSetup.start("share");} else {root.start-invite(false);}}}
+                            Tool {label:"添加计算设备";enabled:root.online;go=>{if HostSetup.local-only {HostSetup.start("share");} else {root.start-invite(true);}}}
                         }
                         for peer in root.devices:VerticalLayout {
                             Rectangle {height:1px;background:Ink.rule;}

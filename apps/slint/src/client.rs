@@ -32,6 +32,8 @@ mod playback;
 mod profiles;
 mod progress;
 mod receipts;
+#[cfg(not(pa_mobile))]
+mod local_setup;
 
 fn queued_details(v: &Value) -> String {
     let n = v["attachments"].as_i64().unwrap_or(0);
@@ -103,7 +105,7 @@ fn user_turn(text: &str, anchor: slint::SharedString) -> Turn {
     first.mine = true;
     transcript::turn(first, parts.collect())
 }
-slint::slint! { #[edition = "1.19"] import {Manuscript,DocRow,DocIdea,DocPage,DocLink,OriginEntry,OriginPage,Chat, ScreenEdge, Peer, Message, Room,FindingWork, Asset, Note, Cue, Turn, Equation, Run, CodeBand, LayoutResult, Pick, Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow, WindowDesk, PageClip} from "src/chat.slint"; export {Manuscript,DocRow,DocIdea,DocPage,DocLink,OriginEntry,OriginPage,Chat,ScreenEdge,Peer,Message,Room,FindingWork,Asset,Note,Cue,Turn,Equation,Run,CodeBand, LayoutResult,Pick,Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow, WindowDesk, PageClip} }
+slint::slint! { #[edition = "1.19"] import {Manuscript,DocRow,DocIdea,DocPage,DocLink,OriginEntry,OriginPage,Chat, ScreenEdge, Peer, Message, Room,FindingWork, Asset, Note, Cue, Turn, Equation, Run, CodeBand, LayoutResult, Pick, Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow, WindowDesk, PageClip, HostSetup} from "src/chat.slint"; export {Manuscript,DocRow,DocIdea,DocPage,DocLink,OriginEntry,OriginPage,Chat,ScreenEdge,Peer,Message,Room,FindingWork,Asset,Note,Cue,Turn,Equation,Run,CodeBand, LayoutResult,Pick,Ink, Notebook, MarginCard, Reply, Change, ArchiveDesk, ArchiveRow, LabDesk, LabRow, WindowDesk, PageClip, HostSetup} }
 include!("direct.rs");
 fn hit_anchor(
     turns: &[Turn],
@@ -573,6 +575,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     Some("paired") => {
                         settings::load(&ui);
                         if let Some(p) = cached("connection") {
+                            #[cfg(not(pa_mobile))]
+                            local_setup::refresh(&ui,Some(&p));
                             ui.set_current_server(profiles::label(&p).into());
                         }
                         ui.invoke_finish_pairing();
@@ -1382,9 +1386,13 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         }
                     }
                     Some("ready") => {
+                        if v["online"].is_boolean(){
+                            ui.global::<HostSetup>().set_needs_login(v["online"]==false && v["modelClosed"]!=true && v["isolationFailed"]!=true);
+                        }
                         ui.set_pair_issue(false);
                         ui.set_disabled_device(false);
                         ui.set_reconnecting(false);
+                        ui.global::<HostSetup>().set_startup_error(false);
                         if !ui.get_connected() {
                             ui.set_connected(true);
                             progress::refresh(&ui);
@@ -1403,7 +1411,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                                 "无法隔离工具。请更新主服务的 Codex CLI 并重启主服务，仍可查看历史。"
                             } else if v["modelClosed"]==true {
                                 "请检查主服务上的 Codex 并重启主服务。仍可查看历史。"
-                            } else if v["online"] == false {
+                            } else if v["online"] == false && !ui.global::<HostSetup>().get_local() {
                                 "请在主服务检查 ChatGPT 登录。仍可查看历史。"
                             } else if ui.get_busy() {
                                 active_status.as_str()

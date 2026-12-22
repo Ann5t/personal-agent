@@ -1,0 +1,98 @@
+import {ScrollView} from "std-widgets.slint";
+import {Ink} from "transcript.slint";
+import {Tool} from "chrome.slint";
+
+// Only an installed desktop advertises its companion. Choosing to connect to
+// another computer never starts this process or prepares a local model.
+export global HostSetup {
+    in-out property<bool> available;
+    in-out property<bool> configured;
+    in-out property<bool> remote;
+    in-out property<bool> local;
+    in-out property<bool> local-only;
+    in-out property<bool> paused;
+    in-out property<bool> startup-error;
+    in-out property<bool> needs-login;
+    in-out property<string> kind;
+    in-out property<string> title;
+    in-out property<string> body;
+    in-out property<[string]> options;
+    in-out property<string> entry;
+    in-out property<bool> interruptible;
+    out property<bool> opened: self.kind!="";
+    callback launch(string);
+    callback submit(string);
+    public function start(action:string) {
+        if self.opened {return;}
+        self.title=action=="desktop" ? "在这台电脑开始" : action=="signin" ? "登录 ChatGPT" : "主服务管理";
+        self.body="正在检查本机状态…";self.kind="progress";self.launch(action);
+    }
+    public function answer(value:string) {
+        if self.kind=="error" {self.kind="";return;}
+        if self.kind=="progress" && !self.interruptible {return;}
+        self.kind="progress";self.interruptible=false;self.body="正在准备…";
+        self.submit(value);
+    }
+}
+
+export component SetupPanel inherits Rectangle {
+    background:Ink.paper;
+    TouchArea {}
+    keys:=FocusScope {
+        key-pressed(e)=>{if e.text==Key.Escape {HostSetup.answer("0");return accept;}return reject;}
+    }
+    changed stage => {
+        view.content-y=0px;
+        if self.stage=="input" {port.focus();} else {keys.focus();}
+    }
+    property<string> stage:HostSetup.kind;
+    init=>{keys.focus();}
+    view:=ScrollView {
+        x:(root.width - self.width)/2;width:min(root.width,468px);y:0px;height:root.height;
+        content-height:max(root.height,flow.preferred-height + 44px);content-width:self.visible-width;
+        horizontal-scrollbar-policy:always-off;
+        flow:=VerticalLayout {
+            x:20px;y:max(18px,(root.height - self.preferred-height)*0.42);
+            width:max(0px,view.visible-width - 40px);height:self.preferred-height;spacing:14px;
+            HorizontalLayout {
+                height:32px;spacing:8px;
+                Rectangle {
+                    width:32px;height:32px;border-radius:9px;background:Ink.wash;
+                    Image {source:@image-url("icons/logo.svg");width:23px;height:23px;colorize:Ink.accent;}
+                }
+                Text {text:"Personal Agent";font-size:15px;color:Ink.accent;font-weight:600;horizontal-stretch:1;vertical-alignment:center;}
+            }
+            Text {text:HostSetup.title;color:Ink.text;font-weight:600;font-size:21px;wrap:word-wrap;}
+            Text {text:HostSetup.body;color:root.stage=="error"?Ink.warning:Ink.dim;font-size:14px;wrap:word-wrap;}
+            box:=Rectangle {
+                visible:root.stage=="input";
+                height:self.visible?Ink.target:0px; border-radius:9px;
+                border-width:1px;border-color:port.has-focus ? Ink.accent : Ink.rule;
+                port:=TextInput {
+                    x:12px;width:parent.width - 24px;height:parent.height;single-line:true;
+                    vertical-alignment:center;enabled:box.visible;
+                    font-size:15px;color:Ink.text;accessible-label:HostSetup.title;
+                    text<=>HostSetup.entry;
+                    accepted=>{if self.text!="" {HostSetup.answer(self.text);}}
+                }
+            }
+            if root.stage=="input":Tool {
+                wide:true;primary:true;label:"继续";enabled:HostSetup.entry!="";
+                go=>{HostSetup.answer(HostSetup.entry);}
+            }
+            if root.stage=="choose":VerticalLayout {
+                spacing:6px;
+                for item[i] in HostSetup.options:Tool {
+                    wide:true;label:item;wrap-label:true;
+                    primary:i==0 && HostSetup.title!="主服务管理" && !item.starts-with("暂停");
+                    danger:item=="暂停";forward:HostSetup.title=="主服务管理";
+                    go=>{HostSetup.answer("\{i+1}");}
+                }
+            }
+            if root.stage!="progress" || HostSetup.interruptible:Tool {
+                wide:true;muted:true;label:root.stage=="progress" ? (HostSetup.title=="登录 ChatGPT"?"取消登录":"取消下载") : root.stage=="error" ? "关闭" : HostSetup.title=="主服务管理" ? "完成" : "返回";
+                go=>{HostSetup.answer("0");}
+            }
+        }
+    }
+}

@@ -3,11 +3,11 @@
 set -eu
 umask 077
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-[ "$#" -le 1 ] || fail "用法：sh install-chat.sh [--uninstall]"
+[ "$#" -le 1 ] || fail "用法：sh install-chat.sh [--client | --uninstall]"
 mode=${1-}
 case "$mode" in
     ''|--install) mode=--install ;;
-    --uninstall) ;;
+    --uninstall|--client) ;;
     *) fail "未知操作 $mode" ;;
 esac
 src=$(CDPATH='' cd -P -- "$(dirname -- "$0")" && pwd)
@@ -22,11 +22,11 @@ base="$data/$id"
 menu="$data/applications/$id.desktop"
 app="$base/personal-agent-slint"
 
-if [ "$mode" = --install ]; then
+if [ "$mode" != --uninstall ]; then
     [ -s "$src/personal-agent-slint" ] && [ -s "$src/app.svg" ] || fail "请先完整解压客户端。"
     mkdir -p -- "$data/applications"
 fi
-if [ ! -e "$base" ] && [ ! -L "$base" ] && [ "$mode" = --install ]; then
+if [ ! -e "$base" ] && [ ! -L "$base" ] && [ "$mode" != --uninstall ]; then
     mkdir -- "$base"
     printf '%s\n' "$id" >"$base/.owned"
 fi
@@ -34,6 +34,32 @@ fi
 exec 9<"$base"
 flock -n 9 || fail "另一个安装程序正在运行。"
 legal="$base/preview-licenses"
+host="$base/host"
+# Keep this list explicit. A file added by the user is never ours to remove.
+host_files='agent-chat-service LICENSE COPYING THIRD-PARTY.txt
+bench_job.py window_job.py window_host.py window_cdp.py window_web.py NotoSansSC.ttf OFL.txt
+pa-server.sh preview-version pa_maintenance.py assistant_archive.py task_trace.py media_job.py project_review.py
+memory_discovery.py discovery_job.py notification_review.py history_terms.py
+explore.py private_model.py method_exam.py method_compare.py notification-cases.json mineru_job.py mineru_archive.py requirements-mineru.txt requirements-media.txt'
+with_host=no
+if [ "$mode" = --install ] && [ -d "$src/host" ]; then
+    [ ! -L "$src/host" ] && [ "$(cat "$src/host/preview-version")" = "$version" ] || fail "主服务版本不匹配。"
+    for item in $host_files; do
+        [ -s "$src/host/$item" ] && [ ! -L "$src/host/$item" ] || fail "安装包缺少 $item，请重新下载。"
+    done
+    with_host=yes
+fi
+if [ -e "$host" ] || [ -L "$host" ]; then
+    [ -d "$host" ] && [ ! -L "$host" ] && [ -f "$host/.owned" ] &&
+        [ ! -L "$host/.owned" ] && grep -Fxq "$id" "$host/.owned" || fail "主服务程序目录已被占用，未作更改。"
+    for item in $host_files; do
+        if [ -L "$host/$item" ] || { [ -e "$host/$item" ] && [ ! -f "$host/$item" ]; }; then
+            fail "主服务程序目录中有异常条目，未作更改。"
+        fi
+    done
+    # A same-version desktop repair must not silently remove local hosting.
+    if [ "$mode" = --client ]; then echo '已安装的本机主服务组件会保留。'; fi
+fi
 if [ -L "$legal" ] || { [ -e "$legal" ] && { [ ! -d "$legal" ] || [ ! -f "$legal/.owned" ]; }; }; then
     fail "许可目录已被占用。"
 fi
@@ -49,7 +75,7 @@ fi
 if [ -f "$base/preview-version" ]; then
     [ "$(cat "$base/preview-version")" = "$version" ] || fail "目录属于其他版本，未作更改。"
 else
-    [ "$mode" = --install ] || fail "未找到由此脚本安装的客户端。"
+    [ "$mode" != --uninstall ] || fail "未找到由此脚本安装的客户端。"
     for file in "$app" "$base/app.svg" "$base/install-chat.sh" "$menu" "$legal/LICENSE" "$legal/COPYING" "$legal/THIRD-PARTY.txt"; do
         [ ! -e "$file" ] || fail "安装位置已有其他文件，未作更改。"
     done
@@ -65,6 +91,10 @@ if [ "$mode" = --uninstall ]; then
             rmdir -- "$1" 2>/dev/null || true
         fi
     }
+    if [ -f "$host/.owned" ]; then
+        for item in $host_files; do rm -f -- "$host/$item"; done
+        remove_if_empty "$host"
+    fi
     if [ -f "$legal/.owned" ]; then
         rm -f -- "$legal/COPYING" "$legal/LICENSE" "$legal/THIRD-PARTY.txt"
         remove_if_empty "$legal"
@@ -80,10 +110,22 @@ entry=
 cleanup() {
     if [ -n "$entry" ]; then rm -f -- "$entry"; fi
     rm -f -- "$stage/new" "$stage/app.svg" "$stage/install-chat.sh" "$stage/preview-version"
+    if [ -d "$stage/host" ]; then
+        for item in $host_files .owned; do rm -f -- "$stage/host/$item"; done
+        rmdir -- "$stage/host" || true
+    fi
     rmdir -- "$stage" || true
 }
 trap cleanup EXIT
 source="$src/personal-agent-slint"
+if [ "$with_host" = yes ]; then
+    mkdir -- "$stage/host"
+    printf '%s\n' "$id" > "$stage/host/.owned"
+    for item in $host_files; do
+        case "$item" in agent-chat-service|*.sh) perm=700 ;; *) perm=600 ;; esac
+        install -m "$perm" "$src/host/$item" "$stage/host/$item"
+    done
+fi
 install -m 644 "$src/app.svg" "$stage/app.svg"
 install -m 700 "$src/install-chat.sh" "$stage/install-chat.sh"
 install -m 600 "$src/preview-version" "$stage/preview-version"
@@ -118,6 +160,13 @@ if [ -f "$src/COPYING" ]; then
     for name in LICENSE COPYING THIRD-PARTY.txt; do
         install -m 600 "$src/$name" "$legal/$name"
     done
+fi
+if [ "$with_host" = yes ]; then
+    if [ ! -d "$host" ]; then
+        mv -T -- "$stage/host" "$host"
+    else
+        for item in $host_files; do mv -fT -- "$stage/host/$item" "$host/$item"; done
+    fi
 fi
 mv -fT -- "$stage/new" "$app"
 mv -fT -- "$stage/app.svg" "$base/app.svg"

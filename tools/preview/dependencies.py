@@ -20,7 +20,7 @@ BUILD = [
     (CLIENT, "personal-agent-slint", t) for t in (
         "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-linux-android", "x86_64-linux-android"
     )
-] + [(ROOT, "agent-chat-service", "x86_64-unknown-linux-gnu")]
+] + [(ROOT, "agent-chat-service", target) for target in ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc")]
 
 
 def packages():

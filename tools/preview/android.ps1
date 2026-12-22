@@ -1,5 +1,5 @@
 #Requires -Version 7.4
-# One APK for physical ARM64 devices and x86_64 emulators. Never create a replacement key.
+# Build a compact ARM64 APK and the universal APK from the same two binaries.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
@@ -36,9 +36,13 @@ if ($xml.manifest.package -ne 'io.github.ann5t.personalagent.preview' -or
     (Get-Content -LiteralPath "$src/Cargo.toml" -Raw) -notmatch ('(?m)^version = "' + [regex]::Escape($version) + '"')) {
     throw 'Wrong preview identity or version.'
 }
-$suffix = if ($Unsigned) {'android-unsigned.apk'} else {'android.apk'}
-$destination = Join-Path $folder "personal-agent-$version-$suffix"
-if (Test-Path -LiteralPath $destination) {throw 'Output already exists.'}
+$suffix = if ($Unsigned) {'-unsigned.apk'} else {'.apk'}
+$packages = [ordered]@{'android-arm64' = 'lib/arm64-v8a'; 'android' = 'lib'}
+foreach ($variant in $packages.Keys) {
+    if (Test-Path -LiteralPath (Join-Path $folder "personal-agent-$version-$variant$suffix")) {
+        throw 'Output already exists.'
+    }
+}
 $store = Join-Path $SigningDirectory 'android.p12'
 $wrap = Join-Path $SigningDirectory 'password.xml'
 if (!$Unsigned -and (!(Test-Path -LiteralPath $store -PathType Leaf) -or !(Test-Path -LiteralPath $wrap -PathType Leaf))) {
@@ -72,24 +76,30 @@ try {
     d8.bat --release --lib $sdk --min-api 26 --output . classes.jar
     Copy-Item -LiteralPath "$repo/LICENSE","$repo/COPYING","$repo/tools/notices/preview/OFL.txt" -Destination assets
     Copy-Item -LiteralPath $noticePath -Destination assets/THIRD-PARTY.txt
-    jar uf app.apk classes.dex lib assets
-    zipalign.exe -f -P 16 4 app.apk aligned.apk
-    if (!$Unsigned) {
-        try {
-            $env:PA_SIGN_PASSWORD = [System.Net.NetworkCredential]::new('local',(Import-Clixml -LiteralPath $wrap)).Password
-            apksigner.bat sign --ks $store --ks-key-alias personal-agent --ks-pass env:PA_SIGN_PASSWORD --out signed.apk aligned.apk
-        } finally {
-            $env:PA_SIGN_PASSWORD = $null
+    jar uf app.apk classes.dex assets
+    foreach ($variant in $packages.Keys) {
+        $destination = Join-Path $folder "personal-agent-$version-$variant$suffix"
+        $native = $packages[$variant]
+        Copy-Item -LiteralPath app.apk -Destination "$variant.apk"
+        jar uf "$variant.apk" "$native"
+        zipalign.exe -f -P 16 4 "$variant.apk" "$variant-aligned.apk"
+        if (!$Unsigned) {
+            try {
+                $env:PA_SIGN_PASSWORD = [System.Net.NetworkCredential]::new('local',(Import-Clixml -LiteralPath $wrap)).Password
+                apksigner.bat sign --ks $store --ks-key-alias personal-agent --ks-pass env:PA_SIGN_PASSWORD --out "$variant-signed.apk" "$variant-aligned.apk"
+            } finally {
+                $env:PA_SIGN_PASSWORD = $null
+            }
+            $certificate = apksigner.bat verify --verbose --print-certs "$variant-signed.apk"
+            if (($certificate -join [Environment]::NewLine) -notmatch '(?i)Signer #1 certificate SHA-256 digest: 14bb66e256103da24ef45329e6502acfa2cabf3857b031703ec8eba2cbe3bacf') {
+                throw 'Unexpected APK signer.'
+            }
         }
-        $certificate = apksigner.bat verify --verbose --print-certs signed.apk
-        if (($certificate -join [Environment]::NewLine) -notmatch '(?i)Signer #1 certificate SHA-256 digest: 14bb66e256103da24ef45329e6502acfa2cabf3857b031703ec8eba2cbe3bacf') {
-            throw 'Unexpected APK signer.'
-        }
+        $result = if ($Unsigned) {"$variant-aligned.apk"} else {"$variant-signed.apk"}
+        zipalign.exe -c -P 16 4 $result
+        [IO.File]::Copy((Join-Path $work $result),$destination)
+        Write-Output $destination
     }
-    $result = if ($Unsigned) {'aligned.apk'} else {'signed.apk'}
-    zipalign.exe -c -P 16 4 $result
-    [IO.File]::Copy((Join-Path $work $result),$destination)
-    Write-Output $destination
 } finally {
     Pop-Location
 }
