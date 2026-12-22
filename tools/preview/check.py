@@ -166,6 +166,8 @@ def check_release_boundary(address, data, invitation=None):
                             raise ValueError("Fresh pairing after restore failed")
                         channel.sendall(b'{"op":"attach","platform":"linux","project":1,"id":1}\n')
                         with channel.makefile("rb") as stream:
+                            if stream.read(2) != b"\0\0":
+                                raise ValueError("Unexpected addresses after local restore")
                             for line in stream:
                                 event = json.loads(line)
                                 if event.get("event") == "history":

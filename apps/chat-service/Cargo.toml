@@ -1,6 +1,6 @@
 [package]
 name = "agent-chat-service"
-version = "0.20.0-preview.1"
+version = "0.21.0-preview.1"
 edition.workspace = true
 rust-version.workspace = true
 publish = false
@@ -14,6 +14,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation"] }
 [dependencies]
 if-addrs = "0.15"
 flate2 = "1"
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 tar = { version = "0.4", default-features = false }
 semver = "1"
 qrcode = { version = "0.14.1", default-features = false }

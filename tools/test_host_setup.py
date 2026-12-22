@@ -20,27 +20,38 @@ import json, os, sys
 assert not os.getenv("OPENAI_API_KEY") and not os.getenv("CODEX_API_KEY")
 base = Path(os.environ["CODEX_HOME"])
 if sys.argv[1:] == ["--version"]:
-    print("codex-cli 0.179.0")
+    print("codex-app-server 0.179.0" if Path(sys.argv[0]).name == "codex-app-server" else "codex-cli 0.179.0")
     sys.exit(0)
 assert base == Path(os.environ["PA_SERVER_HOME"]) / "codex"
 assert (base / ".pa-service").is_file()
 assert not os.getenv("HTTPS_PROXY") and not os.getenv("ALL_PROXY")
 account = base / "simulated-login"
-if sys.argv[1] == "login":
-    if sys.argv[2:] == ["status"]:
-        sys.exit(0 if account.is_file() else 1)
-    if (base / "simulate-wait").is_file():
-        import time
-        (base / "login-pid").write_text(str(os.getpid()))
-        time.sleep(30)
-    account.write_text("test")
-    sys.exit(0)
+slim = Path(sys.argv[0]).name == "codex-app-server"
+assert sys.argv[1:] == (["--listen", "stdio://"] if slim else ["app-server", "--stdio"])
 for line in sys.stdin:
     request = json.loads(line)
     if "id" not in request:
         continue
     op = request.get("method")
     reply = {"id": request["id"], "result": {}}
+    if op == "account/login/start":
+        (base / "login-pid").write_text(str(os.getpid()))
+        kind = request["params"]["type"]
+        payload = dict(type=kind, loginId="ours")
+        if kind == "chatgpt":
+            payload.update(authUrl="https://auth.openai.com/oauth/authorize?state=private")
+        else:
+            assert kind == "chatgptDeviceCode"
+            payload.update(verificationUrl="https://auth.openai.com/codex/device", userCode="TEST-1234")
+        print(json.dumps(dict(id=request["id"], result=payload)), flush=True)
+        print(json.dumps(dict(method="account/login/completed", params=dict(loginId="other", success=False))), flush=True)
+        if not (base / "simulate-wait").is_file():
+            account.write_text("test")
+            print(json.dumps(dict(method="account/login/completed", params=dict(loginId="ours", success=True))), flush=True)
+        continue
+    if op == "account/login/cancel":
+        assert request["params"]["loginId"] == "ours"
+        (base / "cancelled").touch()
     if op == "thread/start":
         reply = {"id": request["id"], "error":{"code":-32600,
             "message":"isolated dynamic tools need baseInstructions and developerInstructions"}}
@@ -105,7 +116,8 @@ class HostSetup(unittest.TestCase):
             messages = self.wizard("desktop", 3, 1, 0)
             choices = [m for m in messages if m["kind"] == "choose"]
             self.assertEqual([v["title"] for v in choices], ["准备主服务组件", "离线准备", "准备主服务组件"])
-            self.assertIn("Codex CLI", choices[0]["body"])
+            self.assertIn("Codex App Server", choices[0]["body"])
+            self.assertIn("69.1 MB", choices[0]["body"])
             self.assertEqual("Python" in choices[0]["body"], not with_python)
             self.assertEqual(messages[-1]["kind"], "done")
             self.assertFalse(self.base.exists())
@@ -113,36 +125,43 @@ class HostSetup(unittest.TestCase):
 
     def test_local_archive_is_checked_and_not_silently_replaced(self):
         (self.path / "python3").symlink_to(sys.executable)
-        file = self.home / "codex-x86_64-unknown-linux-musl.tar.gz"
+        file = self.home / "codex-app-server-x86_64-unknown-linux-musl.zst"
         file.write_bytes(b"interrupted")
         self.env["PA_SETUP_ARCHIVES"] = str(self.home)
         messages = self.wizard("desktop", 1, 0)
         choices = [m for m in messages if m["kind"] == "choose"]
         self.assertEqual(choices[0]["choices"][0], "安装本地组件")
         self.assertEqual(choices[1]["title"], "组件暂未就绪")
+        self.assertIn("文件大小不符",choices[1]["body"])
+        self.assertIn("改为在线下载 · 69.1 MB",choices[1]["choices"])
         self.assertEqual(file.read_bytes(), b"interrupted")
         self.assertFalse(self.base.exists())
 
-    def login_window(self, cancel=False):
-        import time
+    def login_window(self, cancel=False, device=False):
         with subprocess.Popen([self.binary, "--setup", "signin"], env=self.env,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               text=True) as proc:
             try:
                 line = json.loads(proc.stdout.readline())
-                self.assertEqual(line["choices"], ["打开浏览器登录"])
-                proc.stdin.write("1\n")
+                self.assertEqual(line["choices"], ["打开浏览器登录", "用手机或另一台电脑登录"])
+                proc.stdin.write("2\n" if device else "1\n")
                 proc.stdin.flush()
+                self.assertEqual(json.loads(proc.stdout.readline())["kind"], "progress")
+                self.assertEqual(json.loads(proc.stdout.readline())["kind"], "login")
                 progress = json.loads(proc.stdout.readline())
                 self.assertEqual(progress["kind"], "login")
                 self.assertTrue(progress["cancel"])
+                if device:
+                    self.assertIn("TEST-1234", progress["body"])
+                    self.assertIsNone(progress.get("open"))
+                else:
+                    self.assertIn("state=private", progress["open"])
+                    self.assertNotIn("state=private", progress["body"])
                 if cancel:
-                    path = self.base / "codex/login-pid"
-                    for _ in range(100):
-                        if path.exists() and path.stat().st_size:
-                            break
-                        time.sleep(0.05)
-                    pid = int(path.read_text())
+                    pid = int((self.base / "codex/login-pid").read_text())
+                    proc.stdin.write("0\n")
+                    proc.stdin.flush()
+                    self.assertEqual(json.loads(proc.stdout.readline())["title"], "登录 ChatGPT")
                     proc.stdin.write("0\n")
                     proc.stdin.flush()
                 self.assertEqual(proc.wait(timeout=15), 0)
@@ -163,17 +182,39 @@ class HostSetup(unittest.TestCase):
                          ["主服务管理", "运行组件已就绪", "主服务管理"])
         self.assertEqual((self.base / "host.json").read_bytes(), before)
 
+    def test_configured_listener_rejects_other_directory_before_opening_store(self):
+        self.installed()
+        self.wizard("desktop", 0)
+        other = self.home / "另一个工作区"
+        other.mkdir()
+        result = subprocess.run([self.host, "--listen", other, "--configured"],
+                                env=self.env, text=True, capture_output=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("主服务目录与入口设置不匹配", result.stderr)
+        self.assertFalse(list(other.iterdir()))
+
+    def test_standalone_device_code_is_usable_without_a_cli(self):
+        self.installed()
+        (self.path / "codex").rename(self.path / "codex-app-server")
+        prompts = self.wizard("desktop", 0)
+        self.assertTrue(any("不用下载" in m.get("body", "") for m in prompts))
+        self.assertEqual(self.login_window(device=True)[-1]["kind"], "done")
+        self.assertTrue((self.base / "codex/simulated-login").exists())
+        self.assertEqual(self.wizard("desktop")[-2]["kind"], "connect")
+        self.assertIn("模型已连接", self.state().stdout)
+
     def test_cancel_browser_closes_login_callback(self):
         self.installed()
         self.wizard("desktop", 0)
         (self.base / "codex/simulate-wait").touch()
         self.assertEqual(self.login_window(True)[-1]["kind"], "done")
+        self.assertTrue((self.base / "codex/cancelled").exists())
         self.assertFalse((self.base / "codex/simulated-login").exists())
         self.assertFalse((self.base / "data/owner.addr").exists())
 
     def test_managed_service_uses_pause_preference_and_rolls_back_on_failure(self):
         self.installed()
-        self.wizard("desktop", 2)
+        self.wizard("desktop", 3)
         env = dict(self.env, PATH=f"{self.path}:/usr/bin:/bin")
         stub = self.path / "systemctl"
         stub.write_text('#!/bin/sh\ncase "$*" in *restart*) exit 1;; esac\n')
@@ -193,7 +234,7 @@ class HostSetup(unittest.TestCase):
         self.assertEqual(first[-2]["title"], "登录 ChatGPT")
         self.assertFalse((self.base / "data/owner.addr").exists())
         self.assertFalse(any(m["kind"] == "connect" for m in first))
-        second = self.wizard("desktop", 2)
+        second = self.wizard("desktop", 3)
         self.assertEqual(second[-2]["kind"], "connect")
         self.assertTrue(second[-2]["ticket"].startswith("pa1 127.0.0.1:"))
         self.assertIn("尚未确认登录", self.state().stdout)

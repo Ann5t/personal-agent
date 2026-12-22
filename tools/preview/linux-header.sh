@@ -4,7 +4,7 @@ umask 077
 case "$0" in /*) file=$0 ;; *) file=$PWD/$0 ;; esac
 usage() {
     printf '用法  sh %s [--install | --server | --client | --executor | --uninstall | --extract 新目录]\n' "$0"
-    printf '%s\n' '默认在交互终端中选择用途。--install 安装桌面与主服务程序，--client 只装桌面。' \
+    printf '%s\n' '可在一台设备上组合使用桌面、主服务和计算端。--install 安装桌面与主服务程序，--client 只装桌面。' \
         '--server 安装或管理主服务。--executor 前台连接计算端。--uninstall 只移除桌面程序。'
 }
 action=${1-}
@@ -17,10 +17,12 @@ esac
 if [ -z "$action" ]; then
     if [ -t 0 ] && [ -t 1 ]; then
         printf '\n  Personal Agent · Linux x64\n\n'
-        printf '%s\n' '  1  在这台电脑开始      安装桌面，打开后设置主服务' \
-            '  2  安装或管理主服务    供手机或其他电脑连接，无需桌面' \
-            '  3  连接已有主服务      只装桌面，不准备模型和运行组件' \
-            '  4  作为计算设备        在当前终端运行，需要主服务的邀请' \
+        printf '%s\n' '  这次想做什么？同一台电脑可以同时开桌面、运行主服务、接收计算任务。' \
+            '  一个工作区由一个主服务管理。以后可再次运行安装包，添加其他用途。' ''
+        printf '%s\n' '  1  在这台电脑开始      安装桌面，可用本机主服务或连接已有主服务' \
+            '  2  安装或管理主服务    让手机和其他电脑连接这里，无需桌面' \
+            '  3  连接已有主服务      只装桌面，无需下载 Codex 或登录模型' \
+            '  4  作为计算设备        在此终端接收任务，需计算设备专用邀请' \
             '  5  卸载本版桌面        保留配对、主服务和资料' \
             '  0  退出'
         while true; do
@@ -84,7 +86,7 @@ case "$action" in
     --executor)
         version=$(cat "$host/preview-version")
         base=${PA_SERVER_HOME:-"$HOME/.local/share/personal-agent/$version"}
-        "$host/agent-chat-service" --executor "$base/executor" ;;
+        "$host/agent-chat-service" --executor "${base%/}-executor" ;;
     *) sh "$out/linux/install-chat.sh" "$action" ;;
 esac
 exit 0

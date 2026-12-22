@@ -56,7 +56,7 @@ impl Services for Native {
             let Some(ui) = weak.upgrade() else { return };
             match std::fs::read_to_string(path) {
                 Ok(data) if invitation(&data).is_ok() => {
-                    ui.set_invited_host(data.split_whitespace().nth(1).unwrap_or_default().into());
+                    ui.set_invited_host(crate::pairing::display_host(&data).into());
                     ui.set_invitation(data.trim().into());
                     ui.set_pair_error("".into());
                 }

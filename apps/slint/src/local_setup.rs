@@ -19,7 +19,27 @@ use std::{
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 fn bundled() -> Option<PathBuf> {
     let app = env::current_exe().ok()?;
-    let dir = app.parent()?.join("host");
+    if let Some(bin) = companion(&app.parent()?.join("host")) {
+        return Some(bin);
+    }
+    // The terminal may already have installed a same-version host. A
+    // desktop-only install can manage it without copying the host again.
+    #[cfg(target_os = "linux")]
+    {
+        let base = directory()?;
+        if !base.is_absolute() || base.is_symlink() {
+            return None;
+        }
+        let bin = base.join("bin");
+        let marker = fs::read_to_string(bin.join("instance")).ok()?;
+        let config: Value = serde_json::from_slice(&fs::read(base.join("host.json")).ok()?).ok()?;
+        if marker.starts_with(&format!("{VERSION}:")) && config["owner"] == marker {
+            return companion(&bin);
+        }
+    }
+    None
+}
+fn companion(dir: &Path) -> Option<PathBuf> {
     let binary = dir.join(if cfg!(windows) {
         "agent-chat-service.exe"
     } else {
@@ -58,18 +78,11 @@ pub fn refresh(ui: &Chat, profile: Option<&Value>) {
                 .as_ref()
                 .is_some_and(|dir| dir.join("data/server.der").is_file()),
     );
-    let mut local = false;
-    if let Some(dir) = &base
-        && cfg.is_some()
-        && let Some(pin) = profile.and_then(|p| p["pin"].as_str())
-        && let Ok(der) = fs::read(dir.join("data/server.der"))
-    {
-        let fingerprint = Sha256::digest(der)
-            .iter()
-            .map(|x| format!("{x:02x}"))
-            .collect::<String>();
-        local = pin == fingerprint;
-    }
+    let local = cfg.is_some()
+        && base
+            .as_ref()
+            .zip(profile)
+            .is_some_and(|(dir, p)| same_host(dir, p));
     setup.set_local(local);
     if !local || ui.get_connected() {
         setup.set_startup_error(false);
@@ -78,12 +91,42 @@ pub fn refresh(ui: &Chat, profile: Option<&Value>) {
     setup.set_local_only(
         local
             && cfg.as_ref().is_some_and(|v| {
-                v["listen"]
+                v["access"]["listen"][0]
                     .as_str()
                     .and_then(|addr| addr.parse::<std::net::SocketAddr>().ok())
                     .is_some_and(|a| a.ip().is_loopback())
             }),
     );
+}
+/// A local desktop keeps its original grant when the user changes the
+/// listening port. Do not treat a similarly named remote profile as local.
+pub(super) fn loopback_address(profile: &Value) -> Option<String> {
+    if !crate::pairing::local_endpoint(profile["address"].as_str()?) {
+        return None;
+    }
+    let dir = directory()?;
+    if !same_host(&dir, profile) {
+        return None;
+    }
+    let conf: Value = serde_json::from_slice(&fs::read(dir.join("host.json")).ok()?).ok()?;
+    let addr = conf["access"]["listen"][0]
+        .as_str()?
+        .parse::<std::net::SocketAddr>()
+        .ok()?;
+    Some(format!("127.0.0.1:{}", addr.port()))
+}
+fn same_host(dir: &Path, profile: &Value) -> bool {
+    let Some(pin) = profile["pin"].as_str() else {
+        return false;
+    };
+    let Ok(der) = fs::read(dir.join("data/server.der")) else {
+        return false;
+    };
+    let fingerprint = Sha256::digest(der)
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect::<String>();
+    pin == fingerprint
 }
 fn command(path: &Path) -> Command {
     let mut cmd = Command::new(path);
@@ -202,6 +245,20 @@ fn wizard(
             let done = matches!(kind, "done" | "error");
             let wait = matches!(kind, "choose" | "input");
             login = kind == "login";
+            if login && let Some(target) = v["open"].as_str() {
+                let url = url::Url::parse(target)?;
+                ensure!(
+                    url.scheme() == "https"
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.port().is_none()
+                        && matches!(url.host_str(), Some("auth.openai.com" | "chatgpt.com")),
+                    "请使用官方登录地址。"
+                );
+                thread::spawn(move || {
+                    let _ = webbrowser::open(url.as_str());
+                });
+            }
             interruptible = !login && v["cancel"] == true;
             weak.upgrade_in_event_loop(move |ui| render(&ui, &v))?;
             if done {

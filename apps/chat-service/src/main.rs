@@ -112,6 +112,8 @@ struct Session {
     next_idle_check: Instant,
     review_after: i64,
     listener: Option<std::net::SocketAddr>,
+    endpoints: Vec<String>,
+    unavailable: Vec<std::net::SocketAddr>,
     push: Option<push::Channel>,
     runs: execution::Pool,
     lab: execution::lab::Runner,
@@ -160,6 +162,8 @@ impl Session {
             next_idle_check: Instant::now(),
             review_after: 0,
             listener: None,
+            endpoints: Vec::new(),
+            unavailable: Vec::new(),
             push: None,
             runs: execution::Pool::default(),
             lab: execution::lab::Runner::default(),
@@ -777,6 +781,7 @@ impl Session {
                             self.emit(
                                 id,
                                 json!({"event":"service_state","address":self.listener,
+                                "addresses":self.endpoints,"missing":self.unavailable,
                                 "model":model,"version":env!("CARGO_PKG_VERSION")}),
                             );
                             self.views.remove(&id);
@@ -784,10 +789,13 @@ impl Session {
                         }
                         if op == "--pair" {
                             // Local owner socket only. Remote connections must attach first.
-                            let reply = terminal_invite::issue(&self.db.db, self.listener, &v)
-                                .unwrap_or_else(
-                                    |e| json!({"event":"error","message":e.to_string()}),
-                                );
+                            let reply = terminal_invite::issue(
+                                &self.db.db,
+                                self.listener,
+                                &self.endpoints,
+                                &v,
+                            )
+                            .unwrap_or_else(|e| json!({"event":"error","message":e.to_string()}));
                             self.emit(id, reply);
                             self.views.remove(&id);
                             continue;

@@ -114,8 +114,19 @@ extern "system" fn Java_lab_pa_Alerts_open(_: *mut JNIEnv, _: jobject, room: i64
         tap(room, id);
     }
 }
-async fn check(mut profile: Value, received: i64, room: i64, seq: i64) -> anyhow::Result<Value> {
+async fn check(
+    base: &std::path::Path,
+    id: &str,
+    mut profile: Value,
+    received: i64,
+    room: i64,
+    seq: i64,
+) -> anyhow::Result<Value> {
+    let old = profile.clone();
     let mut socket = crate::connect_pair(&mut profile).await?;
+    if old != profile {
+        let _ = crate::profiles::remember_addresses(base, id, &profile);
+    }
     let data = json!({"op":"attach","platform":"android","client":"android","poll_alert":true,"received":received,"result_notice":{"room":room,"seq":seq}});
     socket.write_all(format!("{data}\n").as_bytes()).await?;
     socket.flush().await?;
@@ -165,8 +176,11 @@ extern "system" fn Java_lab_pa_Alerts_check(
             .enable_all()
             .build()?;
         rt.block_on(async {
-            tokio::time::timeout(Duration::from_secs(20), check(profile, received, room, seq))
-                .await?
+            tokio::time::timeout(
+                Duration::from_secs(20),
+                check(&base, &id, profile, received, room, seq),
+            )
+            .await?
         })
     };
     let mut v = poll().unwrap_or_else(|_| json!({"event":"offline"}));

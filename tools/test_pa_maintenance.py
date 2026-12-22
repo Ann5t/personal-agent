@@ -182,12 +182,29 @@ class Recovery(unittest.TestCase):
             address = "127.0.0.1:" + str(occupied.getsockname()[1])
             data = self.base / "data"
             self.assertFalse((data / "owner.addr").exists())
-            failed = subprocess.run([self.binary, "--listen", data, address], cwd=self.root,
-                                    env=dict(HOME=str(self.root), CODEX_HOME=str(self.root), PATH=str(self.root)),
-                                    capture_output=True, timeout=10)
+            command = [self.binary, "--listen", data, address]
+            env = dict(HOME=str(self.root), CODEX_HOME=str(self.root), PATH=str(self.root))
+            self.assertFalse((data / "server.der").exists())
+            failed = subprocess.run(command, cwd=self.root, env=env, capture_output=True, timeout=10)
             self.assertNotEqual(failed.returncode, 0)
-            self.assertTrue((data / "server.der").is_file())
+            # Listeners are acquired as a group before the first certificate is issued.
+            self.assertFalse((data / "server.der").exists())
             self.assertFalse((data / "owner.addr").exists())
+
+        # The same command must recover once the conflicting process lets go.
+        with contextlib.ExitStack() as stack:
+            child = stack.enter_context(subprocess.Popen(command, cwd=self.root, env=env,
+                                                        stdout=subprocess.DEVNULL))
+            stack.callback(child.terminate)
+            until = time.monotonic() + 12
+            while not (data / "owner.addr").exists():
+                self.assertIsNone(child.poll())
+                self.assertLess(time.monotonic(), until)
+                time.sleep(.04)
+            self.assertTrue((data / "server.der").is_file())
+            status = subprocess.run([self.binary, "--status", data], cwd=self.root, env=env,
+                                    timeout=10, check=True, text=True, capture_output=True)
+            self.assertIn(address, status.stdout)
 
     def test_backup_is_inert_and_only_the_reviewed_directory_can_install(self):
         self.backup()

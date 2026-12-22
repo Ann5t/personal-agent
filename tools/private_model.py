@@ -26,7 +26,7 @@ def turn(send, receive, text, *, model=MODEL, effort="low", observe=None):
                     if "result" in value or error.get("code") != -32600 or not all(
                             key in message for key in ("isolated dynamic tools", "baseInstructions",
                                                        "developerInstructions")):
-                        raise ValueError("update Codex CLI to enable isolated tools")
+                        raise ValueError("update Codex App Server or CLI to enable isolated tools")
                     return
                 if "error" in value:
                     raise ValueError("private model request refused")
@@ -92,6 +92,13 @@ def input_text(prompt, data):
     return prompt + "\n" + json.dumps(data, ensure_ascii=False)
 
 
+def model_command(env):
+    program = env.get("PA_MODEL_CLI") or "codex"
+    if os.path.basename(program).lower() in ("codex-app-server", "codex-app-server.exe"):
+        return [program, "--listen", "stdio://"]
+    return [program, "app-server", "--stdio"]
+
+
 def ask(prompt, data, *, model=MODEL, effort="low", home=None, observe=None):
     env = {k: v for k, v in os.environ.items() if k not in (
         "MINERU_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN",
@@ -99,7 +106,7 @@ def ask(prompt, data, *, model=MODEL, effort="low", home=None, observe=None):
     if home is not None:
         env["CODEX_HOME"] = str(home)
     with tempfile.TemporaryDirectory() as cwd, subprocess.Popen(
-            ["codex", "app-server", "--stdio"], env=env, cwd=cwd,
+            model_command(env), env=env, cwd=cwd,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
         def send(msg):
             proc.stdin.write((json.dumps(msg, ensure_ascii=False) + "\n").encode())

@@ -17,8 +17,10 @@ pub fn load(ui: &Chat) {
     let address=saved["address"].as_str().unwrap_or("");
     let local=crate::pairing::local_endpoint(address);
     let public=cached("invite-endpoint").unwrap_or_default();
-    let endpoint=if local && public["pin"]==saved["pin"] {public["address"].as_str().unwrap_or("")}
-        else if local {""} else {address};
+    let suggested=saved["addresses"].as_array().and_then(|items|items.first()).and_then(Value::as_str);
+    let endpoint=if let Some(first)=suggested {first}
+        else if local {""} else if public["pin"]==saved["pin"] {public["address"].as_str().unwrap_or(address)}
+        else {address};
     ui.set_endpoint(endpoint.into());
 }
 
@@ -27,6 +29,7 @@ fn clear(ui:&Chat){
     CURRENT.take();
     ui.set_pairing_image(Default::default());
     ui.set_pairing_code("".into());
+    ui.set_ticket_addresses(Default::default());
 }
 fn qr_image(line:&str)->Option<slint::Image>{
     let qr=qrcode::QrCode::new(line.as_bytes()).ok()?;
@@ -127,7 +130,9 @@ pub fn receive(ui: &Chat, v: &Value) {
         if let Some(line)=v["value"].as_str()
             && crate::pairing::valid_issued(line,worker)
             && let Some(code)=v["short"].as_str().filter(|s|s.len()==11 && s.bytes().all(|c|c.is_ascii_digit())) {
-            let addr=line.split_whitespace().nth(1).unwrap_or("");
+            let addresses=line.split_whitespace().nth(1).unwrap_or("");
+            let addr=addresses.split(',').next().unwrap_or_default();
+            ui.set_ticket_addresses(Rc::new(VecModel::from(addresses.split(',').map(slint::SharedString::from).collect::<Vec<_>>())).into());
             if let Some(saved)=cached("connection"){
                 let _=persist("invite-endpoint",&json!({"pin":saved["pin"],"address":addr}));
                 ui.set_endpoint(addr.into());

@@ -27,7 +27,8 @@ fn enrollment(raw: &str) -> Result<Value> {
                     .chain(invite.bytes())
                     .all(|b| b.is_ascii_hexdigit()) =>
         {
-            json!({"address":address,"pin":pin,"invite":invite})
+            let addresses = pairing::address::list(address).map_err(anyhow::Error::msg)?;
+            json!({"address":addresses[0],"addresses":addresses,"pin":pin,"invite":invite})
         }
         [address, parts @ ..]
             if address.contains(':')
@@ -180,6 +181,7 @@ async fn connect(path: &Path, info: &mut Value) -> Result<()> {
             capacity.is_object(),
             "未取得可用内存、磁盘或处理器信息，请检查系统资源后重启执行端。"
         );
+        let previous = info.clone();
         let mut s = match pairing::connect(info, true).await {
             Ok(s) => s,
             Err(e) if e.is::<PairFailure>() || !path.exists() => return Err(e),
@@ -191,6 +193,8 @@ async fn connect(path: &Path, info: &mut Value) -> Result<()> {
         if !path.exists() {
             info.as_object_mut().context("profile")?.remove("invite");
             save(path, info, true)?;
+        } else if *info != previous {
+            save(path, info, false)?;
         }
         let label = info["label"].as_str().context("name")?;
         let hello = json!({"role":"linux-python-v1","protocol":permit::PROTOCOL,

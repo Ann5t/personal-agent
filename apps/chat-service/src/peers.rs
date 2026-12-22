@@ -97,7 +97,9 @@ impl Session {
                 .path()
                 .and_then(|path| Path::new(path).parent())
                 .context("no storage")?;
-            let ticket = direct::issue_role(dir, text, what == "invite_executor")?;
+            let address = crate::pairing::address::endpoint(text).map_err(anyhow::Error::msg)?;
+            let choices = direct::invitation_addresses(&address, &self.endpoints);
+            let ticket = direct::issue_role(dir, &choices.join(","), what == "invite_executor")?;
             let code = direct::offer(&ticket)?;
             return self.notify(json!({"event":"ticket","value":ticket,"short":code,"executor":what=="invite_executor"}));
         }

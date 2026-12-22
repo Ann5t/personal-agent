@@ -133,6 +133,7 @@ class PairedWorker(unittest.TestCase):
             sock.sendall(struct.pack(">H", len(login)) + login)
             self.assertEqual(sock.recv(1), b"\x01")
             stream = stack.enter_context(sock.makefile("rb"))
+            self.assertEqual(stream.read(2), b"\0\0")
 
             def command(**values):
                 sock.sendall(json.dumps(values).encode() + b"\n")

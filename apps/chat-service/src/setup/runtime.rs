@@ -14,23 +14,25 @@ pub struct Package {
     pub folder: &'static str,
     pub program: &'static str,
 }
+// Download only the OpenAI app-server. An existing standalone installation
+// or CLI can also speak the app-server protocol without a second download.
 pub const CODEX: Package = if cfg!(windows) {
     Package {
-        label: "Codex CLI 0.179.0",
-        folder: "codex-0.179.0",
-        program: "codex.exe",
-        url: "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-x86_64-pc-windows-msvc.exe.tar.gz",
-        size: 137803281,
-        digest: "04ecc920a01c17b23a7adb8e2ea76699942ddcdf591006d2adadad55e9d7c489",
+        label: "Codex App Server 0.179.0",
+        folder: "codex-app-server-0.179.0",
+        program: "codex-app-server.exe",
+        url: "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-app-server-x86_64-pc-windows-msvc.exe.zst",
+        size: 77254827,
+        digest: "899aee261bab474be554e654b8ba1d991aba5f618437d69c426a40ad9588a572",
     }
 } else {
     Package {
-        label: "Codex CLI 0.179.0",
-        folder: "codex-0.179.0",
-        program: "codex",
-        url: "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-x86_64-unknown-linux-musl.tar.gz",
-        size: 125716598,
-        digest: "8b465d21c85547983e2b4c789f5c05075b746fcff7cd67455b65481c78c93e74",
+        label: "Codex App Server 0.179.0",
+        folder: "codex-app-server-0.179.0",
+        program: "codex-app-server",
+        url: "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-app-server-x86_64-unknown-linux-musl.zst",
+        size: 69056963,
+        digest: "70e95cfce9d0a6807bfb30b165a84e4c710de6ef50f3d40f512f490ca95408e2",
     }
 };
 pub const PYTHON: Package = if cfg!(windows) {
@@ -78,10 +80,27 @@ pub fn clean(cmd: &mut Command) {
         cmd.env_remove(name);
     }
 }
-fn parse_codex(out: &str) -> bool {
-    out.strip_prefix("codex-cli ")
-        .and_then(|s| semver::Version::parse(s.trim()).ok())
-        .is_some_and(|v| v >= semver::Version::new(0, 179, 0) && v.pre.is_empty())
+fn standalone(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case(std::ffi::OsStr::new(CODEX.program)))
+}
+
+pub(crate) fn model_args(path: &Path) -> [&'static str; 2] {
+    if standalone(path) {
+        ["--listen", "stdio://"]
+    } else {
+        ["app-server", "--stdio"]
+    }
+}
+
+fn parse_codex(path: &Path, out: &str) -> bool {
+    out.strip_prefix(if standalone(path) {
+        "codex-app-server "
+    } else {
+        "codex-cli "
+    })
+    .and_then(|s| semver::Version::parse(s.trim()).ok())
+    .is_some_and(|v| v >= semver::Version::new(0, 179, 0) && v.pre.is_empty())
 }
 fn probe(cmd: &mut Command) -> Option<String> {
     let mut child = cmd
@@ -124,7 +143,7 @@ pub fn usable(pkg: &Package, path: &Path) -> bool {
     clean(&mut cmd);
     cmd.current_dir(temp.path()).env("CODEX_HOME", temp.path());
     if pkg.program.starts_with("codex") {
-        probe(cmd.arg("--version")).is_some_and(|s| parse_codex(&s))
+        probe(cmd.arg("--version")).is_some_and(|s| parse_codex(path, &s))
     } else {
         probe(cmd.args(["-IBc","import sqlite3,sys,hashlib,ssl;print(int((3,11)<=sys.version_info<(4,) and hasattr(hashlib,'file_digest')))"])).is_some_and(|s|s.trim()=="1")
     }
@@ -171,8 +190,8 @@ pub fn registered_cli(previous: PathBuf) -> PathBuf {
 pub fn locate(pkg: &Package, cache: &Path, prior: Option<&str>) -> Option<PathBuf> {
     let paths = env::var_os("PATH").unwrap_or_default();
     let names: &[&str] = match (pkg.program.starts_with("codex"), cfg!(windows)) {
-        (true, true) => &["codex.exe"],
-        (true, false) => &["codex"],
+        (true, true) => &["codex-app-server.exe", "codex.exe"],
+        (true, false) => &["codex-app-server", "codex"],
         (false, true) => &["python.exe", "python3.exe"],
         (false, false) => &["python3", "python3.13", "python3.12", "python3.11"],
     };
@@ -215,7 +234,11 @@ pub fn locate(pkg: &Package, cache: &Path, prior: Option<&str>) -> Option<PathBu
 fn validate(path: &Path, pkg: &Package) -> Result<()> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
-    ensure!(file.metadata()?.len() == pkg.size, "下载还没有完成。");
+    ensure!(
+        file.metadata()?.len() == pkg.size,
+        "{} 文件大小不符，没有安装。",
+        pkg.label
+    );
     let mut buf = [0_u8; 65536];
     loop {
         let size = file.read(&mut buf)?;
@@ -320,6 +343,52 @@ pub fn local(pkg: &Package, cache: &Path, bundle: &Path) -> Option<PathBuf> {
     .find(|p| p.is_file() && !p.is_symlink())
 }
 
+// These .zst files contain a single executable, not a tar archive. Verify
+// both the compressed asset and the decoded file before executing a probe.
+fn unpack_server(file: &Path, destination: &Path) -> Result<()> {
+    let (size, digest) = if cfg!(windows) {
+        (
+            309374768u64,
+            "0b2fff4f7251cd133b451c667fe49f8e60d3d3f5f5b0b7493f128fa4869f68a1",
+        )
+    } else {
+        (
+            239324608u64,
+            "fc4a57381c4b2b43cc8abb406bddd29e3498d2e4f9d8b5346b0e0bd8ad6dbbf3",
+        )
+    };
+    let input = io::BufReader::new(File::open(file)?);
+    let mut decoder = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(input, size)
+        .context("无法解压 Codex App Server。")?
+        .take(size + 1);
+    let mut out = File::create_new(destination)?;
+    let mut sha = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = decoder.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n])?;
+        sha.update(&buf[..n]);
+    }
+    let actual = sha
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    ensure!(
+        out.metadata()?.len() == size && actual == digest,
+        "Codex App Server 解压后校验失败。"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        out.set_permissions(fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 pub fn prepare(
     pkg: &Package,
     cache: &Path,
@@ -362,19 +431,10 @@ pub fn prepare(
     let staging = tempfile::Builder::new()
         .prefix("unpack-")
         .tempdir_in(cache)?;
-    let mut tar = tar::Archive::new(GzDecoder::new(File::open(file)?));
-    if pkg.program.starts_with("codex") {
-        let mut entries = tar.entries()?;
-        let mut entry = entries.next().context("未找到 Codex CLI。")??;
-        let wanted = file_name(pkg).trim_end_matches(".tar.gz").to_owned();
-        ensure!(
-            entry.path()?.as_ref() == Path::new(&wanted) && entry.header().entry_type().is_file(),
-            "Codex CLI 清单不符。"
-        );
-        entry.unpack(staging.path().join(pkg.program))?;
-        ensure!(entries.next().is_none(), "下载文件中有多余内容。");
+    if pkg.program == CODEX.program {
+        unpack_server(file, &staging.path().join(pkg.program))?;
     } else {
-        tar.unpack(staging.path())?;
+        tar::Archive::new(GzDecoder::new(File::open(file)?)).unpack(staging.path())?;
     }
     ensure!(
         usable(pkg, &staging.path().join(pkg.program)),
@@ -417,9 +477,18 @@ mod tests {
             "0.179.0",
             "other 1.2.3",
         ] {
-            assert!(!parse_codex(bad));
+            assert!(!parse_codex(Path::new("codex"), bad));
+            assert!(!parse_codex(Path::new(CODEX.program), bad));
         }
-        assert!(parse_codex("codex-cli 0.179.0\n"));
+        let cli = Path::new("codex");
+        let slim = Path::new(CODEX.program);
+        assert!(parse_codex(cli, "codex-cli 0.179.0\n"));
+        assert!(parse_codex(slim, "codex-app-server 0.179.0\n"));
+        assert!(!parse_codex(cli, "codex-app-server 0.179.0"));
+        assert!(!parse_codex(slim, "codex-cli 0.179.0"));
+        assert!(!parse_codex(slim, "codex-app-server 0.179.0-beta"));
+        assert_eq!(model_args(slim), ["--listen", "stdio://"]);
+        assert_eq!(model_args(cli), ["app-server", "--stdio"]);
     }
     #[test]
     fn bad_install_cannot_publish() {

@@ -18,6 +18,25 @@ export component Preferences inherits Rectangle {
     in property<[Peer]> devices;
     in property<bool> online;
     in property<string> endpoint;
+    in property<[string]> ticket-addresses;
+    private property<int> address-index;
+    private property<int> waiting-for-share;
+    private property<bool> share-ready:root.waiting-for-share>0 && root.page==4 && !HostSetup.opened && HostSetup.local && !HostSetup.local-only && root.online && root.endpoint!="";
+    changed share-ready=>{
+        if root.share-ready {
+            root.start-invite(root.waiting-for-share==2);
+            root.waiting-for-share=0;
+        }
+    }
+    private property<bool> share-cancelled:root.waiting-for-share>0 && !HostSetup.opened && HostSetup.local-only;
+    changed share-cancelled=>{if root.share-cancelled {root.waiting-for-share=0;}}
+    function connect-device(execution:bool){
+        if HostSetup.local-only {
+            root.waiting-for-share=execution ? 2 : 1;
+            HostSetup.start("share");
+        } else { root.start-invite(execution); }
+    }
+    private property<string> shown-address:root.address-index<root.ticket-addresses.length ? root.ticket-addresses[root.address-index] : (root.endpoint!="" ? root.endpoint : field.text);
     in property<string> server;
     in property<bool> unsaved;
     callback change-server();
@@ -27,7 +46,7 @@ export component Preferences inherits Rectangle {
     private property<bool> show-code;
     private property<bool> can-show-qr:!root.worker && root.qr.width>0 && root.pane-height>=444px && root.space>=276px;
     private property<bool> showing-qr:root.can-show-qr && !root.show-code;
-    changed issued => {root.show-code=false;if self.issued {keys.focus();}}
+    changed issued => {root.address-index=0;root.show-code=false;if self.issued {keys.focus();}}
     in-out property<string> feedback;
     in property<length> left;
     in property<length> right;
@@ -54,17 +73,21 @@ export component Preferences inherits Rectangle {
         body.content-y=0px;keys.focus();
     }
     public function close(){
-        root.page=0;root.feedback="";root.action("close","","");
+        root.waiting-for-share=0;root.page=0;root.feedback="";root.action("close","","");
     }
     public function back(){
         if root.page==4 {root.close();} else {if root.invite {root.action("discard","","");}root.page=4;root.feedback="";keys.focus();}
     }
-    public function input-at(y:float)->bool {
-        return root.typing && y*1px>=field.absolute-position.y && y*1px<field.absolute-position.y+field.height;
+    // A tap on "connect" can place the next address box directly under
+    // that finger while the automatic invitation is still in flight.
+    public function input-at(x:float,y:float)->bool {
+        return root.typing && field.has-focus
+            && x*1px>=field.absolute-position.x && x*1px<field.absolute-position.x+field.width
+            && y*1px>=field.absolute-position.y && y*1px<field.absolute-position.y+field.height;
     }
     function start-invite(execution:bool){
         root.worker=execution;root.page=2;root.feedback="";field.text=root.endpoint;
-        if field.text=="" {field.focus();} else {root.save();}
+        if field.text=="" {field.focus();} else {keys.focus();root.save();}
     }
     function save(){
         if !root.online {return;}
@@ -104,7 +127,7 @@ export component Preferences inherits Rectangle {
                 if root.page==4:Tool {label:"关闭";icon:@image-url("icons/close.svg");compact:true;muted:true;go=>{root.close();}}
             }
             if root.page!=4 && root.page!=1 && (root.pane-height>320px || root.issued):Text {
-                overflow:elide;text:root.issued ? (root.endpoint!="" ? root.endpoint : field.text) : root.invite ?"填写新设备可访问的服务端地址和端口。":root.selected.name;
+                overflow:elide;text:root.issued ? (root.showing-qr && root.ticket-addresses.length>1 ? "包含 "+root.ticket-addresses.length+" 个地址，扫码后优先尝试内网" : root.shown-address) : root.invite ?"填写新设备可访问的服务端地址和端口。":root.selected.name;
                 color:Ink.dim;font-size:14px;wrap:word-wrap;
             }
             Rectangle {
@@ -135,7 +158,7 @@ export component Preferences inherits Rectangle {
             }
             if root.page!=4 && (root.pane-height>250px || root.page==3 || root.page==5):Text {
                 text:root.invite && root.worker ? (root.issued ?
-                    "在 Linux 电脑运行 agent-chat-service --executor，输入地址、空格和连接码。10 分钟内仅可用一次。只接收程序和所需文件。" :
+                    "在 Linux 安装菜单选「作为计算设备」，输入地址、空格和连接码。10 分钟内仅可用一次。只接收程序和所需文件。" :
                     "只添加你信任的 Linux 电脑。它会收到计算程序和所需文件，无法浏览对话。") :
                     root.invite ? "仅供自己的设备使用。连接后可查看聊天和资料、管理设备。10 分钟内有效，仅限一次。" :
                     root.page==1 ? "只在 Personal Agent 中显示。" :
@@ -149,7 +172,11 @@ export component Preferences inherits Rectangle {
             }
             if root.issued:HorizontalLayout {
                 height:Ink.target;alignment:end;spacing:8px;
-                Tool {label:"修改地址";muted:true;go=>{root.action("discard","","");root.feedback="";field.focus();}}
+                if root.ticket-addresses.length>1 && !root.showing-qr:Tool {
+                    label:"换一个地址";muted:true;
+                    go=>{root.address-index=root.address-index + 1 < root.ticket-addresses.length ? root.address-index + 1 : 0;}
+                }
+                Tool {label:root.ticket-addresses.length>1 && !root.showing-qr ? "手填" : "修改地址";muted:true;go=>{root.action("discard","","");root.feedback="";field.focus();}}
                 Tool {label:"完成";primary:true;go=>{root.back();}}
             }
             if root.page!=4 && !root.issued:HorizontalLayout {
@@ -209,8 +236,8 @@ export component Preferences inherits Rectangle {
                         HorizontalLayout {
                             height:Ink.target;
                             Text {text:"我的设备";font-weight:600;font-size:14px;horizontal-stretch:1;color:Ink.text;vertical-alignment:center;}
-                            Tool {label:"连接聊天设备";enabled:root.online;go=>{if HostSetup.local-only {HostSetup.start("share");} else {root.start-invite(false);}}}
-                            Tool {label:"添加计算设备";enabled:root.online;go=>{if HostSetup.local-only {HostSetup.start("share");} else {root.start-invite(true);}}}
+                            Tool {label:"连接聊天设备";enabled:root.online;go=>{root.connect-device(false);}}
+                            Tool {label:"添加计算设备";enabled:root.online;go=>{root.connect-device(true);}}
                         }
                         for peer in root.devices:VerticalLayout {
                             Rectangle {height:1px;background:Ink.rule;}

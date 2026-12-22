@@ -146,6 +146,31 @@ pub fn save_connection(dir: &Path, info: &mut Value) -> io::Result<()> {
     save(dir, "connection", info)
 }
 
+// A background poll can finish after the foreground switches profiles.
+// Update just the addresses belonging to the still-selected credential.
+pub fn remember_addresses(base: &Path, id: &str, info: &Value) -> io::Result<()> {
+    let guard = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(base.join("profiles.lock"))?;
+    guard.try_lock().map_err(io::Error::from)?;
+    let (ids, current) = read_selection(base)?;
+    let mut current = current
+        .filter(|c| {
+            ids.first().is_some_and(|v| v == id)
+                && c["pin"] == info["pin"]
+                && c["token"] == info["token"]
+        })
+        .ok_or_else(invalid)?;
+    if current["address"] == info["address"] && current["addresses"] == info["addresses"] {
+        return Ok(());
+    }
+    current["address"] = info["address"].clone();
+    current["addresses"] = info["addresses"].clone();
+    save(&directory(base, id), "connection", &current)
+}
+
 // Publish one pointer only after the new credentials are safe. Until then
 // the running client, offline drafts and any OS polls stay on the old profile.
 pub fn select(base: &Path, ids: &[String], id: &str) -> io::Result<()> {
@@ -222,6 +247,31 @@ mod tests {
         select(base, &[], &first)?;
         let _ = dir.keep();
         Ok(first)
+    }
+
+    #[test]
+    fn moving_to_a_second_address_keeps_the_profile_and_rejects_stale_background_writes()
+    -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let base = root.path();
+        let id = first_profile(base)?;
+        let path = directory(base, &id);
+        let mut after = for_poll(base, &id)?;
+        after["address"] = json!("10.1.2.3:38126");
+        after["addresses"] = json!(["10.1.2.3:38126", "server.example:443"]);
+        remember_addresses(base, &id, &after)?;
+        assert_eq!(for_poll(base, &id)?, after);
+        assert_eq!(std::fs::read_to_string(path.join("draft-1-3"))?, "a");
+        let mut wrong = after.clone();
+        wrong["pin"] = json!("c".repeat(64));
+        assert!(remember_addresses(base, &id, &wrong).is_err());
+        let (second, dir) = prepare(base)?;
+        install(dir.path(), "b")?;
+        select(base, std::slice::from_ref(&id), &second)?;
+        assert!(remember_addresses(base, &id, &after).is_err());
+        assert_eq!(for_poll(base, &second)?["token"], "b".repeat(64));
+        assert_eq!(credentials(&path)?, after);
+        Ok(())
     }
 
     #[test]

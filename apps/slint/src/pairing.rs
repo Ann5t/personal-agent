@@ -4,8 +4,7 @@ use serde_json::{Value, json};
 
 const INVALID_INVITE: &str = "邀请不完整，请重新打开邀请文件或扫码。";
 const INVALID_CODE: &str = "连接码应为 11 位数字。";
-#[path = "../../pair_endpoint.rs"]
-mod address;
+use crate::secure_channel::address;
 #[cfg(test)]
 use address::INVALID_PORT;
 use address::{INVALID_ADDRESS, endpoint, normalize};
@@ -52,7 +51,7 @@ fn parse(raw: &str) -> Result<(String, Grant<'_>), &'static str> {
         return Err(INVALID_INVITE);
     }
     Ok((
-        endpoint(host)?,
+        address::list(host)?.join(","),
         Grant::File {
             fingerprint: pin,
             secret,
@@ -80,6 +79,13 @@ pub(super) fn invite_endpoint(raw: &str) -> Result<String, &'static str> {
     Ok(address)
 }
 
+#[cfg(not(target_env = "ohos"))]
+pub(super) fn display_host(line:&str)->String{
+    let mut entries=line.split_whitespace().nth(1).unwrap_or_default().split(',');
+    let first=entries.next().unwrap_or_default();
+    match entries.count(){0=>first.to_string(), n=>format!("{} 个入口 · {first}",n+1)}
+}
+
 pub(super) fn problem(raw: &str) -> &'static str {
     parse(raw).err().unwrap_or_default()
 }
@@ -96,7 +102,10 @@ pub(super) fn input(raw: &str) -> anyhow::Result<Value> {
         Grant::File {
             fingerprint,
             secret,
-        } => json!({"address":address, "token":token, "pin":fingerprint, "invite":secret}),
+        } => {
+            let addresses:Vec<_> = address.split(',').collect();
+            json!({"address":addresses[0], "addresses":addresses, "token":token, "pin":fingerprint, "invite":secret})
+        },
     })
 }
 

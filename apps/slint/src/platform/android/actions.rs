@@ -110,7 +110,7 @@ extern "system" fn Java_lab_pa_ChatActivity_importFile(env: *mut JNIEnv, _: jobj
             && p.ui.get_pairing()
         {
             if invitation(&line).is_ok() {
-                p.ui.set_invited_host(line.split_whitespace().nth(1).unwrap_or_default().into());
+                p.ui.set_invited_host(crate::pairing::display_host(&line).into());
                 p.ui.set_invitation(line.trim().into());
                 p.ui.set_pair_error("".into());
             } else {

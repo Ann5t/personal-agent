@@ -572,14 +572,18 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     Some("margin")=>margin::receive(&ui,&v,&margin_mode.borrow()),
                     Some("margins")=>margin::update(&ui,&v["items"],v["changed"].as_i64().unwrap_or_default() as i32),
                     Some("peers"|"peer_error"|"ticket")=>settings::receive(&ui,&v),
-                    Some("paired") => {
+                    Some("paired"|"connection_updated") => {
                         settings::load(&ui);
                         if let Some(p) = cached("connection") {
                             #[cfg(not(pa_mobile))]
                             local_setup::refresh(&ui,Some(&p));
                             ui.set_current_server(profiles::label(&p).into());
                         }
-                        ui.invoke_finish_pairing();
+                        if event==Some("paired") {
+                            ui.invoke_finish_pairing();
+                        } else if v["saved"]==false {
+                            ui.set_peer_feedback("这次已连接，暂未能在本机保存新地址。".into());
+                        }
                     }
                     Some("pair_error") => {
                         ui.invoke_pair_failed(text.into(), v["replace_invite"] == true);

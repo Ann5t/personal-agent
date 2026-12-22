@@ -58,14 +58,13 @@ pub fn main() -> Result<()> {
             .join(".local/share/pa-test")
             .join(env!("CARGO_PKG_VERSION"))
             .join("data"),
+        None if mode == "--executor" => PathBuf::from(std::env::var_os("HOME").context("HOME")?)
+            .join(".local/share/personal-agent")
+            .join(concat!(env!("CARGO_PKG_VERSION"), "-executor")),
         None => PathBuf::from(std::env::var_os("HOME").context("HOME")?)
             .join(".local/share/personal-agent")
             .join(env!("CARGO_PKG_VERSION"))
-            .join(if mode == "--executor" {
-                "executor"
-            } else {
-                "data"
-            }),
+            .join("data"),
     };
     if mode == "--status" {
         // This check must never start a service, create data or mint an invite.
@@ -235,6 +234,22 @@ fn status(dir: &Path) -> Result<()> {
     };
     let listener: std::net::SocketAddr = addr.parse()?;
     println!("主服务 {version} 正在运行，监听 {listener}。");
+    for v in answer["addresses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        println!("配对地址  {v}");
+    }
+    for v in answer["missing"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        println!("网卡上暂时没有 {v}，请在管理菜单重新选择。");
+    }
     if listener.ip().is_unspecified() {
         println!(
             "连接手机请用实际可达的地址运行 pa pair 手机可达的地址:{}。",
@@ -245,18 +260,23 @@ fn status(dir: &Path) -> Result<()> {
             "仅本机可直接连接。Linux 可用 pa invite-file 生成本机邀请。手机访问请在主服务管理中选择「连接手机与访问范围」。"
         );
     } else {
-        println!("连接手机请运行 pa pair，确认它能访问此监听地址。");
+        println!(
+            "连接新设备请运行 pa pair。内网或公网是否能连通，要在对应网络实际连接后才能确认。"
+        );
     }
     match answer["model"].as_str() {
         Some("online") => println!("上次检查时模型已连接。"),
         Some("login") => println!("尚未确认登录。用 pa login 登录，回到对话重发时会重新检查。"),
-        Some("isolation") => println!("模型工具隔离未就绪。请更新 Codex CLI 并重启主服务。"),
-        _ => println!("模型进程未连接。请检查 Codex CLI 后重启主服务。"),
+        Some("isolation") => println!("模型工具隔离未就绪。请更新 Codex 运行组件并重启主服务。"),
+        _ => println!("模型进程未连接。请检查 Codex 运行组件后重启主服务。"),
     }
     Ok(())
 }
 
 fn serve(dir: &Path, address: Option<&str>) -> Result<()> {
+    let configured = (address == Some("--configured"))
+        .then(|| crate::setup::configured(dir))
+        .transpose()?;
     let db = Store::open(dir)?;
     crate::diagnostics::init(dir);
     let work = tempfile::tempdir_in(dir)?;
@@ -283,36 +303,35 @@ fn serve(dir: &Path, address: Option<&str>) -> Result<()> {
     });
     let mut session = Session::new(db, rx);
     if let Some(addr) = address {
-        session.listener = Some(crate::direct::start(
-            dir,
-            addr,
-            session.runs.workers.clone(),
-        )?);
-        if let Some(bound) = session.listener
-            && !bound.ip().is_loopback()
-            && !bound.ip().is_unspecified()
-            && std::env::var_os("PA_KEEP_LOOPBACK").is_some()
-        {
-            // Enabling a second device must not strand a local desktop profile.
-            crate::direct::start(
+        let sockets = if let Some(group) = configured {
+            session.endpoints = group.addresses;
+            session.unavailable = group.missing;
+            group.sockets
+        } else {
+            vec![TcpListener::bind(addr)?]
+        };
+        for socket in sockets {
+            let bound = crate::direct::start(
                 dir,
-                &format!("127.0.0.1:{}", bound.port()),
+                socket,
                 session.runs.workers.clone(),
+                &session.endpoints,
             )?;
+            session.listener.get_or_insert(bound);
         }
     }
     // Clients may request an invitation as soon as the local endpoint
     // appears. The certificate and the requested listener must be ready first.
     addr.persist(dir.join("owner.addr"))?;
-    let mut model_command =
-        Command::new(std::env::var_os("PA_MODEL_CLI").unwrap_or_else(|| "codex".into()));
+    let program = std::env::var_os("PA_MODEL_CLI").unwrap_or_else(|| "codex".into());
+    let mut model_command = Command::new(&program);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         model_command.creation_flags(0x08000000);
     }
     let model = model_command
-        .args(["app-server", "--stdio"])
+        .args(crate::setup::model_args(std::path::Path::new(&program)))
         .current_dir(work.path())
         .env_remove("MINERU_TOKEN")
         .env_remove("OPENAI_API_KEY")

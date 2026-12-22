@@ -1,98 +1,6 @@
 use super::*;
 use network::Network;
-use std::net::{Ipv4Addr, SocketAddr};
 
-fn local_ips() -> Vec<(Ipv4Addr, String)> {
-    let mut candidates: Vec<_> = if_addrs::get_if_addrs()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|i| {
-            let if_addrs::IfAddr::V4(v) = i.addr else {
-                return None;
-            };
-            if !v.ip.is_private() || matches!(i.name.as_str(), "lo" | "lo0") {
-                return None;
-            }
-            let name: String = i
-                .name
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(32)
-                .collect();
-            let lower = name.to_lowercase();
-            let virtual_link = i.is_p2p
-                || v.prefixlen == 32
-                || [
-                    "vethernet",
-                    "vbox",
-                    "vmware",
-                    "docker",
-                    "br-",
-                    "virbr",
-                    "tun",
-                    "tap",
-                    "tailscale",
-                    "wsl",
-                ]
-                .iter()
-                .any(|tag| lower.starts_with(tag));
-            Some((virtual_link, v.ip, name))
-        })
-        .collect();
-    candidates.sort_unstable();
-    let mut seen = std::collections::HashSet::new();
-    candidates
-        .into_iter()
-        .filter_map(|(_, ip, name)| seen.insert(ip).then_some((ip, name)))
-        .collect()
-}
-pub fn choose_address(ui: &mut Ui, port: u16) -> Result<Option<SocketAddr>> {
-    let ips = local_ips();
-    let entries: Vec<_> = ips
-        .iter()
-        .take(4)
-        .map(|(ip, name)| format!("局域网 · {ip}（{name}）"))
-        .collect();
-    let mut labels: Vec<_> = entries.iter().map(String::as_str).collect();
-    labels.extend(["仅这台电脑", "指定本机地址和端口"]);
-    let n = ui.choose(
-        "哪些设备可以连接",
-        "手机和电脑在同一网络时，选择这台电脑的局域网地址。新设备仍需配对。不会改防火墙或路由器。",
-        &labels,
-    )?;
-    if n == 0 {
-        return Ok(None);
-    }
-    let a = if n <= entries.len() {
-        SocketAddr::new(ips[n - 1].0.into(), port)
-    } else if n == entries.len() + 1 {
-        SocketAddr::from(([127, 0, 0, 1], port))
-    } else {
-        let val = ui.input(
-            "这台电脑的地址",
-            "填写本机 IP 和端口，例如 192.168.1.20:38126。请优先用专用网络。",
-        )?;
-        if val.is_empty() {
-            return Ok(None);
-        }
-        let addr: SocketAddr = val.parse().context("请输入有效的本机地址和端口。")?;
-        ensure!(
-            !addr.ip().is_unspecified() && !addr.ip().is_multicast() && addr.port() != 0,
-            "只选择一个具体地址和端口。"
-        );
-        if !addr.ip().is_loopback()
-            && ui.choose(
-                "允许从这个地址连接？",
-                &format!("将监听 {addr}。请先确认网络可信，避免暴露到公网。"),
-                &["确认监听"],
-            )? != 1
-        {
-            return Ok(None);
-        }
-        addr
-    };
-    Ok(Some(a))
-}
 fn apply(home: &Home, ui: &mut Ui, previous: Config, mut c: Config) -> Result<bool> {
     let live = home.running().is_some();
     if live {
@@ -105,6 +13,10 @@ fn apply(home: &Home, ui: &mut Ui, previous: Config, mut c: Config) -> Result<bo
             return Ok(false);
         }
         home.stop()?;
+    } else if previous.access != c.access {
+        // Never replace a paused service's usable configuration with a
+        // port already held by another program.
+        drop(c.access.bind()?);
     }
     c.automatic = previous.automatic;
     let changed = home.save(&c).and_then(|_| {
@@ -182,11 +94,12 @@ pub fn network(home: &Home, ui: &mut Ui) -> Result<()> {
 }
 pub fn sharing(home: &Home, ui: &mut Ui) -> Result<()> {
     let mut c = config(home)?;
-    let Some(addr) = choose_address(ui, c.addr.port())? else {
+    let Some(access) = super::sharing::choose(ui, Some(&c.access), c.access.primary().port())?
+    else {
         return Ok(());
     };
-    if addr != c.addr {
-        if addr.port() != c.addr.port()
+    if access != c.access {
+        if access.primary().port() != c.access.primary().port()
             && ui.choose(
                 "更改端口？",
                 "现有客户端保存的是原来的端口。更改后可能需要重新配对。",
@@ -195,25 +108,23 @@ pub fn sharing(home: &Home, ui: &mut Ui) -> Result<()> {
         {
             return Ok(());
         }
-        c.addr = addr;
+        c.access = access;
         if !apply(home, ui, config(home)?, c)? {
             return Ok(());
         }
     }
     if let Some(state) = home.running() {
         if !host::address(&state)?.ip().is_loopback() {
-            if ui.graphical {
-                ui.choose(
-                    "允许其他设备加入",
-                    "回到设置中的「连接聊天设备」，用手机扫描二维码。",
-                    &["知道了"],
-                )?;
-            } else {
+            if !ui.graphical {
                 crate::terminal_invite::show(&home.data(), std::iter::empty())?;
+            } else {
+                ui.note("已允许其他设备连接，正在刷新地址…")?;
             }
         } else {
             ui.note("现在只有本机可以连接。")?;
         }
+    } else {
+        ui.note("主服务已暂停。启动后可按当前设置连接。")?;
     }
     Ok(())
 }
@@ -337,9 +248,15 @@ pub fn menu(home: &Home, ui: &mut Ui) -> Result<()> {
     loop {
         let c = config(home)?;
         let state = home.running();
-        let info = state
-            .as_ref()
-            .map_or_else(|| "已暂停".to_owned(), host::brief);
+        let info = state.as_ref().map_or_else(
+            || {
+                format!(
+                    "已暂停 · 启动后使用 {}",
+                    c.access.addresses().replace(',', "、")
+                )
+            },
+            host::brief,
+        );
         let mut opts = vec![
             if state.is_some() {
                 "暂停主服务"

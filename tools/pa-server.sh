@@ -64,6 +64,10 @@ case "${1:-}" in
     shift
     exec "$python" -B "$base/bin/assistant_archive.py" "$@" ;;
  compare-method)
+    if [ "$managed" = 1 ]; then
+        PA_MODEL_CLI=$("$app" --setup runtime-model)
+        export PA_MODEL_CLI
+    fi
     shift
     exec "$python" -B "$base/bin/method_compare.py" "$@" ;;
  trace)
@@ -150,8 +154,8 @@ EOF
  login) exec codex login ;;
  executor)
     # This explicit foreground role does not start the service or need a login.
-    if [ -n "${2:-}" ]; then exec "$app" --executor "$base/executor" "$2"; fi
-    exec "$app" --executor "$base/executor" ;;
+    if [ -n "${2:-}" ]; then exec "$app" --executor "${base%/}-executor" "$2"; fi
+    exec "$app" --executor "${base%/}-executor" ;;
  invite-executor) exec "$app" --invite-executor "$db" "${2:-$addr}" ;;
  start) command -v codex >/dev/null || { echo "Install Codex CLI first" >&2; exit 1; }
     if [ -f "$base/bin/window_job.py" ]; then

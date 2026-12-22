@@ -33,6 +33,16 @@ fn private(path: &Path, bytes: &[u8]) -> Result<()> {
     f.persist_noclobber(path)?;
     Ok(())
 }
+pub fn invitation_addresses(first: &str, configured: &[String]) -> Vec<String> {
+    // A manually forwarded address may be intended for just this invitation.
+    // Never append private addresses to an unrelated custom invite.
+    let mut result = vec![first.to_string()];
+    if configured.iter().any(|v| v == first) {
+        result.extend(configured.iter().filter(|s| s.as_str() != first).cloned());
+    }
+    result
+}
+
 pub fn invite(dir: &Path, address: &str) -> Result<()> {
     println!("{}", issue(dir, address)?);
     Ok(())
@@ -41,16 +51,9 @@ pub fn issue(dir: &Path, address: &str) -> Result<String> {
     issue_role(dir, address, false)
 }
 pub fn issue_role(dir: &Path, address: &str, executor: bool) -> Result<String> {
-    ensure!(
-        !address.chars().any(|c| c.is_whitespace() || c.is_control())
-            && address
-                .rsplit_once(':')
-                .is_some_and(|(host, port)| !host.is_empty()
-                    && port.parse::<u16>().is_ok_and(|p| p > 0)
-                    && host.bytes().all(|b| b.is_ascii_alphanumeric()
-                        || matches!(b, b'.' | b'-' | b'[' | b']' | b':'))),
-        "invalid host"
-    );
+    let address = crate::pairing::address::list(address)
+        .map_err(anyhow::Error::msg)?
+        .join(",");
     let pin = hash(&fs::read(dir.join("server.der"))?);
     let secret = Uuid::new_v4().simple().to_string();
     let expires = now()? + 600;
@@ -167,9 +170,15 @@ fn authenticate(dir: &Path, auth: &Value) -> Result<String> {
 }
 pub fn start(
     dir: &Path,
-    addr: &str,
+    socket: std::net::TcpListener,
     workers: crate::execution::remote::Registry,
+    endpoints: &[String],
 ) -> Result<std::net::SocketAddr> {
+    let paths = Arc::new(endpoints.join(","));
+    ensure!(
+        paths.len() <= crate::pairing::address::WIRE_LIMIT,
+        "too many addresses"
+    );
     let path = dir.join("server.der");
     let key = dir.join("server.key");
     if !path.exists() && !key.exists() {
@@ -189,7 +198,6 @@ pub fn start(
             )?;
     cfg.alpn_protocols = vec![crate::pairing::PROTOCOL.to_vec()];
     let tls = TlsAcceptor::from(Arc::new(cfg));
-    let socket = std::net::TcpListener::bind(addr)?;
     let bound = socket.local_addr()?;
     socket.set_nonblocking(true)?;
     super::diagnostics::record("listening", None, None, None, None);
@@ -203,6 +211,7 @@ pub fn start(
             while let Ok((mut stream, _)) = listener.accept().await {
                 let (tls, dir, cert) = (tls.clone(), dir.clone(), cert.clone());
                 let workers = workers.clone();
+                let paths = paths.clone();
                 tokio::spawn(async move {
                     let init = async {
                         stream.set_nodelay(true)?;
@@ -228,6 +237,8 @@ pub fn start(
                             anyhow::bail!("denied")
                         };
                         remote.write_u8(1).await?;
+                        remote.write_u16(paths.len() as u16).await?;
+                        remote.write_all(paths.as_bytes()).await?;
                         remote.flush().await?;
                         Ok::<_, anyhow::Error>((remote, device, auth["executor"] == true))
                     };
@@ -353,6 +364,53 @@ fn invitations_are_single_use_and_retries_keep_identity() {
 }
 
 #[tokio::test]
+async fn a_slow_or_wrong_first_address_never_gets_credentials() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let advertised = vec![
+        "192.168.5.25:38126".to_string(),
+        "host.example:41234".to_string(),
+    ];
+    let addr = start(
+        dir,
+        std::net::TcpListener::bind("127.0.0.1:0")?,
+        Default::default(),
+        &advertised,
+    )?;
+    let wrong = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let ticket = issue(dir, &addr.to_string())?;
+    let mut info = json!({"address":wrong.local_addr()?.to_string(),"addresses":[addr],
+        "pin":hash(&fs::read(dir.join("server.der"))?),
+        "invite":ticket.split_whitespace().last(),"token":"b".repeat(64)});
+    for slow in [false, true] {
+        info["address"] = json!(wrong.local_addr()?);
+        info["addresses"] = json!([addr]);
+        let server = async {
+            let (mut s, _) = wrong.accept().await?;
+            if !slow {
+                s.write_u32(4).await?;
+                s.write_all(b"fail").await?;
+                s.flush().await?;
+            }
+            ensure!(s.read_u8().await.is_err(), "data sent to different host");
+            Ok::<_, anyhow::Error>(())
+        };
+        let (client, server) = tokio::join!(crate::pairing::connect(&mut info, false), server);
+        server?;
+        drop(client?);
+        assert_eq!(info["address"], addr.to_string());
+        assert_eq!(info["addresses"], json!(advertised));
+        info.as_object_mut().unwrap().remove("invite");
+    }
+    let credentials = fs::read_dir(dir)?
+        .flatten()
+        .filter(|f| f.file_name().to_string_lossy().starts_with("trusted-"))
+        .count();
+    assert_eq!(credentials, 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn client_verifies_the_release_before_sending_invitation_or_device_data() -> Result<()> {
     use crate::pairing::{PROTOCOL, PairFailure};
     let id = rcgen::generate_simple_self_signed(vec!["personal-agent.local".to_owned()])?;
@@ -397,6 +455,7 @@ async fn client_verifies_the_release_before_sending_invitation_or_device_data() 
                         "missing invitation"
                     );
                     stream.write_u8(1).await?;
+                    stream.write_u16(0).await?;
                     stream.flush().await?;
                 }
             }

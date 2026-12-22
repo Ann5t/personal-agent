@@ -414,12 +414,23 @@ async fn run_connection(
         let mut wake = ROUTE.subscribe();
         let mut lifetime = None;
         let start = std::time::Instant::now();
+        let previous=profile.clone();
         let socket = match first.take() {
             Some(socket) => Ok(socket),
-            None => connect_pair(&mut profile).await,
+            None => {
+                #[cfg(not(pa_mobile))]
+                if let Some(local)=local_setup::loopback_address(&profile){
+                    profile["address"]=json!(local);
+                }
+                connect_pair(&mut profile).await
+            },
         };
         match socket {
             Ok(socket) => {
+                if previous!=profile && let Some(base)=HOME.get(){
+                    let saved=profiles::remember_addresses(base,&profiles::current(),&profile).is_ok();
+                    let _=events.send(json!({"event":"connection_updated","saved":saved}));
+                }
                 diagnostics::record(
                     "connected",
                     None,
@@ -444,6 +455,7 @@ async fn run_connection(
                 }
             }
             Err(err) => {
+                profile=previous;
                 if let Some(failure) = err.downcast_ref::<PairFailure>() {
                     let text = match failure {
                         PairFailure::Version => secure_channel::DIFFERENT_PREVIEW,

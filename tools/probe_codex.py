@@ -4,7 +4,7 @@ import argparse
 import json
 import os
 import queue
-import shutil
+from private_model import model_command
 import subprocess
 import tempfile
 import threading
@@ -18,7 +18,7 @@ def probe(args, home, resume=None):
     for k in ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"):
         env.pop(k, None)
     proc = subprocess.Popen(
-        [shutil.which("codex"), "app-server", "--stdio"],
+        model_command(env),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,

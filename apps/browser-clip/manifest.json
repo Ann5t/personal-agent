@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "个人助手 · 网页摘录",
   "description": "核对当前页的选文或正文，再带回个人助手对话。只在你点击扩展时使用当前标签页。",
-  "version": "0.20.0.1",
+  "version": "0.21.0.1",
   "minimum_chrome_version": "116",
   "permissions": [
     "activeTab",

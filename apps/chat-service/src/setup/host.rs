@@ -58,7 +58,7 @@ pub struct Config {
     pub network: Network,
     pub codex: PathBuf,
     pub python: PathBuf,
-    pub addr: SocketAddr,
+    pub access: Access,
     pub automatic: bool,
 }
 impl Home {
@@ -215,22 +215,17 @@ impl Home {
             ensure!(p.is_absolute(), "组件路径需要是绝对路径。");
             Ok(p)
         };
-        let addr: SocketAddr = v["listen"].as_str().context("缺少监听地址。")?.parse()?;
-        ensure!(
-            !addr.ip().is_unspecified() && addr.port() != 0,
-            "请重新选择这台电脑的地址。"
-        );
         Ok(Some(Config {
             network: Network::parse(v["network"].as_str().context("请检查代理设置。")?)?,
             codex: runtime::registered_cli(path("codex")?),
             python: path("python")?,
-            addr,
+            access: Access::parse(&v["access"])?,
             automatic: v["automatic"] == true,
         }))
     }
     pub fn save(&self, c: &Config) -> Result<()> {
         ensure!(self.installed()?, "请先安装主服务。");
-        let v = json!({"owner":fs::read_to_string(self.owner())?,"network":c.network.encode(),"codex":c.codex,"python":c.python,"listen":c.addr.to_string(),"automatic":c.automatic});
+        let v = json!({"owner":fs::read_to_string(self.owner())?,"network":c.network.encode(),"codex":c.codex,"python":c.python,"access":c.access.encode(),"automatic":c.automatic});
         atomic(&self.settings(), &serde_json::to_vec_pretty(&v)?)
     }
     pub fn binary(&self) -> PathBuf {
@@ -268,11 +263,10 @@ impl Home {
         );
         let mut cmd = hidden(&bin);
         self.apply(c, &mut cmd)?;
-        cmd.env("PA_KEEP_LOOPBACK", "1")
-            .current_dir(dir)
+        cmd.current_dir(dir)
             .arg("--listen")
             .arg(self.data())
-            .arg(c.addr.to_string());
+            .arg("--configured");
         for (key, name) in [
             ("PA_DISCOVERY_WORKER", "discovery_job.py"),
             ("PA_BENCH_WORKER", "bench_job.py"),
@@ -298,11 +292,8 @@ impl Home {
         if let Some(state) = self.running() {
             return Ok(state);
         }
-        ensure!(
-            std::net::TcpListener::bind(c.addr).is_ok(),
-            "无法监听 {}。请检查网络或在管理菜单中换个地址。",
-            c.addr
-        );
+        // Fail early with the specific address if any port is occupied.
+        drop(c.access.bind()?);
         let mut cmd = self.server(c)?;
         #[cfg(unix)]
         {
@@ -375,8 +366,28 @@ pub fn brief(state: &Value) -> String {
         Some("closed") => "未连接模型，请检查运行组件",
         _ => "需要登录 ChatGPT",
     };
-    format!(
+    let mut info = format!(
         "{} · {text}",
         state["address"].as_str().unwrap_or("仅开发模式")
-    )
+    );
+    if let Some(list) = state["addresses"].as_array().filter(|l| l.len() > 1) {
+        info += &format!(
+            "\n配对地址  {}",
+            list.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join("、")
+        );
+    }
+    if let Some(missing) = state["missing"].as_array().filter(|l| !l.is_empty()) {
+        info += &format!(
+            "\n这些本机地址已不在网卡上  {}。请重新选择。",
+            missing
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join("、")
+        );
+    }
+    info
 }

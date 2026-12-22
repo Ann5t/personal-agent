@@ -1,10 +1,17 @@
 //! One first-use flow for the desktop and the interactive host terminal.
 //! Desktop prompts use inherited pipes. Credentials and tickets never go on
 //! the command line or through an installed file association.
+mod access;
+use access::Access;
+pub(crate) use access::configured;
+mod auth;
+mod cloud;
 mod host;
 mod manage;
 mod network;
 mod runtime;
+mod sharing;
+pub(crate) use runtime::model_args;
 mod ui;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -33,20 +40,11 @@ fn hidden(app: impl AsRef<std::ffi::OsStr>) -> Command {
     c
 }
 fn login(home: &Home, ui: &mut Ui, c: &Config, force: bool) -> Result<bool> {
-    if !force {
-        let mut test = hidden(&c.codex);
-        home.apply(c, &mut test)?;
-        if test
-            .current_dir(home.model_dir()?)
-            .args(["login", "status"])
-            .output()
-            .is_ok_and(|o| o.status.success())
-        {
-            return Ok(true);
-        }
+    if !force && auth::signed_in(home, c) {
+        return Ok(true);
     }
     let live = home.running().is_some();
-    let web = ["打开浏览器登录", "稍后登录"];
+    let web = ["打开浏览器登录", "用手机或另一台电脑登录", "稍后登录"];
     let ssh = ["用手机或另一台电脑登录", "在本机浏览器登录", "稍后登录"];
     let all: &[&str] = if ui.graphical { &web } else { &ssh };
     let choices = if force { &all[..all.len() - 1] } else { all };
@@ -63,31 +61,13 @@ fn login(home: &Home, ui: &mut Ui, c: &Config, force: bool) -> Result<bool> {
         if answer == 0 || (!force && answer == choices.len()) {
             return Ok(answer != 0);
         }
-        if !ui.graphical {
-            println!("\n请按 Codex 提示完成登录。不要把验证码发给别人。\n");
-        }
-        let mut cmd = if ui.graphical {
-            hidden(&c.codex)
+        let device = if ui.graphical {
+            answer == 2
         } else {
-            Command::new(&c.codex)
+            answer == 1
         };
-        home.apply(c, &mut cmd)?;
-        cmd.current_dir(home.model_dir()?).arg("login");
-        if ui.graphical {
-            cmd.stdout(Stdio::null()).stderr(Stdio::null());
-        } else {
-            cmd.stdin(Stdio::inherit());
-            if answer == 1 {
-                cmd.arg("--device-auth");
-            }
-        }
-        let success = if ui.graphical {
-            let Some(ok) = ui.browser_login(&mut cmd)? else {
-                return Ok(false);
-            };
-            ok
-        } else {
-            cmd.status().is_ok_and(|s| s.success())
+        let Some(success) = auth::sign_in(home, ui, c, device).unwrap_or(Some(false)) else {
+            continue;
         };
         if success {
             if live && home.running().is_some() {
@@ -105,7 +85,7 @@ fn login(home: &Home, ui: &mut Ui, c: &Config, force: bool) -> Result<bool> {
         }
         let pick = ui.choose(
             "没有完成登录",
-            "请检查联网方式，或使用浏览器登录。已安装的组件会保留。",
+            "请检查联网方式，或换一种登录方式。使用手机登录时，请确认账号允许设备码登录。已安装的组件会保留。",
             &["重新登录", "稍后再说"],
         )?;
         if pick != 1 {
@@ -144,8 +124,13 @@ fn components(
         }
         if !need.is_empty() {
             let detail = format!(
-                "{}\n\n只放在当前用户的个人助手目录，已有的程序不变。",
-                need.join("\n")
+                "{}\n\n{}只放在当前用户的个人助手目录，已有的程序不变。",
+                need.join("\n"),
+                if programs[0].1.is_none() {
+                    "Codex 只安装连接模型用的 App Server。\n"
+                } else {
+                    ""
+                }
             );
             let text = if cost > 0 {
                 format!("下载并安装 · {:.1} MB", cost as f64 / 1e6)
@@ -189,7 +174,7 @@ fn components(
             ui.note("已有可用的 Codex 和 Python，不用下载。")?;
         }
         let mut paths = vec![];
-        for (pkg, path, local) in programs {
+        for (pkg, path, mut local) in programs {
             if let Some(program) = path {
                 paths.push(program);
                 continue;
@@ -201,18 +186,24 @@ fn components(
                         break;
                     }
                     Err(e) => {
-                        let detail = format!("{e}");
-                        match ui.choose(
-                            "组件暂未就绪",
-                            &detail,
-                            &["重新检查组件", "更改联网方式"],
-                        )? {
+                        let mut detail = format!("{e}");
+                        let download = format!("改为在线下载 · {:.1} MB", pkg.size as f64 / 1e6);
+                        let mut choices = vec!["重新检查组件", "更改联网方式"];
+                        if let Some(file) = &local {
+                            detail += &format!(
+                                "\n\n离线文件  {}\n可以换一份完整文件，或改为在线下载。原文件会保留。",
+                                file.display()
+                            );
+                            choices.push(&download);
+                        }
+                        match ui.choose("组件暂未就绪", &detail, &choices)? {
                             1 => continue 'check,
                             2 => {
                                 if let Some(choice) = ui.network(true)? {
                                     *net = choice;
                                 }
                             }
+                            3 => local = None,
                             _ => return Ok(None),
                         }
                     }
@@ -236,19 +227,19 @@ fn initial(home: &Home, ui: &mut Ui, share: bool) -> Result<Option<Config>> {
     let Some((codex, python)) = components(home, ui, old.as_ref(), &mut net)? else {
         return Ok(None);
     };
-    let addr = if let Some(c) = &old {
-        c.addr
+    let access = if let Some(c) = &old {
+        c.access.clone()
     } else if let Some(state) = home.running() {
-        host::address(&state)?
+        Access::single(host::address(&state)?)?
     } else if share {
-        let Some(addr) = manage::choose_address(ui, 38126)? else {
+        let Some(access) = sharing::choose(ui, None, 38126)? else {
             return Ok(None);
         };
-        addr
+        access
     } else {
         let probe = std::net::TcpListener::bind(("127.0.0.1", 38126))
             .or_else(|_| std::net::TcpListener::bind(("127.0.0.1", 0)))?;
-        probe.local_addr()?
+        Access::single(probe.local_addr()?)?
     };
     ui.note("正在准备独立的主服务目录…")?;
     home.install(&python)?;
@@ -256,7 +247,7 @@ fn initial(home: &Home, ui: &mut Ui, share: bool) -> Result<Option<Config>> {
         network: net,
         codex,
         python,
-        addr,
+        access,
         automatic: old.as_ref().is_some_and(|c| c.automatic),
     };
     home.save(&cfg)?;
@@ -379,7 +370,18 @@ pub fn run() -> Result<()> {
     if role == "address" {
         let h = Home::open()?;
         let c = h.read()?.context("尚未保存主服务地址。")?;
-        println!("{}", c.addr);
+        println!("{}", c.access.addresses());
+        return Ok(());
+    }
+    if role == "runtime-model" {
+        let c = Home::open()?
+            .read()?
+            .context("请先在管理菜单中完成安装。")?;
+        ensure!(
+            c.codex.is_file(),
+            "Codex 不可用，请从主服务管理中选择「检查与修复」。"
+        );
+        println!("{}", c.codex.display());
         return Ok(());
     }
     if role == "runtime-python" {

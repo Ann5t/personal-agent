@@ -104,6 +104,7 @@ export component Chat inherits Window {
  private property<bool> can-choose:root.inventory-ready || root.executors.length>0 || root.compute-target!="";
  callback choose-compute(string);
  in property<string> endpoint;
+ in property<[string]> ticket-addresses;
  in-out property<string> peer-feedback;
  out property<bool> prefs-open:prefs.opened;
  out property<int> ticket-kind:prefs.ticket-kind;
@@ -234,6 +235,7 @@ export component Chat inherits Window {
  }
  public function keyboard-at(x:float,y:float)->int {
     if root.blocked || project-dialog.opened || root.storage-error!="" {return 0;}
+    if prefs.opened {return prefs.input-at(x,y) ? 1 : 0;}
     if Manuscript.opened {return document-pane.input-at(x,y) ? 1 : 0;}
     if root.work-sheet.item>0 {return finding-pane.input-at(x,y) ? 1 : 0;}
     if root.route-page.opened {return route-pane.input-at(x,y) ? 4 : 0;}
@@ -259,7 +261,7 @@ export component Chat inherits Window {
  }
  function hits-editor(x:float,y:float)->bool {
     if computers.opened {return false;}
-    if prefs.opened {return prefs.input-at(y);}
+    if prefs.opened {return prefs.input-at(x,y);}
     if queue-dialog.opened {return queue-dialog.hit(x,y);}
     if target-dialog.opened {return target-dialog.in-input(x,y);}
     if root.pairing {return root.pair-field(x,y)>0;}
@@ -1842,7 +1844,7 @@ export component Chat inherits Window {
     alerts-enabled:root.alerts-enabled;toggle-alerts=>{root.toggle-alerts();}
     width:root.width;height:root.height;cap:root.under-top;foot:root.under-bottom;left:root.safe-left*1px;right:root.safe-right*1px;
     server:root.current-server;unsaved:root.draft-unsaved;change-server=>{root.begin-switch();}
-    qr:root.pairing-image;digits:root.pairing-code;devices:root.peers;endpoint:root.endpoint;online:root.connected;feedback<=>root.peer-feedback;
+    qr:root.pairing-image;digits:root.pairing-code;devices:root.peers;endpoint:root.endpoint;ticket-addresses:root.ticket-addresses;online:root.connected;feedback<=>root.peer-feedback;
     action(op,peer,value)=>{root.device-action(op,peer,value);}
     theme(mode)=>{Ink.mode=mode;root.theme(mode);}
  }
@@ -1958,7 +1960,7 @@ export component Chat inherits Window {
     if root.local-start:VerticalLayout {
         spacing:10px;
         if root.pane-height>260px:Text {
-            text:"在这台电脑保存对话和资料。以后想在手机上接着用，也可以从这里邀请。";
+            text:HostSetup.configured?"本机已有主服务。可以打开它，也可以连接另一个工作区。":"每个工作区由一个主服务保存对话和资料。选本机可以邀请手机，连接已有主服务无需下载 Codex。";
             wrap:word-wrap;color:Ink.dim;font-size:14px;
         }
         Tool {wide:true;primary:true;enabled:!root.connecting;label:root.connecting?"正在连接…":HostSetup.configured?"打开本机工作区":"在这台电脑开始";go=>{root.pair-error="";HostSetup.start("desktop");}}

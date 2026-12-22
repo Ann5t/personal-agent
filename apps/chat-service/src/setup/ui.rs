@@ -6,7 +6,7 @@ use std::{
 
 pub struct Ui {
     pub graphical: bool,
-    input: Option<Receiver<Result<String>>>,
+    input: Receiver<Result<String>>,
 }
 impl Ui {
     pub fn new(graphical: bool) -> Result<Self> {
@@ -14,20 +14,17 @@ impl Ui {
             graphical || (io::stdin().is_terminal() && io::stdout().is_terminal()),
             "请在交互终端中打开管理菜单。"
         );
-        // Only the desktop has a dedicated input pipe. A terminal must leave
-        // stdin to the CLI during interactive login.
-        let input = graphical.then(|| {
-            let (tx, rx) = mpsc::sync_channel(1);
-            thread::spawn(move || {
-                loop {
-                    let line = Self::line();
-                    let finished = line.is_err();
-                    if tx.send(line).is_err() || finished {
-                        break;
-                    }
+        // The model only sees its own RPC pipe. This receiver handles both
+        // normal prompts and cancellation during interactive sign-in.
+        let (tx, input) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            loop {
+                let line = Self::line();
+                let finished = line.is_err();
+                if tx.send(line).is_err() || finished {
+                    break;
                 }
-            });
-            rx
+            }
         });
         Ok(Self { graphical, input })
     }
@@ -51,37 +48,10 @@ impl Ui {
         Ok(io::stdout().flush()?)
     }
     fn read(&self) -> Result<String> {
-        if let Some(input) = &self.input {
-            return input.recv().context("已取消。")?;
-        }
-        Self::line()
+        self.input.recv().context("已取消。")?
     }
-    pub fn browser_login(&self, cmd: &mut Command) -> Result<Option<bool>> {
-        let input = self.input.as_ref().context("需要桌面登录窗口。")?;
-        self.event(json!({"kind":"login","title":"登录 ChatGPT","body":"请在浏览器完成登录，然后回到这里。如果没有打开浏览器，请检查默认浏览器或取消后重试。","cancel":true}))?;
-        let Ok(mut login) = cmd.spawn() else {
-            return Ok(Some(false));
-        };
-        loop {
-            match login.try_wait() {
-                Ok(Some(exit)) => return Ok(Some(exit.success())),
-                Ok(None) => (),
-                Err(e) => {
-                    let _ = login.kill();
-                    let _ = login.wait();
-                    return Err(e.into());
-                }
-            }
-            match input.try_recv() {
-                Err(TryRecvError::Empty) => thread::sleep(Duration::from_millis(100)),
-                // A closed window must not leave the browser callback running.
-                _ => {
-                    let _ = login.kill();
-                    let _ = login.wait();
-                    return Ok(None);
-                }
-            }
-        }
+    pub fn cancelled(&self) -> bool {
+        !matches!(self.input.try_recv(), Err(TryRecvError::Empty))
     }
     fn line() -> Result<String> {
         let mut text = String::new();
