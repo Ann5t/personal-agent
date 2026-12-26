@@ -26,6 +26,37 @@ impl Unit {
         Ok(())
     }
 
+    fn start(&self, action: &str, managed: Option<&Home>) -> Result<()> {
+        self.run(&[action])?;
+        // Standalone installs have no setup-owned listener to verify.
+        let Some(home) = managed else { return Ok(()) };
+
+        // Type=simple acknowledges the job before the server can answer.
+        // Bound the whole wait, including a stalled status request.
+        let data = home.data();
+        let until = Instant::now() + Duration::from_secs(8);
+        let (ready, result) = std::sync::mpsc::sync_channel(1);
+        thread::Builder::new().spawn(move || {
+            while Instant::now() < until {
+                if crate::transport::inspect(&data)
+                    .and_then(|state| host::address(&state))
+                    .is_ok()
+                {
+                    let _ = ready.send(());
+                    return;
+                }
+                thread::sleep(Duration::from_millis(120));
+            }
+        })?;
+        ensure!(
+            result
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+                .is_ok(),
+            "等待本次安装的主服务就绪超时。请用 pa status 检查状态。"
+        );
+        Ok(())
+    }
+
     fn check_loaded(&self, exists: bool) -> Result<()> {
         let out = self
             .command(&["show", "-p", "FragmentPath", "--value"])
@@ -127,7 +158,8 @@ pub(crate) fn change_service(home: &Home, enable: bool) -> Result<()> {
     let active = unit.state("is-active")?;
     ensure!(!active || original.is_some(), "同名服务正在运行，未接管。");
     let previous = home.read()?;
-    let live = previous.is_some() && home.running().is_some();
+    let managed = previous.as_ref().map(|_| home);
+    let live = managed.is_some() && home.running().is_some();
     ensure!(
         !active || previous.is_none() || live,
         "后台服务正在运行，但主服务还没有响应。请稍后再试。"
@@ -154,7 +186,7 @@ pub(crate) fn change_service(home: &Home, enable: bool) -> Result<()> {
                 unit.run(&["enable"])?;
             }
             restarting = true;
-            unit.run(&["restart"])?;
+            unit.start("restart", managed)?;
         } else {
             changed_enabled = enabled;
             unit.run(&["disable", "--now"])?;
@@ -193,12 +225,15 @@ pub(crate) fn change_service(home: &Home, enable: bool) -> Result<()> {
         failed.push("恢复自启");
     }
     if active {
-        if unit.check_loaded(true).is_err() || unit.run(&["start"]).is_err() {
+        if unit.check_loaded(true).is_err() || unit.start("start", managed).is_err() {
             failed.push("恢复后台服务");
         }
     } else if live
         && let Some(c) = previous.as_ref()
-        && home.start(c).is_err()
+        && home
+            .start(c)
+            .and_then(|state| host::address(&state))
+            .is_err()
     {
         failed.push("恢复原进程");
     }

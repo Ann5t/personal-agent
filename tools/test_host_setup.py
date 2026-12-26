@@ -109,21 +109,15 @@ elif cmd in ("restart", "start"):
         if (home / "fail-restart").exists():
             sys.exit(1)
     active.write_bytes(loaded.read_bytes())
-    if (home / "launch").exists():
-        import subprocess, time
+    # Type=simple can acknowledge the job before the process is ready, or
+    # even when startup will fail. Only the caller can verify the listener.
+    if (home / "launch").exists() or (cmd == "start" and (home / "launch-on-restore").exists()):
+        import subprocess
         base = Path(os.environ["PA_SERVER_HOME"])
-        child = subprocess.Popen([base / "bin/pa", "start"], env=dict(os.environ, PA_LOGIN_START="1"),
-                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL, start_new_session=True)
-        for _ in range(100):
-            assert child.poll() is None
-            if subprocess.run([base / "bin/agent-chat-service", "--status", base / "data"],
-                              capture_output=True).returncode == 0:
-                break
-            time.sleep(.05)
-        else:
-            child.terminate()
-            sys.exit(1)
+        delayed = "import os, sys, time; time.sleep(.3); os.execl(sys.argv[1], sys.argv[1], 'start')"
+        subprocess.Popen([sys.executable, "-I", "-c", delayed, base / "bin/pa"],
+                         env=dict(os.environ, PA_LOGIN_START="1"), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 elif cmd == "stop":
     active.unlink(missing_ok=True)
 else:
@@ -297,6 +291,33 @@ class HostSetup(unittest.TestCase):
         result = subprocess.run([self.command, action], env=self.system, capture_output=True,
                                 text=True, timeout=25)
         self.assertEqual(result.returncode == 0, success, result)
+        return result
+
+    def check_unready_enable(self, running):
+        self.service_fixture()
+        if not running:
+            self.stop()
+        before = self.settings.read_bytes()
+        self.assertEqual(json.loads(before)["automatic"], running)
+        self.assertEqual(self.state().returncode == 0, running)
+        result = self.service_action("enable", False)
+        self.assertIn("超时", result.stderr)
+        self.assertIn("pa status", result.stderr)
+        self.assertNotIn("waiting on channel", result.stderr)
+        actions = (self.home / "actions").read_text().split()
+        self.assertLess(actions.index("restart"), actions.index("stop"))
+        self.assertNotIn("start", actions)
+        for name in ("loaded", "enabled", "active"):
+            self.assertFalse((self.home / name).exists())
+        self.assertFalse(self.unit.exists())
+        self.assertEqual(self.settings.read_bytes(), before)
+        self.assertEqual(self.state().returncode == 0, running)
+
+    def test_accepted_restart_without_a_server_restores_manual_host(self):
+        self.check_unready_enable(running=True)
+
+    def test_accepted_restart_without_a_server_preserves_pause(self):
+        self.check_unready_enable(running=False)
 
     def test_first_enable_failure_restores_running_host_without_leaving_autostart(self):
         self.service_fixture()
@@ -338,22 +359,53 @@ class HostSetup(unittest.TestCase):
                 self.assertEqual(self.settings.read_bytes(), before)
                 self.assertNotEqual(self.state().returncode, 0)
 
-    def test_restart_failure_restarts_the_original_unit_not_a_foreground_copy(self):
+    def active_service(self):
         self.service_fixture()
+        launch = self.home / "launch"
+        launch.touch()
+        self.service_action("enable", True)
+        launch.unlink()
+        self.assertEqual(self.state().returncode, 0)
+        self.assertTrue((self.home / "enabled").exists())
+        old = self.unit.read_bytes()
+        self.assertEqual((self.home / "active").read_bytes(), old)
+        # Distinguish the replacement unit from the one we expect back.
+        self.system["PA_LISTEN"] = "127.0.0.1:38127"
+        (self.home / "actions").write_text("")
+        return old
+
+    def check_active_restore(self, rejected):
+        old = self.active_service()
         before = self.settings.read_bytes()
-        old = f'# Personal Agent managed unit\nExecStart="{self.command}" start\n# active\n'.encode()
-        for path in [self.unit, self.home / "loaded", self.home / "active"]:
-            path.write_bytes(old)
-        for flag in ("enabled", "launch", "fail-restart"):
-            (self.home / flag).touch()
-        self.service_action("enable", False)
+        (self.home / "launch-on-restore").touch()
+        if rejected:
+            (self.home / "fail-restart").touch()
+        result = self.service_action("enable", False)
+        self.assertEqual("超时" in result.stderr, not rejected)
+        self.assertNotIn("恢复后台服务", result.stderr)
         actions = (self.home / "actions").read_text().split()
-        self.assertIn("restart", actions)
+        self.assertLess(actions.index("restart"), actions.index("stop"))
         self.assertNotIn("disable", actions)
         self.assertEqual(actions[-1], "start")
-        self.assertEqual((self.home / "active").read_bytes(), old)
+        self.assertTrue((self.home / "enabled").exists())
+        for path in [self.unit, self.home / "loaded", self.home / "active"]:
+            self.assertEqual(path.read_bytes(), old)
         self.assertEqual(self.settings.read_bytes(), before)
         self.assertEqual(self.state().returncode, 0)
+
+    def test_restart_failure_restarts_the_original_unit_not_a_foreground_copy(self):
+        self.check_active_restore(rejected=True)
+
+    def test_accepted_restart_without_a_server_restores_the_enabled_service(self):
+        self.check_active_restore(rejected=False)
+
+    def test_accepted_restore_without_a_server_reports_incomplete_recovery(self):
+        old = self.active_service()
+        (self.home / "fail-restart").touch()
+        result = self.service_action("enable", False)
+        self.assertIn("恢复后台服务", result.stderr)
+        self.assertEqual((self.home / "active").read_bytes(), old)
+        self.assertNotEqual(self.state().returncode, 0)
 
     def test_active_unit_without_a_responsive_host_is_not_taken_over(self):
         self.service_fixture()
@@ -396,6 +448,17 @@ class HostSetup(unittest.TestCase):
         self.service_action("enable", False)
         self.assertIn("restart", (self.home / "actions").read_text())
         self.assertFalse((self.home / "enabled").exists())
+        self.assertFalse(self.unit.exists())
+        self.assertFalse(self.settings.exists())
+
+    def test_command_line_install_does_not_require_a_setup_listener(self):
+        self.service_fixture()
+        self.stop()
+        self.settings.unlink()
+        self.service_action("enable", True)
+        self.assertTrue((self.home / "enabled").exists())
+        self.assertEqual((self.home / "active").read_bytes(), self.unit.read_bytes())
+        self.service_action("disable", True)
         self.assertFalse(self.unit.exists())
         self.assertFalse(self.settings.exists())
 
