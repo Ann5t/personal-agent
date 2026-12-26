@@ -45,6 +45,7 @@ pub fn schema(db: &Connection) -> Result<()> {
         DELETE FROM material_reads WHERE turn=old.seq;
         DELETE FROM material_spans WHERE turn=old.seq;
       END;")?;
+    db.execute_batch(include_str!("recall/scope.sql"))?;
     Ok(())
 }
 
@@ -87,7 +88,9 @@ fn piece(body: &str, start: usize, amount: usize) -> String {
 pub fn bridge(db: &Connection, room: i64) -> Result<Option<(i64, Value)>> {
     let latest = db
         .query_row(
-            "SELECT t.seq,t.prompt,t.reply FROM turns t WHERE t.room=? AND t.state='complete'
+            "SELECT t.seq,t.prompt,CASE WHEN t.state='complete' THEN t.reply END
+             FROM turns t JOIN rooms r ON r.id=t.room WHERE t.room=? AND r.folder!='trash'
+             AND (t.state='complete' OR EXISTS(SELECT 1 FROM interrupted_guides g WHERE g.seq=t.seq))
              AND (t.prompt!='' OR EXISTS (SELECT 1 FROM old_links l WHERE l.kind='summary' AND l.dest=t.seq))
              AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)
              AND NOT EXISTS(SELECT 1 FROM change_steps WHERE turn=t.seq AND late)
@@ -97,13 +100,33 @@ pub fn bridge(db: &Connection, room: i64) -> Result<Option<(i64, Value)>> {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(2)?,
                 ))
             },
         )
         .optional()?;
     let Some((turn, user, assistant)) = latest else {
         return Ok(None);
+    };
+    let Some(assistant) = assistant else {
+        // The latest correction may be beyond the first passage. Keep both
+        // ends, with the exact middle still reachable through read_history.
+        let len = user.chars().count();
+        let mut snippet =
+            json!({"turn":turn,"state":"interrupted","user_start":piece(&user,0,PASSAGE/2)});
+        if len > PASSAGE / 2 {
+            snippet["user_end"] = piece(
+                &user,
+                (PASSAGE / 2).max(len.saturating_sub(PASSAGE / 2)),
+                PASSAGE / 2,
+            )
+            .into();
+        }
+        return Ok(Some((
+            turn,
+            json!({"type":"text","text":format!(
+            "Interrupted turn. Only the user's original words and accepted follow-ups are evidence. Later corrections take precedence. No answer or active instructions. Do not resume the task. Use read_history for the full text.\n{snippet}")}),
+        )));
     };
     let mut snippet = json!({"turn":turn,"user_start":piece(&user,0,PASSAGE/2),"assistant_start":piece(&assistant,0,PASSAGE/2)});
     crate::methods::impact::annotate(db, turn, &mut snippet)?;
@@ -142,9 +165,10 @@ pub fn read(db: &Connection, room: i64, current: i64, args: &Value) -> Result<Ve
     let mut next = None;
     let mut used = Vec::new();
     {
-        let mut stmt=tx.prepare("SELECT t.seq,t.room,r.title,t.prompt,t.reply FROM turns t
-         JOIN rooms r ON r.id=t.room
-         WHERE r.project=?1 AND r.folder IN ('inbox','archive') AND t.state='complete' AND t.seq<?2
+        let mut stmt=tx.prepare("SELECT t.seq,t.room,r.title,t.prompt,CASE WHEN t.state='complete' THEN t.reply END
+         FROM turns t JOIN rooms r ON r.id=t.room
+         WHERE r.project=?1 AND r.folder IN ('inbox','archive') AND t.seq<?2
+          AND (t.state='complete' OR (t.room=?6 AND EXISTS(SELECT 1 FROM interrupted_guides g WHERE g.seq=t.seq)))
           AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=t.seq)
           AND (t.room=?6 OR t.room NOT IN (SELECT room FROM local_context))
           AND (?3=0 OR t.room=?3) AND (?4=0 OR t.seq=?4) AND (?4>0 OR ?5=0 OR t.seq<?5)
@@ -162,7 +186,8 @@ pub fn read(db: &Connection, room: i64, current: i64, args: &Value) -> Result<Ve
         while let Some(row) = rows.next()? {
             let id: i64 = row.get(0)?;
             let user = row.get_ref(3)?.as_str()?;
-            let answer = row.get_ref(4)?.as_str()?;
+            let reply = row.get_ref(4)?.as_str_or_null()?;
+            let answer = reply.unwrap_or_default();
             let mut item = json!({"turn":id,"this_room":row.get::<_,i64>(1)?==room,"title":row.get::<_,String>(2)?});
             if turn == 0 {
                 let matched = if let Some(s) = excerpt(user, &needle) {
@@ -194,6 +219,14 @@ pub fn read(db: &Connection, room: i64, current: i64, args: &Value) -> Result<Ve
                     "INSERT OR REPLACE INTO prior_spans VALUES(?,?,?,?)",
                     params![current, id, start as i64, end as i64],
                 )?;
+                if reply.is_some() {
+                    // The caller has now opened the completed exchange, not
+                    // just the earlier reference to the running request.
+                    tx.execute(
+                        "DELETE FROM cited_requests WHERE turn=? AND source=?",
+                        [current, id],
+                    )?;
+                }
                 if end < total {
                     next = Some(end as i64);
                 }
@@ -201,8 +234,14 @@ pub fn read(db: &Connection, room: i64, current: i64, args: &Value) -> Result<Ve
             if !user.is_empty() {
                 item["timing"] = crate::history_graph::timing::source(&tx, id)?;
             }
-            crate::changes::annotate(&tx, current, id, this_room, &mut item)?;
-            crate::methods::impact::annotate(&tx, id, &mut item)?;
+            if reply.is_none() {
+                item["state"] = json!("interrupted");
+                item["warning"] =
+                    json!("User words only. No answer or authority to resume this task.");
+            } else {
+                crate::changes::annotate(&tx, current, id, this_room, &mut item)?;
+                crate::methods::impact::annotate(&tx, id, &mut item)?;
+            }
             used.push(id);
             items.push(item);
         }
@@ -224,29 +263,31 @@ pub fn read(db: &Connection, room: i64, current: i64, args: &Value) -> Result<Ve
 pub fn evidence(db: &Connection, room: i64, turn: i64, page: i64) -> Result<Value> {
     ensure!(turn > 0 && page > 0, "invalid evidence request");
     let mut statement = db.prepare(
-        "SELECT s.seq,r.title
-         FROM turns t JOIN rooms o ON o.id=t.room JOIN prior_reads p ON p.turn=t.seq
-         JOIN turns s ON s.seq=p.source JOIN rooms r ON r.id=s.room
-         WHERE t.seq=? AND t.room=? AND r.project=o.project AND s.state='complete'
-          AND o.folder!='trash' AND r.folder IN ('inbox','archive')
-          AND (r.id=o.id OR NOT EXISTS(SELECT 1 FROM local_context WHERE room IN(r.id,o.id)))
-          AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=s.seq) ORDER BY s.seq DESC",
+        "SELECT p.source,CASE WHEN p.state='failed' THEN '未完成的请求' ELSE r.title END,p.state,p.chars
+         FROM visible_prior_reads p JOIN turns s ON s.seq=p.source JOIN rooms r ON r.id=s.room
+         WHERE p.turn=? AND p.room=? ORDER BY p.source DESC",
     )?;
     let rows = statement
         .query_map(params![turn, room], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+            ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let (statements, personal) = crate::personal::evidence(db, room, turn, page, rows.len())?;
     if let Some(v) = personal {
         return Ok(v);
     }
-    let (source, title) = rows
+    let (source, title, state, limit) = rows
         .get(usize::try_from(page - 1)? - statements)
         .context("missing reference")?;
     let (prompt, reply): (String, String) = db.query_row(
-        "SELECT prompt,reply FROM turns WHERE seq=?",
-        [source],
+        "SELECT CASE WHEN state='failed' THEN '' WHEN ?2 IS NULL THEN prompt ELSE substr(prompt,1,?2) END,
+           CASE WHEN state='complete' AND ?2 IS NULL THEN reply ELSE '' END FROM turns WHERE seq=?1",
+        params![source,limit],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let mut covered = 0_i64;
@@ -261,7 +302,15 @@ pub fn evidence(db: &Connection, room: i64, turn: i64, page: i64) -> Result<Valu
         }
         covered = covered.max(end);
     }
-    let warning = if covered as usize >= prompt.chars().count() + reply.chars().count() {
+    let warning = if state == "failed" {
+        "引用的请求后来失败了，没有可核对的完整答复。"
+    } else if state == "running" {
+        "这项请求还在进行中。这里只显示引用时的用户原话。"
+    } else if state == "interrupted" {
+        "这轮对话已中断。这里只显示用户原话。"
+    } else if limit.is_some() {
+        "引用时这项请求还在进行中。这里只显示当时的用户原话。"
+    } else if covered as usize >= prompt.chars().count() + reply.chars().count() {
         ""
     } else if covered == 0 {
         "这里显示相关对话的原文，供你核对。"
@@ -301,6 +350,8 @@ mod tests {
         )?;
         Ok(serde_json::from_str(chunks[0]["text"].as_str().unwrap())?)
     }
+
+    mod live;
 
     #[test]
     fn thread_binding_is_specific_to_the_current_room_and_thread() -> Result<()> {

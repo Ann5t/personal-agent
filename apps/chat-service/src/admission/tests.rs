@@ -13,6 +13,83 @@ impl Write for Requests {
 }
 
 #[test]
+fn an_acknowledged_correction_survives_stop_and_rebuild_without_resuming_work() -> Result<()> {
+    let mut h = Harness::new()?;
+    let first = h.service.db.begin("previous", "演出门票中午十二点半取。")?;
+    h.service.db.finish(first, "旧的取票安排", "complete")?;
+    let accepted = "我记反了，十二点就停止取票了。";
+    let rejected = "改到火车站取";
+    let unfinished = "还没查完的换乘方案";
+    h.attach(1, 1);
+    h.ui(
+        1,
+        json!({"op":"send","id":1,"key":"route","text":"从南站怎么走？"}),
+    );
+    h.connected(1, "route");
+    h.started(2, "working");
+    h.model(json!({"method":"item/agentMessage/delta","params":{"threadId":"route","turnId":"working","delta":unfinished}}));
+    for (id, text) in [(3, accepted), (4, rejected)] {
+        h.ui(
+            1,
+            json!({"op":"steer","id":1,"generation":2,"key":format!("guide-{id}"),"text":text}),
+        );
+        h.model(if id == 3 {
+            json!({"id":id,"result":{}})
+        } else {
+            json!({"id":id,"error":{"message":"rejected"}})
+        });
+    }
+    h.ui(1, json!({"op":"stop","id":1,"generation":2}));
+    h.complete("route", "working", "interrupted");
+    drop(h.input);
+    h.service.serve(h.temporary.path())?;
+    let rows = h.service.db.recent(10)?;
+    assert_eq!(rows[1]["state"], "interrupted");
+    assert!(rows[1]["prompt"].as_str().unwrap().contains(accepted));
+    assert!(rows[1]["reply"].as_str().unwrap().contains(unfinished));
+    drop(h.service);
+
+    let (tx, rx) = mpsc::channel();
+    h.service = Session::new(Store::open(h.temporary.path())?, rx);
+    h.service.online = true;
+    h.input = tx;
+    h.output.clear();
+    let wire = Requests::default();
+    h.service.model = Box::new(wire.clone());
+    h.attach(1, 1);
+    h.ui(
+        1,
+        json!({"op":"send","id":1,"key":"ask","text":"那我还来得及吗？"}),
+    );
+    h.connected(1, "again");
+    h.started(2, "question");
+    h.complete("again", "question", "completed");
+    let s = h.run()?;
+    let calls = String::from_utf8(wire.0.borrow().clone())?
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    assert_eq!(
+        calls.iter().filter(|v| v["method"] == "turn/start").count(),
+        1
+    );
+    let input = calls[1]["params"]["input"].to_string();
+    assert!(input.contains(accepted), "{input}");
+    for excluded in [unfinished, rejected, "旧的取票安排"] {
+        assert!(!input.contains(excluded));
+    }
+    assert_eq!(
+        s.db.db
+            .query_row("SELECT source FROM context_links WHERE turn=3", [], |r| r
+                .get::<_, i64>(
+                0
+            ))?,
+        2
+    );
+    Ok(())
+}
+
+#[test]
 fn a_private_chat_never_resumes_a_disk_session_or_grants_native_search() -> Result<()> {
     let mut h = Harness::new()?;
     let wire = Requests::default();

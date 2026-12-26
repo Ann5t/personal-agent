@@ -175,6 +175,8 @@ pub(super) fn active(db: &Connection, room: i64, turn: i64, local: bool) -> Resu
         "SELECT h.seq,substr(t.prompt,1,180) FROM change_targets g JOIN history_turns h ON h.seq=g.turn
          JOIN turns t ON t.seq=h.seq JOIN rooms here ON here.id=?1 AND h.project=here.project
          WHERE (?3=0 OR h.room=?1) AND h.seq!=?2 AND h.origin=here.project AND NOT h.stale
+           AND (h.state='complete' OR (h.state='running' AND NOT EXISTS(
+             SELECT 1 FROM unavailable_senders u WHERE u.turn=h.seq)))
            AND t.prompt!='' AND NOT EXISTS(SELECT 1 FROM local_context l WHERE l.room=h.room AND h.room!=?1)
          ORDER BY h.seq DESC LIMIT 5")?;
     let items = q.query_map(params![room, turn, local], |r| {
