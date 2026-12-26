@@ -444,7 +444,6 @@ impl Inbox {
             && write(json!({"op":"presence","foreground":true,"background":enabled()}))
             && write(json!({"op":"observed","id":room,"sequence":seq}))
         {
-            finish_target(room, seq);
             // Sending on a socket doesn't mean the server committed the
             // receipt. The next authoritative index retires our retry.
             self.sent = Some(Instant::now());
@@ -505,6 +504,9 @@ impl Inbox {
                 && ui.invoke_result_visible()
                 && let Ok(seq) = ui.get_result_id().parse::<i64>()
             {
+                if self.visible_since.is_none() {
+                    finish_target(ui.get_result_room(), seq);
+                }
                 self.observe(ui.get_result_room(), seq);
             } else {
                 self.visible_since = None;
@@ -514,8 +516,26 @@ impl Inbox {
         if let Some((room, seq)) = self.tail
             && room == ui.get_active()
             && stable
-            && ui.invoke_tail_visible()
         {
+            // Opening a notification ends when its page is on screen. The
+            // read receipt still requires dwelling at the end of the answer.
+            let at_end = ui.invoke_tail_visible();
+            {
+                let mut target = OPEN.lock().unwrap();
+                if target.awaiting_frame() {
+                    target.reply_frame(
+                        crate::HOME.get().map(|p| p.as_path()),
+                        &crate::profiles::current(),
+                        (room, seq),
+                        at_end,
+                        &ui.invoke_notification_anchor(),
+                    );
+                }
+            }
+            if !at_end {
+                self.visible_since = None;
+                return;
+            }
             if self.observe(room, seq) {
                 crate::diagnostics::tagged(
                     "result_visible",

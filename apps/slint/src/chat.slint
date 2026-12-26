@@ -121,12 +121,17 @@ export component Chat inherits Window {
  in property<string> answer-anchor;
  private property<string> measured-answer;
  private property<length> answer-bottom;
- public pure function tail-visible()->bool {
+ pure function reply-visible()->bool {
     return !Manuscript.opened && !root.route-page.opened && !root.origin-page.opened && root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && root.viewing-task==0 && !root.disabled-device && !root.pairing && !root.show-assistant && !root.library && !root.previewing
       && !computers.opened && !prefs.opened && !root.options && (!root.sidebar || root.split) && !target-dialog.opened
       && !project-dialog.opened && !queue-dialog.opened && !root.editing-project && !root.opening-reply
-      && (!root.newer || root.answer-anchor!="") && !root.busy && root.writable && root.mode==0 && !root.reflow && view.visible-height>10px
-      && (root.answer-anchor=="" ? view.content-height + view.content-y<=view.visible-height + 5px :
+      && (!root.newer || root.answer-anchor!="") && !root.busy && root.writable && root.mode==0 && !root.reflow && view.visible-height>10px;
+ }
+ public pure function notification-anchor()->string {
+    return root.reply-visible() && root.seek=="" && !root.follow ? root.read-anchor : "";
+ }
+ public pure function tail-visible()->bool {
+    return root.reply-visible() && (root.answer-anchor=="" ? view.content-height + view.content-y<=view.visible-height + 5px :
           root.measured-answer==root.answer-anchor && root.answer-bottom + view.content-y>=10px
           && root.answer-bottom + view.content-y<=view.visible-height + 5px);
  }

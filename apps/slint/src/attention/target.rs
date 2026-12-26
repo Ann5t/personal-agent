@@ -114,6 +114,29 @@ impl Target {
         }
     }
 
+    pub(super) fn awaiting_frame(&self) -> bool {
+        self.saved.is_some() && self.request.is_none()
+    }
+
+    // A long answer can occupy many screens. Only numbered answer blocks
+    // count here, never the prompt, a search header or an older answer.
+    pub(super) fn reply_frame(
+        &mut self,
+        root: Option<&Path>,
+        profile: &str,
+        (room, seq): (i32, i64),
+        at_end: bool,
+        anchor: &str,
+    ) {
+        if at_end
+            || anchor.split_once('/').is_some_and(|(id, block)| {
+                id.parse::<i64>() == Ok(seq) && block.parse::<usize>().is_ok()
+            })
+        {
+            self.visible(root, profile, room.into(), seq);
+        }
+    }
+
     pub(super) fn visible(&mut self, root: Option<&Path>, profile: &str, room: i64, seq: i64) {
         if self.request.is_none()
             && self
@@ -162,6 +185,40 @@ mod tests {
         ));
         tap.visible(Some(root), "a", 1, 41);
         assert!(!root.join(FILE).exists());
+    }
+
+    #[test]
+    fn seeing_the_answer_retires_navigation_before_reading_or_searching_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Some(dir.path());
+        let mut tap = Target::new();
+        let activation = json!({"id":7,"sequence":85});
+        let history = json!({"activation":activation,"active":7,"jump":[0,3],
+            "turns":[{"seq":85}],"answer_seq":85,"answer_unread":true});
+        for (end, anchor) in [(false, "85/0"), (false, "85/9"), (true, "")] {
+            tap.open(dir.path(), "a", 7, 85).unwrap();
+            tap.reply_frame(root, "a", (7, 85), end, anchor);
+            assert_eq!(tap.current("a"), Some(activation.clone()));
+            assert!(!tap.expired(root, &history));
+            for hidden in ["", "85/prompt", "85/source/0", "8/5", "850/1"] {
+                tap.reply_frame(root, "a", (7, 85), false, hidden);
+            }
+            tap.reply_frame(root, "a", (9, 85), end, anchor);
+            tap.reply_frame(root, "b", (7, 85), end, anchor);
+            assert!(tap.awaiting_frame());
+            tap.retry();
+            assert_eq!(tap.current("a"), Some(activation.clone()));
+            assert!(!tap.expired(root, &history));
+            tap.reply_frame(root, "a", (7, 85), end, anchor);
+            assert!(!tap.awaiting_frame());
+            // The user can now search elsewhere without a stale route winning
+            // either a reconnect or an Android process restart.
+            tap.retry();
+            assert_eq!(tap.current("a"), None);
+            let mut cold = Target::new();
+            cold.restore(dir.path(), "a");
+            assert_eq!(cold.current("a"), None);
+        }
     }
 
     #[test]
