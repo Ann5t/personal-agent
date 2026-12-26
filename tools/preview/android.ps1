@@ -68,10 +68,10 @@ try {
     New-Item -ItemType Directory -Path classes,assets | Out-Null
     # aapt2 on Windows can fail on absolute paths with non-ASCII characters.
     Copy-Item -LiteralPath "$src/android/res" -Destination res -Recurse
-    Copy-Item -LiteralPath $manifest,"$hostFiles/Reader.java","$src/android/ChatActivity.java","$src/android/Alerts.java" -Destination .
+    Copy-Item -LiteralPath $manifest,"$hostFiles/Reader.java","$src/android/ChatActivity.java","$src/android/Alerts.java","$src/android/Export.java" -Destination .
     aapt2.exe compile --dir res -o compiled.zip
     aapt2.exe link -I $sdk -o app.apk --manifest AndroidManifest.xml --custom-package lab.pa --java generated compiled.zip
-    javac -encoding UTF-8 --release 11 -classpath $sdk -d classes Reader.java ChatActivity.java Alerts.java generated/lab/pa/R.java
+    javac -encoding UTF-8 --release 11 -classpath $sdk -d classes Reader.java ChatActivity.java Alerts.java Export.java generated/lab/pa/R.java
     jar cf classes.jar -C classes .
     d8.bat --release --lib $sdk --min-api 26 --output . classes.jar
     Copy-Item -LiteralPath "$repo/LICENSE","$repo/COPYING","$repo/tools/notices/preview/OFL.txt" -Destination assets

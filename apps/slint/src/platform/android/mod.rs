@@ -1,4 +1,4 @@
-use super::{Delivery, Services, Target};
+use super::{Delivery, Publication, Services, Target};
 use super::{
     surface::{self, COPY, PHONE},
     touch,
@@ -151,9 +151,15 @@ struct PendingFile {
     revoked: bool,
 }
 
+struct Export {
+    name: String,
+    file: std::fs::File,
+    print_request: i32,
+}
+
 thread_local! {
     static PICK: RefCell<Option<PendingFile>> = const { RefCell::new(None) };
-    pub static SAVE: RefCell<Option<(String,std::fs::File)>>=const{RefCell::new(None)};
+    static SAVE: RefCell<Option<Export>>=const{RefCell::new(None)};
     pub static REQUEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -273,16 +279,24 @@ impl Services for Native {
         };
         Some((name.into(), file))
     }
-    fn publish(target: PathBuf, mut file: tempfile::NamedTempFile) -> bool {
-        if file.rewind().is_err() {
-            return false;
+    fn publish(target: PathBuf, file: tempfile::NamedTempFile) -> bool {
+        Self::publish_download(target, file, 0) == Publication::Pending
+    }
+    fn publish_download(
+        target: PathBuf,
+        mut file: tempfile::NamedTempFile,
+        print_request: i32,
+    ) -> Publication {
+        if SAVE.with_borrow(Option::is_some) || file.rewind().is_err() {
+            return Publication::Failed;
         }
         // An unlinked file disappears even if the picker is cancelled.
-        SAVE.replace(Some((
-            target.to_string_lossy().into_owned(),
-            file.into_file(),
-        )));
-        true
+        SAVE.replace(Some(Export {
+            name: target.to_string_lossy().into_owned(),
+            file: file.into_file(),
+            print_request,
+        }));
+        Publication::Pending
     }
     fn connected(_push: bool) {
         static FIRST: std::sync::Once = std::sync::Once::new();

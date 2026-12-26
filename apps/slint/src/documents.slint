@@ -21,7 +21,7 @@ export global Manuscript {
     in-out property<string> ticket;
     in-out property<string> notice;
     in-out property<string> request;
-    in-out property<bool> downloading;
+    in-out property<int> save-request;
     in-out property<bool> changed-elsewhere;
     in-out property<bool> editing;
     in-out property<bool> reviews;
@@ -47,10 +47,10 @@ export global Manuscript {
     }
     public function cancel(){
         editing=false;draft="";saved="";discard=false;removing=false;
-        check-update=false;compare="";selected=0;notice="";
+        check-update=false;compare="";selected=0;notice="";save-request=0;
     }
     public function reset(){
-        target=0;page={};ticket="";room=0;quoted=0;downloading=false;
+        target=0;page={};ticket="";room=0;quoted=0;
         changed-elsewhere=false;reviews=false;cancel();
     }
     public function back(){
@@ -78,11 +78,11 @@ export component DocumentPanel inherits Rectangle {
     in property<bool> online;
     in property<bool> files;
     in property<bool> continuing;
-    in property<string> transfer;
+    in property<bool> available;
     callback download();
     callback original(DocBasis);
     private property<DocPage> data:Manuscript.page;
-    private property<bool> ready:root.online && !Manuscript.waiting;
+    private property<bool> ready:root.online && root.available && !Manuscript.waiting;
     private property<bool> past:data.latest>data.version;
     private property<bool> editing:Manuscript.editing;
     private property<bool> short:root.height<340px;
@@ -127,11 +127,11 @@ export component DocumentPanel inherits Rectangle {
         }
       }
       Bar {}
-      if Manuscript.notice!="" || Manuscript.changed-elsewhere || !root.online || Manuscript.waiting || root.transfer!="":HorizontalLayout {
+      if Manuscript.notice!="" || Manuscript.changed-elsewhere || !root.online || Manuscript.waiting:HorizontalLayout {
         spacing:4px;
         Note {horizontal-stretch:1;color:!root.online || Manuscript.changed-elsewhere ? Ink.warning : Ink.dim;
           text:!root.online ? "连接中断，请保留本机修改。" : Manuscript.waiting ? "正在核对版本…"
-           : root.transfer!="" ? root.transfer : Manuscript.notice!="" ? Manuscript.notice
+           : Manuscript.notice!="" ? Manuscript.notice
            : root.editing ? "有新修改，你的输入仍保留。" : "文稿已更新。";}
         if root.online && (Manuscript.changed-elsewhere || root.data.id==0):Tool {
             label:root.editing ? "核对新版" : "重新读取";enabled:root.ready;

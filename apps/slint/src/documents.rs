@@ -83,24 +83,139 @@ pub fn offline(ui: &Chat) {
     let n = ui.global::<Manuscript>();
     if n.get_opened() {
         n.set_ticket("".into());
-        n.set_downloading(false);
+        n.set_save_request(0);
         n.set_changed_elsewhere(true);
         n.set_notice("未收到确认，重连后请先核对版本。".into());
     }
 }
-pub fn downloaded(ui: &Chat, failed: bool) {
+// A retry of the same version needs a fresh identity even if its name and
+// content are identical. Zero is reserved for exports outside this panel.
+pub fn begin_download(ui: &Chat) -> i32 {
+    use std::sync::atomic::{AtomicI32, Ordering};
+    static NEXT: AtomicI32 = AtomicI32::new(1);
+    let request = NEXT.update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+        id.checked_add(1).unwrap_or(1)
+    });
     let n = ui.global::<Manuscript>();
-    if n.get_downloading() {
-        n.set_downloading(false);
-        n.set_notice(
-            if failed {
-                "下载未完成，请重试。"
-            } else {
-                "已保存。打开文件即可离线打印。"
-            }
-            .into(),
-        );
+    n.set_save_request(request);
+    n.set_notice("正在下载打印版…".into());
+    request
+}
+fn print_notice(ui: &Chat, request: i32, text: &str, finished: bool) {
+    let n = ui.global::<Manuscript>();
+    if request == 0
+        || n.get_save_request() != request
+        || !n.get_opened()
+        || n.get_room() != ui.get_active()
+        || !ui.get_connected()
+    {
+        return;
     }
+    if finished {
+        n.set_save_request(0);
+    }
+    n.set_notice(text.into());
+}
+pub fn downloaded(ui: &Chat, request: i32, outcome: platform::Publication) {
+    use platform::Publication;
+    match outcome {
+        Publication::Failed => print_notice(ui, request, "下载未完成，请重试。", true),
+        Publication::Saved => print_notice(ui, request, "已保存。打开文件即可离线打印。", true),
+        #[cfg(any(target_os = "android", test))]
+        Publication::Pending => print_notice(ui, request, "请在系统界面选择保存位置。", false),
+    }
+}
+#[cfg(any(target_os = "android", test))]
+pub fn print_saved(ui: &Chat, request: i32, status: i32) {
+    match status {
+        2 => print_notice(ui, request, "正在保存打印版…", false),
+        1 => downloaded(ui, request, platform::Publication::Saved),
+        0 => print_notice(ui, request, "已取消保存。", true),
+        _ => print_notice(ui, request, "未能保存打印版，请重试。", true),
+    }
+}
+#[cfg(all(test, not(pa_mobile)))]
+#[test]
+fn print_download_waits_for_the_picker() {
+    use slint::platform::{
+        Platform, WindowAdapter,
+        software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+    };
+    struct Headless(Rc<MinimalSoftwareWindow>);
+    impl Platform for Headless {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+    let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(win.clone()))).unwrap();
+    let ui = crate::platform::open().unwrap();
+    ui.set_touch_mode(true);
+    ui.set_pairing(false);
+    ui.set_connected(true);
+    ui.set_ready(true);
+    ui.set_active(7);
+    ui.show().unwrap();
+    win.set_size(slint::PhysicalSize::new(360, 720));
+    let n = ui.global::<Manuscript>();
+    n.set_target(10);
+    n.set_room(7);
+    n.set_page(DocPage {
+        id: 10, version: 2, latest: 2, sha: "test".into(), fits: true,
+        title: "打印测试".into(), detail: "两页 A4".into(), ..Default::default()
+    });
+    let frame = || {
+        let mut pixels = vec![slint::Rgb8Pixel::default(); 360 * 720];
+        slint::platform::update_timers_and_animations();
+        assert!(win.draw_if_needed(|renderer| { renderer.render(&mut pixels, 360); }));
+        pixels
+    };
+    let pending = || {
+        let request = begin_download(&ui);
+        downloaded(&ui, request, platform::Publication::Pending);
+        request
+    };
+    let first = pending();
+    assert!(!n.get_notice().contains("已保存"), "{}", n.get_notice());
+    assert!(n.get_notice().contains("选择保存位置"));
+    let choosing = frame();
+    print_saved(&ui, first, 0);
+    assert!(n.get_notice().contains("取消"));
+    assert!(choosing[..360 * 160] != frame()[..360 * 160]);
+    let second = pending();
+    print_saved(&ui, first, 1);
+    assert!(n.get_notice().contains("选择保存位置"));
+    print_saved(&ui, second, 2);
+    assert!(n.get_notice().contains("正在保存"));
+    print_saved(&ui, second, -1);
+    assert!(n.get_notice().contains("未能保存"));
+    let third = pending();
+    n.invoke_reset();
+    n.set_target(11);
+    n.set_room(7);
+    let fourth = pending();
+    print_saved(&ui, third, 1);
+    downloaded(&ui, 0, platform::Publication::Saved);
+    assert_eq!(n.get_save_request(), fourth);
+    assert!(n.get_notice().contains("选择保存位置"));
+    offline(&ui);
+    print_saved(&ui, fourth, 1);
+    assert!(!n.get_notice().contains("已保存"));
+    let fifth = pending();
+    print_saved(&ui, fourth, -1);
+    print_saved(&ui, fifth, 2);
+    assert!(!n.get_notice().contains("已保存"));
+    print_saved(&ui, fifth, 1);
+    print_saved(&ui, fifth, -1);
+    assert!(n.get_notice().contains("已保存"));
+    assert_eq!(n.get_save_request(), 0);
+    let failed = begin_download(&ui);
+    downloaded(&ui, failed, platform::Publication::Failed);
+    print_saved(&ui, failed, 1);
+    assert!(n.get_notice().contains("下载未完成"));
+    ui.set_touch_mode(false);
+    downloaded(&ui, begin_download(&ui), platform::Publication::Saved);
+    assert!(n.get_notice().contains("已保存"));
 }
 fn decode(v: &Value) -> DocPage {
     let parts: Vec<_> = rows(&v["parts"])
@@ -343,6 +458,7 @@ pub fn install(ui: &Chat) {
             }
             _ => return,
         }
+        n.set_save_request(0);
         n.set_request(op);
         n.set_room(room);
         n.set_ticket(key.as_str().into());

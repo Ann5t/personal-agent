@@ -137,7 +137,8 @@ public final class ChatActivity extends Reader {
         }
         Alerts.permission(this,id,result.length>0 && result[0]==android.content.pm.PackageManager.PERMISSION_GRANTED);
     }
-    @Override public void onDestroy(){dropExport();
+    @Override public void onDestroy(){
+        if(exportFile!=null){dropExport();exportStatus(printRequest,0);}
         try{getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(route);}
         catch(RuntimeException ignored){}
         super.onDestroy();
@@ -336,13 +337,20 @@ public final class ChatActivity extends Reader {
 
     private native long action();
     private native String saveName();
+    private native int saveRequest();
     private native int saveFd();
+    private native void printSaved(int request,int status);
     private android.os.ParcelFileDescriptor exportFile;
+    private int printRequest;
+    private int exportCode;
+    private static int nextExportCode=1024;
     private void dropExport(){
         if(exportFile!=null){try{exportFile.close();}catch(java.io.IOException ignored){}exportFile=null;}
     }
-    private void exportStatus(boolean ok){
-        android.widget.Toast.makeText(this,ok?"文件已保存":"未能保存文件，请重试",android.widget.Toast.LENGTH_SHORT).show();
+    private void exportStatus(int request,int status){
+        if(request!=0){printSaved(request,status);return;}
+        if(!isDestroyed())android.widget.Toast.makeText(this,status==1?"文件已保存":
+            status==0?"已取消保存":"未能保存文件，请重试",android.widget.Toast.LENGTH_SHORT).show();
     }
     private native String ticket();
     private native void ticketSaved(int result);
@@ -450,15 +458,19 @@ public final class ChatActivity extends Reader {
             return;
         }
         if(id==-6){
+            if(exportFile!=null)return;
             String name=saveName();
+            printRequest=saveRequest();
             int fd=saveFd();
-            if(fd<0){exportStatus(false);return;}
-            dropExport();
+            if(fd<0){exportStatus(printRequest,-1);return;}
             exportFile=android.os.ParcelFileDescriptor.adoptFd(fd);
+            // Late activity results must never consume a new file descriptor.
+            exportCode=nextExportCode++;
+            if(nextExportCode>65535)nextExportCode=1024;
             try{
                 startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,name),34);
-            }catch(RuntimeException e){dropExport();exportStatus(false);}
+                    .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,name),exportCode);
+            }catch(RuntimeException e){dropExport();exportStatus(printRequest,-1);}
             return;
         }
         if(id==-8){Alerts.firstConnection(this);return;}
@@ -540,27 +552,30 @@ public final class ChatActivity extends Reader {
     }
     @Override protected void onActivityResult(int code,int result,Intent data){
         super.onActivityResult(code,result,data);
-        if(code==34){
+        if(code==exportCode && exportFile!=null){
+            final int request=printRequest;
             if(result==RESULT_CANCELED){
                 dropExport();
-                android.widget.Toast.makeText(this,"已取消保存",android.widget.Toast.LENGTH_SHORT).show();
+                exportStatus(request,0);
                 return;
             }
-            if(result!=RESULT_OK||data==null||data.getData()==null){dropExport();exportStatus(false);return;}
-            android.net.Uri uri=data.getData();
-            if(exportFile==null || !"content".equals(uri.getScheme())){dropExport();exportStatus(false);return;}
+            android.net.Uri uri=data==null?null:data.getData();
+            if(result!=RESULT_OK||uri==null||!"content".equals(uri.getScheme())){
+                dropExport();exportStatus(request,-1);return;
+            }
             android.os.ParcelFileDescriptor source=exportFile;
             exportFile=null;
-            new Thread(()->{
-                try(java.io.InputStream in=new android.os.ParcelFileDescriptor.AutoCloseInputStream(source);
-                    java.io.OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
-                    byte[] buffer=new byte[65536];
-                    int n;
-                    while((n=in.read(buffer))!=-1)out.write(buffer,0,n);
-                    out.flush();
-                }catch(Exception e){runOnUiThread(()->{if(!isDestroyed())exportStatus(false);});return;}
-                runOnUiThread(()->{if(!isDestroyed())exportStatus(true);});
-            }).start();
+            if(request!=0)printSaved(request,2);
+            try{
+                new Thread(()->{
+                    boolean ok=Export.copy(new android.os.ParcelFileDescriptor.AutoCloseInputStream(source),
+                        ()->getContentResolver().openOutputStream(uri,"wt"));
+                    runOnUiThread(()->exportStatus(request,ok?1:-1));
+                }).start();
+            }catch(RuntimeException failed){
+                try{source.close();}catch(java.io.IOException ignored){}
+                exportStatus(request,-1);
+            }
             return;
         }
         if(code==33){

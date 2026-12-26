@@ -878,10 +878,11 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         }
                     }
                     Some("notice") => {
-                        if v["op"]=="document_save" {
-                            transfer.borrow_mut().take();
-                            transfer_failed=false;
-                            documents::downloaded(&ui,true);
+                        if v["op"] == "document_save"
+                            && let Some(d) = transfer.borrow_mut().take_if(|d| d.print_request != 0)
+                        {
+                            transfer_failed = false;
+                            documents::downloaded(&ui, d.print_request, platform::Publication::Failed);
                         }
                         let a=ui.global::<ArchiveDesk>();
                         if a.get_opened() && (a.get_waiting() || !a.get_transfer().is_empty()){
@@ -928,7 +929,10 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         if a.get_opened() && !a.get_transfer().is_empty(){a.set_transfer("".into());}
                         sending.borrow_mut().take();
                         if let Some(d) = transfer.borrow_mut().take() {
-                            transfer_failed = transfer_failed || !d.complete();
+                            let request = d.print_request;
+                            let outcome = if transfer_failed { platform::Publication::Failed } else { d.complete() };
+                            transfer_failed = outcome == platform::Publication::Failed;
+                            documents::downloaded(&ui, request, outcome);
                         }
                         ui.set_status(
                             if transfer_failed {
@@ -940,7 +944,6 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         );
                         ui.set_ready(true);
                         if transfer_failed && a.get_opened(){a.set_notice("文件传输未完成，请重试。".into());}
-                        documents::downloaded(&ui,transfer_failed);
                         if transfer_failed { drops.clear(); } else { drops.next(&ui, &sending); }
                         transfer_failed = false;
                     }

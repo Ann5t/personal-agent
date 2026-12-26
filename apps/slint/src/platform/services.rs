@@ -14,6 +14,14 @@ pub enum Delivery {
 
 pub type Target = (PathBuf, tempfile::NamedTempFile);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Publication {
+    Saved,
+    #[cfg(any(target_os = "android", test))]
+    Pending,
+    Failed,
+}
+
 pub trait Services {
     fn can_scan() -> bool { false }
     const FILES: bool = false;
@@ -43,6 +51,17 @@ pub trait Services {
     }
     fn publish(_target: PathBuf, _file: tempfile::NamedTempFile) -> bool {
         false
+    }
+    fn publish_download(
+        target: PathBuf,
+        file: tempfile::NamedTempFile,
+        _print_request: i32,
+    ) -> Publication {
+        if Self::publish(target, file) {
+            Publication::Saved
+        } else {
+            Publication::Failed
+        }
     }
     fn watch_drops(_ui: &Chat, _submit: impl Fn(&Chat, PathBuf) + 'static) {}
     fn audio_tick(_ui: &Chat) {}
