@@ -23,6 +23,15 @@ public final class ExportTest {
     }
 
     public static void main(String[] args) throws IOException {
+        // Saving the same print revision twice gives two distinct requests.
+        if (!"text/html".equals(Export.mimeType(1)) || !"text/html".equals(Export.mimeType(2))) {
+            throw new AssertionError("print copies must both be HTML");
+        }
+        // A subsequent attachment (even one named .html) or invitation has no print request.
+        if (!"application/octet-stream".equals(Export.mimeType(0))) {
+            throw new AssertionError("ordinary exports must keep the generic type");
+        }
+
         content[content.length - 1] = 37;
         expect(false, () -> null);
         expect(false, () -> { throw new SecurityException("permission revoked"); });
