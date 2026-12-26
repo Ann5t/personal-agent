@@ -95,7 +95,20 @@ INVARIANTS {invariants}
 """
 
 
-LOCKS = "SPECIFICATION Spec\nINVARIANT Exclusive\nPROPERTY Progress\nCONSTANT Inverted = "
+def reading(*, inverted=False, early_release=False):
+    config = (
+        "SPECIFICATION Spec\n"
+        f"CONSTANTS Inverted = {str(inverted).upper()} EarlyRelease = {str(early_release).upper()}\n"
+        "INVARIANTS Exclusive"
+    )
+    # In negative runs allow the wrong guard layout to reach its actual failure.
+    if inverted:
+        return config
+    if early_release:
+        return config + " FinalPosition"
+    return config + " GuardLayout FinalPosition\nPROPERTY Progress"
+
+
 DOWNLOAD = """SPECIFICATION Spec
 INVARIANT Bounded
 PROPERTY Responsive
@@ -115,15 +128,18 @@ CASES = (
          code=12, witness=("Invariant BackupExact is violated", "<Backup ", r'backup = \{[^}]*"orphan"')),
     Case("wrong-device", "Upload", upload("OwnerOnly", foreign=True),
          code=12, witness=("Invariant OwnerOnly is violated", "<Disconnect ", r'<Resume\("B"\)', 'slot = "B"')),
-    Case("lock-cycle", "Reading", LOCKS + "TRUE", code=11,
-         witness=("Deadlock reached", "<Acquire", "<Acquire", r"pc = \[[^\]]*1[^\]]*1\]")),
+    Case("lock-cycle", "Reading", reading(inverted=True), code=11,
+         witness=("Deadlock reached", "<Acquire", "<Acquire")),
+    Case("stale-save", "Reading", reading(early_release=True), code=12,
+         witness=("Invariant FinalPosition is violated", 'position = "scroll"',
+                  r'<Release\("scroll"\)', 'saved = "receipt"', r'<Work\("scroll"\)')),
     Case("blocked-loop", "Download", DOWNLOAD + "TRUE", code=13,
          witness=("Temporal property Responsive was violated", "<Ask ", r'query = "pending"',
                   "Stuttering")),
     Case("upload", "Upload",
          upload("NoOrphans NoLateAck OwnerOnly BackupExact RestoreExact EveryCut", debris=True),
          (30, 23)),
-    Case("reading", "Reading", LOCKS + "FALSE", (78, 57)),
+    Case("reading", "Reading", reading(), (45, 37)),
     Case("download", "Download", DOWNLOAD + "FALSE", (61, 27)),
 )
 
@@ -138,8 +154,16 @@ def validate(case, output):
             match = re.search(pattern, remaining)
             require(match, f"Missing counterexample step {pattern}")
             remaining = remaining[match.end():]
+        states = re.split(r"^State \d+:", output, flags=re.M)[1:]
+        require(len(states) >= 2, "Incomplete state trace")
+        if case.name == "lock-cycle":
+            require('scroll |-> {"READER"}' in states[-1] and 'receipt |-> {"LINK"}' in states[-1],
+                    "Expected scroll to hold READER and receipt to hold LINK")
+        if case.name == "stale-save":
+            require('position = "receipt"' in states[-1] and 'saved = "scroll"' in states[-1],
+                    "Expected the stale scroll to overwrite the newer receipt")
         if case.name == "blocked-loop":
-            last = re.split(r"^State \d+:", output, flags=re.M)[-2]
+            last = states[-2]
             require('query = "pending"' in last and "queued = 2" in last and "sent = 2" in last,
                     "Expected the stalled query with a full output queue")
     else:
@@ -185,15 +209,15 @@ def main():
     java = os.environ.get("JAVA", "java")
     require(shutil.which(java), "Java runtime required")
     require(len(THEOREMS) == 11 and len(EXAMPLES) == 20, "Incomplete Lean manifest")
-    require(len(CASES) == 10 and sum(bool(c.code) for c in CASES) == 7, "Incomplete TLC manifest")
+    require(len(CASES) == 11 and sum(bool(c.code) for c in CASES) == 8, "Incomplete TLC manifest")
     with tempfile.TemporaryDirectory(prefix="pa-verify-") as tmp:
         root = Path(tmp).resolve()
         lean = prepare(root, args.archives)
         print(f"Verified Lean {LEAN} and TLC {TLC} release digests", flush=True)
         require(prove(lean, root) == 31, "Incomplete Lean run")
         done = {check_model(case, java, root, args.traces) for case in CASES}
-        require(done == {case.name for case in CASES} and len(done) == 10, "Incomplete TLC run")
-    print("PASS: proofs, examples, 7 counterexamples and 3 exhaustive models")
+        require(done == {case.name for case in CASES} and len(done) == 11, "Incomplete TLC run")
+    print("PASS: proofs, examples, 8 counterexamples and 3 exhaustive models")
 
 
 if __name__ == "__main__":

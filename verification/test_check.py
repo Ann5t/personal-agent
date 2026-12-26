@@ -44,6 +44,32 @@ class Evidence(unittest.TestCase):
             check.validate(CASES["late-copy"], HEADER +
                            "Invariant NoRestoredTail is violated.\nState 2: <Restore ...>")
 
+    def test_reading_needs_the_specific_wait_cycle_and_position_overwrite(self):
+        cycle = HEADER + """Error: Deadlock reached.
+State 1: <Initial predicate>
+State 2: <Acquire("scroll")>
+State 3: <Acquire("receipt")>
+held = [scroll |-> {"READER"}, receipt |-> {"LINK"}]
+"""
+        stale = HEADER + """Error: Invariant FinalPosition is violated.
+State 1: <Initial predicate>
+State 2: <Work("scroll")>
+position = "scroll"
+State 3: <Release("scroll")>
+State 4: <Work("receipt")>
+saved = "receipt"
+State 5: <Work("scroll")>
+position = "receipt"
+saved = "scroll"
+"""
+        for name, trace, wrong in (
+            ("lock-cycle", cycle, cycle.replace("READER", "LINK")),
+            ("stale-save", stale, stale.replace('saved = "scroll"', 'saved = "receipt"')),
+        ):
+            self.assertEqual(check.validate(CASES[name], trace), name)
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                check.validate(CASES[name], wrong)
+
     def test_skipped_tool_or_model_fails(self):
         for proofs, case in ((None, "reading"), (31, "download")):
             with (patch.object(sys, "argv", ["check.py"]),
