@@ -321,12 +321,9 @@ fn real_offline_trials_checkpoint_reproduce_decline_wrong_files_and_stop() -> Re
     let d = tempfile::tempdir()?;
     let mut s = Store::open(d.path())?;
     s.project_select(-1, "测试")?;
-    let file = s.upload("数值.txt", true)?;
-    s.db.execute(
-        "INSERT INTO uploads VALUES(?,'one',?)",
-        params![file, key("0.1")],
-    )?;
-    s.append(file, b"0.1")?;
+    s.device = "one".into();
+    let (file, _) = s.resume("数值.txt", true, &key("0.1"))?;
+    s.append_upload(file, b"0.1")?;
     s.finish_upload(file, 3)?;
     let mut p = sample();
     p["inputs"] = json!([file]);
