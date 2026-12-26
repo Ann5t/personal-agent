@@ -9,7 +9,7 @@ mod notices;
 pub(super) use notices::decorate;
 pub(crate) use notices::refresh;
 mod reschedule;
-pub(crate) use reschedule::reschedule;
+pub(crate) use reschedule::{bind_date, date_context, reschedule};
 mod runner;
 mod schedule;
 mod sheet;
@@ -65,6 +65,9 @@ pub(super) fn reference_only(prompt: &str) -> bool {
             "请据此",
         ],
     );
+    if !explicit && reschedule::mentions_date(s) && !asks(s, s, "use") {
+        return true;
+    }
     if s.ends_with(['?', '？'])
         && (!explicit
             || any(

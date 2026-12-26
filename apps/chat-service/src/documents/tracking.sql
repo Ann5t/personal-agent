@@ -7,9 +7,10 @@ CREATE VIEW unavailable_senders AS SELECT s.turn FROM turn_senders s
  WHERE s.device='withdrawn' OR (s.device!='' AND NOT EXISTS (
    SELECT 1 FROM devices d WHERE d.id=s.device AND NOT d.revoked));
 CREATE TABLE document_ready(signal INTEGER PRIMARY KEY AUTOINCREMENT,asset INTEGER UNIQUE NOT NULL);
-CREATE TABLE request_files(turn INTEGER PRIMARY KEY,through INTEGER NOT NULL);
+-- A short date may refer to one task in this room. Zero means ambiguous.
+CREATE TABLE request_files(turn INTEGER PRIMARY KEY,through INTEGER NOT NULL,exam_task INTEGER);
 CREATE TRIGGER tag_material_time AFTER INSERT ON turn_senders BEGIN
- INSERT OR IGNORE INTO request_files VALUES (NEW.turn,coalesce((SELECT seq FROM sqlite_sequence WHERE name='document_ready'),0));
+ INSERT OR IGNORE INTO request_files(turn,through) VALUES (NEW.turn,coalesce((SELECT seq FROM sqlite_sequence WHERE name='document_ready'),0));
 END;
 CREATE TABLE document_tasks(
  id INTEGER PRIMARY KEY AUTOINCREMENT,doc INTEGER NOT NULL,origin INTEGER NOT NULL,device TEXT NOT NULL,

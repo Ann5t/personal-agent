@@ -203,6 +203,11 @@ impl Pending {
         if let Some(context) = crate::changes::prime(&snapshot, room, seq, arg, local)? {
             input.insert(0, context);
         }
+        if !local
+            && let Some(context) = crate::documents::tracking::date_context(&snapshot, seq, arg)?
+        {
+            input.insert(0, context);
+        }
         if let Some(context) = crate::routes::context(&snapshot, room)? {
             input.insert(0, context);
         }

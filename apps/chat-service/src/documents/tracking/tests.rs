@@ -508,6 +508,130 @@ fn dated() -> Result<(tempfile::TempDir, Store)> {
 }
 
 #[test]
+fn a_short_exam_date_is_local_and_does_not_authorize_edits() -> Result<()> {
+    let (_tmp, mut s) = dated()?;
+    for msg in [
+        "后天才开考吗",
+        "我猜后天考。",
+        "后天才考试的是二班。",
+        "不是后天考。",
+        "后天不考了。",
+        "要是后天考就好了。",
+        "我记错了，是下星期四考？",
+    ] {
+        let turn = s.begin("a", msg)?;
+        assert!(date_context(&s.db, turn, msg)?.is_none());
+        let result = call(
+            &s.db,
+            1,
+            turn,
+            &json!({"action":"update","doc":1,"base":1,"edits":[{"part":1,"text":"改期"}]}),
+        )?;
+        assert_eq!(result["blocked"], true, "{msg}");
+        s.finish(turn, "已读", "complete")?;
+        bound(&s, "明天")?;
+    }
+    say(&mut s, "录音得等到后天发。")?;
+    bound(&s, "明天")?;
+    for (msg, day) in [
+        ("我刚刚查过课表，后天才开考。", "后天"),
+        ("我记错了，是下星期四考。", "下星期四"),
+    ] {
+        let seq = say(&mut s, msg)?;
+        bound(&s, day)?;
+        let view = describe(&s.db, 1, 1)?;
+        assert!(
+            view["status"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("已按消息 {seq}")),
+            "{view}"
+        );
+        assert!(take(&s.db)?.is_none());
+    }
+    let other = notify(&mut s, "明天就考。")?;
+    let hint = date_context(&s.db, other, "明天就考。")?.context("no matching exam")?;
+    assert!(hint["text"].as_str().unwrap().contains("未调整期限"));
+    bound(&s, "下星期四")?;
+    s.project_select(-1, "外语")?;
+    notify(&mut s, "明天就考。")?;
+    bound(&s, "下星期四")?;
+    assert_version(&s, 1)
+}
+
+#[test]
+fn repeating_the_day_does_not_extend_a_known_end_time() -> Result<()> {
+    let (_tmp, mut s) = dated()?;
+    let first = say(&mut s, "考试结束时间改到后天 11:20。")?;
+    let cutoff = dates::end(&s.db, "后天 11:20", &json!({"day":"后天","time":"11:20"}))?.0;
+    let unchanged = |s: &Store| {
+        s.db.query_row(
+            "SELECT count(*) FROM document_tasks WHERE schedule_source=? AND deadline=?",
+            [first, cutoff],
+            |r| r.get::<_, i64>(0),
+        )
+    };
+    assert_eq!(unchanged(&s)?, 2);
+    say(&mut s, "我查了课表，后天就考。")?;
+    assert_eq!(unchanged(&s)?, 2);
+    Ok(())
+}
+
+#[test]
+fn two_active_exams_need_a_course_before_moving_either() -> Result<()> {
+    let (_tmp, mut s) = dated()?;
+    let request = "帮我整理激光原理二班明天的考试资料。";
+    let t = s.begin("a", request)?;
+    let created = call(
+        &s.db,
+        1,
+        t,
+        &json!({"action":"create","title":"激光原理","quote":request,
+        "edits":[{"kind":"text","text":"阈值条件"}]}),
+    )?;
+    let second = created["doc"].as_i64().context("second exam")?;
+    call(
+        &s.db,
+        1,
+        t,
+        &json!({"action":"use","doc":second,"quote":request,
+        "needs":[["激光原理","二班"]],"day":"明天"}),
+    )?;
+    s.finish(t, "初稿", "complete")?;
+    let msg = "我听错了，后天开考。";
+    let seq = s.begin("a", msg)?;
+    let hint = date_context(&s.db, seq, msg)?.context("missing clarification")?;
+    assert!(hint["text"].as_str().unwrap().contains("多场考试"));
+    s.finish(seq, "哪一门？", "complete")?;
+    assert_eq!(
+        s.db.query_row(
+            "SELECT count(*) FROM document_tasks WHERE schedule_source IS NULL AND state='open'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        3
+    );
+    say(&mut s, "几何光学三班考试改到后天。")?;
+    bound(&s, "后天")?;
+    let tomorrow = dates::end(&s.db, "明天", &json!({"day":"明天"}))?.0;
+    assert!(s.db.query_row(
+        "SELECT deadline=? AND schedule_source IS NULL FROM document_tasks WHERE doc=?",
+        [tomorrow, second],
+        |r| r.get::<_, bool>(0)
+    )?);
+
+    // Stopping one course while the reply is in flight is not an answer.
+    let pending = s.begin("a", "下周五才考。")?;
+    owner_action(
+        &s.db,
+        &access(&s.db, 1, second, true)?,
+        &json!({"action":"stop_follow","base":1}),
+    )?;
+    s.finish(pending, "请问是哪门课？", "complete")?;
+    bound(&s, "后天")
+}
+
+#[test]
 fn daily_rescheduling_updates_use_and_wait_after_restart() -> Result<()> {
     let (tmp, mut s) = dated()?;
     let later = "几何光学三班老师正式通知，考试延期到后天。";

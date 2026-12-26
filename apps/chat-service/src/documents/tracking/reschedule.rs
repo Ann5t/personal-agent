@@ -26,10 +26,26 @@ const MOVES: &[&str] = &[
 
 pub(super) fn date_message(msg: &str) -> bool {
     msg.contains('考')
-        && MOVES.iter().any(|m| {
-            msg.split_once(m)
-                .is_some_and(|(_, rhs)| day(rhs.trim_start()).is_some())
-        })
+        && (exam_day(msg).is_some()
+            || MOVES.iter().any(|m| {
+                msg.split_once(m)
+                    .is_some_and(|(_, rhs)| day(rhs.trim_start()).is_some())
+            }))
+}
+
+// A question or a negative statement can mention a date without granting
+// permission to write. Only parse() below can authorize a schedule change.
+pub(super) fn mentions_date(s: &str) -> bool {
+    s.contains('考')
+        && (date_message(s)
+            || s.char_indices().any(|(i, _)| {
+                let rest = &s[i..];
+                day(rest).is_some_and(|d| {
+                    let tail = rest[d.len()..].trim_start();
+                    let tail = tail.strip_prefix(['才', '就', '不']).unwrap_or(tail);
+                    tail.starts_with('考') || tail.starts_with("开考")
+                })
+            }))
 }
 
 fn day(s: &str) -> Option<&str> {
@@ -68,6 +84,57 @@ struct Move<'a> {
     from: Option<&'a str>,
 }
 
+// Recognise the *whole* time predicate. A date inside a question, a
+// description of a different exam, or a file-delivery clause is not enough.
+fn exam_day(msg: &str) -> Option<&str> {
+    let s = msg.trim().trim_end_matches(['。', '！', '!', '.']);
+    let s = s.strip_suffix('了').unwrap_or(s);
+    let s = s
+        .strip_suffix("考试")
+        .or_else(|| s.strip_suffix("开考"))
+        .or_else(|| s.strip_suffix('考'))?;
+    let s = s.strip_suffix(['才', '就']).unwrap_or(s).trim();
+    let clause = if let Some((intro, clause)) = s.split_once(['，', ',', '：', ':', '。']) {
+        if !unqualified(intro.trim()) {
+            return None;
+        }
+        clause.trim()
+    } else {
+        s
+    };
+    let date = clause.strip_prefix('是').unwrap_or(clause).trim();
+    day(date).filter(|d| *d == date)
+}
+
+// Only a first-person correction or a checked source can precede an
+// unqualified date. Never discard an arbitrary subject or modal clause.
+fn source_or_correction(intro: &str) -> bool {
+    let s = intro.strip_prefix('我').unwrap_or(intro);
+    let s = ["刚才", "刚刚", "刚"]
+        .iter()
+        .find_map(|p| s.strip_prefix(p))
+        .unwrap_or(s);
+    if let Some(stem) = s.trim_end_matches('了').strip_suffix('错') {
+        return matches!(stem, "记" | "看" | "说" | "听" | "写" | "弄" | "搞" | "算");
+    }
+    ["看", "查", "收到", "确认", "核对"].iter().any(|verb| {
+        s.strip_prefix(verb).is_some_and(|rest| {
+            matches!(
+                rest.trim_start_matches(['了', '过', '到']),
+                "群里"
+                    | "班群"
+                    | "群消息"
+                    | "群通知"
+                    | "通知"
+                    | "课表"
+                    | "考试安排"
+                    | "时间表"
+                    | "教务系统"
+            )
+        })
+    })
+}
+
 fn parse(msg: &str) -> Option<Move<'_>> {
     if limits::historical(msg, "")
         || any(
@@ -100,6 +167,10 @@ fn parse(msg: &str) -> Option<Move<'_>> {
                 "待定",
                 "好像",
                 "不一定",
+                "说不定",
+                "要是",
+                "会不会",
+                "是不是",
                 "之前的通知",
                 "早先",
                 "转述",
@@ -123,7 +194,15 @@ fn parse(msg: &str) -> Option<Move<'_>> {
         return None;
     }
     let mut markers = MOVES.iter().flat_map(|m| msg.match_indices(m));
-    let (idx, verb) = markers.next()?;
+    let Some((idx, verb)) = markers.next() else {
+        return Some(Move {
+            prefix: "",
+            verb: "",
+            day: exam_day(msg)?,
+            time: "",
+            from: None,
+        });
+    };
     if markers.next().is_some() {
         return None;
     }
@@ -176,7 +255,7 @@ fn parse(msg: &str) -> Option<Move<'_>> {
         return None;
     }
     Some(Move {
-        prefix,
+        prefix: if unqualified(prefix) { "" } else { prefix },
         verb,
         day: d,
         time,
@@ -188,18 +267,21 @@ fn matches_exam(t: &Task, room: i64, prefix: &str) -> bool {
     if !any(&t.request, &["考场", "考试", "开卷", "期末考"]) {
         return false;
     }
+    if prefix.is_empty() {
+        return t.room == room;
+    }
     let class = limits::class(&t.request);
     if (t.room != room || limits::class(prefix).is_some()) && limits::class(prefix) != class {
         return false;
     }
     let plain = fold(prefix);
-    if t.needs[0].iter().all(|term| plain.contains(&fold(term))) {
-        return true;
-    }
-    // Short continuations can identify only the sole exam in their own room.
+    t.needs[0].iter().all(|term| plain.contains(&fold(term)))
+}
+
+fn unqualified(prefix: &str) -> bool {
     let pre = prefix.trim_end_matches(['，', ',', '：', ':']).trim_end();
-    t.room == room
-        && matches!(
+    source_or_correction(pre)
+        || matches!(
             pre,
             "" | "这次"
                 | "我的"
@@ -218,10 +300,80 @@ fn matches_exam(t: &Task, room: i64, prefix: &str) -> bool {
         )
 }
 
-pub(crate) fn reschedule(db: &Connection, seq: i64) -> Result<()> {
-    let Some((room, project, msg, created, through)) = db
+// Omitted subjects are local to the conversation. Count all eligible exams
+// before checking turn order so a late message cannot pick a different one.
+fn candidates(db: &Connection, room: i64, seq: i64, prefix: &str) -> Result<Vec<(Task, i64)>> {
+    let rows = db
         .prepare_cached(
-            "SELECT m.room,m.project,m.prompt,e.created,f.through FROM schedule_messages m
+            "SELECT id,deadline FROM eligible_document_tasks WHERE kind='use'
+         AND project=(SELECT project FROM rooms WHERE id=?1) AND (room=?1 OR (project>0 AND ?2))
+         AND origin<?3",
+        )?
+        .query_map(params![room, !prefix.is_empty(), seq], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut found = Vec::new();
+    for (id, old) in rows {
+        if let Some(t) = Task::lookup(db, id, true)?
+            && matches_exam(&t, room, prefix)
+            && !t.stopped(db)?
+        {
+            found.push((t, old));
+            if found.len() > 1 {
+                break;
+            }
+        }
+    }
+    Ok(found)
+}
+
+// Pin the subject while accepting the message. Losing a second exam
+// during a long reply must not turn an ambiguous date into a decision.
+pub(crate) fn bind_date(db: &Connection, room: i64, seq: i64, msg: &str) -> Result<()> {
+    if msg.contains('考') && matches!(parse(msg.trim()), Some(Move { prefix: "", .. })) {
+        let task = match candidates(db, room, seq, "")?.as_slice() {
+            [] => return Ok(()),
+            [(t, _)] => t.id,
+            _ => 0,
+        };
+        db.execute(
+            "UPDATE request_files SET exam_task=? WHERE turn=?",
+            [task, seq],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn date_context(db: &Connection, seq: i64, msg: &str) -> Result<Option<Value>> {
+    if !msg.contains('考') {
+        return Ok(None);
+    }
+    let task = db
+        .prepare_cached(
+            "SELECT exam_task FROM request_files WHERE turn=? AND exam_task IS NOT NULL",
+        )?
+        .query_row([seq], |r| r.get::<_, i64>(0))
+        .optional()?;
+    let instruction = match task {
+        None if matches!(parse(msg.trim()), Some(Move { prefix: "", .. })) => {
+            "本对话没有可确定的考试跟进，未调整期限。若需要改期，请先问清课程。不要声称已经改好或另建任务。"
+        }
+        None => return Ok(None),
+        Some(0) => {
+            "当前对话有多场考试，未调整跟进。请用户把课程、必要的班级和改到哪天放在一起说。不要猜测或修改文稿。"
+        }
+        Some(_) => {
+            "本对话有一项相关的考试跟进。服务将在本轮结束时核对日期和权限。不要另建任务、改写正文或声称已办妥。"
+        }
+    };
+    Ok(Some(json!({"type":"text","text":instruction})))
+}
+
+pub(crate) fn reschedule(db: &Connection, seq: i64) -> Result<()> {
+    let Some((room, msg, created, through, exam_task)) = db
+        .prepare_cached(
+            "SELECT m.room,m.prompt,e.created,f.through,f.exam_task FROM schedule_messages m
         JOIN history_events e ON e.turn=m.seq AND e.kind='user' AND e.ref=m.seq
         JOIN request_files f ON f.turn=m.seq WHERE m.seq=? AND instr(m.prompt,'考')
         AND EXISTS (SELECT 1 FROM document_tasks w WHERE w.project=m.project AND w.kind='use'
@@ -230,10 +382,10 @@ pub(crate) fn reschedule(db: &Connection, seq: i64) -> Result<()> {
         .query_row([seq], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, String>(2)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
                 r.get::<_, i64>(3)?,
-                r.get::<_, i64>(4)?,
+                r.get::<_, Option<i64>>(4)?,
             ))
         })
         .optional()?
@@ -253,28 +405,16 @@ pub(crate) fn reschedule(db: &Connection, seq: i64) -> Result<()> {
     let Ok((until, _)) = dates::resolve(db, &msg, &json!({"day":day,"time":time}), created) else {
         return Ok(());
     };
-    let candidates = db
-        .prepare_cached(
-            "SELECT id,deadline FROM eligible_document_tasks WHERE kind='use' AND project=?
-           AND (project>0 OR room=?) AND origin<? AND coalesce(schedule_source,0)<?",
-        )?
-        .query_map([project, room, seq, seq], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut found = None;
-    for (id, old) in candidates {
-        let Some(t) = Task::lookup(db, id, true)? else {
-            continue;
-        };
-        if matches_exam(&t, room, prefix) && !t.stopped(db)? {
-            if found.is_some() {
-                return Ok(());
-            }
-            found = Some((t, old));
-        }
+    let found = candidates(db, room, seq, prefix)?;
+    let [(t, old)] = found.as_slice() else {
+        return Ok(());
+    };
+    let old = *old;
+    if (prefix.is_empty() && exam_task != Some(t.id))
+        || t.schedule_source.is_some_and(|last| last >= seq)
+    {
+        return Ok(());
     }
-    let Some((t, old)) = found else { return Ok(()) };
     if let Some(from) = from {
         let Ok((before, _)) = dates::resolve(db, &msg, &json!({"day":from}), created) else {
             return Ok(());
@@ -298,6 +438,10 @@ pub(crate) fn reschedule(db: &Connection, seq: i64) -> Result<()> {
         [until],
         |r| r.get(0),
     )?;
+    // Restating the day does not cancel an earlier, more precise cutoff.
+    if time.is_empty() && label.starts_with(&t.end) {
+        return Ok(());
+    }
     // The service already holds its completion transaction. Both kinds share
     // the same bound, but a recording can still be useful after the date moves.
     db.execute(

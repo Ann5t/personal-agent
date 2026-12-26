@@ -267,6 +267,7 @@ impl Store {
                 "INSERT INTO turn_senders VALUES(?,?)",
                 params![id, self.device],
             )?;
+            crate::documents::tracking::bind_date(t, room, id, prompt)?;
         }
         if let Some(target) = target {
             target.attach(t, id)?;
