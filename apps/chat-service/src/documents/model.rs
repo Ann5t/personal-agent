@@ -81,6 +81,7 @@ pub(super) fn read(
     db.execute(
         "INSERT OR IGNORE INTO prior_reads(turn,source)
        SELECT ?1,l.turn FROM document_links l JOIN turns t ON t.seq=l.turn
+       JOIN history_turns h ON h.seq=t.seq AND NOT h.stale
        WHERE ?1>0 AND l.doc=?2 AND l.version<=?3 AND l.turn!=?1 AND t.state='complete'",
         [turn, a.doc, version],
     )?;

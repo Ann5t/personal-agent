@@ -10,6 +10,7 @@ mod editing;
 mod model;
 mod owner;
 mod paper;
+pub(crate) mod retention;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tracking;
@@ -123,12 +124,22 @@ struct Access {
     edit: bool,
 }
 fn access(db: &Connection, room: i64, doc: i64, linked: bool) -> Result<Access> {
-    Ok(db.query_row("SELECT version,
-        (SELECT folder FROM rooms WHERE id=d.entry)='inbox' AND (SELECT folder FROM rooms WHERE id=d.room)='inbox'
+    Ok(db.query_row(
+        "SELECT version,
+        (SELECT folder FROM rooms WHERE id=d.entry)='inbox' AND
+        (SELECT folder FROM rooms WHERE id=d.room) IN ('inbox','trash')
         FROM accessible_documents d WHERE d.doc=?1 AND d.entry=?2
         AND (NOT ?3 OR EXISTS (SELECT 1 FROM document_links l JOIN turns t ON l.turn=t.seq
             WHERE l.doc=?1 AND t.room=?2))",
-        params![doc,room,linked],|r| Ok(Access{doc,version:r.get(0)?,edit:r.get(1)?}))?)
+        params![doc, room, linked],
+        |r| {
+            Ok(Access {
+                doc,
+                version: r.get(0)?,
+                edit: r.get(1)?,
+            })
+        },
+    )?)
 }
 
 fn current(db: &Connection, doc: i64, version: i64) -> Result<(String, i64)> {

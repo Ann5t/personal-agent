@@ -1,6 +1,8 @@
 use super::*;
 use crate::store::Store;
 
+mod retention;
+
 fn create() -> Result<(tempfile::TempDir, Store)> {
     let tmp = tempfile::tempdir()?;
     let s = Store::open(tmp.path())?;
@@ -316,7 +318,12 @@ fn interrupted_assistant_does_not_take_the_owners_manuscript_with_it() -> Result
     )?;
     assert!(second.to_string().contains("中断"), "{second}");
     db.execute("UPDATE rooms SET folder='trash' WHERE id=2", [])?;
-    assert!(command(db, 1, "desk", &json!({"action":"read","room":1,"doc":1})).is_err());
+    // Trashing a discussion hides that entry, not the already committed text in the other editor.
+    assert_eq!(
+        command(db, 1, "desk", &json!({"action":"read","room":1,"doc":1}))?["title"],
+        "几何光学"
+    );
+    assert!(command(db, 2, "phone", &json!({"action":"read","room":2,"doc":1})).is_err());
     Ok(())
 }
 

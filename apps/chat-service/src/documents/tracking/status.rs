@@ -69,7 +69,8 @@ pub(in crate::documents) fn describe(db: &Connection, doc: i64, version: i64) ->
     let mut active = false;
     let mut retry = None;
     let mut query=db.prepare_cached("SELECT id,kind,state,reason,needs,occasion,deadline<=unixepoch(),cue FROM document_tasks
-      WHERE doc=? AND id IN (SELECT max(id) FROM document_tasks WHERE doc=? GROUP BY kind) ORDER BY id DESC")?;
+      WHERE doc=? AND id IN (SELECT max(id) FROM document_tasks WHERE doc=? GROUP BY kind)
+      AND EXISTS(SELECT 1 FROM history_turns WHERE seq=document_tasks.origin AND NOT stale) ORDER BY id DESC")?;
     let mut rows = query.query([doc, doc])?;
     while let Some(row) = rows.next()? {
         let id = row.get::<_, i64>(0)?;
@@ -139,7 +140,10 @@ pub(in crate::documents) fn describe(db: &Connection, doc: i64, version: i64) ->
         "SELECT a.name,b.asset,b.turn,b.quote,p.page,p.line,b.part,(SELECT room FROM turns WHERE seq=b.turn) FROM document_bases b
       JOIN document_runs r ON r.id=b.run JOIN document_tasks w ON w.id=r.task
       LEFT JOIN assets a ON a.id=b.asset LEFT JOIN passages p ON p.asset=b.asset AND p.part=b.part
-      WHERE coalesce(r.companion,w.doc)=?1 AND r.state='applied' AND (r.version=?2 OR r.companion IS NOT NULL) ORDER BY b.run,b.asset",
+      WHERE coalesce(r.companion,w.doc)=?1 AND r.state='applied' AND (r.version=?2 OR r.companion IS NOT NULL)
+      AND (b.turn=0 OR EXISTS(SELECT 1 FROM history_turns h WHERE h.seq=b.turn AND NOT h.stale))
+      AND EXISTS(SELECT 1 FROM history_turns h WHERE h.seq=w.origin AND NOT h.stale)
+      ORDER BY b.run,b.asset",
     )?;
     let mut r = q.query([doc, version])?;
     while let Some(r) = r.next()? {

@@ -33,6 +33,14 @@ CREATE INDEX bases_by_asset ON document_bases(asset,run);
 CREATE INDEX bases_by_source ON document_bases(turn,run);
 CREATE TABLE document_extracts(run INTEGER,position INTEGER,part INTEGER NOT NULL,PRIMARY KEY(run,position)) WITHOUT ROWID;
 CREATE TABLE printed_copies(doc INTEGER PRIMARY KEY,version INTEGER NOT NULL);
+-- An assignment can be gone while an independent original or the sender
+-- of an exam notice still exists. Keep only the ability to withdraw it.
+-- These IDs never provide reading rights, excerpts or task authority.
+CREATE TABLE document_withdrawals(
+ doc INTEGER,version INTEGER,asset INTEGER,notice INTEGER,
+ PRIMARY KEY(doc,version,asset,notice)) WITHOUT ROWID;
+CREATE INDEX withdrawal_file ON document_withdrawals(asset);
+CREATE INDEX withdrawal_notice ON document_withdrawals(notice);
 CREATE VIEW runnable_documents AS
  SELECT w.* FROM document_tasks w JOIN accessible_documents d ON d.doc=w.doc AND d.entry=w.room
  JOIN devices device ON device.id=w.device AND NOT device.revoked
@@ -40,7 +48,9 @@ CREATE VIEW runnable_documents AS
  JOIN rooms a ON a.id=d.entry AND a.folder='inbox'
  JOIN rooms b ON b.id=d.room AND b.folder='inbox'
  WHERE w.state IN ('open','running') AND (w.deadline IS NULL OR w.deadline>unixepoch())
- AND d.project=w.project AND NOT EXISTS(SELECT 1 FROM local_context WHERE room IN (a.id,b.id))
+ AND d.project=w.project AND NOT d.hidden
+ AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=w.origin)
+ AND NOT EXISTS(SELECT 1 FROM local_context WHERE room IN (a.id,b.id))
  AND NOT EXISTS(SELECT 1 FROM change_holds h WHERE h.turn=w.origin AND h.level='hold');
 -- Signals cost no model call. A new material can wake an existing assignment
 -- but never creates one. No draft picks or unsent passages are signals.
@@ -73,11 +83,14 @@ CREATE TRIGGER wake_room AFTER UPDATE OF folder,project ON rooms WHEN NEW.folder
  UPDATE document_tasks SET dirty=1 WHERE project=NEW.project AND state='open';
 END;
 CREATE TRIGGER wake_device AFTER UPDATE OF revoked ON devices WHEN NEW.revoked BEGIN
+ DELETE FROM documents WHERE id IN (SELECT d.doc FROM document_withdrawals d
+   JOIN turn_senders s ON s.turn=d.notice WHERE s.device=NEW.id);
  UPDATE document_tasks SET state='closed',reason='交办设备已撤权，跟进结束' WHERE device=NEW.id AND state IN ('open','running','check');
  DELETE FROM document_runs WHERE companion IS NOT NULL AND id IN
   (SELECT b.run FROM document_bases b JOIN turn_senders s ON s.turn=b.turn WHERE s.device=NEW.id);
 END;
 CREATE TRIGGER withdraw_task_turn BEFORE DELETE ON turns BEGIN
+ DELETE FROM documents WHERE id IN (SELECT doc FROM document_withdrawals WHERE notice=OLD.seq);
  DELETE FROM turn_senders WHERE turn=OLD.seq;
  DELETE FROM request_files WHERE turn=OLD.seq;
  DELETE FROM document_tasks WHERE origin=OLD.seq;
@@ -107,6 +120,13 @@ END;
 -- including an inbound link from a project chat. Keep the independent
 -- manuscript and its high watermark; never reuse a withdrawn version id.
 CREATE TRIGGER withdraw_revision_file BEFORE DELETE ON assets BEGIN
+ -- Version 1 is a standalone excerpt. Later revisions were applied to
+ -- a manuscript with a pre-existing, independent edition.
+ DELETE FROM documents WHERE id IN (SELECT doc FROM document_withdrawals WHERE asset=OLD.id AND version=1);
+ UPDATE documents SET version=(SELECT max(v.version) FROM document_versions v
+   WHERE v.doc=documents.id AND v.version<(SELECT min(w.version) FROM document_withdrawals w
+    WHERE w.doc=documents.id AND w.asset=OLD.id))
+ WHERE id IN (SELECT doc FROM document_withdrawals WHERE asset=OLD.id);
  DELETE FROM document_runs WHERE id IN (SELECT run FROM document_bases WHERE asset=OLD.id);
  UPDATE document_tasks SET dirty=1 WHERE project=OLD.project AND state='open'
    AND (OLD.room IS NULL OR OLD.turn IS NOT NULL);
@@ -121,6 +141,7 @@ CREATE TRIGGER withdraw_derived_revision BEFORE DELETE ON document_runs
    WHERE id=(SELECT doc FROM document_tasks WHERE id=OLD.task) AND version>=OLD.version;
 END;
 CREATE TRIGGER drop_revision_evidence AFTER DELETE ON document_versions BEGIN
+ DELETE FROM document_withdrawals WHERE doc=OLD.doc AND version=OLD.version;
  DELETE FROM document_runs WHERE companion IS NOT NULL AND base=OLD.version
     AND task IN(SELECT id FROM document_tasks WHERE doc=OLD.doc);
  UPDATE document_tasks SET state='closed',reason='原件已移除，相关修订已撤回' WHERE doc=OLD.doc

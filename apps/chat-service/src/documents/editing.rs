@@ -9,8 +9,8 @@ fn suggest(
     reason: &str,
 ) -> Result<()> {
     db.execute(
-        "INSERT INTO document_reviews(doc,part,version,based,proposed,reason,seen)
-                VALUES(?,?,?,?,?,?,?)",
+        "INSERT INTO document_reviews(doc,part,version,based,proposed,reason,seen,proposed_at)
+                VALUES(?1,?2,?3,?4,?5,?6,?7,?4)",
         params![
             doc,
             part.id,
@@ -61,15 +61,24 @@ pub(super) fn observed(
     )?)
 }
 
-fn remember_manual_conflict(db: &Connection, doc: i64, old: &Part, proposed: &Part) -> Result<()> {
-    let note: String = db.query_row(
-        "SELECT detail FROM document_versions WHERE doc=? AND version=?",
-        [doc, old.version],
-        |r| r.get(0),
-    )?;
+fn remember_manual_conflict(
+    db: &Connection,
+    doc: i64,
+    old: &Part,
+    proposed: &Part,
+) -> Result<bool> {
+    let note: Option<String> = db
+        .query_row(
+            "SELECT detail FROM document_versions WHERE doc=? AND version=? AND author>0",
+            [doc, old.version],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(note) = note else { return Ok(false) };
     // The assistant's edit arrived first. A later owner save keeps a way
     // to recover that independent suggestion without replacing the owner.
-    suggest(db, doc, proposed, old.version, &old.body, &note)
+    suggest(db, doc, proposed, old.version, &old.body, &note)?;
+    Ok(true)
 }
 
 pub(super) fn apply(
@@ -215,8 +224,8 @@ pub(super) fn from_read(
             // Reference the edit the user should compare with, not the
             // overall document number (other parts may have advanced).
             let review = db.execute(
-                "INSERT INTO document_reviews(doc,part,version,based,proposed,reason,seen)
-                VALUES(?,?,?,?,?,?,?)",
+                "INSERT INTO document_reviews(doc,part,version,based,proposed,reason,seen,proposed_at)
+                VALUES(?1,?2,?3,?4,?5,?6,?7,?3)",
                 params![doc, id, revision, base, proposal, reason, p.version],
             )?;
             ensure!(review == 1, "cannot save suggestion");
@@ -229,8 +238,9 @@ pub(super) fn from_read(
         new.body = proposal;
         if owner && p.version != before {
             ensure!(!p.owner, "owner changed the same part");
-            remember_manual_conflict(db, doc, p, &new)?;
-            deferred.push(id);
+            if remember_manual_conflict(db, doc, p, &new)? {
+                deferred.push(id);
+            }
         }
         new.write(db, doc)?;
         changed.push(id);
@@ -271,7 +281,7 @@ pub(super) fn review(db: &Connection, a: &Access, v: &Value) -> Result<i64> {
     let id = positive(v, "suggestion")?;
     let (part,proposed,seen,now)=db.query_row(
         "SELECT part,proposed,seen,(SELECT max(version) FROM document_edits
-        WHERE doc=d.doc AND part=d.part) FROM document_reviews d WHERE d.id=? AND d.doc=? AND decision IS NULL",
+        WHERE doc=d.doc AND part=d.part) FROM document_visible_reviews d WHERE d.id=? AND d.doc=? AND decision IS NULL",
         [id,doc],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?)))?;
     let use_it = v["action"] == "accept";
     ensure!(

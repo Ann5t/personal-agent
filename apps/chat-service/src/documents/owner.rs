@@ -36,24 +36,24 @@ pub(crate) fn decorate(db: &Connection, room: i64, turns: &mut [Value]) -> Resul
 }
 
 fn owner_view(db: &Connection, room: i64, doc: i64) -> Result<Access> {
-    let mut a = access(db, room, doc, false)?;
-    let assignment: bool = db.query_row(
+    if db.query_row(
         "SELECT EXISTS(SELECT 1 FROM document_entries WHERE entry=? AND doc=?)",
+        [room, doc],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return access(db, room, doc, true);
+    }
+    // The citation grants an owner-only reading surface, never model access.
+    let version = db.query_row(
+        "SELECT version FROM document_views WHERE entry=? AND doc=? LIMIT 1",
         [room, doc],
         |r| r.get(0),
     )?;
-    if !assignment {
-        ensure!(
-            db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM document_views WHERE entry=? AND doc=?)",
-                [room, doc],
-                |r| r.get::<_, bool>(0)
-            )?,
-            "no visible reference"
-        );
-        a.edit = false;
-    }
-    Ok(a)
+    Ok(Access {
+        doc,
+        version,
+        edit: false,
+    })
 }
 
 pub(crate) fn download(db: &Connection, room: i64, device: &str, v: &Value) -> Result<String> {
@@ -96,12 +96,14 @@ fn page(db: &Connection, a: &Access, version: i64, at: usize, review: i64) -> Re
         count += 1;
     }
     let detail = db.query_row(
-        "SELECT CASE WHEN EXISTS(SELECT 1 FROM turns t WHERE t.seq=author AND t.state IN ('interrupted','failed'))
-            THEN detail||' · 回复中断，已保留草稿，请核对' ELSE detail END,created,author,
+        "SELECT CASE WHEN hidden THEN '已保存的修订，讨论来源暂不可用'
+            WHEN EXISTS(SELECT 1 FROM turns t WHERE t.seq=author AND t.state IN ('interrupted','failed'))
+            THEN detail||' · 回复中断，已保留草稿，请核对' ELSE detail END,created,CASE WHEN hidden THEN -1 ELSE author END,
         (SELECT max(version) FROM document_versions WHERE doc=?1 AND version<?2),
         (SELECT min(version) FROM document_versions WHERE doc=?1 AND version>?2),
         (SELECT max(version) FROM document_prints WHERE doc=?1)
-        FROM document_versions WHERE doc=?1 AND version=?2",
+        FROM document_versions, (SELECT EXISTS(SELECT 1 FROM document_hidden_versions
+         WHERE doc=?1 AND version=?2) AS hidden) WHERE doc=?1 AND version=?2",
         [doc, version],
         |r| {
             Ok(
@@ -133,12 +135,12 @@ fn page(db: &Connection, a: &Access, version: i64, at: usize, review: i64) -> Re
     let mut pending = 0;
     if version == a.version {
         pending = db.query_row(
-            "SELECT count(*) FROM document_reviews WHERE doc=? AND decision IS NULL",
+            "SELECT count(*) FROM document_visible_reviews WHERE doc=? AND decision IS NULL",
             [doc],
             |r| r.get::<_, i64>(0),
         )?;
         let mut query = db.prepare_cached(
-            "SELECT id,part,reason,proposed,based,seen FROM document_reviews
+            "SELECT id,part,reason,proposed,based,seen FROM document_visible_reviews
           WHERE doc=? AND decision IS NULL ORDER BY id DESC LIMIT 4 OFFSET ?",
         )?;
         let mut result = query.query([doc, review])?;
