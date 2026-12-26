@@ -35,6 +35,53 @@ own_unit() {
         grep -Fxq '# Personal Agent managed unit' "$service" &&
         grep -Fxq "ExecStart=\"$base/bin/pa\" start" "$service"
 }
+# Manual installs have no host.json. Match setup/runtime.rs::parse_codex for
+# the full CLI. The service still checks tool isolation at startup.
+check_cli() {
+    cli=$(command -v codex || :)
+    python3 -IB - "$cli" "$1" <<'PY'
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+cli, action = sys.argv[1:]
+hint = ("请运行 pa menu，按向导准备独立组件，无需更换系统 CLI。\n"
+        "若继续手动管理，请把 Codex CLI 0.179.0 或更高正式版的目录放在 PATH 首位，"
+        "再在同一终端运行 pa login 和 pa start。")
+if not cli:
+    sys.exit("找不到 Codex CLI。" + hint)
+
+try:
+    with tempfile.TemporaryDirectory() as work:
+        tmp = os.path.join(work, "tmp")
+        os.mkdir(tmp)
+        result = subprocess.run(
+            [os.path.abspath(cli), "--version"], cwd=work, timeout=5, check=True,
+            env=dict(PATH=os.environ["PATH"], HOME=work, CODEX_HOME=work, TMPDIR=tmp),
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    banner = result.stdout.decode() if len(result.stdout) <= 4096 else ""
+except (OSError, subprocess.SubprocessError, UnicodeError):
+    banner = ""
+
+number = r"(0|[1-9][0-9]{0,19})"
+stable = re.fullmatch(r"codex-cli \s*" + r"\.".join([number] * 3) +
+                      r"(?:\+[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?\s*", banner)
+reason = "无法确认 Codex CLI 的正式版本。"
+if stable:
+    version = tuple(map(int, stable.groups()))
+    if max(version) < 2**64 and version >= (0, 179, 0):
+        sys.exit(0)
+    reason = "当前 Codex CLI " + ".".join(stable.groups()) + " 不满足本版工具隔离的版本要求。"
+
+if action == "login":
+    sys.exit(reason + "即使登录成功，主服务也可能无法回复。尚未开始登录。\n" + hint)
+# Foreground startup stays available even without a usable model.
+if banner.startswith("codex-cli "):
+    print(reason + "仍可启动主服务查看已有内容，模型可能无法回复。\n" + hint, file=sys.stderr)
+PY
+}
 python=python3
 managed=0
 if [ -f "$base/host.json" ]; then
@@ -134,13 +181,16 @@ EOF
     fi
     exit "$result" ;;
  version|--version) exec "$app" --version ;;
- login) exec codex login ;;
+ login)
+    check_cli login
+    exec "$cli" login ;;
  executor)
     # This explicit foreground role does not start the service or need a login.
     if [ -n "${2:-}" ]; then exec "$app" --executor "${base%/}-executor" "$2"; fi
     exec "$app" --executor "${base%/}-executor" ;;
  invite-executor) exec "$app" --invite-executor "$db" "${2:-$addr}" ;;
- start) command -v codex >/dev/null || { echo "Install Codex CLI first" >&2; exit 1; }
+ start)
+    if [ -z "${PA_MODEL_CLI:-}" ]; then check_cli start; fi
     if [ -f "$base/bin/window_job.py" ]; then
         export PA_WINDOW_WORKER="$base/bin/window_job.py"
     fi
