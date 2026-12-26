@@ -208,9 +208,8 @@ pub(super) fn inspect(dir: &Path) -> Result<Value> {
         dir.is_dir() && crate::store::current_directory(dir)?,
         "本版主服务还未启动。请运行 pa start，或用 pa enable 启用后台服务。"
     );
-    let mut socket = dial(dir).map_err(|_| {
-        anyhow::anyhow!("未连上本版主服务。启动中请稍后再试，未启动请运行 pa start 或 pa enable。")
-    })?;
+    let mut socket = dial(dir)
+        .context("未连上本版主服务。启动中请稍后再试，未启动请运行 pa start 或 pa enable。")?;
     socket.set_read_timeout(Some(Duration::from_secs(5)))?;
     writeln!(socket, "{}", json!({"op":"--status"}))?;
     let mut line = String::new();
@@ -391,10 +390,17 @@ fn peer(mut socket: TcpStream, id: usize, key: &str, tx: SyncSender<Event>) -> R
     out.set_write_timeout(Some(Duration::from_secs(10)))?;
     let (writer, rx) = mpsc::sync_channel::<String>(256);
     tx.send(Event::Join(id, writer))?;
+    let window = download::Window::default();
+    tx.send(Event::Writable(id, window.clone()))?;
+    let wake = tx.clone();
     thread::spawn(move || {
         for line in rx {
             if writeln!(out, "{line}").is_err() {
                 break;
+            }
+            if window.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                // A full inbox already wakes the session. Never block the writer.
+                let _ = wake.try_send(Event::Writable(id, window.clone()));
             }
         }
         let _ = out.shutdown(Shutdown::Both);

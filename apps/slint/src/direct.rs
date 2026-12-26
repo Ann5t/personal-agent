@@ -62,6 +62,78 @@ fn write(mut v: Value) -> bool {
     }
     tx.send(v).is_ok()
 }
+fn remember_position(bookmark: Value, connected: bool, save: impl FnOnce(&Value)) {
+    let position = json!({"id":bookmark["id"],"bookmark":bookmark["offset"],
+        "anchor":bookmark["anchor"],"ratio":bookmark["ratio"]});
+    // Match accepted: LINK before READER. Keep the reader locked through
+    // persistence so a concurrent receipt cannot save an older snapshot last.
+    let link = LINK.lock().unwrap();
+    let mut reader = READER.lock().unwrap();
+    let sent = connected && link.as_ref().is_some_and(|tx| tx.send(bookmark).is_ok());
+    drop(link);
+    save(reader.moved(position, sent));
+}
+
+#[test]
+fn scrolling_and_matching_receipts_do_not_block_reconnect() {
+    use std::sync::{Arc, Barrier};
+    let room = json!(7);
+    READER
+        .lock()
+        .unwrap()
+        .received(&json!({"active":room,"bookmark":0}));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    *LINK.lock().unwrap() = Some(tx);
+    let (done, wait) = mpsc::channel();
+    let gate = Arc::new(Barrier::new(2));
+    const COUNT: i64 = 1024;
+    let scroll = {
+        let gate = gate.clone();
+        let done = done.clone();
+        std::thread::spawn(move || {
+            for offset in 1..=COUNT {
+                let bookmark =
+                    json!({"op":"bookmark","id":7,"offset":offset,"anchor":"2/1","ratio":0.4});
+                gate.wait();
+                remember_position(bookmark, true, |pos| assert_eq!(pos["bookmark"], offset));
+                gate.wait();
+            }
+            done.send(()).unwrap();
+        })
+    };
+    let receipts = std::thread::spawn(move || {
+        for _ in 1..=COUNT {
+            let guard = LINK.lock().unwrap();
+            gate.wait();
+            std::thread::yield_now();
+            assert_eq!(
+                READER.lock().unwrap().accepted(&json!(7)).unwrap()["bookmark"],
+                -1
+            );
+            drop(guard);
+            gate.wait();
+        }
+        done.send(()).unwrap();
+    });
+    for _ in 0..2 {
+        wait.recv_timeout(Duration::from_secs(5))
+            .expect("bookmark and accepted deadlocked");
+    }
+    scroll.join().unwrap();
+    receipts.join().unwrap();
+    *LINK.lock().unwrap() = None;
+    for offset in 1..=COUNT {
+        assert_eq!(rx.try_recv().unwrap()["offset"], offset);
+    }
+    assert!(rx.try_recv().is_err());
+    remember_position(json!({"op":"bookmark","id":7,"offset":123}), true, |pos| {
+        assert_eq!(pos["base"]["bookmark"], COUNT);
+    });
+    let mut reader = READER.lock().unwrap();
+    assert_eq!(reader.hint(&room).unwrap()["bookmark"], 123);
+    *reader = resume::Reader::default();
+}
+
 fn snapshot(name: &str) -> PathBuf {
     if matches!(name, "appearance" | "notifications") {
         HOME.get().unwrap().join(name)

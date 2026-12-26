@@ -15,7 +15,7 @@ mod tests;
 pub(crate) mod tracking;
 
 pub(crate) use model::{RULES, call, spec};
-pub(crate) use owner::{command, decorate, download};
+pub(crate) use owner::{check_print, command, decorate, download};
 pub(crate) use tracking::Revision;
 
 pub(crate) fn schema(db: &Connection) -> Result<()> {

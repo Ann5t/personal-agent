@@ -451,14 +451,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
             let bookmark =
                 json!({"op":"bookmark","id":id,"offset":y,"anchor":anchor.as_str(),"ratio":ratio});
             if direct_mode() {
-                let mut reader = READER.lock().unwrap();
-                let sent =
-                    reading_ui.upgrade().is_some_and(|ui| ui.get_connected()) && write(bookmark);
-                let pos = reader.moved(
-                    json!({"id":id,"bookmark":y,"anchor":anchor.as_str(),"ratio":ratio}),
-                    sent,
-                );
-                store_snapshot("position", pos);
+                let connected = reading_ui.upgrade().is_some_and(|ui| ui.get_connected());
+                remember_position(bookmark, connected, |pos| store_snapshot("position", pos));
             } else {
                 write(bookmark);
             }

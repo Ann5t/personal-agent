@@ -56,6 +56,15 @@ fn owner_view(db: &Connection, room: i64, doc: i64) -> Result<Access> {
     Ok(a)
 }
 
+pub(crate) fn check_print(db: &Connection, room: i64, doc: i64, version: i64) -> Result<String> {
+    owner_view(db, room, doc)?;
+    Ok(db.query_row(
+        "SELECT sha FROM document_prints WHERE doc=? AND version=?",
+        [doc, version],
+        |r| r.get(0),
+    )?)
+}
+
 pub(crate) fn download(db: &Connection, room: i64, device: &str, v: &Value) -> Result<String> {
     let tx = db.unchecked_transaction()?;
     ensure!(
@@ -64,12 +73,7 @@ pub(crate) fn download(db: &Connection, room: i64, device: &str, v: &Value) -> R
     );
     let doc = positive(v, "doc")?;
     let version = positive(v, "version")?;
-    owner_view(&tx, room, doc)?;
-    let sha: String = tx.query_row(
-        "SELECT sha FROM document_prints WHERE doc=? AND version=?",
-        [doc, version],
-        |r| r.get(0),
-    )?;
+    let sha = check_print(&tx, room, doc, version)?;
     ensure!(v["sha"] == sha, "edition changed");
     let paper = paper::render(&parts(&tx, doc, version)?, version)?;
     ensure!(
