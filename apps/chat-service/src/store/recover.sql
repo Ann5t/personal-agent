@@ -1,7 +1,12 @@
 -- Same-release restart. The owner has exclusive access to this file.
 UPDATE turns SET state='interrupted' WHERE state='running';
-DELETE FROM parts WHERE asset IN (SELECT id FROM assets WHERE kind='loading' AND id NOT IN (SELECT asset FROM uploads));
-DELETE FROM assets WHERE kind='loading' AND id NOT IN (SELECT asset FROM uploads);
+-- Keep disconnected transfers, including drafts for a new conversation (room 0).
+-- A missing receipt or a permanently deleted destination cannot be resumed.
+DELETE FROM assets WHERE kind='loading' AND (
+    NOT EXISTS(SELECT 1 FROM uploads WHERE asset=assets.id)
+    OR (project!=0 AND NOT EXISTS(SELECT 1 FROM projects WHERE id=assets.project))
+    OR (room!=0 AND NOT EXISTS(SELECT 1 FROM rooms WHERE id=assets.room AND project=assets.project)));
+DELETE FROM parts WHERE NOT EXISTS(SELECT 1 FROM assets WHERE id=parts.asset);
 UPDATE queue_stamp SET stamp=hex(randomblob(16));
 UPDATE margin_posts SET state='interrupted' WHERE state='running';
 

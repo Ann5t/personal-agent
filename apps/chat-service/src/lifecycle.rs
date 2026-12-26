@@ -452,6 +452,36 @@ mod tests {
     }
 
     #[test]
+    fn disconnected_upload_does_not_block_purge_or_accept_late_bytes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path())?;
+        s.device = "alpha".into();
+        let last = s.begin("first", "附件")?;
+        let room = s.active;
+        s.finish(last, "ok", "complete")?;
+        let (asset, _) = s.resume("partial", false, &crate::store::sha256_text("ab"))?;
+        s.append_upload(asset, b"a")?;
+        drop(s);
+        let mut s = Store::open(dir.path())?;
+        s.device = "beta".into();
+        s.manage("move", room, "trash")?;
+        s.navigate(room)?;
+        assert!(s.purge(room, last + 1).is_err());
+        let stored = |s: &Store| {
+            s.db.query_row("SELECT count(*) FROM parts WHERE asset=?", [asset], |r| {
+                r.get::<_, i64>(0)
+            })
+        };
+        assert_eq!(stored(&s)?, 1);
+        s.purge(room, last)?;
+        s.device = "alpha".into();
+        assert!(s.append_upload(asset, b"b").is_err());
+        assert!(s.append(asset, b"b").is_err());
+        assert_eq!(stored(&s)?, 0);
+        Ok(())
+    }
+
+    #[test]
     fn move_permissions_purge_and_reopen() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut s = Store::open(dir.path())?;

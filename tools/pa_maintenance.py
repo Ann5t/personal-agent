@@ -144,9 +144,11 @@ def prepare_copy(db, *, restored=False):
         db.execute("""create temp table discard as select id from assets
                       where kind='loading' or (room is not null and turn is null
                       and id not in (select asset from reply_files))""")
-        for table in ("parts", "passages", "recordings", "source_tasks"):
+        for table in ("passages", "recordings", "source_tasks"):
             db.execute(f"delete from {table} where asset in (select id from discard)")
         db.execute("delete from assets where id in (select id from discard)")
+        # Filter by what survived. A detached block has no row to enter discard.
+        db.execute("delete from parts where not exists(select 1 from assets where id=parts.asset)")
         db.execute("drop table discard")
         db.execute("update uploads set device=''")
         # A backup preserves the manuscript, its provenance and printing

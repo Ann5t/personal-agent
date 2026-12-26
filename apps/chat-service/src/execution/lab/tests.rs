@@ -950,12 +950,9 @@ fn experiment_receipt_input_metadata_follows_actual_version_and_current_access()
     let root = tempfile::tempdir()?;
     let mut s = Store::open(root.path())?;
     s.project_select(-1, "镜片")?;
-    let file = s.upload("厚度.txt", true)?;
-    s.db.execute(
-        "INSERT INTO uploads VALUES(?,'one',?)",
-        params![file, key("0.1")],
-    )?;
-    s.append(file, b"0.1")?;
+    s.device = "one".into();
+    let (file, _) = s.resume("厚度.txt", true, &key("0.1"))?;
+    s.append_upload(file, b"0.1")?;
     s.finish_upload(file, 3)?;
     let mut plan = sample();
     plan["inputs"] = json!([file]);
@@ -984,12 +981,9 @@ fn experiment_receipt_input_metadata_follows_actual_version_and_current_access()
     assert!(!denied.to_string().contains("厚度"));
     assert!(read(json!({"action":"trials","trialId":id})).is_err());
     s.finish(turn, "完成", "complete")?;
-    let other = s.upload("厚度.txt", true)?;
-    s.db.execute(
-        "INSERT INTO uploads VALUES(?,'other',?)",
-        params![other, key("0.2")],
-    )?;
-    s.append(other, b"0.2")?;
+    s.device = "other".into();
+    let (other, _) = s.resume("厚度.txt", true, &key("0.2"))?;
+    s.append_upload(other, b"0.2")?;
     s.finish_upload(other, 3)?;
     s.db.execute(
         "UPDATE assets SET kind='text' WHERE id IN (?,?)",
