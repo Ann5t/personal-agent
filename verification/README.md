@@ -1,4 +1,4 @@
-# 附件与并发规则的独立验证
+# 附件、协作文稿与并发规则的独立验证
 
 在仓库根目录运行。检查器会验证 Lean 证明，重放要求出现的反例，再穷尽三个有限模型。它只在临时目录运行工具，不启动主服务、不打开工作区数据。应用回归需要另外执行。
 
@@ -20,6 +20,8 @@ Linux 下 Python 3.12 通过 GNU tar 调用 zstd。Python 3.14 没有安装 zstd
 
 ## Lean 证明了什么
 
+### 附件与同版副本
+
 [Attachments.lean](Attachments.lean) 固定任意一个不复用的附件编号和一个连接，状态从已创建、尚未传入内容的附件开始。数据和请求可取任意自然数，操作列表长度不设上限。按事件归纳，11 条公开定理覆盖下列规则。
 
 - 写入限当前连接、同一附件和对话、上传者、上传阶段和正确偏移。每块携带仅供证明的写入者标记。进入草稿、排队或已发状态时，分块内容与预期完全相同。
@@ -29,6 +31,16 @@ Linux 下 Python 3.12 通过 GNU tar 调用 zstd。Python 3.14 没有安装 zstd
 [Examples.lean](Examples.lean) 另有 20 个具体例子，包括有效续传、错误房间、相同长度不同尾块、仅有草稿和连续两次复制。它们防止一律拒绝或清空也能满足部分安全性质。运行时以 `-t0` 检查导入并将警告视为错误，逐项检查 [#print axioms](https://lean-lang.org/theorem_proving_in_lean4/Axioms-and-Computation/)，只接受 Lean 的 `propext` 和 `Quot.sound`。信任基础包括官方工具链、Lean 内核及这两项基础公理。
 
 这里把上传偏移按块计，提交用内容相等抽象整文件校验。模型假定设备身份已核实，授权范围、连接代次和删除事件输入正确，每次事件原子生效。连接代次是区分旧请求的逻辑标记，不要求线上协议有同名字段。备份只涉及取样时的状态，无法追溯抹去删除前已另存的副本。换版从空数据开始，跨版本迁移不在证明范围。
+
+### 协作文稿
+
+[Retention.lean](Retention.lean) 从一份已保存的稿件出发。6 条定理覆盖任意有限序列中的普通对话彻底删除、项目解散和操作受阻。9 个示例同时检查允许和拒绝的路径。检查器单独报告 `manuscript retention, 6 proofs and 9 examples checked`，上述公理检查同样生效。
+
+- `saved` 比较稿号、当前版号、每版各段正文和保留标记、打印版 HTML 与纸质标记。删除讨论可以解除来源和未采纳建议，不能撤销已合入的改动。示例从第 1 版原稿到第 2 版合稿，再到第 3 版独立手改并打印。`rewindV1` 验证删贡献者后退回第 1 版会违反预期。
+- `editorsAfter`、`oldRoles`、`lastEditor` 核对原对话入口。仍有编辑入口时，未删除的编辑、只读与无入口对话各自保持原权限。`widerAccess` 检出解散项目后把只读或无关对话当作编辑者的错误。
+- `isolated` 核对最后一个编辑入口消失后清空引用、脱离原项目，只有新建的私人入口能编辑。模型用独立标识表示这个入口，假定实际分配的新编号不会复用。`discardExactly` 另验整稿删除。通过外层检查后，须选中该私人入口，并明确确认匹配的稿号和当前版号。漏确认、错稿、旧版及正确确认都有对照。
+
+输入只包含同一访问域内合格的编辑链接和所有者可见的只读引用。模型不计算 SQL 可见性、项目内的模型发现权限、编辑入口优先级或临时回收站状态。移动、隔离、其他编辑入口暂不可用等冲突可以阻止操作，`blocked` 表示事务未生效，冲突识别由实现测试验证。操作间不插入新编辑。普通删除与单独撤销已交办任务的依据分开，后者可能撤回依赖该依据的派生版本，超出上述定理。
 
 ## TLC 检查了哪些交错
 
@@ -90,4 +102,8 @@ LEFT JOIN assets a ON a.id = p.asset
 WHERE a.id IS NULL;
 ```
 
-这些规格不裁决协作文稿的保留范围。删除讨论不能被推导成回退已合入正文的修改。
+### 文稿实现回归
+
+- [文稿模块](../apps/chat-service/src/documents.rs) 的 `retention.rs` 和 `tests/retention.rs` 对照删除贡献者、转交已有编辑者及私人整稿确认。用 `tools/test_chat_documents.py` 复验删除顺序、解散项目、备份恢复后的版本与手改，并比较下载的打印字节。另验复用历史段落产生新版本，不影响其他段落。
+- [项目测试](../apps/chat-service/src/projects/tests.rs) 的 `purge_preserves_only_existing_document_editors_and_readers` 核对重开后的编辑、只读和无入口对话。另试移出项目或隔离编辑入口，确认操作受阻且恢复范围后仍可用。
+- 对照[文稿触发器](../apps/chat-service/src/documents/schema.sql)和[跟进测试](../apps/chat-service/src/documents/tracking/tests.rs)。普通删除先解除修订与讨论的关联。单独撤销任务依据另验 `withdrawn_basis_rolls_back_just_the_derived_versions_and_removes_its_quote`。
