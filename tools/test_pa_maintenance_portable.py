@@ -53,7 +53,7 @@ class Portable(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.path)) as db:
             db.executescript(sql)
 
-    def test_changed_notice_and_effective_correction_without_any_new_text(self):
+    def seed_followup(self):
         self.seed("""
             INSERT INTO devices VALUES('synthetic-desk','desktop',0,0);
             INSERT INTO turns(seq,room,prompt,reply,state) VALUES
@@ -76,24 +76,39 @@ class Portable(unittest.TestCase):
             INSERT INTO document_tasks(doc,origin,device,project,room,kind,request,needs,cue,deadline,occasion,state)
              VALUES(1,1,'synthetic-desk',7,8,'use','跟进','[]','',2000000000,'改期后','closed'),
                    (1,1,'synthetic-desk',7,8,'wait','等附件','[]','',2000000000,'改期后','open');
+            UPDATE document_tasks SET schedule_source=2;
+            UPDATE request_files SET exam_task=1 WHERE turn=2;
+            UPDATE request_files SET exam_task=0 WHERE turn=3;
         """)
-        with pa.database(self.path) as db:
-            rescheduled = "schedule_source" in {r[1] for r in db.execute("pragma table_info(document_tasks)")}
-        if rescheduled:
-            self.seed("UPDATE document_tasks SET schedule_source=2")
+
+    def test_only_exam_message_binding_changed(self):
+        self.seed_followup()
+        self.seed("UPDATE document_tasks SET state='closed'")
+        pa.backup(self.base, self.snap)
+        pa.restore(self.snap, self.target)
+        same = pa.review_restore(self.base, self.target)
+        self.assertFalse(any(v["recovered_only"] or v["current_only"] for v in same["changes"].values()))
+        self.seed("UPDATE request_files SET exam_task=0 WHERE turn=2; "
+                  "UPDATE request_files SET exam_task=NULL WHERE turn=3;")
+        review = pa.review_restore(self.base, self.target)
+        delta = {k: (v["recovered_ids"], v["current_ids"]) for k, v in review["changes"].items()
+                 if v["recovered_only"] or v["current_only"]}
+        self.assertEqual(delta, {"request_files": ([2, 3], [2])})
+        self.assertNotIn("考试延期", json.dumps(review, ensure_ascii=False))
+
+    def test_changed_notice_and_effective_correction_without_any_new_text(self):
+        self.seed_followup()
         before = pa.snapshot_digest(self.path)
         pa.backup(self.base, self.snap)
         pa.restore(self.snap, self.target)
         self.assertEqual(pa.snapshot_digest(self.path), before)
-        if rescheduled:
-            self.seed("UPDATE document_tasks SET schedule_source=3 WHERE kind='use';"
-                      "UPDATE change_steps SET late=1 WHERE turn=5;")
-        else:
-            self.seed("UPDATE document_tasks SET occasion='另一次通知' WHERE kind='use';")
+        self.seed("UPDATE document_tasks SET schedule_source=3 WHERE kind='use';"
+                  "UPDATE request_files SET exam_task=1 WHERE turn=3;"
+                  "UPDATE change_steps SET late=1 WHERE turn=5;")
         review = pa.review_restore(self.base, self.target)
         self.assertEqual(review["changes"]["document_tasks"]["recovered_ids"], [1, 2])
-        if rescheduled:
-            self.assertEqual(review["changes"]["current_corrections"]["recovered_ids"], [5])
+        self.assertEqual(review["changes"]["current_corrections"]["recovered_ids"], [5])
+        self.assertEqual(review["changes"]["request_files"]["recovered_ids"], [3])
         self.assertNotIn("打印机", json.dumps(review, ensure_ascii=False))
         pa.review_restore(self.base, self.target, review["code"])
         for _ in range(2):
@@ -104,10 +119,11 @@ class Portable(unittest.TestCase):
                                  [(2000000000, "改期后", "closed")] * 2)
                 self.assertFalse(db.execute("SELECT 1 FROM runnable_documents").fetchone())
                 self.assertEqual(db.execute("SELECT stale FROM history_turns WHERE seq=5").fetchone(), (1,))
-                if rescheduled:
-                    self.assertEqual(db.execute("SELECT schedule_source FROM document_tasks").fetchall(), [(2,), (2,)])
-                    self.assertEqual(db.execute("SELECT seq,quote FROM current_corrections").fetchall(),
-                                     [(5, "我的打印机坏了。")])
+                self.assertEqual(db.execute("SELECT schedule_source FROM document_tasks").fetchall(), [(2,), (2,)])
+                self.assertEqual(db.execute("SELECT turn,exam_task FROM request_files ORDER BY turn").fetchall(),
+                                 [(1, None), (2, 1), (3, 0), (4, None), (5, None)])
+                self.assertEqual(db.execute("SELECT seq,quote FROM current_corrections").fetchall(),
+                                 [(5, "我的打印机坏了。")])
 
     def test_live_owner_excludes_maintenance_both_ways(self):
         data = self.path.parent

@@ -71,6 +71,7 @@ fn report(review: &Value) -> Result<String> {
             "document_citations" => "文稿引用",
             "prior_reads" => "以往阅读",
             "document_tasks" => "文稿跟进与改期",
+            "request_files" => "考试改期消息与跟进任务的关联",
             "current_corrections" => "有效更正原话",
             "document_runs" => "文稿执行",
             "document_bases" => "文稿依据",

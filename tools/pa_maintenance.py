@@ -298,7 +298,10 @@ _REVIEW = {
     "document_links": "doc turn version reason", "document_prints": "doc version sha pages bytes",
     "printed_copies": "doc version", "document_withdrawals": "doc version asset notice",
     "document_citations": "turn doc version", "prior_reads": "turn source",
-    "document_tasks": "id doc origin project room kind request needs cue deadline occasion first_file state reason",
+    "document_tasks": "id doc origin project room kind request needs cue deadline occasion first_file state reason schedule_source",
+    "request_files": "turn exam_task",
+    # Use the service's effective quote, even when the rest of that reply is stale.
+    "current_corrections": "seq id project room topic kind quote event",
     "document_runs": "id task fingerprint state version companion",
     "document_bases": "run asset turn digest part quote",
     "build_steps": "note part tool spec drawing due mode",
@@ -308,22 +311,16 @@ _REVIEW = {
 }
 
 
-def review_fields(db):
-    # Use the service's own visibility rules. Never infer a live correction
-    # from a stale answer or from the raw text of the whole source turn.
-    fields = _REVIEW.copy()
-    if db.execute("SELECT 1 FROM pragma_table_info('document_tasks') WHERE name='schedule_source'").fetchone():
-        fields["document_tasks"] += " schedule_source"
-        fields["current_corrections"] = "seq id project room topic kind quote event"
-    return fields
-
-
 def review_rows(db, table, legal):
     if db is None:
         return {}
     fields = legal.split()
     found = {}
-    for row in db.execute(f"SELECT {','.join(fields)} FROM {table}"):
+    sql = f"SELECT {','.join(fields)} FROM {table}"
+    if table == "request_files":
+        # Zero means several exams matched. Ordinary messages have no binding.
+        sql += " WHERE exam_task IS NOT NULL"
+    for row in db.execute(sql):
         value = hashlib.sha256(repr(row).encode()).digest()
         # Project/room ID and the chosen original only. Neither file names
         # nor the family fingerprint should appear in the difference report.
@@ -354,9 +351,7 @@ def review_restore(base, target, acceptance=None):
         marker, = db.execute("SELECT restore_review FROM runtime WHERE id=1").fetchone()
         require(marker and marker != BACKUP, "this directory is not awaiting review")
         changes = {}
-        fields = review_fields(db)
-        require(current is None or fields == review_fields(current), "请使用与当前工作区同一版的备份。")
-        for table, columns in fields.items():
+        for table, columns in _REVIEW.items():
             incoming = review_rows(db, table, columns)
             existing = review_rows(current, table, columns)
             changeset = incoming.keys() - existing.keys()
