@@ -469,6 +469,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
             failed(&ui,"连接已断开");return;
         }
         ui.set_ready(false);
+        if direct_mode() {ui.set_draft_unsaved(false);}
         ui.set_status("正在等待送达确认…".into());
     });
     let weak = ui.as_weak();
@@ -889,15 +890,18 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         ui.set_status(text.into());
                         ui.set_ready(true);
                     }
+                    Some("accepted") if v["cleanup_failed"] == true => {
+                        ui.set_receipt_note("消息已送达，本机草稿清理失败。请勿重复发送。".into());
+                    }
                     Some("accepted") if v["preserve"] != true => {
                         if direct_mode() {
                             first_receipt = receipts::new_destination(&v);
                             receipts::refresh(&ui);
                         }
-                        if direct_mode() && !acknowledge_draft(
+                        if direct_mode() && (ui.get_draft_unsaved() || !acknowledge_draft(
                             &profiles::home(), &v["submitted"], ui.get_project(), ui.get_active(),
                             ui.get_draft().as_str(),ui.get_compute_target().as_str(),ui.get_only_here(),
-                        ) {
+                        )) {
                             continue;
                         }
                         ui.set_draft("".into());

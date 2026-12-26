@@ -76,8 +76,10 @@ public final class ChatActivity extends Reader {
     private final android.net.ConnectivityManager.NetworkCallback route=new android.net.ConnectivityManager.NetworkCallback(){
         private android.net.Network network;
         @Override public void onAvailable(android.net.Network next){
-            if(network!=null&&!network.equals(next))routeChanged();
+            // A null previous route also means connectivity just returned.
+            if(next.equals(network))return;
             network=next;
+            routeChanged();
         }
         @Override public void onLost(android.net.Network old){
             if(old.equals(network)){network=null;routeChanged();}
