@@ -233,7 +233,8 @@ def suite(args, env, expected, required):
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     text = result.stdout.decode("utf8", "replace")
     check = re.search(r"test result: ok\. (\d+) passed; 0 failed; 0 ignored; 0 measured; 0 filtered out", text)
-    ran = {line.split(" ... ")[0].split("::")[-1] for line in text.splitlines() if line.endswith(" ... ok")}
+    ran = {line.removeprefix("test ").split(" ... ")[0].split("::")[-1]
+           for line in text.splitlines() if line.endswith(" ... ok")}
     missing = (set(expected) | set(required)) - ran
     if result.returncode or not check or missing:
         print(text[-8000:])
@@ -241,14 +242,52 @@ def suite(args, env, expected, required):
     print(args[-1], "passed", check[1], "with no skips", flush=True)
 
 
+def service_tools():
+    """Run discovery once and require successful execution of the cross-process cases."""
+    import unittest
+
+    if sys.platform != "linux" or not os.environ.get("PA_TEST_NATIVE_EXECUTOR"):
+        raise ValueError("Set PA_TEST_NATIVE_EXECUTOR to a matching Linux service")
+    required = {
+        "test_device.PairedWorker.test_same_label_revocation_and_recovery",
+        "test_pa_maintenance.Recovery.test_late_part_after_purge_never_reaches_storage_or_copies",
+        "test_pa_maintenance.Recovery.test_trash_pauses_upload_and_restore_allows_resuming_the_same_bytes",
+        "test_chat_documents.ChatDocuments.test_purging_a_contributor_keeps_accepted_versions_and_the_same_print",
+        "test_chat_documents.ChatDocuments.test_purging_the_creator_then_last_editor_leaves_a_private_manuscript",
+        "test_chat_documents.ChatDocuments.test_purging_project_preserves_only_existing_entries",
+        "test_chat_documents.ChatDocuments.test_reusing_one_historical_part_preserves_the_other_edits_and_print",
+        "test_chat_documents.ChatDocuments.test_another_editor_can_change_the_same_part_while_history_is_open",
+        "test_host_setup.HostSetup.test_first_enable_failure_restores_running_host_without_leaving_autostart",
+        "test_host_setup.HostSetup.test_failed_enable_preserves_previous_unit_and_manager_state",
+        "test_host_setup.HostSetup.test_accepted_restart_without_a_server_restores_manual_host",
+        "test_host_setup.HostSetup.test_accepted_restart_without_a_server_restores_the_enabled_service",
+        "test_host_setup.HostSetup.test_accepted_restore_without_a_server_reports_incomplete_recovery",
+    }
+
+    class Result(unittest.TextTestResult):
+        def addSuccess(self, test):
+            required.discard(test.id())
+            super().addSuccess(test)
+
+    tests = unittest.defaultTestLoader.discover(str(ROOT / "tools"))
+    result = unittest.TextTestRunner(resultclass=Result).run(tests)
+    if not result.wasSuccessful() or required:
+        raise RuntimeError(f"Service tool tests failed or required cases did not pass: {sorted(required)}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--font", type=Path)
-    parser.add_argument("--versions-only", action="store_true")
-    parser.add_argument("--service-only", action="store_true")
+    only = parser.add_mutually_exclusive_group()
+    only.add_argument("--versions-only", action="store_true")
+    only.add_argument("--service-only", action="store_true")
+    only.add_argument("--tools-only", action="store_true")
     args = parser.parse_args()
     check_versions()
     if args.versions_only:
+        return
+    if args.tools_only:
+        service_tools()
         return
     temp = ROOT / "target/test-tmp" if os.name == "nt" else Path(tempfile.gettempdir())
     temp.mkdir(parents=True, exist_ok=True)
@@ -271,6 +310,14 @@ def main():
                 "a_correction_distinguishes_knowledge_date_from_effective_time",
                 "public_estimates_require_matching_lines_and_closed_cases_keep_their_receipts",
                 "stale_edit_becomes_a_review_and_independent_changes_survive",
+                "discussion_purge_preserves_merged_history_and_exact_print_after_restart",
+                "every_order_of_two_editor_purges_and_project_removal_preserves_the_book",
+                "deleting_creator_uses_an_existing_editor_not_a_reader",
+                "purge_preserves_only_existing_document_editors_and_readers",
+                "disconnected_upload_does_not_block_purge_or_accept_late_bytes",
+                "aborted_completed_and_abandoned_uploads_reject_more_blocks",
+                "stalled_download_allows_another_device_and_owner_to_finish_first",
+                "queued_slice_is_rechecked_after_deletion_and_cannot_leak_to_another_device",
                 "reading_a_handoff_leaves_a_scoped_reference_but_never_an_assignment",
                 "an_instruction_inside_a_forward_cannot_use_foreground_edit_tools",
                 "a_late_upload_cannot_revive_an_expired_exam_in_either_registration_order",
@@ -282,6 +329,8 @@ def main():
             ])
         elif args.service_only:
             raise ValueError("The full service suite requires Linux")
+        suite([*SERVICE[:2], "--test", "service_probe"], env, [],
+              ["timeout_offers_recheck_without_starting_or_reconfiguring_the_owner"])
         if args.service_only:
             return
         env["READING_FONT"] = str(font(args.font or folder / "NotoSansSC.ttf"))
@@ -292,12 +341,16 @@ def main():
             raise RuntimeError("Incorrect service binary")
         # Compile before issuing a short-lived, single-use invitation.
         subprocess.run(["cargo", "test", "--locked", *SLINT, "--no-run"], check=True, env=env, cwd=ROOT)
+        suite([*SLINT[:2], "--test", "document_deletion"], env, [],
+              ["deletion_buttons_send_the_exact_confirmed_revision"])
         with local_server(binary, folder) as ticket:
             env["PA_PAIR_TEST_FILE"] = str(ticket)
             if sys.platform.startswith("linux"):
                 env["PA_TERMINAL_TEST"] = str(folder)
             suite(SLINT, env, ["invite_modes_share_one_grant", "host_font_covers_nested_text_and_keeps_real_math"],
-                  ["page_field_keeps_focus_when_the_keyboard_appears", "task_usage_is_separate_from_the_thread_total"])
+                  ["page_field_keeps_focus_when_the_keyboard_appears", "task_usage_is_separate_from_the_thread_total",
+                   "scrolling_and_matching_receipts_do_not_block_reconnect", "print_download_waits_for_the_picker",
+                   "history_reuse_requires_review_and_keeps_the_current_protection"])
 
 
 if __name__ == "__main__":

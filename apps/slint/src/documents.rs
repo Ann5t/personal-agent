@@ -135,8 +135,7 @@ pub fn print_saved(ui: &Chat, request: i32, status: i32) {
     }
 }
 #[cfg(all(test, not(pa_mobile)))]
-#[test]
-fn print_download_waits_for_the_picker() {
+fn document_window() -> (Chat, Rc<slint::platform::software_renderer::MinimalSoftwareWindow>) {
     use slint::platform::{
         Platform, WindowAdapter,
         software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -147,9 +146,12 @@ fn print_download_waits_for_the_picker() {
             Ok(self.0.clone())
         }
     }
+    #[cfg(pa_linux_face)]
+    crate::shared_fonts::prepare().unwrap();
     let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(win.clone()))).unwrap();
     let ui = crate::platform::open().unwrap();
+    ui.set_face(crate::shared_fonts::test_face(win.as_ref()).into());
     ui.set_touch_mode(true);
     ui.set_pairing(false);
     ui.set_connected(true);
@@ -160,6 +162,51 @@ fn print_download_waits_for_the_picker() {
     let n = ui.global::<Manuscript>();
     n.set_target(10);
     n.set_room(7);
+    (ui, win)
+}
+
+#[cfg(all(test, not(pa_mobile)))]
+#[test]
+fn history_reuse_requires_review_and_keeps_the_current_protection() {
+    let (ui, _win) = document_window();
+    let n = ui.global::<Manuscript>();
+    let open = || {
+        n.set_page(decode(&json!({"doc":10, "version":1, "current":3, "can_reuse":true,
+            "parts":[{"part":9,"kind":"text","text":"原文","kept":false}]})));
+        n.set_request("reuse".into());
+        n.set_ticket("compare".into());
+        n.set_selected(9);
+    };
+    let mut reply = json!({"room":7,"key":"compare","ok":true,
+        "data":{"doc":10,"current":4,"version":4,"writable":true,
+                "compare":{"part":9,"kind":"text","text":"新文字","kept":true}}});
+    open();
+    receive(&ui, &reply);
+    assert_eq!(n.get_page().version, 4);
+    assert_eq!(n.get_selected(), 9);
+    assert!(n.get_editing() && n.get_check_update() && n.get_dirty());
+    assert!(n.get_keep() && n.get_was_kept());
+    assert_eq!(n.get_draft(), "原文");
+    assert_eq!(n.get_saved(), "新文字");
+    assert_eq!(n.get_compare(), "新文字");
+    n.invoke_cancel();
+    assert!(!n.get_editing() && n.get_draft().is_empty());
+    for (part, writable, body) in [(8, true, "其他段"), (9, false, "已只读"), (9, true, "原文")] {
+        open();
+        reply["data"]["compare"]["part"] = json!(part);
+        reply["data"]["compare"]["text"] = json!(body);
+        reply["data"]["writable"] = json!(writable);
+        receive(&ui, &reply);
+        assert!(!n.get_editing() && !n.get_dirty());
+        assert!(!n.get_notice().is_empty());
+    }
+}
+
+#[cfg(all(test, not(pa_mobile)))]
+#[test]
+fn print_download_waits_for_the_picker() {
+    let (ui, win) = document_window();
+    let n = ui.global::<Manuscript>();
     n.set_page(DocPage {
         id: 10, version: 2, latest: 2, sha: "test".into(), fits: true,
         title: "打印测试".into(), detail: "两页 A4".into(), ..Default::default()
@@ -217,16 +264,17 @@ fn print_download_waits_for_the_picker() {
     downloaded(&ui, begin_download(&ui), platform::Publication::Saved);
     assert!(n.get_notice().contains("已保存"));
 }
+fn decode_part(p: &Value) -> DocRow {
+    DocRow {
+        part: num(&p["part"]),
+        kind: text(&p["kind"]).into(),
+        body: text(&p["text"]).into(),
+        kept: p["kept"] == true,
+        manual: p["manual"] == true,
+    }
+}
 fn decode(v: &Value) -> DocPage {
-    let parts: Vec<_> = rows(&v["parts"])
-        .map(|p| DocRow {
-            part: num(&p["part"]),
-            kind: text(&p["kind"]).into(),
-            body: text(&p["text"]).into(),
-            kept: p["kept"] == true,
-            manual: p["manual"] == true,
-        })
-        .collect();
+    let parts: Vec<_> = rows(&v["parts"]).map(decode_part).collect();
     let reviews: Vec<_> = rows(&v["suggestions"])
         .map(|s| DocIdea {
             id: num(&s["id"]),
@@ -307,6 +355,7 @@ fn decode(v: &Value) -> DocPage {
         swap: text(&follow["replacement"]).into(),
         summary: summary.into(),
         writable: v["writable"] == true,
+        can_reuse: v["can_reuse"] == true,
         fits: layout["fits"] == true,
         sha: text(&v["print"]["sha"]).into(),
         size: num(&v["print"]["bytes"]).to_string().into(),
@@ -350,7 +399,31 @@ pub fn receive(ui: &Chat, v: &Value) {
     }
     let data = &v["data"];
     let page = decode(data);
-    if n.get_request() == "compare" && n.get_editing() {
+    n.set_changed_elsewhere(false);
+    if n.get_request() == "reuse" {
+        // A history comparison is just a read. Bind the draft to the
+        // latest version and protection flag, never to the old page.
+        let old = n.get_page();
+        let current = decode_part(&data["compare"]);
+        let selected = n.get_selected();
+        n.invoke_cancel();
+        if old.can_reuse && page.writable && page.version == page.latest
+            && selected == current.part
+            && let Some(row) = old.rows.iter().find(|r| r.part == selected && r.kind == current.kind)
+        {
+            if row.body == current.body {
+                n.set_notice("这处文字和最新版相同。".into());
+            } else {
+                n.invoke_edit(current.clone());
+                n.set_draft(row.body);
+                n.set_compare(current.body);
+                n.set_check_update(true);
+                n.set_notice(format!("编辑框里是第 {} 版的文字。保存后只更新这一处。", old.version).into());
+            }
+        } else {
+            n.set_notice("这处文字现在无法修改，已重新读取文稿。".into());
+        }
+    } else if n.get_request() == "compare" && n.get_editing() {
         if n.get_selected() > 0 {
             n.set_compare(text(&data["compare"]["text"]).into());
             n.set_check_update(true);
@@ -359,8 +432,9 @@ pub fn receive(ui: &Chat, v: &Value) {
     } else {
         n.invoke_cancel();
     }
-    n.set_changed_elsewhere(false);
-    n.set_notice(text(&data["note"]).into());
+    if n.get_request() != "reuse" {
+        n.set_notice(text(&data["note"]).into());
+    }
     if page.pending == 0 || !page.writable {
         n.set_reviews(false);
     }
@@ -414,6 +488,11 @@ pub fn install(ui: &Chat) {
             }
             "compare" => {
                 v["compare"] = json!(n.get_selected());
+            }
+            "reuse" if p.can_reuse && id > 0 && p.rows.iter().any(|row| row.part == id) => {
+                n.set_selected(id);
+                v["compare"] = json!(id);
+                v["at"] = json!(0);
             }
             "save" | "delete" if p.writable => {
                 let mut edit = json!({"keep":n.get_keep()});

@@ -53,6 +53,65 @@ fn check_print(db: &Connection, room: i64, html: &str) -> Result<()> {
 }
 
 #[test]
+fn every_order_of_two_editor_purges_and_project_removal_preserves_the_book() -> Result<()> {
+    // Match the two editors, one citation and one unrelated room in
+    // verification/Retention.lean. Observe every prefix on the real DB.
+    const PROJECT: i64 = 0;
+    for order in [
+        [PROJECT, 1, 2],
+        [PROJECT, 2, 1],
+        [1, PROJECT, 2],
+        [2, PROJECT, 1],
+        [1, 2, PROJECT],
+        [2, 1, PROJECT],
+    ] {
+        let (_tmp, mut s) = shared()?;
+        s.db.execute_batch(
+            "INSERT INTO projects VALUES(1,'成像');
+             UPDATE rooms SET project=1;
+             UPDATE documents SET project=1;
+             INSERT INTO rooms(id,remote,title) VALUES(4,'outside','无关');
+             INSERT INTO document_citations VALUES(3,1,3);",
+        )?;
+        let html = download(&s.db, 1, "desk", &edition(&s.db, 1, 3)?)?;
+        let mut editors = vec![1, 2];
+        for action in order {
+            if action == PROJECT {
+                s.change_project(1, "trash", 1)?;
+                s.change_project(1, "purge", 2)?;
+            } else {
+                s.navigate(action)?;
+                purge(&mut s, action, action).with_context(|| format!("{order:?} at {action}"))?;
+                editors.retain(|&room| room != action);
+            }
+            for room in 1..=4 {
+                let v = json!({"action":"read","doc":1,"room":room,"version":1});
+                let result = command(&s.db, room, "phone", &v);
+                if editors.contains(&room) {
+                    assert_eq!(result?["can_reuse"], true);
+                    check_print(&s.db, room, &html)?;
+                } else if room == 3 && !editors.is_empty() {
+                    assert_eq!(result?["can_reuse"], false);
+                    check_print(&s.db, room, &html)?;
+                } else {
+                    assert!(result.is_err(), "{order:?} at {action}: room {room}");
+                }
+            }
+            let mut q = s.db.prepare("SELECT room FROM local_context")?;
+            let kept = q
+                .query_map([], |r| r.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            assert_eq!(kept.len(), usize::from(editors.is_empty()));
+            if let Some(&room) = kept.first() {
+                assert!(room > 4 && access(&s.db, room, 1, true)?.edit);
+                check_print(&s.db, room, &html)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn discussion_purge_preserves_merged_history_and_exact_print_after_restart() -> Result<()> {
     let (tmp, mut s) = shared()?;
     let html = download(&s.db, 1, "desk", &edition(&s.db, 1, 3)?)?;

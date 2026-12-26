@@ -10,7 +10,7 @@ export struct DocPage {
     id:int,version:int,latest:int,at:int,total:int,previous:int,next:int,last-print:int,review:int,
     title:string,detail:string,summary:string,writable:bool,fits:bool,sha:string,size:string,pending:int,
     tracking:string,running:bool,retry:int,printed:bool,can-mark:bool,swap:string,basis:[DocBasis],other:int,other-label:string,
-    rows:[DocRow],suggestions:[DocIdea]
+    can-reuse:bool,rows:[DocRow],suggestions:[DocIdea]
 }
 export global Manuscript {
     in-out property<[DocLink]> links;
@@ -208,6 +208,9 @@ export component DocumentPanel inherits Rectangle {
                         if root.data.writable:Tool {compact:true;icon:@image-url("icons/write.svg");muted:true;
                             label:"修改"+(row.kind=="title" ? "标题" : "这段");enabled:root.ready;
                             go=>{Manuscript.edit(row);}}
+                        if root.past && root.data.can-reuse:Tool {
+                            label:row.kind=="title" ? "对照标题" : "对照这段";enabled:root.ready;
+                            go=>{Manuscript.action("reuse",row.part);}}
                     }
                     if row.kept:Note {text:"保留原文";color:Ink.accent;}
                 }
@@ -256,7 +259,7 @@ export component DocumentPanel inherits Rectangle {
           content-height:other.preferred-height+6px;
           other:=Note {
               width:max(1px,comparison.visible-width - 6px);wrap:word-wrap;
-              text:Manuscript.compare=="" ? "这段已被删去" : "新版 · "+Manuscript.compare;
+              text:Manuscript.compare=="" ? "这段已被删去" : "当前 · "+Manuscript.compare;
               color:Ink.warning;
           }
       }

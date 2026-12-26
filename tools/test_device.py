@@ -79,6 +79,51 @@ class Device:
         host.manage("approve", id=other["device"]["id"], allow=True)
         self.workspace = self.manage("poll")["active"]["id"]
 
+
+def pair_chat(case, stack, binary, data, addr, env):
+    """Redeem a single-use invitation with the temporary server's pinned certificate."""
+    invite = subprocess.check_output([binary, "--invite", data, addr],
+                                     cwd=data.parent, env=env, timeout=15).decode().split()[-1]
+    plain = stack.enter_context(socket.create_connection(("127.0.0.1", int(addr.split(":")[1])), 12))
+    with plain.makefile("rb", buffering=0) as raw:
+        def read(size):
+            buf = b""
+            while len(buf) < size:
+                part = raw.read(size - len(buf))
+                case.assertTrue(part)
+                buf += part
+            return buf
+        cert = (data / "server.der").read_bytes()
+        case.assertEqual(struct.unpack(">I", read(4))[0], len(cert))
+        case.assertEqual(read(len(cert)), cert)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    version = subprocess.check_output([binary, "--version"], env=env, text=True, timeout=10).strip()
+    tls.set_alpn_protocols(["personal-agent/" + version])
+    tls.load_verify_locations(cadata=cert)
+    sock = stack.enter_context(tls.wrap_socket(plain, server_hostname="personal-agent.local"))
+    login = json.dumps(dict(invite=invite, token=uuid.uuid4().hex + uuid.uuid4().hex)).encode()
+    sock.sendall(struct.pack(">H", len(login)) + login)
+    case.assertEqual(sock.recv(1), b"\x01")
+    stream = stack.enter_context(sock.makefile("rb"))
+    case.assertEqual(stream.read(2), b"\0\0")
+
+    def command(**values):
+        sock.sendall(json.dumps(values).encode() + b"\n")
+
+    def receive(*events):
+        for line in stream:
+            msg = json.loads(line)
+            if msg.get("event") == "ping":
+                command(op="pong")
+                continue
+            if msg.get("event") in events:
+                return msg
+            case.assertNotIn(msg.get("event"), ("error", "fatal", "peer_error"))
+        case.fail("Disconnected")
+
+    return command, receive
+
+
 @unittest.skipUnless(sys.platform.startswith("linux") and os.getenv("PA_TEST_NATIVE_EXECUTOR"),
                      "set PA_TEST_NATIVE_EXECUTOR to a Linux agent-chat-service binary with bubblewrap")
 class PairedWorker(unittest.TestCase):
@@ -108,43 +153,7 @@ class PairedWorker(unittest.TestCase):
             server = launch("--listen", data, addr)
             wait(lambda: server.poll() is not None or (data / "owner.addr").exists())
             self.assertIsNone(server.poll())
-            # Only a paired client may open device settings. Use an actual
-            # single-use invitation, pinned to this temporary server's certificate.
-            invite = subprocess.check_output([binary, "--invite", data, addr],
-                                             cwd=folder, env=env, timeout=15).decode().split()[-1]
-            plain = stack.enter_context(socket.create_connection(("127.0.0.1", int(addr.split(":")[1])), 12))
-            with plain.makefile("rb", buffering=0) as raw:
-                def read(size):
-                    buf = b""
-                    while len(buf) < size:
-                        part = raw.read(size - len(buf))
-                        self.assertTrue(part)
-                        buf += part
-                    return buf
-                cert = (data / "server.der").read_bytes()
-                self.assertEqual(struct.unpack(">I", read(4))[0], len(cert))
-                self.assertEqual(read(len(cert)), cert)
-            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-            version = subprocess.check_output([binary, "--version"], env=env, text=True).strip()
-            tls.set_alpn_protocols(["personal-agent/" + version])
-            tls.load_verify_locations(cadata=cert)
-            sock = stack.enter_context(tls.wrap_socket(plain, server_hostname="personal-agent.local"))
-            login = json.dumps(dict(invite=invite, token=uuid.uuid4().hex + uuid.uuid4().hex)).encode()
-            sock.sendall(struct.pack(">H", len(login)) + login)
-            self.assertEqual(sock.recv(1), b"\x01")
-            stream = stack.enter_context(sock.makefile("rb"))
-            self.assertEqual(stream.read(2), b"\0\0")
-
-            def command(**values):
-                sock.sendall(json.dumps(values).encode() + b"\n")
-
-            def receive(event):
-                for line in stream:
-                    msg = json.loads(line)
-                    if msg.get("event") == event:
-                        return msg
-                    self.assertNotIn(msg.get("event"), ("error", "fatal", "peer_error"))
-                self.fail("Disconnected")
+            command, receive = pair_chat(self, stack, binary, data, addr, env)
 
             def inventory():
                 command(op="executors")

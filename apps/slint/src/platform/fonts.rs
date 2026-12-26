@@ -68,3 +68,18 @@ pub fn prepare() -> Result<(), slint::PlatformError> {
     }
     i_slint_core::font_collection::supply(fonts)
 }
+
+// A headless window has no desktop backend to install the font. CI also
+// supplies the verified face on Windows, where the CJK language pack is optional.
+#[cfg(all(test, not(pa_mobile)))]
+pub(crate) fn test_face(win: &dyn slint::platform::WindowAdapter) -> &'static str {
+    if let Some(bytes) = data() {
+        win.renderer().register_font_from_memory(bytes).unwrap();
+    } else if let Some(path) = std::env::var_os("READING_FONT") {
+        win.renderer()
+            .register_font_from_path(path.as_ref())
+            .unwrap();
+        return "Noto Sans SC";
+    }
+    family()
+}

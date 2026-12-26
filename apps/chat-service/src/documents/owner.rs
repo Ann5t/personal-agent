@@ -160,6 +160,7 @@ fn page(db: &Connection, a: &Access, version: i64, at: usize, review: i64) -> Re
     }
     Ok(
         json!({"doc":doc,"title":title,"version":version,"current":a.version,"writable":a.edit && version==a.version,
+        "can_reuse":a.edit && version<a.version,
         "can_mark":a.edit,"parts":entries,"count":count,"at":at,"print":printed,"layout":layout,"detail":detail,
         "suggestions":reviews,"review":review,"pending":pending,"follow":tracking::describe(db,doc,version)?}),
     )
