@@ -1,4 +1,4 @@
-use crate::platform::{Native,Services};
+use crate::platform::{Native,Publication,Services};
 use super::{Asset, Chat, write};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -160,6 +160,7 @@ pub struct Download {
     file: tempfile::NamedTempFile,
     target: std::path::PathBuf,
     remaining: u64,
+    pub print_request: i32,
 }
 impl Download {
     pub fn chunk(&mut self, s: &str) -> Option<()> {
@@ -167,8 +168,11 @@ impl Download {
         self.remaining = self.remaining.checked_sub(data.len() as u64)?;
         self.file.write_all(&data).ok()
     }
-    pub fn complete(mut self)->bool {
-        self.remaining==0 && self.file.flush().is_ok() && Native::publish(self.target,self.file)
+    pub fn complete(mut self) -> Publication {
+        if self.remaining != 0 || self.file.flush().is_err() {
+            return Publication::Failed;
+        }
+        Native::publish_download(self.target, self.file, self.print_request)
     }
 }
 pub fn install(ui: &Chat, sending: Upload) -> Rc<RefCell<Option<Download>>> {
@@ -189,13 +193,19 @@ pub fn install(ui: &Chat, sending: Upload) -> Rc<RefCell<Option<Download>>> {
             let p=n.get_page();
             if !n.get_opened() || p.id!=id || p.sha.is_empty() || n.get_room()!=ui.get_active(){return}
             let name=format!("文稿-{}-第{}版.html",p.id,p.version);
-            let Some((path,file))=Native::destination(&ui,&name) else{return};
-            *dest.borrow_mut()=Some(Download{target:path,file,remaining:p.size.parse().unwrap_or(u64::MAX)});
+            n.set_save_request(0);
+            n.set_notice("".into());
+            let Some((path,file))=Native::destination(&ui,&name) else {
+                if cfg!(target_os = "android") {
+                    n.set_notice("无法接收打印版，请检查存储空间。".into());
+                }
+                return;
+            };
+            let print_request = crate::documents::begin_download(&ui);
+            *dest.borrow_mut()=Some(Download{target:path,file,remaining:p.size.parse().unwrap_or(u64::MAX),print_request});
             ui.set_ready(false);
-            n.set_downloading(true);
-            n.set_notice("正在下载打印版…".into());
             if !write(json!({"op":"document_save","room":ui.get_active(),"doc":id,"version":p.version,"sha":p.sha.as_str()})){
-                n.set_downloading(false);
+                n.set_save_request(0);
                 dest.borrow_mut().take();
                 ui.set_ready(true);
                 n.set_notice("连接已断开，请重试。".into());
@@ -210,7 +220,7 @@ pub fn install(ui: &Chat, sending: Upload) -> Rc<RefCell<Option<Download>>> {
             let a=ui.global::<crate::ArchiveDesk>();
             if !a.get_opened() || a.get_current()!=id || a.get_filename().is_empty(){return}
             let Some((path,file))=Native::destination(&ui,a.get_filename().as_str()) else{return};
-            *dest.borrow_mut()=Some(Download{target:path,file,remaining:a.get_filesize().parse().unwrap_or(u64::MAX)});
+            *dest.borrow_mut()=Some(Download{target:path,file,remaining:a.get_filesize().parse().unwrap_or(u64::MAX),print_request:0});
             a.set_transfer("正在取回原件…".into());
         }
         if op == "download" {
@@ -223,6 +233,7 @@ pub fn install(ui: &Chat, sending: Upload) -> Rc<RefCell<Option<Download>>> {
                 target: path,
                 file,
                 remaining: item.size.parse().unwrap_or(u64::MAX),
+                print_request: 0,
             });
         }
         ui.set_status("正在处理…".into());
@@ -466,17 +477,18 @@ mod tests {
             file: tempfile::NamedTempFile::new_in(dir.path()).unwrap(),
             target: target.clone(),
             remaining: 3,
+            print_request: 0,
         };
         let mut partial = download();
         partial.chunk("YQ==").unwrap();
-        assert!(!partial.complete());
+        assert_eq!(partial.complete(), Publication::Failed);
         assert!(!target.exists());
         let mut valid = download();
         valid.chunk("YWJj").unwrap();
-        assert!(valid.complete());
+        assert_eq!(valid.complete(), Publication::Saved);
         let mut conflict = download();
         conflict.chunk("MTIz").unwrap();
-        assert!(!conflict.complete());
+        assert_eq!(conflict.complete(), Publication::Failed);
         assert_eq!(std::fs::read(target)?, b"abc");
         Ok(())
     }

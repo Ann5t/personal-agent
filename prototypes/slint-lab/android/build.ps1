@@ -54,9 +54,9 @@ try {
     }
     $sources=@('Reader.java')
     if($Chat){
-        Copy-Item android/ChatActivity.java,android/Alerts.java $work
+        Copy-Item android/ChatActivity.java,android/Alerts.java,android/Export.java $work
         Copy-Item -LiteralPath android/res -Destination $work.FullName -Recurse
-        $sources+=@('ChatActivity.java','Alerts.java')
+        $sources+=@('ChatActivity.java','Alerts.java','Export.java')
     }
     Set-Location $work
     New-Item -ItemType Directory -Path classes,lib/$Abi|Out-Null

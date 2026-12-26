@@ -35,15 +35,29 @@ extern "system" fn Java_lab_pa_ChatActivity_action(_: *mut JNIEnv, _: jobject) -
 }
 #[unsafe(no_mangle)]
 extern "system" fn Java_lab_pa_ChatActivity_saveName(env: *mut JNIEnv, _: jobject) -> jstring {
-    let name = SAVE.with_borrow(|file| file.as_ref().map(|(n, _)| n.clone()).unwrap_or_default());
+    let name = SAVE.with_borrow(|file| file.as_ref().map(|f| f.name.clone()).unwrap_or_default());
     let units: Vec<u16> = name.encode_utf16().collect();
     unsafe { ((**env).NewString.unwrap())(env, units.as_ptr(), units.len() as i32) }
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_lab_pa_ChatActivity_saveRequest(_: *mut JNIEnv, _: jobject) -> i32 {
+    SAVE.with_borrow(|file| file.as_ref().map_or(0, |f| f.print_request))
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_lab_pa_ChatActivity_printSaved(
+    _: *mut JNIEnv, _: jobject, request: i32, status: i32,
+) {
+    PHONE.with_borrow(|state| {
+        if let Some(phone) = state {
+            crate::documents::print_saved(&phone.ui, request, status);
+        }
+    });
 }
 #[unsafe(no_mangle)]
 extern "system" fn Java_lab_pa_ChatActivity_saveFd(_: *mut JNIEnv, _: jobject) -> i32 {
     use std::os::fd::IntoRawFd;
     SAVE.take()
-        .map(|(_, file)| file.into_raw_fd())
+        .map(|f| f.file.into_raw_fd())
         .unwrap_or(-1)
 }
 #[unsafe(no_mangle)]

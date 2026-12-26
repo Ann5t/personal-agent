@@ -1816,7 +1816,7 @@ export component Chat inherits Window {
     height:max(0px,root.pane-height - root.bottom-gap - root.top-gap);
     x:(root.width - self.width)/2;y:root.under-top + root.top-gap;
     left:root.safe-left*1px;right:root.safe-right*1px;
-    online:root.connected && root.ready;files:root.supports-files && !root.busy;
+    online:root.connected;available:root.ready;files:root.supports-files && !root.busy;
     continuing:root.writable && root.pending=="";
     download=>{root.file("document_save",Manuscript.page.id);}
     original(src)=>{

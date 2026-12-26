@@ -27,7 +27,7 @@ pub use desktop::Native;
 pub use harmony::Native;
 #[cfg(not(target_env = "ohos"))]
 use services::Target;
-pub use services::{Delivery, Services};
+pub use services::{Delivery, Publication, Services};
 #[cfg(windows)]
 mod windows;
 #[cfg(target_os = "android")]
