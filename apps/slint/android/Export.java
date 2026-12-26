@@ -5,6 +5,11 @@ import java.io.InputStream;
 import java.io.OutputStream;
 
 final class Export {
+    // Only the server-generated print job guarantees HTML, regardless of the filename.
+    static String mimeType(int printRequest) {
+        return printRequest != 0 ? "text/html" : "application/octet-stream";
+    }
+
     interface Destination {
         OutputStream open() throws IOException;
     }

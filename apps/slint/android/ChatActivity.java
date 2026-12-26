@@ -469,7 +469,7 @@ public final class ChatActivity extends Reader {
             if(nextExportCode>65535)nextExportCode=1024;
             try{
                 startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,name),exportCode);
+                    .setType(Export.mimeType(printRequest)).putExtra(Intent.EXTRA_TITLE,name),exportCode);
             }catch(RuntimeException e){dropExport();exportStatus(printRequest,-1);}
             return;
         }
@@ -479,7 +479,7 @@ public final class ChatActivity extends Reader {
             inviteFile=ticket();
             try{
                 startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,"PersonalAgent.pa1"),33);
+                    .setType(Export.mimeType(0)).putExtra(Intent.EXTRA_TITLE,"PersonalAgent.pa1"),33);
             }catch(RuntimeException failed){inviteFile=null;ticketSaved(-1);}
             return;
         }
