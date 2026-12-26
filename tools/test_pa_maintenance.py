@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import sys
 import os
 import json
@@ -391,18 +393,8 @@ class Recovery(unittest.TestCase):
         with pa.database(self.path) as db:
             self.assertEqual(db.execute("select count(*) from assets").fetchone(), (5,))
 
-    def test_cancel_after_restore_returns_files_to_the_cancelling_device(self):
-        self.seed("""
-            INSERT INTO assets(id,project,room,name,kind) VALUES(1,1,1,'图纸','text');
-            INSERT INTO parts(asset,data) VALUES(1,x'41');
-            INSERT INTO drafts_owner VALUES(1,'private-phone');
-            INSERT INTO waiting(id,room,body) VALUES(1,1,'上一条');
-            INSERT INTO reply_files VALUES(1,1);
-        """)
-        self.backup()
-        pa.restore(self.snap, self.target)
-        pa.review_restore(self.base, self.target, pa.review_restore(self.base, self.target)["code"])
-        data = self.target / "data"
+    @contextlib.contextmanager
+    def running(self, data):
         isolated = dict(HOME=str(self.root), CODEX_HOME=str(self.root), PATH=str(self.root),
                         TMPDIR=str(self.root), LANG="C.UTF-8")
         with contextlib.ExitStack() as stack:
@@ -416,28 +408,146 @@ class Recovery(unittest.TestCase):
                 time.sleep(.04)
             port, version, secret = (data / "owner.addr").read_text().split()
             self.assertEqual(version, pa.VERSION)
-            conn = stack.enter_context(socket.create_connection(("127.0.0.1", int(port)), timeout=10))
-            conn.sendall(secret.encode())
-            self.assertEqual(conn.recv(1), b"\1")
-            stream = stack.enter_context(conn.makefile("rb"))
 
-            def send(op, **fields):
-                conn.sendall(json.dumps(dict(op=op, id=1, project=1, **fields)).encode() + b"\n")
+            def connect(device):
+                conn = stack.enter_context(socket.create_connection(("127.0.0.1", int(port)), timeout=10))
+                conn.sendall(secret.encode())
+                self.assertEqual(conn.recv(1), b"\1")
+                stream = stack.enter_context(conn.makefile("rb"))
 
-            def queue_reply():
-                for line in stream:
-                    row = json.loads(line)
-                    self.assertNotIn(row["event"], ("error", "fatal", "queue_error"))
-                    if row["event"] == "queue_item":
-                        return row
-                self.fail("No queue reply")
+                def command(op, *events, **fields):
+                    msg = {"op": op, "id": 1, "project": 1, **fields}
+                    conn.sendall(json.dumps(msg).encode() + b"\n")
+                    for line in stream:
+                        row = json.loads(line)
+                        if row["event"] in events:
+                            return row
+                        self.assertNotIn(row["event"], ("error", "fatal", "queue_error", "notice",
+                                                       "upload_failed"), row)
+                    self.fail(f"No reply to {op}")
 
-            send("attach", device="new-device", foreground=True)
-            send("queue_view", position=0)
-            head = queue_reply()
+                command("attach", "ready", device=device, foreground=True)
+                return command
+
+            yield connect
+
+    def test_late_part_after_purge_never_reaches_storage_or_copies(self):
+        self.seed("""
+            UPDATE rooms SET last_seq=1 WHERE id=1;
+            INSERT INTO rooms(id,remote,title,project,last_seq) VALUES(2,'other','保留',1,2);
+            INSERT INTO turns(seq,room,prompt,reply,state) VALUES(2,2,'问题','答案','complete');
+            INSERT INTO material_ids VALUES(1);
+            INSERT INTO assets(id,project,room,turn,name,kind) VALUES(1,1,2,2,'已发','text');
+            INSERT INTO parts(asset,data) VALUES(1,x'4142');
+        """)
+        late = b"late-data-after-permanent-delete-00001"
+        self.assertEqual(len(late), 38)
+        with self.running(self.base / "data") as connect:
+            a, b = connect("alpha"), connect("beta")
+            upload = dict(text="附件.txt", shared=False, sha256=hashlib.sha256(b"a" + late).hexdigest())
+            self.assertEqual(a("upload", "upload_offset", **upload)["offset"], 0)
+            self.assertEqual(a("part", "upload_offset", text="YQ==", id=1)["offset"], 1)
+            control = connect("gamma")
+            control("open", "ready", id=2)
+            self.assertEqual(control("upload", "upload_offset", id=2, **upload)["offset"], 0)
+            b("move", "ready", text="trash")
+            b("open", "ready")
+            self.assertTrue(b("purge", "reorganized", text="1")["removed"])
+            response = a("part", "notice", "upload_offset", id=1 + len(late),
+                         text=base64.b64encode(late).decode())
+            # The same file being uploaded elsewhere is still resumable locally.
+            self.assertEqual(control("part", "upload_offset", text="YQ==", id=1)["offset"], 1)
+        self.backup()
+        pa.restore(self.snap, self.target)
+        for path in (self.path, self.snap / pa.DB, self.target / "data" / pa.DB):
+            with self.subTest(copy=path.parent), pa.database(path, path.parent == self.snap) as db:
+                expected = [(2, "text", b"AB")]
+                if path == self.path:
+                    expected.append((2, "loading", b"a"))
+                self.assertEqual(db.execute("""select a.room,a.kind,p.data from parts p
+                                 left join assets a on a.id=p.asset order by p.idx""").fetchall(), expected)
+                self.assertIsNone(db.execute("select id from rooms where id=1").fetchone())
+                self.assertNotIn(late, path.read_bytes())
+        self.assertEqual(response["event"], "notice")
+        self.assertEqual(response["op"], "part")
+        self.assertIn("上传已停止", response["text"])
+
+    def test_trash_pauses_upload_and_restore_allows_resuming_the_same_bytes(self):
+        upload = dict(text="附件.txt", shared=False, sha256=hashlib.sha256(b"ab").hexdigest())
+        with self.running(self.base / "data") as connect:
+            a, b = connect("alpha"), connect("beta")
+            self.assertEqual(a("upload", "upload_offset", **upload)["offset"], 0)
+            self.assertEqual(a("part", "upload_offset", text="YQ==", id=1)["offset"], 1)
+            b("move", "ready", text="trash")
+            self.assertEqual(a("part", "notice", "upload_offset", id=2, text="Yg==")["event"], "notice")
+            b("move", "ready", text="inbox")
+            a("open", "ready")
+            self.assertEqual(a("upload", "upload_offset", **upload)["offset"], 1)
+            self.assertEqual(a("part", "upload_offset", id=2, text="Yg==")["offset"], 2)
+            b("move", "ready", text="trash")
+            self.assertEqual(a("commit", "notice", "upload_failed", id=2)["event"], "notice")
+            b("move", "ready", text="inbox")
+            a("open", "ready")
+            self.assertEqual(a("upload", "upload_offset", **upload)["offset"], 2)
+            a("commit", "transferred", id=2)
+        with pa.database(self.path) as db:
+            self.assertEqual(db.execute("select data from parts order by idx").fetchall(), [(b"a",), (b"b",)])
+
+    def test_cancel_after_navigation_and_failed_commit_leave_no_resumable_bytes(self):
+        upload = dict(text="草稿.txt", shared=False, sha256=hashlib.sha256(b"ab").hexdigest())
+        with self.running(self.base / "data") as connect:
+            a = connect("alpha")
+            self.assertEqual(a("upload", "upload_offset", **upload)["offset"], 0)
+            self.assertEqual(a("part", "upload_offset", text="YQ==", id=1)["offset"], 1)
+            a("open", "ready", id=0)
+            a("abort", "upload_failed")
+            self.assertEqual(a("part", "notice", id=2, text="Yg==")["op"], "part")
+            a("open", "ready")
+            self.assertEqual(a("upload", "upload_offset", **upload)["offset"], 0)
+            self.assertEqual(a("part", "upload_offset", text="YWM=", id=2)["offset"], 2)
+            a("commit", "upload_failed", id=2)
+            self.assertEqual(a("upload", "upload_offset", **upload)["offset"], 0)
+            a("abort", "upload_failed")
+        with pa.database(self.path) as db:
+            self.assert_cleared(db, "assets", "uploads", "drafts_owner", "parts")
+
+    def test_copy_removes_preexisting_orphans_on_both_backup_and_restore(self):
+        self.seed("INSERT INTO parts(asset,data) VALUES(99,x'4142')")
+        self.backup()
+        snap = self.snap / pa.DB
+        with pa.database(snap, True) as db:
+            self.assert_cleared(db, "parts")
+        # Even a valid same-version snapshot may already contain a detached block.
+        with contextlib.closing(sqlite3.connect(snap)) as db, db:
+            db.execute("INSERT INTO parts(asset,data) VALUES(99,x'4344')")
+        manifest = self.snap / "manifest.json"
+        meta = json.loads(manifest.read_text(encoding="utf-8"))
+        meta["sha256"] = pa.digest(snap)
+        manifest.write_text(json.dumps(meta), encoding="utf-8")
+        pa.restore(self.snap, self.target)
+        with pa.database(self.target / "data" / pa.DB) as db:
+            self.assert_cleared(db, "parts")
+        with pa.database(self.path) as db:
+            self.assertEqual(db.execute("select data from parts").fetchall(), [(b"AB",)])
+
+    def test_cancel_after_restore_returns_files_to_the_cancelling_device(self):
+        self.seed("""
+            INSERT INTO assets(id,project,room,name,kind) VALUES(1,1,1,'图纸','text');
+            INSERT INTO parts(asset,data) VALUES(1,x'41');
+            INSERT INTO drafts_owner VALUES(1,'private-phone');
+            INSERT INTO waiting(id,room,body) VALUES(1,1,'上一条');
+            INSERT INTO reply_files VALUES(1,1);
+        """)
+        self.backup()
+        pa.restore(self.snap, self.target)
+        pa.review_restore(self.base, self.target, pa.review_restore(self.base, self.target)["code"])
+        data = self.target / "data"
+        with self.running(data) as connect:
+            command = connect("new-device")
+            head = command("queue_view", "queue_item", position=0)
             self.assertEqual(head["text"], "上一条")
-            send("queue_cancel", position=0, stamp=head["stamp"], message=1)
-            self.assertEqual(queue_reply()["returned"], 1)
+            reply = command("queue_cancel", "queue_item", position=0, stamp=head["stamp"], message=1)
+            self.assertEqual(reply["returned"], 1)
         self.start(self.target)
         with pa.database(data / pa.DB, True) as db:
             self.assertEqual(db.execute("select * from drafts_owner").fetchall(), [(1, "new-device")])

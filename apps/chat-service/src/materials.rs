@@ -158,6 +158,7 @@ impl Store {
         );
         let digest = digest.to_ascii_lowercase();
         let tx = self.db.unchecked_transaction()?;
+        self.check_destination(shared)?;
         let found=tx.query_row(
             "SELECT a.id FROM uploads u JOIN assets a ON a.id=u.asset
              WHERE u.device=?1 AND u.digest=?2 AND a.project=?3 AND a.room IS ?4 AND a.name=?5 AND a.kind='loading'",
@@ -181,11 +182,72 @@ impl Store {
         tx.commit()?;
         Ok((id, offset))
     }
+    fn check_destination(&self, shared: bool) -> Result<()> {
+        ensure!(
+            crate::projects::active(&self.db, self.project)?
+                && (shared || self.active == 0 || self.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM rooms WHERE id=? AND project=? AND folder='inbox')",
+                    [self.active, self.project], |r| r.get::<_, bool>(0),
+                )?),
+            "upload destination changed"
+        );
+        Ok(())
+    }
+
+    // A view's upload slot only tracks transport progress. A second device
+    // can remove the destination between two acknowledgements.
+    pub fn append_upload(&self, id: i64, bytes: &[u8]) -> Result<()> {
+        let tx = crate::store::immediate(&self.db)?;
+        self.check_upload(id)?;
+        self.append(id, bytes)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn check_upload(&self, id: i64) -> Result<()> {
+        let shared = self
+            .db
+            .query_row(
+                "SELECT a.room IS NULL FROM assets a JOIN uploads u ON u.asset=a.id
+                 WHERE a.id=?1 AND a.kind='loading' AND a.turn IS NULL AND u.device=?2
+                   AND a.project=?3 AND (a.room IS NULL OR (a.room=?4 AND EXISTS(
+                       SELECT 1 FROM drafts_owner WHERE asset=a.id AND device=?2)))
+                   AND NOT EXISTS(SELECT 1 FROM devices WHERE id=?2 AND revoked)",
+                params![id, self.device, self.project, self.active],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()?
+            .context("upload destination changed")?;
+        self.check_destination(shared)
+    }
+
+    // Local staging (e.g. a project link) does not create a resumable upload.
     pub fn append(&self, id: i64, bytes: &[u8]) -> Result<()> {
-        self.db.execute(
-            "INSERT INTO parts(asset,data) VALUES(?1,?2)",
-            params![id, bytes],
-        )?;
+        ensure!(
+            self.db.execute(
+                "INSERT INTO parts(asset,data) SELECT id,?2 FROM assets
+                 WHERE id=?1 AND kind='loading' AND turn IS NULL
+                   AND NOT EXISTS(SELECT 1 FROM uploads WHERE asset=?1 AND device!=?3)",
+                params![id, bytes, self.device],
+            )? == 1,
+            "upload destination changed"
+        );
+        Ok(())
+    }
+
+    // Abort only the original transfer, even after navigating away. A late
+    // abort must never remove a finished attachment or a matching shared copy.
+    pub fn cancel_upload(&self, id: i64) -> Result<()> {
+        let tx = crate::store::immediate(&self.db)?;
+        if tx.execute(
+            "DELETE FROM assets WHERE id=?1 AND kind='loading' AND turn IS NULL
+             AND EXISTS(SELECT 1 FROM uploads WHERE asset=?1 AND device=?2)",
+            params![id, self.device],
+        )? == 1
+        {
+            tx.execute("DELETE FROM parts WHERE asset=?", [id])?;
+        }
+        tx.commit()?;
         Ok(())
     }
     pub fn chunks(&self, id: i64, mut f: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
@@ -273,20 +335,26 @@ impl Store {
             |r| r.get(0),
         )?;
         ensure!(size == expected, "incomplete transfer");
-        if let Some(digest) = self
+        let digest = self
             .db
             .query_row("SELECT digest FROM uploads WHERE asset=?1", [id], |r| {
                 r.get::<_, String>(0)
             })
-            .optional()?
-        {
-            ensure!(self.content_digest(id)? == digest, "content changed");
+            .optional()?;
+        if let Some(expected_digest) = &digest {
+            ensure!(
+                self.content_digest(id)? == *expected_digest,
+                "content changed"
+            );
         }
         // Serialize commits after verifying bytes, even when two devices uploaded concurrently.
         let tx = rusqlite::Transaction::new_unchecked(
             &self.db,
             rusqlite::TransactionBehavior::Immediate,
         )?;
+        if digest.is_some() {
+            self.check_upload(id)?;
+        }
         Self::finish_staged(tx, id, size, None)
     }
     fn finish_staged(
@@ -631,6 +699,7 @@ impl Store {
         };
         Ok(json!({"event":"preview","text":text}))
     }
+    #[cfg(test)]
     pub fn discard(&mut self, id: i64) -> Result<()> {
         self.remove_material(id, 1)
     }
@@ -854,6 +923,8 @@ mod tests {
         let original = upload(&s, "路线.txt", b"abc", true)?;
         s.device = "手机".into();
         let other = upload(&s, "副本.txt", b"abc", true)?;
+        assert!(s.finish_upload(original, 3).is_err());
+        s.device = "电脑".into();
         assert_eq!(s.finish_upload(original, 3)?, None);
         drop(s);
         let mut s = Store::open(dir.path())?;
@@ -922,21 +993,61 @@ mod tests {
         let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         let (id, start) = s.resume("x", false, digest)?;
         assert_eq!(start, 0);
-        s.append(id, b"ab")?;
+        s.append_upload(id, b"ab")?;
         drop(s);
         let mut s = Store::open(dir.path())?;
         s.device = "beta".into();
         let (other, start) = s.resume("x", false, digest)?;
         assert_ne!(other, id);
         assert_eq!(start, 0);
-        s.append(other, b"abd")?;
+        s.append_upload(other, b"abd")?;
         assert!(s.finish_upload(other, 3).is_err());
         s.device = "alpha".into();
         assert_eq!(s.resume("x", false, digest)?, (id, 2));
-        s.append(id, b"c")?;
+        s.append_upload(id, b"c")?;
         s.finish_upload(id, 3)?;
         assert_eq!(s.bytes(id)?, b"abc");
 
+        Ok(())
+    }
+
+    #[test]
+    fn aborted_completed_and_abandoned_uploads_reject_more_blocks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path())?;
+        s.device = "alpha".into();
+        let sha = crate::store::sha256_text("ab");
+        let (id, _) = s.resume("attachment", false, &sha)?;
+        s.append_upload(id, b"a")?;
+        s.device = "beta".into();
+        assert!(s.append_upload(id, b"b").is_err());
+        s.cancel_upload(id)?;
+        assert!(s.discard(id).is_err());
+        s.device = "alpha".into();
+        assert_eq!(s.bytes(id)?, b"a");
+        s.discard(id)?;
+        assert!(s.append_upload(id, b"b").is_err());
+        let (fresh, offset) = s.resume("attachment", false, &sha)?;
+        assert_ne!(fresh, id);
+        assert_eq!(offset, 0);
+        s.append_upload(fresh, b"ab")?;
+        s.finish_upload(fresh, 2)?;
+        s.cancel_upload(fresh)?;
+        assert!(s.append_upload(fresh, b"c").is_err());
+        assert!(s.append(fresh, b"c").is_err());
+        assert_eq!(s.bytes(fresh)?, b"ab");
+        let unfinished = s.upload("abandoned", false)?;
+        s.append(unfinished, b"partial")?;
+        s.db.execute("INSERT INTO parts(asset,data) VALUES(987654,x'41')", [])?;
+        drop(s);
+        let s = Store::open(dir.path())?;
+        assert!(s.append(unfinished, b"tail").is_err());
+        assert_eq!(
+            s.db.query_row("SELECT count(*) FROM parts WHERE asset!=?", [fresh], |r| {
+                r.get::<_, i64>(0)
+            })?,
+            0
+        );
         Ok(())
     }
 

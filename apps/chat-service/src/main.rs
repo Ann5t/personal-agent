@@ -881,6 +881,14 @@ impl Session {
                     "还有附件或任务正在处理，请在结束后再操作。"
                 }
                 Some("relocate" | "purge" | "move") => "对话有变动或任务尚未结束。请核对后再试。",
+                Some("part" | "upload" | "commit")
+                    if matches!(
+                        problem.to_string().as_str(),
+                        "no upload" | "upload destination changed"
+                    ) =>
+                {
+                    "上传已停止。请确认对话或项目仍可用，再重新选择文件。"
+                }
                 _ if problem.to_string() == "stale queue" => "队列已有变化，请重新查看后再操作。",
                 Some("queue_view" | "queue_edit" | "queue_cancel") => {
                     "队列已变化或任务正在启动，请重新查看。"
@@ -1202,6 +1210,7 @@ impl Session {
                 ensure!(id > 0 && !self.reserved(id), "room busy");
                 if op == "purge" {
                     self.db.purge(id, arg.parse()?)?;
+                    self.clear_deleted_uploads()?;
                 } else {
                     let (from, target) = arg.split_once(':').context("invalid destination")?;
                     self.db.relocate(id, from.parse()?, target)?;
@@ -1583,6 +1592,22 @@ impl Session {
             }
         }
     }
+    fn clear_deleted_uploads(&mut self) -> Result<()> {
+        for view in self.views.values_mut() {
+            if let Some((file, _)) = view.upload
+                && file > 0
+                && !self.db.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM assets WHERE id=? AND kind='loading')",
+                    [file],
+                    |r| r.get::<_, bool>(0),
+                )?
+            {
+                view.upload = None;
+            }
+        }
+        Ok(())
+    }
+
     fn file_command(
         &mut self,
         op: &str,
@@ -1782,7 +1807,7 @@ impl Session {
                 if file < 0 {
                     archive::append(&self.db.db, file, next, &bytes)?;
                 } else {
-                    self.db.append(file, &bytes)?;
+                    self.db.append_upload(file, &bytes)?;
                 }
                 *slot = Some((file, next));
                 self.notify(json!({"event":"upload_offset","offset":next}))?;
@@ -1791,6 +1816,7 @@ impl Session {
                 if op == "discard" {
                     self.db
                         .remove_material(id, v["copies"].as_i64().unwrap_or(1))?;
+                    self.clear_deleted_uploads()?;
                 } else if let Some((file, _)) = self.views.get_mut(&client).unwrap().upload.take() {
                     if file < 0 {
                         if op == "commit" {
@@ -1799,6 +1825,11 @@ impl Session {
                         archive::discard(&self.db.db, &self.db.device, -file)?;
                         self.notify(json!({"event":"upload_failed"}))?;
                         return self.notify(json!({"event":"transferred"}));
+                    }
+                    // A temporary move to trash pauses the upload. Do not treat
+                    // a changed destination as an abort or a bad checksum.
+                    if op == "commit" {
+                        self.db.check_upload(file)?;
                     }
                     if op == "commit"
                         && let Ok(existing) = self.db.finish_upload(file, id)
@@ -1809,9 +1840,11 @@ impl Session {
                             worker.queue()?;
                         }
                     } else {
-                        self.db.discard(file)?;
+                        self.db.cancel_upload(file)?;
                         self.notify(json!({"event":"upload_failed"}))?;
                     }
+                } else if op == "commit" {
+                    anyhow::bail!("no upload");
                 } else {
                     self.notify(json!({"event":"upload_failed"}))?;
                 }
