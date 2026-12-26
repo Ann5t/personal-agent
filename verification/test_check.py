@@ -71,16 +71,27 @@ saved = "scroll"
                 check.validate(CASES[name], wrong)
 
     def test_skipped_tool_or_model_fails(self):
-        for proofs, case in ((None, "reading"), (31, "download")):
+        for proofs, retention, case in ((None, 15, None), (31, None, None), (31, 15, "download")):
             with (patch.object(sys, "argv", ["check.py"]),
                   patch("builtins.print"),
                   patch.object(check.shutil, "which", return_value="java"),
                   patch.object(check, "prepare", return_value="lean"),
                   patch.object(check, "prove", return_value=proofs),
+                  patch.object(check, "prove_retention", return_value=retention),
                   patch.object(check, "check_model",
                                side_effect=lambda c, *_: None if c.name == case else c.name),
                   self.assertRaises(ValueError)):
                 check.main()
+
+    def test_missing_manuscript_counterexample_fails(self):
+        names = check.RETENTION_PROOFS + check.RETENTION_EXAMPLES
+        for missing in ("rewindV1", "widerAccess"):
+            report = "".join(f"'Retention.{n}' does not depend on any axioms\n"
+                             for n in names if n != missing)
+            with (self.subTest(missing=missing), tempfile.TemporaryDirectory() as directory,
+                  patch.object(check, "execute", return_value=report),
+                  self.assertRaisesRegex(ValueError, "Lean declarations")):
+                check.prove_retention("lean", Path(directory))
 
     def test_wrong_digest_fails_before_execution(self):
         with tempfile.TemporaryDirectory() as directory:

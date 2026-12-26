@@ -24,6 +24,11 @@ firstChunk wrongOffset otherAsset otherRoom wrongPeer foreignResume resumeOwner
 staleEpoch badTail lateAfterDelete draftReadable privateOwner sentShared revokeNow
 durablePaths draftsExcluded missingParent queuedKept restoredTwice noRestoreLogin
 """.split()
+RETENTION_PROOFS = "saved editorsAfter oldRoles lastEditor isolated discardExactly".split()
+RETENTION_EXAMPLES = """
+contributor dissolved transferred privateCopy blocked refused confirmed rewindV1 widerAccess
+""".split()
+LEAN_FLAGS = ("-j2", "-t0", "-DwarningAsError=true")
 
 
 def require(condition, message):
@@ -53,22 +58,39 @@ def audit(output, names):
         require(used <= {"propext", "Quot.sound"}, f"Unexpected axioms in {name}: {deps}")
 
 
-def prove(lean, root):
-    require(execute([lean, "--short-version"], root).strip() == LEAN, "Wrong Lean version")
-    flags = [lean, "-j2", "-t0", "-DwarningAsError=true"]
-    names = ["Attachments." + n for n in THEOREMS] + ["Checks." + n for n in EXAMPLES]
-    for filename in ("Attachments.lean", "Examples.lean"):
-        text = (HERE / filename).read_text(encoding="utf-8")
-        require(not re.search(r"\b(?:sorry|admit|native_decide|axiom|sorryAx)\b", text),
-                f"Unchecked proof or postulate in {filename}")
-        (root / filename).write_text(text, encoding="utf-8")
-    execute([*flags, "-o", "Attachments.olean", "Attachments.lean"], root)
-    require((root / "Attachments.olean").is_file(), "No Lean module was built")
-    with (root / "Examples.lean").open("a", encoding="utf-8") as out:
+def copy_lean(root, filename):
+    text = (HERE / filename).read_text(encoding="utf-8")
+    require(not re.search(r"\b(?:sorry|admit|native_decide|axiom|sorryAx)\b", text),
+            f"Unchecked proof or postulate in {filename}")
+    (root / filename).write_text(text, encoding="utf-8")
+
+
+def check_declarations(lean, root, filename, names):
+    copy_lean(root, filename)
+    with (root / filename).open("a", encoding="utf-8") as out:
         for name in names:
             out.write(f"\n#print axioms {name}\n")
-    audit(execute([*flags, "Examples.lean"], root), names)
+    audit(execute([lean, *LEAN_FLAGS, filename], root), names)
+
+
+def prove(lean, root):
+    require(execute([lean, "--short-version"], root).strip() == LEAN, "Wrong Lean version")
+    names = ["Attachments." + n for n in THEOREMS] + ["Checks." + n for n in EXAMPLES]
+    copy_lean(root, "Attachments.lean")
+    execute([lean, *LEAN_FLAGS, "-o", "Attachments.olean", "Attachments.lean"], root)
+    require((root / "Attachments.olean").is_file(), "No Lean module was built")
+    check_declarations(lean, root, "Examples.lean", names)
     print(f"Lean {LEAN}: {len(THEOREMS)} proofs and {len(EXAMPLES)} examples checked", flush=True)
+    return len(names)
+
+
+def prove_retention(lean, root):
+    names = ["Retention." + n for n in RETENTION_PROOFS + RETENTION_EXAMPLES]
+    require(len(RETENTION_PROOFS) == 6 and len(RETENTION_EXAMPLES) == 9 and len(set(names)) == 15,
+            "Incomplete manuscript manifest")
+    check_declarations(lean, root, "Retention.lean", names)
+    print(f"Lean {LEAN}: manuscript retention, {len(RETENTION_PROOFS)} proofs and "
+          f"{len(RETENTION_EXAMPLES)} examples checked", flush=True)
     return len(names)
 
 
@@ -215,6 +237,7 @@ def main():
         lean = prepare(root, args.archives)
         print(f"Verified Lean {LEAN} and TLC {TLC} release digests", flush=True)
         require(prove(lean, root) == 31, "Incomplete Lean run")
+        require(prove_retention(lean, root) == 15, "Incomplete manuscript run")
         done = {check_model(case, java, root, args.traces) for case in CASES}
         require(done == {case.name for case in CASES} and len(done) == 11, "Incomplete TLC run")
     print("PASS: proofs, examples, 8 counterexamples and 3 exhaustive models")
