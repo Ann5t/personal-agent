@@ -15,11 +15,20 @@ pub(super) struct Task {
     pub after: i64,
     pub round: i64,
     pub end: String,
+    pub schedule_source: Option<i64>,
+    pub occasion: String,
 }
 impl Task {
     pub(super) fn load(db: &Connection, id: i64) -> Result<Option<Task>> {
-        let mut q=db.prepare_cached("SELECT doc,origin,room,project,device,kind,request,needs,cue,first_file,round,coalesce(date(deadline,'unixepoch','localtime'),'') FROM runnable_documents WHERE id=?")?;
-        let mut r = q.query([id])?;
+        Self::lookup(db, id, false)
+    }
+    // A change of date can update the displayed bound of a manual review,
+    // but cannot release it for execution.
+    pub(super) fn lookup(db: &Connection, id: i64, include_review: bool) -> Result<Option<Task>> {
+        let mut q=db.prepare_cached("SELECT doc,origin,room,project,device,kind,request,needs,cue,
+          first_file,round,coalesce(date(deadline,'unixepoch','localtime'),''),schedule_source,occasion
+          FROM eligible_document_tasks WHERE id=? AND (state!='check' OR ?)")?;
+        let mut r = q.query(params![id, include_review])?;
         Ok(if let Some(r) = r.next()? {
             Some(Self {
                 id,
@@ -35,6 +44,8 @@ impl Task {
                 after: r.get(9)?,
                 round: r.get(10)?,
                 end: r.get(11)?,
+                schedule_source: r.get(12)?,
+                occasion: r.get(13)?,
             })
         } else {
             None
@@ -177,6 +188,11 @@ fn record(db: &Connection, t: &Task, id: i64) -> Result<Option<Input>> {
     let Some((a, shared, chosen, locked)) = out else {
         return Ok(None);
     };
+    // Parsing can finish after the owner moved the exam. Use the original
+    // message's order too. Wait tasks still need their earlier recordings.
+    if t.tracking && a.turn > 0 && t.schedule_source.is_some_and(|seq| a.turn < seq) {
+        return Ok(None);
+    }
     if shared
         && (crate::versions::excludes_asset(db, t.room, id)?
             || !locked && chosen.is_some_and(|n| n != id))
@@ -232,10 +248,11 @@ pub(super) fn find(db: &Connection, t: &Task) -> Result<Match> {
     }
     if t.tracking {
         let mut q=db.prepare_cached("SELECT t.seq FROM turn_senders s JOIN turns t ON t.seq=s.turn JOIN rooms r ON r.id=t.room WHERE t.seq>? AND r.project=? ORDER BY t.seq")?;
-        let mut rows = q.query([t.origin, t.project])?;
+        let mut rows = q.query([t.schedule_source.unwrap_or(t.origin), t.project])?;
         while let Some(row) = rows.next()? {
             let turn = row.get(0)?;
             if let Some(msg) = message(db, t, turn)?
+                && !reschedule::date_message(&msg)
                 && t.needs[0].iter().all(|w| fold(&msg).contains(&fold(w)))
                 && let Some(limit) = limits::applicable(&msg, t)
             {

@@ -325,6 +325,103 @@ fn stale_correction_cannot_overwrite_or_revive_a_newer_statement() -> Result<()>
 }
 
 #[test]
+fn daily_correction_survives_an_unrelated_guide() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    save(&mut s, "a")?;
+    let turn = s.begin("a", UPDATE)?;
+    let mut ep = Episode::new(UPDATE);
+    ep.call(&s.db, s.active, turn, &query("回答顺序"))?;
+    ep.call(&s.db, s.active, turn, &help(UPDATE, 1))?;
+    ep.guide("再把最后一段列成三项。");
+    assert!(ep.changes());
+    complete(&s, turn, &ep)?;
+    let mut row = json!({});
+    summary(&s.db, turn, &mut row)?;
+    assert_eq!(row["memory_corrected"], true);
+    drop(s);
+    let mut s = Store::open(tmp.path())?;
+    s.project_select(-1, "另一门课")?;
+    let ask = s.begin("b", "我平常要怎么回答？")?;
+    let result = Episode::default().call(&s.db, s.active, ask, &query(""))?;
+    assert_eq!(result["items"].as_array().unwrap().len(), 1);
+    assert_eq!(result["items"][0]["statement"], UPDATE);
+    Ok(())
+}
+
+#[test]
+fn daily_guide_preserves_boundaries_and_orders_corrections_by_the_user() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    save(&mut s, "seed")?;
+    let t = s.begin("seed", UPDATE)?;
+    let mut e = Episode::new(UPDATE.trim_end_matches('。'));
+    e.guide("我平常喝茶。");
+    e.call(&s.db, s.active, t, &query("回答顺序"))?;
+    assert!(
+        e.call(&s.db, s.active, t, &help("以后请先给我结论我平常喝茶。", 1))
+            .is_err()
+    );
+    e.call(&s.db, s.active, t, &help(UPDATE.trim_end_matches('。'), 1))?;
+    let mut drink = help("我平常喝茶。", 0);
+    drink["topic"] = json!("饮料");
+    e.call(&s.db, s.active, t, &drink)?;
+    let last = "我现在希望先看图解。";
+    e.guide(last);
+    e.call(&s.db, s.active, t, &help(last, 1))?;
+    assert_eq!(
+        e.call(&s.db, s.active, t, &help(UPDATE.trim_end_matches('。'), 1))?["staged"],
+        false
+    );
+    complete(&s, t, &e)?;
+    let mut q =
+        s.db.prepare("SELECT quote FROM available_statements ORDER BY topic")?;
+    let quotes = q
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(quotes, vec![last, "我平常喝茶。"]);
+    Ok(())
+}
+
+#[test]
+fn daily_withdrawing_a_side_question_keeps_the_earlier_correction() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    save(&mut s, "seed")?;
+    let t = s.begin("seed", UPDATE)?;
+    let mut e = Episode::new(UPDATE);
+    e.call(&s.db, s.active, t, &query("回答顺序"))?;
+    e.call(&s.db, s.active, t, &help(UPDATE, 1))?;
+    e.guide("这个能塞进一页吗？");
+    e.restrict("上一句作废。");
+    e.guide("上一句作废。");
+    assert!(e.changes());
+    complete(&s, t, &e)?;
+    assert_eq!(
+        s.db.query_row("SELECT quote FROM available_statements", [], |r| r
+            .get::<_, String>(0))?,
+        UPDATE
+    );
+    Ok(())
+}
+
+#[test]
+fn daily_retraction_disallows_a_late_tool_call() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    let t = s.begin("seed", FIRST)?;
+    for limit in ["撤回刚才的更正。", "上一句作废。", "别记这句。"] {
+        let mut e = Episode::new(FIRST);
+        e.call(&s.db, s.active, t, &help(FIRST, 0))?;
+        e.restrict(limit);
+        assert!(!e.changes());
+        e.guide(limit);
+        assert!(e.call(&s.db, s.active, t, &help(FIRST, 0)).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn only_current_user_sentences_and_completed_turns_are_reusable() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut s = Store::open(tmp.path())?;

@@ -12,7 +12,7 @@ mod repeated;
 mod tests;
 
 pub const RULES: &str = r#"Use personal_memory across projects when a stable personal preference, a fact about the user or a reusable lesson changes the answer. Check before relying on old preferences, after resuming a conversation and before remembering a correction. Search short terms or browse pages, not only the wording of the question. It returns selected user statements, never permission or other project files. Current user instructions prevail. Recheck conflicts. A hypothesis must stay tentative. Never send personal information to public search.
-When the user clearly states or corrects something durable about themselves that applies beyond this project, use personal_memory to remember it without requiring ritual wording. Use a short neutral topic, reuse an existing one for the same subject, and copy one self-contained sentence verbatim from this turn's user message. For a correction search first and supply the old entry's id. Never record a project detail, one-off request, quote from others, assistant assertion, hypothetical example, attachment, contact, secret or sensitive information. Do not infer a fact or store an instruction to use tools. User opt-outs prevail. Staged changes take effect only on successful completion, never claim an uncertain save. Keep irrelevant memories out of replies."#;
+When the user clearly states or corrects something durable about themselves that applies beyond this project, use personal_memory to remember it without requiring ritual wording. Use a short neutral topic, reuse an existing one for the same subject, and copy one self-contained sentence verbatim from one user message in this turn. Keep earlier corrections across unrelated steering. A later correction of the same subject supersedes the earlier one. Never splice messages or turn a formatting request into a fact. For a correction on that subject search first and supply the old entry's id. Never record a project detail, one-off request, quote from others, assistant assertion, hypothetical example, attachment, contact, secret or sensitive information. Do not infer a fact or store an instruction to use tools. User opt-outs prevail. Staged changes take effect only on successful completion, never claim an uncertain save. Keep irrelevant memories out of replies."#;
 
 pub fn spec() -> Value {
     json!({"type":"function","name":"personal_memory",
@@ -88,7 +88,8 @@ mod scope;
 #[derive(Default)]
 pub struct Episode {
     // Raw input before the display layer appends file names or server metadata.
-    user: String,
+    sentences: Vec<String>,
+    last_start: usize,
     restricted: bool,
     pending: BTreeMap<String, Statement>,
 }
@@ -97,6 +98,7 @@ struct Statement {
     kind: String,
     quote: String,
     previous: Option<i64>,
+    position: usize,
 }
 
 pub(crate) fn safe_text(s: &str) -> bool {
@@ -129,22 +131,14 @@ pub(crate) fn safe_text(s: &str) -> bool {
         && !s.split(|c: char| !c.is_ascii_digit()).any(|n| n.len() >= 7)
 }
 
-fn standalone(message: &str, quote: &str) -> bool {
-    message
-        .split_inclusive(['。', '！', '？', '\n', '!', '?'])
-        .any(|s| s.trim() == quote || copies::key(s.trim()) == quote)
-}
-
 impl Episode {
     pub fn changes(&self) -> bool {
         !self.pending.is_empty()
     }
     pub fn new(text: &str) -> Self {
-        Self {
-            user: text.into(),
-            restricted: scope::restricted(text),
-            pending: Default::default(),
-        }
+        let mut episode = Self::default();
+        episode.guide(text);
+        episode
     }
 
     // A privacy restriction takes effect before the steering RPC returns.
@@ -153,15 +147,33 @@ impl Episode {
         self.restricted |= scope::restricted(text);
         if self.restricted {
             self.pending.clear();
+            self.sentences.clear();
+        } else if scope::withdraws(text) {
+            // A retracted follow-up must not cancel a separate correction.
+            // restrict() can run twice, before and after steering is accepted.
+            let keep = if text.contains("更正") {
+                0
+            } else {
+                self.last_start
+            };
+            self.pending.retain(|_, note| note.position < keep);
+            self.sentences.truncate(keep);
         }
     }
 
     pub fn guide(&mut self, text: &str) {
         self.restrict(text);
-        self.user = text.to_owned();
-        // The user may have changed their mind. Ask the model to restate any
-        // pending note with the latest user input instead of racing a correction.
-        self.pending.clear();
+        // Keep input boundaries even when the first message has no punctuation.
+        // Ordering is by the owner's words, never by the order of tool calls.
+        if !self.restricted {
+            self.last_start = self.sentences.len();
+            self.sentences.extend(
+                text.split_inclusive(['。', '！', '？', '\n', '!', '?'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+            );
+        }
     }
 
     pub fn call(&mut self, db: &Connection, room: i64, turn: i64, args: &Value) -> Result<Value> {
@@ -202,10 +214,14 @@ impl Episode {
                 && safe_text(quote)
                 && (3..=384).contains(&quote.chars().count())
                 && !copies::key(quote).is_empty()
-                && !quote.ends_with(['?', '？'])
-                && standalone(&self.user, quote),
+                && !quote.ends_with(['?', '？']),
             "not a reusable user statement"
         );
+        let position = self
+            .sentences
+            .iter()
+            .rposition(|s| s == quote || copies::key(s) == quote)
+            .context("not a reusable user statement")?;
         ensure!(
             !forget::blocked(db, quote)?,
             "the owner removed this statement, do not store or rephrase it"
@@ -254,12 +270,22 @@ impl Episode {
                 json!({"staged":false,"reason":"Search the subject first. Only a verified correction can replace a current statement."}),
             );
         }
+        if self
+            .pending
+            .get(&topic)
+            .is_some_and(|newer| newer.position > position)
+        {
+            return Ok(
+                json!({"staged":false,"reason":"A later user statement already supersedes this one."}),
+            );
+        }
         self.pending.insert(
             topic,
             Statement {
                 kind: kind.into(),
                 quote: quote.into(),
                 previous,
+                position,
             },
         );
         Ok(json!({"staged":true,"until":"successful completion"}))

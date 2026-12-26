@@ -290,6 +290,22 @@ fn evaluate(
         "preference" if e.source != turn && (e.room == room || uses(db, turn, e.source)?) => {
             Ok(Some("revised"))
         }
+        "correction" if e.source != turn => {
+            let topic = db
+                .prepare_cached(
+                    "SELECT c.topic FROM current_corrections c JOIN change_steps w ON w.turn=?1
+                 WHERE c.event=?2 AND NOT w.isolated AND c.project=w.project
+                 AND (c.project>0 OR c.room=w.room)
+                 AND w.room NOT IN (SELECT room FROM local_context)",
+                )?
+                .query_row([turn, e.id], |r| r.get::<_, String>(0))
+                .optional()?;
+            // A topic can request review of an existing dependency, never
+            // consent to a new action. Do not block on shared filler words.
+            Ok(topic
+                .filter(|label| label.chars().count() >= 2 && task.to_lowercase().contains(label))
+                .map(|_| "revised"))
+        }
         "flag" if e.reference == turn => Ok(Some("question")),
         "message" | "queued" if e.source != turn => {
             let message: Option<String> = if e.kind == "queued" {

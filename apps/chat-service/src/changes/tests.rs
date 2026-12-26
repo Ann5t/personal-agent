@@ -128,6 +128,65 @@ fn restart_preserves_read_only_materials_when_a_paused_experiment_resumes() -> R
 }
 
 #[test]
+fn daily_an_active_step_gets_only_the_scoped_correction() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = Store::open(tmp.path())?;
+    s.db.execute("INSERT INTO devices VALUES('desk','desktop',0,0)", [])?;
+    s.device = "desk".into();
+    s.project_select(-1, "加工")?;
+    let save = |s: &mut Store, label: &str, quote: &str, replaces: i64| -> Result<i64> {
+        let full = format!("{quote}顺带解释这次的私人图纸。");
+        let (room, id) = question(s, label, &full)?;
+        let mut e = crate::personal::Episode::new(&full);
+        if replaces > 0 {
+            e.call(
+                &s.db,
+                room,
+                id,
+                &json!({"action":"search","query":"打印机","cursor":0}),
+            )?;
+        }
+        e.call(&s.db,room,id,&json!({"action":"remember","kind":"fact","topic":"打印机","quote":quote,"replaces":replaces}))?;
+        let tx = s.db.unchecked_transaction()?;
+        s.finish(id, "旧答还引用了旧条件", "complete")?;
+        e.commit(&tx, id)?;
+        tx.commit()?;
+        Ok(id)
+    };
+    save(&mut s, "start", "我的打印机能用。", 0)?;
+    let (_, other) = question(&mut s, "other", "整理风景相册")?;
+    let (room, active) = question(&mut s, "task", "打印机制作支架的步骤")?;
+    let update = "我的打印机坏了。";
+    let correction = save(&mut s, "new", update, 1)?;
+    let changed = read(&s, room, active)?;
+    let items = changed["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{changed}");
+    assert_eq!(items[0]["turn"], correction);
+    assert_eq!(items[0]["excerpt"], update);
+    assert_eq!(changed["blocked"], true);
+    assert!(check(&s.db, other, false)?);
+    let visible = command(&s.db, room, s.project, &json!({"action":"show","id":room}));
+    assert_eq!(visible["entry"]["excerpt"], update);
+    assert_eq!(visible["entry"]["can_dismiss"], true);
+    let result = command(
+        &s.db,
+        room,
+        s.project,
+        &json!({"action":"dismiss","id":room,"stamp":visible["status"]["stamp"],"change":visible["entry"]["event"],"turn":active}),
+    );
+    assert_eq!(result["ok"], true);
+    assert!(check(&s.db, active, false)?);
+    assert!(!s.db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM prior_reads WHERE source=?)",
+        [correction],
+        |row| row.get::<_, bool>(0)
+    )?);
+    save(&mut s, "again", "我的打印机修好了。", 2)?;
+    assert!(!allowed(&s.db, active, false)?);
+    Ok(())
+}
+
+#[test]
 fn new_turn_reads_by_effect_order_and_acknowledgement_cannot_approve_a_step() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut s = Store::open(tmp.path())?;

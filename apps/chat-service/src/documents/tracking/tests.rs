@@ -488,6 +488,253 @@ fn a_course_file_can_narrow_an_assignment_but_not_survive_its_own_withdrawal() -
     Ok(())
 }
 
+fn dated() -> Result<(tempfile::TempDir, Store)> {
+    let request = "等我上传几何光学第三讲录音，帮我准备三班明天考试资料";
+    let (tmp, s, t) = setup(request)?;
+    call(
+        &s.db,
+        1,
+        t,
+        &json!({"action":"wait","doc":1,"quote":request,"needs":[["几何光学","第三讲"]]}),
+    )?;
+    call(
+        &s.db,
+        1,
+        t,
+        &json!({"action":"use","doc":1,"quote":request,"needs":[["几何光学","三班"]],"day":"明天"}),
+    )?;
+    s.finish(t, "初稿", "complete")?;
+    Ok((tmp, s))
+}
+
+#[test]
+fn daily_rescheduling_updates_use_and_wait_after_restart() -> Result<()> {
+    let (tmp, mut s) = dated()?;
+    let later = "几何光学三班老师正式通知，考试延期到后天。";
+    notify(&mut s, later)?;
+    schedule::expire(&s.db)?;
+    drop(s);
+    let mut s = Store::open(tmp.path())?;
+    for (day, delta) in [("后天", 2), ("明天", 1)] {
+        if delta == 1 {
+            notify(&mut s, "几何光学三班老师正式通知，考试提前到明天。")?;
+        }
+        schedule::expire(&s.db)?;
+        let until = dates::end(&s.db, day, &json!({"day":day}))?.0;
+        assert_eq!(
+            s.db.query_row(
+                "SELECT count(*) FROM document_tasks WHERE deadline=? AND state='open'",
+                [until],
+                |r| r.get::<_, i64>(0)
+            )?,
+            2,
+            "{day}"
+        );
+    }
+    Ok(())
+}
+
+fn bound(s: &Store, expected: &str) -> Result<()> {
+    let until = dates::end(&s.db, expected, &json!({"day":expected}))?.0;
+    let count = s.db.query_row(
+        "SELECT count(*) FROM document_tasks WHERE deadline=? AND state IN ('open','running')",
+        [until],
+        |r| r.get::<_, i64>(0),
+    )?;
+    assert_eq!(count, 2, "{expected}");
+    Ok(())
+}
+
+#[test]
+fn daily_a_short_followup_waits_for_a_definite_date_and_the_recording() -> Result<()> {
+    // The tool calls below stand in for the model. Only what the service
+    // does with the later turns and the recording is under test here.
+    let request = "几何光学明天开卷考试，帮我弄份能带进去的吧。录音晚点发。";
+    let (_tmp, mut s, t) = setup(request)?;
+    call(
+        &s.db,
+        1,
+        t,
+        &json!({"action":"wait","doc":1,"quote":request,"needs":[["几何光学"]]}),
+    )?;
+    call(
+        &s.db,
+        1,
+        t,
+        &json!({"action":"use","doc":1,"quote":request,"needs":[["几何光学"]],"day":"明天"}),
+    )?;
+    s.finish(t, "还缺录音", "complete")?;
+    for line in [
+        "能带两张吗？",
+        "好像要改到后天考？",
+        "老师说延期了。",
+        "激光原理改到后天考了。",
+    ] {
+        say(&mut s, line)?;
+        bound(&s, "明天")?;
+        assert!(take(&s.db)?.is_none());
+        assert_version(&s, 1)?;
+    }
+    let changed = say(&mut s, "老师刚说，改到后天考了。")?;
+    bound(&s, "后天")?;
+    let view = describe(&s.db, 1, 1)?;
+    assert!(
+        view["status"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("已按消息 {changed}")),
+        "{view}"
+    );
+    assert!(!view["status"].as_str().unwrap().contains("明天"));
+    assert!(take(&s.db)?.is_none());
+    put(&s, MATCH, true, true)?;
+    let mut current = take(&s.db)?.context("missing recording")?;
+    let input: Value = serde_json::from_str(&current.first(&s.db)?)?;
+    assert!(
+        input["sources"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("薄透镜")
+    );
+    assert_eq!(
+        input["use_until"],
+        s.db.query_row(
+            "SELECT occasion FROM document_tasks WHERE kind='use'",
+            [],
+            |r| r.get::<_, String>(0)
+        )?
+    );
+    current.dispatch(&s.db, input.to_string().len())?;
+    current.settle(&s.db, "complete", &response("薄透镜的焦距为 50 mm。"))?;
+    assert_version(&s, 2)
+}
+
+#[test]
+fn daily_a_late_revision_must_not_replace_the_rescheduled_work() -> Result<()> {
+    let (_tmp, mut s) = dated()?;
+    put(&s, MATCH, true, true)?;
+    let mut late = start(&s)?;
+    notify(&mut s, "几何光学三班老师正式通知，考试延期到后天。")?;
+    assert!(!late.allowed(&s.db)?);
+    let mut current = start(&s)?;
+    late.settle(&s.db, "complete", &response("薄透镜的焦距为 50 mm。"))?;
+    assert!(current.allowed(&s.db)?);
+    assert_version(&s, 1)?;
+    current.settle(&s.db, "complete", &response("薄透镜的焦距为 50 mm。"))?;
+    assert_version(&s, 2)
+}
+
+#[test]
+fn daily_old_notices_late_messages_and_unrelated_classes_are_not_new_dates() -> Result<()> {
+    let (_tmp, mut s) = dated()?;
+    for line in [
+        "几何光学三班旧通知，考试改到后天。",
+        "几何光学三班听说考试改到后天。",
+        "几何光学三班考试延期到后天了吗？",
+        "几何光学三班考试改到后天或下周二。",
+        "几何光学三班考试资料交稿提前到今天。",
+        "激光原理三班考试改到后天。",
+        "几何光学二班考试改到后天。",
+        "几何光学三班考试改到2024-09-21。",
+    ] {
+        notify(&mut s, line)?;
+        bound(&s, "明天")?;
+    }
+    notify(&mut s, "几何光学三班老师正式通知，考试范围改为前三章。")?;
+    s.active = 0;
+    let slow = s.begin("slow", "几何光学三班考试改到明天。")?;
+    let changed = notify(&mut s, "几何光学三班考试推迟至后天。")?;
+    s.finish(slow, "迟到的回复", "complete")?;
+    bound(&s, "后天")?;
+    assert!(take(&s.db)?.is_none());
+    assert!(take(&s.db)?.is_none());
+    s.project_select(-1, "无关课程")?;
+    notify(&mut s, "几何光学三班考试提前至明天。")?;
+    bound(&s, "后天")?;
+    s.db.execute("DELETE FROM turns WHERE seq=?", [changed])?;
+    assert_eq!(describe(&s.db, 1, 1)?["active"], false);
+    schedule::expire(&s.db)?;
+    assert!(
+        describe(&s.db, 1, 1)?["status"]
+            .as_str()
+            .unwrap()
+            .contains("失效")
+    );
+    assert_version(&s, 1)
+}
+
+#[test]
+fn daily_notice_attached_before_the_date_change_cannot_reenter_after_parsing() -> Result<()> {
+    let (_tmp, mut s) = dated()?;
+    let file = put(
+        &s,
+        "几何光学三班老师正式通知，考试范围改为前三章。",
+        false,
+        false,
+    )?;
+    say(&mut s, "这是刚才那份通知。")?;
+    notify(&mut s, "几何光学三班考试推迟到后天。")?;
+    crate::ingest::build(&s.db, file)?;
+    assert!(take(&s.db)?.is_none());
+    assert!(take(&s.db)?.is_none());
+    bound(&s, "后天")?;
+    assert_version(&s, 1)
+}
+
+#[test]
+fn daily_a_date_change_does_not_release_manual_review() -> Result<()> {
+    let (_tmp, mut s) = dated()?;
+    s.db.execute(
+        "UPDATE document_tasks SET state='check',reason='需要核对' WHERE kind='use'",
+        [],
+    )?;
+    notify(&mut s, "几何光学三班考试从今天改到后天。")?;
+    assert_eq!(
+        s.db.query_row(
+            "SELECT count(*) FROM document_tasks WHERE schedule_source IS NOT NULL",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        0
+    );
+    let changed = notify(&mut s, "几何光学三班考试从明天改到后天，15:30结束。")?;
+    let v = describe(&s.db, 1, 1)?;
+    assert!(
+        v["retry"].is_i64() && v["status"].as_str().unwrap().contains("15:30"),
+        "{v}"
+    );
+    assert_eq!(
+        s.db.query_row(
+            "SELECT count(*) FROM document_tasks WHERE schedule_source=?",
+            [changed],
+            |r| r.get::<_, i64>(0)
+        )?,
+        2
+    );
+    assert!(inputs::Task::load(&s.db, v["retry"].as_i64().unwrap())?.is_none());
+    assert!(take(&s.db)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn daily_a_private_or_revoked_notice_cannot_extend_work() -> Result<()> {
+    let (_tmp, mut s) = dated()?;
+    s.active = 0;
+    s.device = "phone".into();
+    let line = "几何光学三班老师通知，考试改到后天。";
+    let id = s.begin("hidden", line)?;
+    s.db.execute("INSERT INTO local_context VALUES(?)", [s.active])?;
+    s.finish(id, "已读", "complete")?;
+    bound(&s, "明天")?;
+    notify(&mut s, line)?;
+    bound(&s, "后天")?;
+    s.db.execute("UPDATE devices SET revoked=1 WHERE id='phone'", [])?;
+    assert!(take(&s.db)?.is_none());
+    schedule::expire(&s.db)?;
+    assert_eq!(describe(&s.db, 1, 1)?["active"], false);
+    assert_version(&s, 1)
+}
+
 #[test]
 fn a_late_upload_cannot_revive_an_expired_exam_in_either_registration_order() -> Result<()> {
     for use_first in [false, true] {

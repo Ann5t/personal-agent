@@ -68,7 +68,7 @@ pub(in crate::documents) fn describe(db: &Connection, doc: i64, version: i64) ->
     let mut lines = vec![];
     let mut active = false;
     let mut retry = None;
-    let mut query=db.prepare_cached("SELECT id,kind,state,reason,needs,occasion,deadline<=unixepoch(),cue FROM document_tasks
+    let mut query=db.prepare_cached("SELECT id,kind,state,reason,needs,occasion,deadline<=unixepoch(),cue,schedule_source, id IN (SELECT id FROM lost_deadlines) FROM document_tasks
       WHERE doc=? AND id IN (SELECT max(id) FROM document_tasks WHERE doc=? GROUP BY kind)
       AND EXISTS(SELECT 1 FROM history_turns WHERE seq=document_tasks.origin AND NOT stale) ORDER BY id DESC")?;
     let mut rows = query.query([doc, doc])?;
@@ -80,7 +80,14 @@ pub(in crate::documents) fn describe(db: &Connection, doc: i64, version: i64) ->
         let until = row.get::<_, String>(5)?;
         let expired = row.get::<_, Option<bool>>(6)?.unwrap_or(false);
         let cue = row.get::<_, String>(7)?;
+        if row.get::<_, bool>(9)? {
+            lines.push("改期消息已失效，已停止跟进。请重新交代使用日期。".to_owned());
+            continue;
+        }
         let ongoing = matches!(state.as_str(), "open" | "running" | "check") && !expired;
+        if ongoing && let Some(seq) = row.get::<_, Option<i64>>(8)? {
+            lines.push(format!("已按消息 {seq} 调整跟进期限，至{until}。"));
+        }
         active |= ongoing;
         if expired && state != "closed" {
             lines.push("已到使用期限，本次跟进结束".into());
@@ -90,7 +97,7 @@ pub(in crate::documents) fn describe(db: &Connection, doc: i64, version: i64) ->
         } else if !ongoing {
             lines.push(reason)
         } else {
-            if tracking {
+            if tracking && row.get::<_, Option<i64>>(8)?.is_none() {
                 let published = db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM document_prints WHERE doc=?)",
                     [doc],

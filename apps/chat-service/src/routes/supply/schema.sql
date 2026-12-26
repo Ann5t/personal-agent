@@ -35,16 +35,14 @@ CREATE TABLE build_notices(room INTEGER PRIMARY KEY);
 
 -- Check all participating rooms again on every read. A projected deadline
 -- or a previous acknowledgement never keeps a withdrawn source alive.
-CREATE VIEW build_inputs AS SELECT h.seq,h.room,h.project,t.prompt,s.device
- FROM history_turns h JOIN turns t ON t.seq=h.seq JOIN turn_senders s ON s.turn=t.seq
- JOIN change_steps e ON e.turn=t.seq AND e.project=h.project AND NOT e.stale AND NOT e.isolated
- WHERE NOT EXISTS(SELECT 1 FROM unavailable_senders u WHERE u.turn=t.seq)
-  AND h.state='complete' AND NOT h.stale AND h.origin=h.project AND NOT h.result AND h.finding IS NOT 1
- AND NOT EXISTS(SELECT 1 FROM local_context WHERE room=h.room)
- AND NOT EXISTS(SELECT 1 FROM project_folders WHERE room=h.room)
- AND NOT EXISTS(SELECT 1 FROM history_events m JOIN history_reviews v ON m.id=v.node
-    WHERE m.turn=h.seq AND m.kind='user' AND (v.split OR v.correction!=0)
-      AND v.id=(SELECT max(id) FROM history_reviews WHERE node=m.id));
+CREATE VIEW build_inputs AS SELECT seq,room,project,prompt,device FROM scoped_user_turns WHERE NOT stale;
+-- Reading the superseded memory makes the assistant's reply stale even in
+-- the correction turn. Only a still-current fact can inform a dependency.
+-- It cannot create a plan, grant consent, or revive a price or attachment.
+CREATE VIEW build_conditions AS
+ SELECT seq,room,project,prompt,0 AS fact FROM build_inputs
+ UNION ALL
+ SELECT seq,room,project,quote,id FROM current_corrections WHERE kind='fact';
 CREATE VIEW build_visible AS SELECT p.*,n.project,n.room,n.turn,n.created,r.folder
  FROM build_steps p JOIN route_notes n ON p.note=n.id JOIN rooms r ON r.id=n.room
  JOIN build_inputs h ON h.seq=n.turn AND h.room=r.id AND h.project=n.project
@@ -53,7 +51,7 @@ CREATE VIEW build_visible AS SELECT p.*,n.project,n.room,n.turn,n.created,r.fold
   AND NOT EXISTS(SELECT 1 FROM change_steps e WHERE e.turn=n.turn AND e.late);
 CREATE TRIGGER build_capture AFTER INSERT ON build_steps BEGIN
  INSERT INTO build_log(note,kind,device) VALUES(NEW.note,NEW.mode,NEW.device);
- INSERT INTO build_mentions SELECT NEW.note,h.seq FROM build_inputs h
+ INSERT OR IGNORE INTO build_mentions SELECT NEW.note,h.seq FROM build_conditions h
  JOIN route_notes n ON n.id=NEW.note AND n.project=h.project
  WHERE instr(lower(h.prompt),NEW.word)>0;
 END;
@@ -100,7 +98,12 @@ END;
 CREATE TRIGGER build_forget_input AFTER INSERT ON stale_personal BEGIN
  DELETE FROM build_offers WHERE origin=NEW.turn;
  UPDATE build_steps SET dirty=1 WHERE source=NEW.turn;
- DELETE FROM build_mentions WHERE turn=NEW.turn;
+ -- Keep the candidate id. The live scope/statement is checked on every read.
+END;
+CREATE TRIGGER build_retire_fact AFTER UPDATE OF retired ON personal
+ WHEN NEW.retired AND NOT OLD.retired AND OLD.kind='fact' BEGIN
+ UPDATE build_steps SET dirty=1 WHERE source IN
+   (SELECT source FROM personal_sources WHERE entry=OLD.id);
 END;
 CREATE TRIGGER build_review_change AFTER INSERT ON history_reviews BEGIN
  UPDATE build_steps SET dirty=1 WHERE note IN (SELECT x.note FROM build_mentions x

@@ -137,16 +137,24 @@ fn prepare(db: &Connection, id: i64) -> Result<Option<Revision>> {
 }
 
 pub(super) fn expire(db: &Connection) -> Result<Vec<i64>> {
-    if !db.prepare_cached("SELECT EXISTS(SELECT 1 FROM document_tasks WHERE state IN ('open','running','check') AND deadline<=unixepoch())")?.query_row([],|r|r.get::<_,bool>(0))?{
+    if !db.prepare_cached("SELECT EXISTS(SELECT 1 FROM date_updates)
+       OR EXISTS(SELECT 1 FROM document_tasks WHERE state IN ('open','running','check') AND deadline<=unixepoch())
+       OR EXISTS(SELECT 1 FROM lost_deadlines)")?.query_row([],|r|r.get::<_,bool>(0))?{
         return Ok(vec![])
     }
-    Ok(db
-        .prepare_cached(
-            "UPDATE document_tasks SET state='closed',reason='已到使用期限，本次跟进结束'
-        WHERE state IN ('open','running','check') AND deadline<=unixepoch() RETURNING doc",
-        )?
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?)
+    let tx = immediate(db)?;
+    let mut changed = Vec::new();
+    for sql in [
+        "UPDATE document_tasks SET state='closed',reason='改期消息已失效，已停止跟进。请重新交代使用日期。',schedule_source=NULL,deadline=NULL,occasion=''
+         WHERE id IN (SELECT id FROM lost_deadlines) RETURNING doc",
+        "UPDATE document_tasks SET state='closed',reason='已到使用期限，本次跟进结束'
+         WHERE state IN ('open','running','check') AND deadline<=unixepoch() RETURNING doc",
+        "DELETE FROM date_updates RETURNING doc",
+    ] {
+        changed.extend(tx.prepare_cached(sql)?.query_map([], |r| r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?);
+    }
+    tx.commit()?;
+    Ok(changed)
 }
 
 impl Session {

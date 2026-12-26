@@ -107,18 +107,21 @@ impl Scope {
         };
         let mut q=db.prepare_cached("SELECT s.event,s.source,s.kind,s.room,s.ref,
           CASE WHEN s.kind='answer' THEN t.reply WHEN s.kind='selection' THEN a.name
+               WHEN s.kind='correction' THEN c.quote
                WHEN s.kind='method_error' THEN (SELECT detail FROM method_impact WHERE id=s.ref)
                WHEN s.kind='supply' THEN coalesce((SELECT '加工条件有变，核对加工清单后再继续。原步骤　'||step FROM build_visible WHERE note=s.ref AND project=s.project),'加工条件待核对')
                WHEN s.kind='preference' THEN coalesce((SELECT body FROM route_preferences WHERE event=s.ref AND project=s.project),'')
                ELSE t.prompt END
           FROM change_stream s
           LEFT JOIN history_turns h ON h.seq=s.source LEFT JOIN turns t ON t.seq=s.source
+          LEFT JOIN current_corrections c ON c.event=s.event AND s.kind='correction'
           LEFT JOIN assets a ON s.kind='selection' AND a.id=s.ref AND a.project=s.project AND a.room IS NULL
           WHERE s.project=?1 AND s.event>?2 AND (?3=0 OR s.event=?3)
            AND s.source!=?4 AND (s.room=?6 OR (?5=0 AND s.room NOT IN (SELECT room FROM local_context)))
            AND ((s.kind='selection' AND a.id IS NOT NULL AND (s.room=0 OR s.room=?6)
            AND a.id NOT IN (SELECT value FROM json_each(?7))) OR
-             (h.project=s.project AND h.origin=s.project AND NOT h.stale
+             (c.event IS NOT NULL AND ?5=0 AND (s.project>0 OR s.room=?6))
+             OR (s.kind!='correction' AND h.project=s.project AND h.origin=s.project AND NOT h.stale
               AND (h.state='complete' OR (s.kind IN ('message','flag') AND h.state='running'))
               AND (s.kind NOT IN ('flag','queued') OR s.kind='flag' AND s.ref=?4)))
           ORDER BY s.event LIMIT 9")?;
@@ -156,7 +159,12 @@ impl Scope {
             }
             let mut item = json!({"event":last,"kind":row.get::<_,String>(2)?,"turn":source,
                   "same_chat":row.get::<_,i64>(3)?==self.room,"excerpt":excerpt,"partial":partial});
-            if source != 0 {
+            if item["kind"] == "correction" {
+                db.execute(
+                    "INSERT OR IGNORE INTO personal_reads(turn,entry) VALUES(?,?)",
+                    [self.turn, row.get::<_, i64>(4)?],
+                )?;
+            } else if source != 0 {
                 reference(db, self.turn, source)?;
                 annotate_at(db, self.turn, source, self.local, true, &mut item)?;
             } else {

@@ -315,6 +315,9 @@ impl Store {
                 )? == 1,
             "stale completion"
         );
+        if status == "complete" {
+            crate::documents::tracking::reschedule(&self.db, id)?;
+        }
         Ok(())
     }
     pub fn manage(&mut self, op: &str, id: i64, arg: &str) -> Result<()> {
