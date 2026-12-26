@@ -2,6 +2,8 @@
 //! Desktop prompts use inherited pipes. Credentials and tickets never go on
 //! the command line or through an installed file association.
 mod access;
+#[cfg(windows)]
+mod active;
 use access::Access;
 pub(crate) use access::configured;
 mod auth;
@@ -256,7 +258,19 @@ fn initial(home: &Home, ui: &mut Ui, share: bool) -> Result<Option<Config>> {
 
 fn entry(home: &Home, ui: &mut Ui, role: &str) -> Result<()> {
     let _lock = home.lock()?;
+    #[cfg(windows)]
+    ensure!(
+        home.base == Home::open()?.base,
+        "主工作区已切换，请重新打开管理菜单。"
+    );
     let existing = home.read()?;
+    #[cfg(windows)]
+    if role == "restore" {
+        if existing.is_none() && initial(home, ui, false)?.is_none() {
+            return Ok(());
+        }
+        return manage::restore(home, ui);
+    }
     if role == "menu" && existing.is_some() {
         if !ui.graphical && home.bundle != home.base.join("bin") {
             manage::shortcut(home)?;
@@ -401,10 +415,11 @@ pub fn run() -> Result<()> {
     if role == "managed" {
         return manage::managed(&Home::open()?);
     }
-    let graphical = matches!(
-        role.as_str(),
-        "desktop" | "settings" | "signin" | "activate" | "share"
-    );
+    let graphical = (cfg!(windows) && role == "restore")
+        || matches!(
+            role.as_str(),
+            "desktop" | "settings" | "signin" | "activate" | "share"
+        );
     ensure!(
         graphical
             || matches!(

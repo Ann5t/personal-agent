@@ -17,6 +17,9 @@ use std::{
     time::Duration,
 };
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+#[cfg(windows)]
+#[path = "../../chat-service/src/setup/active.rs"]
+mod active;
 fn bundled() -> Option<PathBuf> {
     let app = env::current_exe().ok()?;
     if let Some(bin) = companion(&app.parent()?.join("host")) {
@@ -52,7 +55,7 @@ fn companion(dir: &Path) -> Option<PathBuf> {
         .then_some(binary)
 }
 fn directory() -> Option<PathBuf> {
-    env::var_os("PA_SERVER_HOME")
+    let root = env::var_os("PA_SERVER_HOME")
         .map(PathBuf::from)
         .or_else(|| {
             #[cfg(windows)]
@@ -60,7 +63,10 @@ fn directory() -> Option<PathBuf> {
             #[cfg(not(windows))]
             let dir = PathBuf::from(env::var_os("HOME")?).join(".local/share/personal-agent");
             Some(dir.join(VERSION))
-        })
+        })?;
+    #[cfg(windows)]
+    let root = active::selected(&root).ok()?;
+    Some(root)
 }
 pub fn refresh(ui: &Chat, profile: Option<&Value>) {
     let setup = ui.global::<HostSetup>();
@@ -202,7 +208,7 @@ fn wizard(
     ensure!(
         matches!(
             role,
-            "desktop" | "settings" | "activate" | "share" | "signin"
+            "desktop" | "settings" | "activate" | "share" | "signin" | "restore"
         ),
         "未知的本机操作"
     );
@@ -242,6 +248,23 @@ fn wizard(
             };
             let v: Value = serde_json::from_str(&line)?;
             let kind = v["kind"].as_str().context("缺少操作")?;
+            #[cfg(windows)]
+            if kind == "folder" {
+                let selected = rfd::FileDialog::new()
+                    .set_title(v["title"].as_str().unwrap_or("选择文件夹"))
+                    .pick_folder();
+                let path = match selected.as_deref() {
+                    Some(p) => p.to_str().context("请选择其他文件夹。")?,
+                    None => "",
+                };
+                ensure!(
+                    !path.contains(['\r', '\n']) && path.len() < 4096,
+                    "请检查文件夹路径。"
+                );
+                writeln!(input, "{path}")?;
+                input.flush()?;
+                continue;
+            }
             let done = matches!(kind, "done" | "error");
             let wait = matches!(kind, "choose" | "input");
             login = kind == "login";
@@ -282,10 +305,12 @@ fn wizard(
     let _ = child.wait();
     outcome
 }
+
 pub fn install(ui: &Chat, profile: Option<&Value>) {
     let setup = ui.global::<HostSetup>();
     let Some(program) = bundled() else { return };
     setup.set_available(true);
+    setup.set_restore_available(cfg!(windows));
     refresh(ui, profile);
     if let Some(record) = profile
         && setup.get_local()
@@ -327,3 +352,6 @@ pub fn install(ui: &Chat, profile: Option<&Value>) {
         });
     });
 }
+
+#[cfg(all(test, windows))]
+mod backup_tests;

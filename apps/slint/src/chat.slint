@@ -1967,6 +1967,7 @@ export component Chat inherits Window {
         }
         Tool {wide:true;primary:true;enabled:!root.connecting;label:root.connecting?"正在连接…":HostSetup.configured?"打开本机工作区":"在这台电脑开始";go=>{root.pair-error="";HostSetup.start("desktop");}}
         Tool {wide:true;forward:true;enabled:!root.connecting;label:"连接已有主服务";go=>{root.pair-error="";HostSetup.remote=true;}}
+        if HostSetup.restore-available && !HostSetup.configured:Tool {wide:true;muted:true;enabled:!root.connecting;label:"从同版备份恢复";go=>{HostSetup.start("restore");}}
         if HostSetup.configured && root.pane-height>320px:Tool {wide:true;muted:true;label:"管理本机主服务";go=>{HostSetup.start("settings");}}
     }
     if root.choosing-method && !root.local-start:VerticalLayout {

@@ -1,5 +1,11 @@
 use super::*;
 use network::Network;
+#[cfg(windows)]
+mod backup;
+#[cfg(windows)]
+pub(super) fn restore(home: &Home, ui: &mut Ui) -> Result<()> {
+    backup::menu(home, ui).map(drop)
+}
 
 fn apply(home: &Home, ui: &mut Ui, previous: Config, mut c: Config) -> Result<bool> {
     let live = home.probe()?.is_some();
@@ -284,6 +290,8 @@ pub fn menu(home: &Home, ui: &mut Ui) -> Result<()> {
         if cfg!(unix) && !ui.graphical {
             opts.push("更多管理选项");
         }
+        #[cfg(windows)]
+        opts.push("备份与恢复");
         let selected = ui.choose(
             "主服务管理",
             &format!("{info}\n{} · {VERSION}", c.network.label()),
@@ -296,6 +304,11 @@ pub fn menu(home: &Home, ui: &mut Ui) -> Result<()> {
             4 => network(home, ui),
             5 => repair(home, ui),
             6 if cfg!(unix) && !ui.graphical => terminal(home, ui),
+            #[cfg(windows)]
+            6 => match backup::menu(home, ui) {
+                Ok(true) => return Ok(()),
+                other => other.map(drop),
+            },
             _ => return Ok(()),
         };
         if let Err(e) = r {

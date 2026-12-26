@@ -309,6 +309,10 @@ export component ServerChoice inherits Rectangle {
                 Text {text:"恢复备份后，请用新邀请连接。原连接的草稿留在本机，不会带到新服务端。";
                     font-size:14px;color:Ink.text;wrap:word-wrap;}
                 Tool {label:"用新邀请连接";wide:true;primary:true;enabled:!root.working;go=>{root.select(0);}}
+                if HostSetup.restore-available && HostSetup.configured && !HostSetup.local:Tool {
+                    label:"打开本机工作区";wide:true;enabled:!root.working;
+                    go=>{root.select(0);HostSetup.start("desktop");}
+                }
                 if root.problem!="":Text {text:root.problem;wrap:word-wrap;color:Ink.warning;font-size:14px;}
                 if root.saved.length>0:Text {height:34px;vertical-alignment:bottom;text:"已保存的连接";color:Ink.dim;font-size:13px;font-weight:600;}
                 for server[i] in root.saved:Tool {

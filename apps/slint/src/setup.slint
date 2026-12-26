@@ -6,6 +6,7 @@ import {Tool} from "chrome.slint";
 // another computer never starts this process or prepares a local model.
 export global HostSetup {
     in-out property<bool> available;
+    in-out property<bool> restore-available;
     in-out property<bool> configured;
     in-out property<bool> remote;
     in-out property<bool> local;

@@ -10,7 +10,7 @@ pub struct Home {
     pub cache: PathBuf,
     pub bundle: PathBuf,
 }
-fn user_base() -> Result<PathBuf> {
+pub(super) fn user_base() -> Result<PathBuf> {
     if let Some(base) = env::var_os("PA_SERVER_HOME") {
         return Ok(base.into());
     }
@@ -45,7 +45,7 @@ pub fn private(dir: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn atomic(path: &Path, value: &[u8]) -> Result<()> {
+pub(super) fn atomic(path: &Path, value: &[u8]) -> Result<()> {
     ensure!(!path.is_symlink(), "设置文件位置已经被占用。");
     let mut file = tempfile::NamedTempFile::new_in(path.parent().context("无效目录")?)?;
     file.write_all(value)?;
@@ -74,6 +74,8 @@ impl Home {
             .to_str()
             .context("路径无效。")?;
         let cache = base.with_file_name(format!(".{leaf}-support-{VERSION}"));
+        #[cfg(windows)]
+        let base = active::selected(&base)?;
         let bundle = env::current_exe()?
             .parent()
             .context("缺少安装目录。")?
@@ -297,6 +299,15 @@ impl Home {
             Err(e) => match e.downcast_ref::<io::Error>().map(io::Error::kind) {
                 Some(io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => Ok(None),
                 Some(io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
+                    // On Windows the port in owner.addr can time out even
+                    // after a clean stop. Only a free, same-version store
+                    // lock distinguishes that case from an unresponsive owner.
+                    #[cfg(windows)]
+                    if fs::File::open(dir.join(format!("chat-{VERSION}.lock")))
+                        .is_ok_and(|guard| guard.try_lock().is_ok())
+                    {
+                        return Ok(None);
+                    }
                     Err(e.context("主服务暂未响应，无法确认运行状态。请稍后重新检查。"))
                 }
                 _ => Err(e.context("无法确认主服务状态。请检查本版服务目录和连接后重试。")),
