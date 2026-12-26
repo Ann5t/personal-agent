@@ -70,6 +70,7 @@ fn report(review: &Value) -> Result<String> {
             "document_withdrawals" => "文稿撤回",
             "document_citations" => "文稿引用",
             "prior_reads" => "以往阅读",
+            "cited_requests" => "引用原话的可见范围",
             "document_tasks" => "文稿跟进与改期",
             "request_files" => "考试改期消息与跟进任务的关联",
             "current_corrections" => "有效更正原话",

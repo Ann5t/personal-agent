@@ -53,6 +53,51 @@ class Portable(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.path)) as db:
             db.executescript(sql)
 
+    def seed_live_reference(self):
+        self.seed("""
+            INSERT INTO rooms(id,remote,title,project) VALUES(9,'walk','步行',7);
+            INSERT INTO devices VALUES('phone','android',0,0),('desk','desktop',0,0);
+            INSERT INTO turns(seq,room,prompt,reply,state) VALUES
+                (1,8,'再核对一下末班车。','','running'),(2,9,'还要走多远？','','running');
+            INSERT INTO turn_senders VALUES(1,'phone'),(2,'desk');
+            INSERT INTO prior_reads VALUES(2,1);
+            UPDATE turns SET prompt=prompt||char(10)||'引导 · 新增的接送地点' WHERE seq=1;
+            UPDATE turns SET state='complete',reply='稍后才写的答复';
+        """)
+        pa.backup(self.base, self.snap)
+        pa.restore(self.snap, self.target)
+
+    def test_live_excerpt_hidden_after_source_revocation_with_same_length(self):
+        self.seed_live_reference()
+        self.seed("UPDATE devices SET revoked=1 WHERE id='phone'")
+        for base, visible in ((self.base, 0), (self.target, 1)):
+            with pa.database(base / "data" / pa.DB) as db:
+                self.assertEqual(db.execute("SELECT * FROM prior_reads").fetchall(), [(2, 1)])
+                self.assertEqual(db.execute("SELECT * FROM cited_requests").fetchall(), [(2, 1, 9)])
+                self.assertEqual(db.execute("SELECT count(*) FROM visible_prior_reads").fetchone(), (visible,))
+        change = pa.review_restore(self.base, self.target)["changes"]["cited_requests"]
+        self.assertEqual((change["recovered_ids"], change["current_ids"]), ([2], [2]))
+
+    def test_same_reference_changed_from_live_excerpt_to_longer_or_full_exchange(self):
+        self.seed_live_reference()
+        same = pa.review_restore(self.base, self.target)
+        self.assertFalse(any(v["recovered_only"] or v["current_only"] for v in same["changes"].values()))
+        for sql, current in (
+            ("UPDATE cited_requests SET chars=(SELECT length(prompt) FROM turns WHERE seq=1)", [2]),
+            ("DELETE FROM cited_requests WHERE turn=2 AND source=1", []),
+        ):
+            self.seed(sql)
+            review = pa.review_restore(self.base, self.target)
+            delta = {k: (v["recovered_ids"], v["current_ids"]) for k, v in review["changes"].items()
+                     if v["recovered_only"] or v["current_only"]}
+            self.assertEqual(delta, {"cited_requests": ([2], current)})
+            self.assertNotIn("接送地点", json.dumps(review, ensure_ascii=False))
+        pa.review_restore(self.base, self.target, review["code"])
+        for base, limit in ((self.base, None), (self.target, 9)):
+            with pa.database(base / "data" / pa.DB) as db:
+                self.assertEqual(db.execute("SELECT turn,source,chars FROM visible_prior_reads").fetchall(),
+                                 [(2, 1, limit)])
+
     def seed_followup(self):
         self.seed("""
             INSERT INTO devices VALUES('synthetic-desk','desktop',0,0);

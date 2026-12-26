@@ -298,6 +298,7 @@ _REVIEW = {
     "document_links": "doc turn version reason", "document_prints": "doc version sha pages bytes",
     "printed_copies": "doc version", "document_withdrawals": "doc version asset notice",
     "document_citations": "turn doc version", "prior_reads": "turn source",
+    "cited_requests": "turn source chars",
     "document_tasks": "id doc origin project room kind request needs cue deadline occasion first_file state reason schedule_source",
     "request_files": "turn exam_task",
     # Use the service's effective quote, even when the rest of that reply is stale.
@@ -315,6 +316,10 @@ def review_rows(db, table, legal):
     if db is None:
         return {}
     fields = legal.split()
+    if table == "cited_requests":
+        # Revoking the source can hide a citation without changing its length.
+        fields.append("""EXISTS(SELECT 1 FROM visible_prior_reads v
+            WHERE v.turn=cited_requests.turn AND v.source=cited_requests.source)""")
     found = {}
     sql = f"SELECT {','.join(fields)} FROM {table}"
     if table == "request_files":
