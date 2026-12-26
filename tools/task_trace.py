@@ -15,7 +15,8 @@ CLIENT = {"submit", "accepted", "rejected", "attached_running", "result_visible"
 EXECUTOR = {"executor_offer", "executor_start", "executor_finished", "executor_sent",
             "executor_error", "executor_incomplete"}
 SERVICE = {"send", "queued", "dequeued", "start", "web", "web_done", "reply", "retry",
-           "dispatched", "computed", "compute_unconfirmed", "last_call", "usage_snapshot",
+           "compute", "compute_read", "dispatched", "computed", "compute_unconfirmed",
+           "last_call", "usage_snapshot",
            "task_usage", "task_usage_partial",
            "history_read", "material_read", "rebuilt", "guided", "stopping", "stop_failed",
            *STATES, *REASONS}
@@ -71,6 +72,20 @@ def display(value, unit=""):
     return f"{value:,}{unit}" if value is not None else "未知"
 
 
+def calculation_evidence(items):
+    # A turn can have multiple calls or duplicate tool responses. These events
+    # are observations, not unique runs. Never infer delivery from executor_sent.
+    events = {row["event"] for row in items}
+    if "computed" in events:
+        yield "计算结果已确认（至少一项）。"
+    if "compute_unconfirmed" in events:
+        # This stage also covers a rejected request or an unsuccessful program.
+        yield "计算结果未确认或请求未成功（至少一项）。请先核对原对话的计算记录，避免重复执行。"
+    if not events.intersection({"computed", "compute_unconfirmed"}) and events.intersection(
+            EXECUTOR | {"compute", "compute_read", "dispatched"}):
+        yield "计算结果未知，缺少主服务结果记录。"
+
+
 def report(rows, tag):
     if not TAG.fullmatch(tag):
         raise ValueError("请使用任务经过中的 16 位诊断编号")
@@ -102,7 +117,7 @@ def report(rows, tag):
             end = next((e for e in reversed(events) if e in STATES), None)
             reason = next((REASONS[e] for e in reversed(events) if e in REASONS), "")
             first = next((r["ms"] for r in group if r["event"] == "reply"), None)
-            lines.append(f"  {STATES.get(end, '结束状态未知')} {reason}".rstrip())
+            lines.append(f"  回复{STATES.get(end, '结束状态未知')} {reason}".rstrip())
             lines.append(f"  首次输出 {display(first, ' ms')}  任务耗时 {display(latest(end), ' ms')}")
             # These are observed events only. Earlier rotations may be missing.
             lines.append(f"  记录内搜索 {events.count('web')} 次  重试 {events.count('retry')} 次  "
@@ -122,6 +137,7 @@ def report(rows, tag):
             lines.append(f"  隔离执行用时 {'、'.join(elapsed) if elapsed else '未知'}")
             lines.append(f"  发出结果 {events.count('executor_sent')} 次  "
                          f"执行出错 {events.count('executor_error')} 次  通信未完成 {events.count('executor_incomplete')} 次")
+    lines.extend(calculation_evidence(items))
     return "\n".join(lines)
 
 

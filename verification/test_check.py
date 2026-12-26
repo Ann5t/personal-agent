@@ -71,13 +71,16 @@ saved = "scroll"
                 check.validate(CASES[name], wrong)
 
     def test_skipped_tool_or_model_fails(self):
-        for proofs, retention, case in ((None, 15, None), (31, None, None), (31, 15, "download")):
+        for proofs, retention, dispatch, case in (
+            (None, 15, 9, None), (31, None, 9, None), (31, 15, None, None), (31, 15, 9, "download")
+        ):
             with (patch.object(sys, "argv", ["check.py"]),
                   patch("builtins.print"),
                   patch.object(check.shutil, "which", return_value="java"),
                   patch.object(check, "prepare", return_value="lean"),
                   patch.object(check, "prove", return_value=proofs),
                   patch.object(check, "prove_retention", return_value=retention),
+                  patch.object(check, "prove_dispatch", return_value=dispatch),
                   patch.object(check, "check_model",
                                side_effect=lambda c, *_: None if c.name == case else c.name),
                   self.assertRaises(ValueError)):
@@ -92,6 +95,19 @@ saved = "scroll"
                   patch.object(check, "execute", return_value=report),
                   self.assertRaisesRegex(ValueError, "Lean declarations")):
                 check.prove_retention("lean", Path(directory))
+
+    def test_missing_or_duplicated_dispatch_evidence_fails(self):
+        names = check.DISPATCH_PROOFS + check.DISPATCH_EXAMPLES
+        for missing in ("sealedTurn", "needsReceipt", "noRetry", "withoutReceipt"):
+            report = "".join(f"'Dispatch.{n}' does not depend on any axioms\n"
+                             for n in names if n != missing)
+            with (self.subTest(missing=missing), tempfile.TemporaryDirectory() as directory,
+                  patch.object(check, "execute", return_value=report),
+                  self.assertRaisesRegex(ValueError, "Lean declarations")):
+                check.prove_dispatch("lean", Path(directory))
+        with (patch.object(check, "DISPATCH_PROOFS", ["once"] * 4),
+              self.assertRaisesRegex(ValueError, "manifest")):
+            check.prove_dispatch("lean", None)
 
     def test_wrong_digest_fails_before_execution(self):
         with tempfile.TemporaryDirectory() as directory:

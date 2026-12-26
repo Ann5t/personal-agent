@@ -81,6 +81,44 @@ class DiagnosticTests(unittest.TestCase):
                 report(clean, bad)
             self.assertNotIn(PRIVATE, str(error.exception))
 
+    def test_reply_completion_and_result_confirmation_are_independent(self):
+        self.add(self.service, "dispatched")
+        self.add(self.service, "compute_unconfirmed")
+        self.add(self.service, "complete", ms=810)
+        result = report(logs(self.root, []), TAG)
+        self.assertIn("回复已完成", result)
+        self.assertIn("计算结果未确认", result)
+        self.assertNotIn("计算结果已确认", result)
+        self.assertNotIn("缺少主服务结果记录", result)
+        # Another step may succeed in the same turn. Neither observation erases the other.
+        self.add(self.service, "computed")
+        mixed = report(logs(self.root, []), TAG)
+        self.assertIn("计算结果已确认", mixed)
+        self.assertIn("计算结果未确认", mixed)
+
+    def test_sent_by_executor_or_missing_logs_cannot_confirm_a_result(self):
+        self.add(self.worker, "executor_sent")
+        for event in (None, "dispatched", "complete", "compute_read"):
+            if event:
+                self.add(self.service, event)
+            result = report(logs(self.root, [self.worker]), TAG)
+            self.assertIn("计算结果未知", result)
+            self.assertIn("缺少主服务结果记录", result)
+            self.assertNotIn("计算结果未确认", result)
+            self.assertNotIn("计算结果已确认", result)
+
+    def test_result_can_succeed_even_when_reply_fails(self):
+        self.add(self.service, "computed")
+        self.add(self.service, "failed")
+        result = report(logs(self.root, []), TAG)
+        self.assertIn("计算结果已确认", result)
+        self.assertIn("回复未完成", result)
+        self.assertNotIn("计算结果未确认", result)
+
+    def test_plain_chat_does_not_imply_a_computation(self):
+        self.add(self.service, "complete")
+        self.assertNotIn("计算结果", report(logs(self.root, []), TAG))
+
     def test_client_confirmation_does_not_prove_completion(self):
         self.add(self.client, "accepted", ms=0)
         self.add(self.worker, "executor_incomplete")
