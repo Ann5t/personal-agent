@@ -383,6 +383,9 @@ export component Chat inherits Window {
  in-out property <string> receipt-note;
  callback confirm-review();
  in property <bool> ready;
+ in property <string> download-message;
+ in property <bool> download-running;
+ callback download-action();
  in property <bool> writable;
  in property <bool> more;
  in property <bool> busy;
@@ -1900,6 +1903,18 @@ export component Chat inherits Window {
               Text {text:root.result-body;font-size:Ink.size * 1px;color:Ink.text;wrap:word-wrap;}
            }
        }
+    }
+ }
+ if root.download-message!="" && !root.pairing && !root.disabled-device:Rectangle {
+    x:(parent.width - self.width)/2;y:root.under-top + 6px;
+    width:min(parent.width - 12px,430px);height:max(54px,progress-text.preferred-height + 12px);
+    background:Ink.paper;border-radius:10px;border-width:1px;border-color:Ink.accent;
+    TouchArea {}
+    HorizontalLayout {
+       padding:6px;padding-left:12px;spacing:6px;
+       progress-text:=Text {text:root.download-message;vertical-alignment:center;horizontal-stretch:1;
+                            font-size:14px;color:Ink.text;wrap:word-wrap;}
+       Tool {label:root.download-running ? "取消" : "关闭";go=>{root.download-action();}}
     }
  }
  if root.opening-reply && (root.connected || root.status=="") && !root.pairing && !root.disabled-device:Rectangle {

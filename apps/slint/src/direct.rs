@@ -1107,6 +1107,8 @@ mod pair_roundtrip {
                 assert_eq!(alternate["token"], input["token"]);
                 assert_eq!(alternate["pin"], input["pin"]);
                 drop(connected);
+                #[cfg(not(pa_mobile))]
+                crate::download::tests::loopback(&mut input).await?;
                 assert!(connect_pair(&mut replay).await.is_err());
                 assert!(connect_pair(&mut qr).await.is_err());
                 let denial = authenticate(issued["value"].as_str().unwrap())

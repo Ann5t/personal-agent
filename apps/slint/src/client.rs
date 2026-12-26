@@ -16,6 +16,7 @@ mod compute;
 #[path = "../../diagnostics.rs"]
 mod diagnostics;
 mod documents;
+mod download;
 mod files;
 mod follow;
 mod lab;
@@ -556,6 +557,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     files::preview(&ui,&json!({"position":"内容已变化","text":"此前的资料或提醒已更新或移除。请返回查看最新内容。"}));
                     preview=None;
                 }
+                if download::event(&ui, &transfer, &v) { continue; }
                 match event {
                     Some("workroom")=>workroom::receive(&ui,&v,&window_state),
                     Some("lab"|"lab_changed")=>lab::receive(&ui,&v,&lab_state),
@@ -779,7 +781,6 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         // may be applied to the next one, even for an identical room id.
                         drops.clear();
                         sending.borrow_mut().take();
-                        transfer.borrow_mut().take();
                         upload_interrupted = false;
                         transfer_failed = false;
                         preview = None;
@@ -850,14 +851,13 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         margin::offline(&ui);
                         workroom::reset(&ui,&window_state);
                         lab::offline(&ui,&lab_state);
-                        documents::offline(&ui);
+                        if !download::printing(&transfer) { documents::offline(&ui); }
                         archive::offline(&ui);
                         ui.set_connected(false);
                         ui.set_ready(true);
                         ui.set_stoppable(false);
                         drops.clear();
                         upload_interrupted |= sending.borrow_mut().take().is_some();
-                        transfer.borrow_mut().take();
                         transfer_failed = false;
                         ui.set_status(
                             "离线 · 正在重连，草稿保存在本机，未确认的操作不会自动重发".into(),
@@ -873,12 +873,6 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         }
                     }
                     Some("notice") => {
-                        if v["op"] == "document_save"
-                            && let Some(d) = transfer.borrow_mut().take_if(|d| d.print_request != 0)
-                        {
-                            transfer_failed = false;
-                            documents::downloaded(&ui, d.print_request, platform::Publication::Failed);
-                        }
                         let a=ui.global::<ArchiveDesk>();
                         if a.get_opened() && (a.get_waiting() || !a.get_transfer().is_empty()){
                             a.set_transfer("".into());a.set_ticket("".into());
@@ -909,16 +903,6 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         compute::describe(&ui);
                         ui.set_draft_unsaved(false);
                     }
-                    Some("part") => {
-                        if transfer
-                            .borrow_mut()
-                            .as_mut()
-                            .and_then(|d| d.chunk(v["data"].as_str()?))
-                            .is_none()
-                        {
-                            transfer_failed = true;
-                        }
-                    }
                     Some("upload_failed") => transfer_failed = true,
                     Some("duplicate") => ui.set_duplicate(format!("已存在 · {}",v["text"].as_str().unwrap_or_default()).into()),
                     Some("version_result") => ui.set_duplicate(v["text"].as_str().unwrap_or_default().into()),
@@ -926,12 +910,6 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                         let a=ui.global::<ArchiveDesk>();
                         if a.get_opened() && !a.get_transfer().is_empty(){a.set_transfer("".into());}
                         sending.borrow_mut().take();
-                        if let Some(d) = transfer.borrow_mut().take() {
-                            let request = d.print_request;
-                            let outcome = if transfer_failed { platform::Publication::Failed } else { d.complete() };
-                            transfer_failed = outcome == platform::Publication::Failed;
-                            documents::downloaded(&ui, request, outcome);
-                        }
                         ui.set_status(
                             if transfer_failed {
                                 "文件传输不完整，请重试。"
@@ -1455,6 +1433,7 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                     _ => {}
                 }
             }
+            download::tick(&ui, &transfer);
             if dirty
                 && last_draw.elapsed() >= Duration::from_millis(180)
                 && let Some((seq, start)) = live

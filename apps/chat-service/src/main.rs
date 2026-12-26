@@ -993,8 +993,7 @@ impl Session {
             return self.history_for(true, None, resume);
         }
         ensure!(!self.db.device.is_empty(), "attach first");
-        // The wire format has a single untagged destination per view. Never
-        // interleave a second stream or an upload terminal with that file.
+        // One transfer per view, including the final download verification.
         if self.views[&client].download.is_some()
             && matches!(
                 op,
@@ -1070,6 +1069,7 @@ impl Session {
                 }
             }
             "document_save" | "download" | "archive_save" => self.start_download(v)?,
+            "cancel_download" | "download_verified" => self.finish_download(v)?,
             "routes" => {
                 let active = self.db.active;
                 let mut result = routes::command(
