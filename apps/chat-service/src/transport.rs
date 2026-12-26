@@ -7,6 +7,16 @@ use std::{
 };
 use uuid::Uuid;
 
+// A timeout on an old local port is different from a slow handshake or reply.
+#[derive(Debug)]
+pub(super) struct ConnectingOwner;
+
+impl std::fmt::Display for ConnectingOwner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("未能连接本机主服务。")
+    }
+}
+
 pub(super) fn dial(dir: &Path) -> Result<TcpStream> {
     let value = fs::read_to_string(dir.join("owner.addr"))?;
     let mut endpoint = value.split(' ');
@@ -20,7 +30,8 @@ pub(super) fn dial(dir: &Path) -> Result<TcpStream> {
     let mut stream = TcpStream::connect_timeout(
         &std::net::SocketAddr::from(([127, 0, 0, 1], port.parse::<u16>()?)),
         Duration::from_millis(450),
-    )?;
+    )
+    .context(ConnectingOwner)?;
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     stream.write_all(secret.as_bytes())?;
     let mut ack = [0];

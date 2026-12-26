@@ -292,6 +292,17 @@ impl Home {
         fs::File::open(self.data().join(format!("chat-{VERSION}.lock")))
             .is_ok_and(|guard| guard.try_lock().is_ok())
     }
+    fn endpoint_closed(error: &anyhow::Error) -> bool {
+        match error.downcast_ref::<io::Error>().map(io::Error::kind) {
+            Some(io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => true,
+            // Windows may time out connecting to the old port after a clean stop.
+            #[cfg(windows)]
+            Some(io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
+                error.is::<crate::transport::ConnectingOwner>()
+            }
+            _ => false,
+        }
+    }
     // A missing endpoint or a closed listener is distinct from an owner that
     // accepted the probe but hasn't replied. Never start a second owner on timeout.
     pub fn probe(&self) -> Result<Option<Value>> {
@@ -301,16 +312,16 @@ impl Home {
         }
         match crate::transport::inspect(&dir) {
             Ok(state) => Ok(Some(state)),
+            Err(e) if Self::endpoint_closed(&e) => {
+                #[cfg(windows)]
+                ensure!(
+                    self.store_idle(),
+                    "主服务尚未释放数据目录，请稍后重新检查。"
+                );
+                Ok(None)
+            }
             Err(e) => match e.downcast_ref::<io::Error>().map(io::Error::kind) {
-                Some(io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => Ok(None),
                 Some(io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
-                    // On Windows the port in owner.addr can time out even
-                    // after a clean stop. Only a free, same-version store
-                    // lock distinguishes that case from an unresponsive owner.
-                    #[cfg(windows)]
-                    if self.store_idle() {
-                        return Ok(None);
-                    }
                     Err(e.context("主服务暂未响应，无法确认运行状态。请稍后重新检查。"))
                 }
                 _ => Err(e.context("无法确认主服务状态。请检查本版服务目录和连接后重试。")),
@@ -383,13 +394,14 @@ impl Home {
                 );
             }
         }
-        for _ in 0..50 {
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until {
             #[cfg(windows)]
             if !self.store_idle() {
                 thread::sleep(Duration::from_millis(100));
                 continue;
             }
-            if crate::transport::dial(&self.data()).is_err() {
+            if crate::transport::dial(&self.data()).is_err_and(|e| Self::endpoint_closed(&e)) {
                 thread::sleep(Duration::from_millis(200));
                 return Ok(());
             }

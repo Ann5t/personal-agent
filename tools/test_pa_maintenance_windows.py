@@ -110,6 +110,21 @@ class WindowsHost(unittest.TestCase):
         (self.base / "codex/auth.json").write_bytes(b"synthetic-account")
         return db
 
+    def test_stalled_handshake_and_busy_store_never_offer_start(self):
+        db = self.seed()
+        config = (self.base / "host.json").read_bytes()
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            # TCP accepts the connection, but the owner hasn't acknowledged it.
+            (db.parent / "owner.addr").write_text(
+                f"{listener.getsockname()[1]} {pa.VERSION} {'b' * 32}", encoding="ascii")
+            self.assertIn("暂未响应", self.wizard(0))
+        with pa.stopped(self.base):
+            self.assertIn("尚未释放数据目录", self.wizard(0))
+        self.assertIn("已暂停", self.wizard(0))
+        self.assertEqual((self.base / "host.json").read_bytes(), config)
+
     def test_export_review_cancel_restart_switch_and_pause(self):
         db = self.seed()
         before = pa.snapshot_digest(db)
