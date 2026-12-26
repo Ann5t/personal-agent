@@ -508,6 +508,8 @@ export component Chat inherits Window {
  private property<string> location;
  private property<bool> watched;
  in property<string> version;
+ in property<string> private-manuscript;
+ in property<string> private-title;
  public function changed-scope(){
     root.route-page={};root.origin-page={};
     if PageClip.opened {PageClip.clear();}
@@ -1686,7 +1688,7 @@ export component Chat inherits Window {
       go=>{root.options=false;target-dialog.edit(root.active,root.project,root.title-text,-2,"",false);}}
     Tool {wide:true;icon:@image-url("icons/archive.svg");label:root.writable?"归档":"恢复";enabled:root.idle;go=>{if !root.writable{root.bucket=0;}root.options=false;root.manage("move",root.active,root.writable?"archive":"inbox");}}
     Tool {wide:true;danger:true;icon:@image-url("icons/trash.svg");label:root.current-folder=="trash"?"彻底删除…":"移到回收站";enabled:root.idle;
-      go=>{root.options=false;if root.current-folder=="trash" {target-dialog.erase(root.active,root.title-text,root.version);}else{root.manage("move",root.active,"trash");}}}
+      go=>{root.options=false;if root.current-folder=="trash" {target-dialog.erase(root.active,root.title-text,root.version,root.private-manuscript,root.private-title);}else{root.manage("move",root.active,"trash");}}}
    }
   }
  }

@@ -892,6 +892,15 @@ impl Session {
                 Some("project_change") if problem.to_string() == "finding draft" => {
                     "项目提醒里还有待发附件。请先恢复项目并处理附件。"
                 }
+                Some("project_change" | "purge")
+                    if problem.is::<documents::retention::Notice>() =>
+                {
+                    self.emit(
+                        id,
+                        json!({"event":"notice","text":problem.to_string(),"op":v.get("op")}),
+                    );
+                    return Ok(());
+                }
                 Some("project_change") => "项目状态已变化，请重新核对。",
                 Some("relocate" | "purge") if problem.to_string() == "room busy" => {
                     "还有附件或任务正在处理，请在结束后再操作。"
@@ -1232,8 +1241,21 @@ impl Session {
             "relocate" | "purge" => {
                 ensure!(id > 0 && !self.reserved(id), "room busy");
                 if op == "purge" {
-                    self.db.purge(id, arg.parse()?)?;
+                    let affected = documents::retention::affected(&self.db.db, id)?;
+                    if let Some((last, saved)) = arg.split_once(':') {
+                        let (doc, version) = saved.split_once(':').context("private copy")?;
+                        self.db.purge_selection(
+                            id,
+                            last.parse()?,
+                            Some((doc.parse()?, version.parse()?)),
+                        )?;
+                    } else {
+                        self.db.purge(id, arg.parse()?)?;
+                    }
                     self.clear_deleted_uploads()?;
+                    for doc in affected {
+                        self.document_changed(doc, None)?;
+                    }
                 } else {
                     let (from, target) = arg.split_once(':').context("invalid destination")?;
                     self.db.relocate(id, from.parse()?, target)?;
@@ -1318,6 +1340,9 @@ impl Session {
                     self.db.manage(op, id, arg)?;
                     if op == "move" {
                         self.memory_changed(id, 0)?;
+                        for doc in documents::retention::affected(&self.db.db, id)? {
+                            self.document_changed(doc, None)?;
+                        }
                         for view in self.views.values_mut().filter(|v| !v.device.is_empty()) {
                             view.deliver(json!({"event":"reorganized","room":id}).to_string());
                         }

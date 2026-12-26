@@ -236,6 +236,14 @@ impl Store {
     // A single explicit confirmation applies to this version of this trashed
     // conversation. Stale dialogs, open rooms and archived conversations are rejected.
     pub fn purge(&mut self, id: i64, last: i64) -> Result<()> {
+        self.purge_selection(id, last, None)
+    }
+    pub fn purge_selection(
+        &mut self,
+        id: i64,
+        last: i64,
+        discard: Option<(i64, i64)>,
+    ) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -255,6 +263,7 @@ impl Store {
                 )?,
             "stale confirmation"
         );
+        crate::documents::retention::room(&tx, id, discard)?;
         withdraw(&tx, self.project, Evidence::Room(id), true)?;
         let conversions = tx
             .prepare("SELECT pdf FROM conversions JOIN assets a ON a.id=pdf WHERE a.room=?")?

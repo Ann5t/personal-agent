@@ -1076,6 +1076,8 @@ fn install_chat(ui: &Chat) -> slint::Timer {
                             if room.id == active {
                                 current_work=room.work.clone();
                                 ui.set_version(r["seq"].to_string().into());
+                                ui.set_private_manuscript(json_text(&r["private_manuscript"]).into());
+                                ui.set_private_title(json_text(&r["private_title"]).into());
                                 ui.set_title_text(room.title.clone())
                             }
                             if selected>0 && selected==room.work.item && ui.get_work_sheet().room==room.id {panel=room.work.clone();}

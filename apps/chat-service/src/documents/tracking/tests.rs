@@ -111,6 +111,78 @@ fn binding_and_parsing_can_arrive_in_either_order_and_a_draft_is_never_a_signal(
 }
 
 #[test]
+fn individual_file_withdrawal_still_applies_after_deleting_the_assignment() -> Result<()> {
+    for remove_project in [false, true] {
+        let (_tmp, mut s) = seed()?;
+        let project = s.project;
+        let file = put(&s, MATCH, true, true)?;
+        start(&s)?.settle(&s.db, "complete", &response("薄透镜的焦距"))?;
+        assert_version(&s, 2)?;
+        s.manage("move", 1, "trash")?;
+        s.navigate(1)?;
+        s.purge(1, 1)?;
+        let room: i64 = s.db.query_row(
+            "SELECT room FROM turns WHERE seq=(SELECT source FROM documents WHERE id=1)",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(access(&s.db, room, 1, true)?.version, 2);
+        assert_eq!(describe(&s.db, 1, 2)?["sources"], json!([]));
+        if remove_project {
+            s.change_project(project, "trash", 1)?;
+            s.change_project(project, "purge", 2)?;
+            assert_eq!(access(&s.db, room, 1, true)?.version, 2);
+        } else {
+            s.project_select(project, "")?;
+            s.discard(file)?;
+            assert_eq!(access(&s.db, room, 1, true)?.version, 1);
+            assert!(parts(&s.db, 1, 1)?.iter().all(|p| p.body != "f = 50 mm"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn deleting_project_material_keeps_only_work_already_delivered() -> Result<()> {
+    for delivered in [true, false] {
+        let (tmp, mut s) = seed()?;
+        let project = s.project;
+        let asset = put(&s, MATCH, true, true)?;
+        let mut job = start(&s)?;
+        let answer = response("薄透镜的焦距");
+        if delivered {
+            job.settle(&s.db, "complete", &answer)?;
+            assert_eq!(describe(&s.db, 1, 2)?["sources"][0]["asset"], asset);
+        }
+        s.change_project(project, "trash", 1)?;
+        s.change_project(project, "purge", 2)?;
+        if !delivered {
+            assert!(!job.allowed(&s.db)?);
+            job.settle(&s.db, "complete", &answer)?;
+        }
+        drop(s);
+        let s = Store::open(tmp.path())?;
+        let page = command(&s.db, 1, "desk", &json!({"action":"read","doc":1,"room":1}))?;
+        assert_eq!(page["current"], if delivered { 2 } else { 1 });
+        assert_eq!(page.to_string().contains("f = 50 mm"), delivered);
+        assert!(!page.to_string().contains("薄透镜的焦距"));
+        assert_eq!(page["follow"]["sources"], json!([]));
+        assert_eq!(
+            s.db.query_row(
+                "SELECT (SELECT count(*) FROM document_bases)
+            +(SELECT count(*) FROM document_tasks)+(SELECT count(*) FROM document_runs)
+            +(SELECT count(*) FROM assets WHERE id=?)",
+                [asset],
+                |r| r.get::<_, i64>(0)
+            )?,
+            0
+        );
+        assert!(take(&s.db)?.is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn project_ready_after_wrong_course_restarts_without_a_chat_turn() -> Result<()> {
     let (tmp, s) = seed()?;
     put(&s, WRONG, true, true)?;
@@ -608,6 +680,78 @@ fn batch_waits_for_last_file_and_the_named_cue_even_if_ready_first() -> Result<(
     }
     Ok(())
 }
+#[test]
+fn retiring_an_assignment_does_not_override_revocation_of_a_live_notice() -> Result<()> {
+    let (_tmp, mut s) = watching(ASSIGN)?;
+    notify(&mut s, LIMIT)?;
+    start(&s)?.settle(&s.db, "complete", &concise().to_string())?;
+    s.manage("move", 1, "trash")?;
+    s.navigate(1)?;
+    s.purge(1, 1)?;
+    assert_eq!(access(&s.db, 2, 2, true)?.version, 1);
+    assert_eq!(describe(&s.db, 2, 1)?["sources"], json!([]));
+    s.db.execute("UPDATE devices SET revoked=1 WHERE id='phone'", [])?;
+    assert!(access(&s.db, 2, 2, true).is_err());
+    assert_eq!(
+        s.db.query_row("SELECT count(*) FROM document_withdrawals", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn deleting_a_notice_keeps_its_committed_edition_but_cancels_inflight_work() -> Result<()> {
+    for issued in [false, true] {
+        let (_tmp, mut s) = watching(ASSIGN)?;
+        let t = notify(&mut s, LIMIT)?;
+        let mut job = start(&s)?;
+        let answer = concise().to_string();
+        if issued {
+            job.settle(&s.db, "complete", &answer)?;
+        }
+        s.manage("move", 2, "trash")?;
+        if issued {
+            let page = command(&s.db, 1, "desk", &json!({"action":"read","room":1,"doc":2}))?;
+            assert_eq!(page["follow"]["sources"], json!([]));
+            assert_eq!(page["version"], 1);
+        }
+        s.navigate(2)?;
+        s.purge(2, t)?;
+        if !issued {
+            assert!(!job.allowed(&s.db)?);
+            job.settle(&s.db, "complete", &answer)?;
+        }
+        assert_eq!(
+            s.db.query_row("SELECT count(*) FROM document_bases", [], |r| r
+                .get::<_, i64>(0))?,
+            0
+        );
+        assert_eq!(
+            s.db.query_row("SELECT count(*) FROM document_runs", [], |r| r
+                .get::<_, i64>(0))?,
+            0
+        );
+        assert_eq!(
+            s.db.query_row("SELECT count(*) FROM documents WHERE id=2", [], |r| r
+                .get::<_, i64>(0))?,
+            i64::from(issued)
+        );
+        if issued {
+            let page = command(&s.db, 1, "desk", &json!({"action":"read","room":1,"doc":2}))?;
+            assert_eq!(page["follow"]["sources"], json!([]));
+            assert_eq!(page["print"]["pages"], 2);
+            assert!(
+                page["detail"]["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("已删除")
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_late_answer_never_overrides_a_stop_takeover_revocation_or_missing_source() -> Result<()> {
     for action in ["先暂停", "我接手了", "撤权", "删除", "换版", "不属实"] {

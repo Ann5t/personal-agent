@@ -51,7 +51,8 @@ export component ProjectActions inherits Rectangle {
                 }
                 if root.confirm:Text {text:root.item.title;wrap:word-wrap;color:Ink.text;font-size:15px;}
                 Text {
-                    text:root.confirm ? "将移除项目资料、项目草稿附件和项目提醒，无法恢复。"+(root.item.chat-count>0 ? "其中的 "+root.item.chat-count+" 个对话和随对话发送的附件会保留。":"")
+                    text:root.confirm ? "项目资料、项目草稿附件和项目提醒将永久删除，相关跟进会停止。"+
+                        (root.item.chat-count>0 ? "\n"+root.item.chat-count+" 个对话及其附件和旁问会保留。协作文稿、版本和打印记录仍可从原来的对话打开，只读入口不能改稿。":"")
                         : root.item.chat-count+" 个对话 · "+root.item.file-count+" 份项目资料"+(root.active && root.item.followed?"\n归档或移入回收站后，后台跟进将暂停。":"");
                     wrap:word-wrap;color:root.confirm ? Ink.text : Ink.dim;font-size:14px;
                 }

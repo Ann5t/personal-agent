@@ -158,8 +158,9 @@ pub(super) fn publish(
         id = if at > 0 { at } else { turn }
     );
     db.execute(
-        "INSERT INTO documents(source,project,goal) VALUES(?,?,?)",
-        params![t.origin, t.project, goal],
+        "INSERT INTO documents(source,project,goal,scope)
+         SELECT ?,?,?,scope FROM documents WHERE id=?",
+        params![t.origin, t.project, goal, t.doc],
     )?;
     let child = db.last_insert_rowid();
     let a = Access {

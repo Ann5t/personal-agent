@@ -119,7 +119,12 @@ impl Store {
         .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    fn change_project(&mut self, id: i64, target: &str, revision: i64) -> Result<Vec<i64>> {
+    pub(crate) fn change_project(
+        &mut self,
+        id: i64,
+        target: &str,
+        revision: i64,
+    ) -> Result<Vec<i64>> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -193,6 +198,7 @@ fn restore_folders(tx: &Connection, id: i64) -> Result<()> {
 fn purge(tx: &Connection, id: i64) -> Result<Vec<i64>> {
     // Keep independent conversations, even those originally created here.
     // Detach references to shared material and invalidate remote context.
+    crate::documents::retention::project(tx, id)?;
     restore_folders(tx, id)?;
     tx.execute(
         "DELETE FROM prior_reads WHERE turn IN

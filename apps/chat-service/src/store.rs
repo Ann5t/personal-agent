@@ -381,8 +381,14 @@ impl Store {
              EXISTS(SELECT 1 FROM source_news n WHERE n.room=rooms.id AND n.retired=1),
              (SELECT d.project FROM discoveries d WHERE d.room=rooms.id),
              (SELECT v.value FROM finding_feedback v WHERE v.room=rooms.id),
-             (SELECT v.revision FROM finding_feedback v WHERE v.room=rooms.id)
-             FROM rooms
+             (SELECT v.revision FROM finding_feedback v WHERE v.room=rooms.id),
+             saved.stamp,saved.caption
+             FROM rooms LEFT JOIN (
+                SELECT t.room AS entry,d.id||':'||d.version AS stamp,
+                  (SELECT e.body FROM document_edits e WHERE e.doc=d.id AND e.part=1
+                   ORDER BY e.version DESC LIMIT 1) AS caption
+                FROM documents d JOIN turns t ON t.seq=d.source WHERE d.scope='private'
+             ) saved ON rooms.folder='trash' AND saved.entry=rooms.id
              ORDER BY (SELECT position FROM nav_order WHERE item=rooms.id),last_seq DESC,id DESC"
         )?;
         Ok(stmt.query_map([], |r| Ok(json!({
@@ -393,7 +399,9 @@ impl Store {
             "opened":r.get::<_,bool>(7)?, "origin":r.get::<_,Option<String>>(8)?,
             "date":r.get::<_,Option<String>>(9)?, "initial":r.get::<_,Option<i64>>(10)?,
             "discovery_project":r.get::<_,Option<i64>>(12)?, "feedback":r.get::<_,Option<String>>(13)?,
-            "feedback_revision":r.get::<_,Option<i64>>(14)?
+            "feedback_revision":r.get::<_,Option<i64>>(14)?,
+            "private_manuscript":r.get::<_,Option<String>>(15)?,
+            "private_title":r.get::<_,Option<String>>(16)?
         })))?.collect::<rusqlite::Result<_>>()?)
     }
 
