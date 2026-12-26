@@ -7,9 +7,10 @@ CREATE VIEW unavailable_senders AS SELECT s.turn FROM turn_senders s
  WHERE s.device='withdrawn' OR (s.device!='' AND NOT EXISTS (
    SELECT 1 FROM devices d WHERE d.id=s.device AND NOT d.revoked));
 CREATE TABLE document_ready(signal INTEGER PRIMARY KEY AUTOINCREMENT,asset INTEGER UNIQUE NOT NULL);
-CREATE TABLE request_files(turn INTEGER PRIMARY KEY,through INTEGER NOT NULL);
+-- A short date may refer to one task in this room. Zero means ambiguous.
+CREATE TABLE request_files(turn INTEGER PRIMARY KEY,through INTEGER NOT NULL,exam_task INTEGER);
 CREATE TRIGGER tag_material_time AFTER INSERT ON turn_senders BEGIN
- INSERT OR IGNORE INTO request_files VALUES (NEW.turn,coalesce((SELECT seq FROM sqlite_sequence WHERE name='document_ready'),0));
+ INSERT OR IGNORE INTO request_files(turn,through) VALUES (NEW.turn,coalesce((SELECT seq FROM sqlite_sequence WHERE name='document_ready'),0));
 END;
 CREATE TABLE document_tasks(
  id INTEGER PRIMARY KEY AUTOINCREMENT,doc INTEGER NOT NULL,origin INTEGER NOT NULL,device TEXT NOT NULL,
@@ -17,6 +18,7 @@ CREATE TABLE document_tasks(
  request TEXT NOT NULL,needs TEXT NOT NULL,cue TEXT NOT NULL,deadline INTEGER,occasion TEXT NOT NULL,
  created INTEGER NOT NULL DEFAULT(unixepoch()),first_file INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'open',reason TEXT NOT NULL DEFAULT '',
  dirty INTEGER NOT NULL DEFAULT 1, round INTEGER NOT NULL DEFAULT 0, accepted INTEGER,
+ schedule_source INTEGER,
  UNIQUE(origin,doc,kind));
 CREATE UNIQUE INDEX one_document_task ON document_tasks(doc,kind) WHERE state IN ('open','running','check');
 CREATE INDEX document_wake ON document_tasks(dirty,id) WHERE state='open';
@@ -41,17 +43,35 @@ CREATE TABLE document_withdrawals(
  PRIMARY KEY(doc,version,asset,notice)) WITHOUT ROWID;
 CREATE INDEX withdrawal_file ON document_withdrawals(asset);
 CREATE INDEX withdrawal_notice ON document_withdrawals(notice);
-CREATE VIEW runnable_documents AS
+-- An owner-supplied date updates only a live assignment. It confers no
+-- authority to read the rest of the source conversation.
+CREATE INDEX changed_deadline ON document_tasks(schedule_source) WHERE schedule_source IS NOT NULL;
+CREATE VIEW schedule_messages AS
+ SELECT m.* FROM exam_messages m JOIN change_steps e ON e.turn=m.seq AND e.project=m.project
+ WHERE NOT e.isolated AND NOT e.late AND NOT e.stale;
+CREATE VIEW lost_deadlines AS
+ SELECT w.id FROM document_tasks w WHERE w.schedule_source IS NOT NULL
+ AND w.state IN ('running','open','check') AND NOT EXISTS (
+   SELECT 1 FROM schedule_messages m WHERE m.seq=w.schedule_source AND m.project=w.project
+   AND (w.project>0 OR w.room=m.room));
+CREATE TABLE date_updates(doc INTEGER PRIMARY KEY);
+CREATE TRIGGER notify_deadline AFTER UPDATE OF schedule_source ON document_tasks
+ WHEN NEW.schedule_source IS NOT OLD.schedule_source BEGIN
+ INSERT OR IGNORE INTO date_updates VALUES(NEW.doc);
+END;
+CREATE VIEW eligible_document_tasks AS
  SELECT w.* FROM document_tasks w JOIN accessible_documents d ON d.doc=w.doc AND d.entry=w.room
  JOIN devices device ON device.id=w.device AND NOT device.revoked
  JOIN turns t ON t.seq=w.origin AND t.room=w.room AND t.state='complete'
  JOIN rooms a ON a.id=d.entry AND a.folder='inbox'
  JOIN rooms b ON b.id=d.room AND b.folder='inbox'
- WHERE w.state IN ('open','running') AND (w.deadline IS NULL OR w.deadline>unixepoch())
+ WHERE w.state IN ('open','running','check') AND (w.deadline IS NULL OR w.deadline>unixepoch())
  AND d.project=w.project AND NOT d.hidden
+ AND (w.schedule_source IS NULL OR w.id NOT IN (SELECT id FROM lost_deadlines))
  AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=w.origin)
  AND NOT EXISTS(SELECT 1 FROM local_context WHERE room IN (a.id,b.id))
  AND NOT EXISTS(SELECT 1 FROM change_holds h WHERE h.turn=w.origin AND h.level='hold');
+CREATE VIEW runnable_documents AS SELECT * FROM eligible_document_tasks WHERE state!='check';
 -- Signals cost no model call. A new material can wake an existing assignment
 -- but never creates one. No draft picks or unsent passages are signals.
 CREATE TRIGGER wake_material AFTER UPDATE OF turn,kind ON assets
@@ -99,6 +119,7 @@ END;
 CREATE TRIGGER forget_document_tasks AFTER DELETE ON documents BEGIN
  DELETE FROM document_tasks WHERE doc=OLD.id;
  DELETE FROM printed_copies WHERE doc=OLD.id;
+ DELETE FROM date_updates WHERE doc=OLD.id;
 END;
 CREATE TRIGGER forget_task_runs AFTER DELETE ON document_tasks BEGIN
  DELETE FROM document_runs WHERE task=OLD.id;

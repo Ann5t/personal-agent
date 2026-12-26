@@ -110,13 +110,33 @@ pub(super) fn publish(tx: &Connection, room: i64, item: i64, body: &str) -> Resu
         [item, room],
         |r| Ok((r.get(0)?,r.get(1)?)),
     )?;
+    // The reviewer sees plain conversation text, not the result cards. Read
+    // only this turn's receipts here, in the transaction publishing the check.
+    // Neither filenames nor file data are added to the model input.
+    let (generated, available): (i64, i64) = tx.query_row(
+        "SELECT count(*),count(a.id) FROM calculations c
+         JOIN turns t ON t.seq=c.turn JOIN rooms r ON r.id=t.room
+         LEFT JOIN assets a ON a.id=c.asset AND a.turn=t.seq AND a.room=t.room
+           AND a.project=r.project AND a.kind!='loading'
+           AND a.bytes=coalesce((SELECT sum(length(data)) FROM parts WHERE asset=a.id),0)
+         WHERE c.turn=? AND t.room=? AND c.state='complete' AND c.asset IS NOT NULL",
+        [source, room],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let files = if generated > 0 {
+        format!(
+            "本轮计算生成 {generated} 个文件，核对时 {available} 个可下载。未检查文件内容和本机保存情况。\n\n"
+        )
+    } else {
+        String::new()
+    };
     let seq: i64 = tx.query_row(
         "INSERT INTO turns(seq,room,prompt,reply,state)
         VALUES((SELECT high+1 FROM chat_ids WHERE kind='turn'),?,'',?,'complete') RETURNING seq",
         params![
             room,
             format!(
-                "这一次核对 · {}\n\n{body}",
+                "这一次核对 · {}\n\n{files}{body}",
                 question.split_whitespace().collect::<Vec<_>>().join(" ")
             )
         ],

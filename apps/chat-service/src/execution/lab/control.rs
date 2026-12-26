@@ -269,6 +269,7 @@ fn list(db: &Connection, project: i64, v: &Value) -> Result<Value> {
     while let Some(r) = rows.next()? {
         let plan: Value = serde_json::from_str(r.get_ref(1)?.as_str()?)?;
         items.push(json!({"id":r.get::<_,i64>(0)?,"title":plan["title"],"state":r.get::<_,String>(2)?,
+            "target":plan["target"],"direction":plan["direction"],
             "instrument":plan["bench"]["label"],"rounds":plan["rounds"],"metric":plan["metric"],"completed":r.get::<_,i64>(3)?,
             "best":r.get::<_,Option<f64>>(4)?,"background":r.get::<_,bool>(5)?,"reason":r.get::<_,String>(6)?}));
     }
@@ -479,6 +480,27 @@ pub(crate) fn command(db: &Connection, project: i64, paired: bool, v: &Value) ->
     }
 }
 
+// Repeated measurements need not be an optimization. A failed attempt
+// followed by a retry must not contribute another value to the range.
+fn observations(db: &Connection, exp: i64, metric: &str, done: i64) -> Result<String> {
+    let (count, low, high): (i64, Option<f64>, Option<f64>) = db.query_row(
+        "SELECT count(score),min(score),max(score) FROM trials WHERE experiment=? AND state='ok'",
+        [exp],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let Some((low, high)) = low.zip(high).filter(|_| count == done) else {
+        return Ok("各轮记录不完整，请打开实验核对。".into());
+    };
+    let show = crate::measurement::summary;
+    Ok(if low == high {
+        format!("{metric}为 {}。", show(low))
+    } else if show(low) == show(high) {
+        format!("{metric}均为 {}，各轮的细微差异请看原始记录。", show(low))
+    } else {
+        format!("{metric}在 {} 到 {} 之间。", show(low), show(high))
+    })
+}
+
 pub(super) fn completed(
     db: &Connection,
     project: i64,
@@ -544,6 +566,16 @@ pub(super) fn completed(
             _ => "仿真已结束，结果不能替代实物验证",
         };
         format!("「{title}」{note}。在「{scope}」的侧栏打开「实验」，可查看设备和输出。")
+    } else if plan["target"].is_null() {
+        let values = observations(db, exp, metric, done)?;
+        let end = match outcome {
+            "flat" => "连续多轮没有刷新记录，已按计划停止。",
+            "ended" => "程序提前结束。",
+            _ => "",
+        };
+        format!(
+            "实验「{title}」完成了 {done} 轮。{end}{values}\n\n在「{scope}」的侧栏打开「实验」，可查看每轮结果和程序。"
+        )
     } else {
         format!(
             "实验「{title}」{reason}。共完成 {done} 轮，{metric}的最佳值为 {best}，出现在第 {step} 轮。{conclusion}\n\n在「{scope}」的侧栏打开「实验」，可查看程序、每轮记录和产物。"

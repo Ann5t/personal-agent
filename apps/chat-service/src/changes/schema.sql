@@ -32,6 +32,36 @@ CREATE TABLE change_alerts(
 CREATE INDEX changes_affected ON change_alerts(event,turn);
 CREATE VIEW change_holds AS SELECT a.turn,a.event,a.level,a.noted FROM change_alerts a
  WHERE a.dismissed=0 AND a.level IN ('hold','revised','input','question','uncertain');
+CREATE VIEW scoped_user_turns AS SELECT h.seq,h.room,h.project,t.prompt,s.device,
+ (h.stale OR e.stale) AS stale,e.late
+ FROM history_turns h JOIN turns t ON t.seq=h.seq JOIN turn_senders s ON s.turn=t.seq
+ JOIN change_steps e ON e.turn=t.seq AND e.project=h.project AND NOT e.isolated
+ WHERE NOT EXISTS(SELECT 1 FROM unavailable_senders u WHERE u.turn=t.seq)
+  AND h.state='complete' AND h.origin=h.project AND NOT h.result AND h.finding IS NOT 1
+ AND NOT EXISTS(SELECT 1 FROM local_context WHERE room=h.room)
+ AND NOT EXISTS(SELECT 1 FROM project_folders WHERE room=h.room)
+ AND NOT EXISTS(SELECT 1 FROM history_events m JOIN history_reviews v ON m.id=v.node
+    WHERE m.turn=h.seq AND m.kind='user' AND (v.split OR v.correction!=0)
+      AND v.id=(SELECT max(id) FROM history_reviews WHERE node=m.id));
+-- A correction is effective on commit, potentially after the task already
+-- checked the initial message. Its exact owner sentence is independently
+-- revocable. The answer and all other text in that turn remain unavailable.
+CREATE TRIGGER changes_corrected AFTER INSERT ON personal_sources
+ WHEN EXISTS(SELECT 1 FROM personal_reads r JOIN personal p ON p.id=r.entry
+    JOIN personal n ON n.id=NEW.entry AND n.topic=p.topic AND n.id>p.id
+    WHERE r.turn=NEW.source AND p.retired AND n.kind!='hypothesis') BEGIN
+ INSERT INTO change_stream(project,room,source,kind,ref)
+ SELECT project,room,seq,'correction',NEW.entry FROM scoped_user_turns
+ WHERE seq=NEW.source AND stale AND NOT late;
+END;
+CREATE TRIGGER changes_retired AFTER UPDATE OF retired ON personal WHEN NEW.retired BEGIN
+ DELETE FROM change_stream WHERE kind='correction' AND ref=NEW.id;
+END;
+CREATE VIEW current_corrections AS
+ SELECT c.event,h.seq,h.room,h.project,a.quote,a.id,a.topic,a.kind
+ FROM change_stream c JOIN scoped_user_turns h ON h.seq=c.source AND h.project=c.project
+ JOIN available_statements a ON a.source=h.seq AND a.id=c.ref
+ WHERE c.kind='correction' AND NOT h.late AND instr(h.prompt,a.quote)>0;
 CREATE TABLE change_stamps(room INTEGER PRIMARY KEY, token TEXT NOT NULL);
 CREATE TRIGGER changes_attention AFTER INSERT ON change_alerts WHEN NEW.level!='uncertain' BEGIN
  INSERT INTO change_stamps SELECT room,hex(randomblob(16)) FROM change_steps WHERE turn=NEW.turn

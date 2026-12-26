@@ -125,6 +125,7 @@ pub extern "C" fn pa_input(kind: i32, x: f32, y: f32) -> i32 {
             super::system_theme(x != 0.);
             0
         }
+        11 => surface::keyboard_at(-1., -1.),
         _ => -1,
     })
     .unwrap_or(-1)

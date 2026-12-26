@@ -1,0 +1,187 @@
+import { Ink } from "transcript.slint";
+
+export struct AddressEdit {
+    value: string,
+    parts: [string],
+    literal: bool,
+    advance: bool,
+    error: string,
+}
+
+export global AddressParser {
+    pure callback parse(string, bool) -> AddressEdit;
+    pure callback shorter(string) -> string;
+}
+
+component Digits inherits Rectangle {
+    min-width:0px;horizontal-stretch:1;
+    in property <bool> writable;
+    in property <string> label;
+    in property <string> hint;
+    in property <bool> port;
+    in-out property <string> value;
+    out property <bool> active: field.has-focus;
+    private property <bool> invalid: root.value!="" && AddressParser.parse(root.value, root.port).error!="";
+    callback paste(AddressEdit);
+    callback next();
+    callback previous();
+    callback changed-value(string);
+    border-width: self.active ? 2px : 1px;
+    border-color: root.invalid ? Ink.warning : self.active ? Ink.accent : Ink.rule;
+    border-radius: 9px;
+    public function edit() {
+        field.focus();
+        field.select-all();
+    }
+    public function erase() {
+        root.value=AddressParser.shorter(root.value);
+        field.focus();
+        field.set-selection-offsets(5,5);
+        root.changed-value("");
+    }
+    if root.value=="" && !root.active:Text {
+        text:root.hint; horizontal-alignment:center; vertical-alignment:center;
+        color:Ink.dim; font-size:14px;
+    }
+    field:=TextInput {
+        x:0px;y:0px;width:parent.width;height:parent.height;
+        enabled:root.writable;single-line:true;
+        text:root.value;
+        color:Ink.text;font-size:15px;
+        horizontal-alignment:center;vertical-alignment:center;
+        accessible-label:root.label;
+        key-pressed(e)=>{
+            if e.text==Key.Backspace && self.text=="" {root.previous();return accept;}
+            if e.text=="." || e.text=="。" || e.text=="．" || e.text==":" || e.text=="：" || e.text==" " {
+                if self.text!="" {root.next();}
+                return accept;
+            }
+            // Desktop shortcuts paste via TextInput. Mobile hosts instead
+            // deliver the entire paste as a single key event. In both cases
+            // inspect a whole address before an old digit can join its prefix.
+            if (e.modifiers.control && (e.text=="v" || e.text=="V"))
+                    || (e.modifiers.shift && e.text==Key.Insert) {
+                self.select-all();
+                return reject;
+            }
+            if !e.modifiers.control && !e.modifiers.alt {
+                let edit=AddressParser.parse(e.text,root.port);
+                if edit.parts.length==5 || edit.literal {
+                    root.changed-value("");
+                    root.paste(edit);
+                    return accept;
+                }
+            }
+            return reject;
+        }
+        accepted=>{if self.text!="" {root.next();}}
+        edited=>{
+            let result=AddressParser.parse(self.text,root.port);
+            root.changed-value(result.error);
+            if result.literal || result.parts.length==5 {
+                self.text=root.value;
+                root.paste(result);
+            } else if result.error!="" {
+                root.value=result.value;
+                self.text=result.value;
+                self.select-all();
+            } else {
+                root.value=result.value;
+                if self.text!=root.value {self.text=root.value;}
+                if result.advance {root.next();}
+            }
+        }
+    }
+    changed value=>{if field.text!=root.value {field.text=root.value;}}
+}
+
+export component EndpointField inherits Rectangle {
+    in property <bool> writable;
+    in-out property <bool> literal;
+    out property <bool> active:root.literal ? host.has-focus :
+        one.active || two.active || three.active || four.active || port.active;
+    private property <bool> empty:one.value=="" && two.value=="" && three.value=="" && four.value=="" && port.value=="";
+    out property <string> address:root.literal ? host.text : root.empty ? "" :
+        one.value+"."+two.value+"."+three.value+"."+four.value+":"+port.value;
+    callback completed();
+    callback modified(string);
+    public function clear() {
+        root.literal=false;host.text="";
+        one.value="";two.value="";three.value="";four.value="";port.value="";
+    }
+    public function begin() {
+        if root.literal {host.focus();} else {one.edit();}
+    }
+    public function last() {
+        if root.literal {host.focus();} else {port.edit();}
+    }
+    public function switch-mode() {
+        root.literal=!root.literal;
+        root.modified("");
+        root.begin();
+    }
+    function pasted(result:AddressEdit) {
+        if result.literal {
+            root.literal=true;
+            host.text=result.value;
+            host.focus();
+        } else {
+            root.literal=false;
+            one.value=result.parts[0];two.value=result.parts[1];
+            three.value=result.parts[2];four.value=result.parts[3];port.value=result.parts[4];
+            port.edit();
+        }
+        if result.advance {root.completed();}
+    }
+    Rectangle {
+        visible:root.literal;
+        border-width:1px;border-color:host.has-focus ? Ink.accent : Ink.rule;border-radius:10px;
+        if host.text=="":Text {x:10px;text:"域名或 IPv6 地址和端口";font-size:14px;color:Ink.dim;}
+        host:=TextInput {
+            x:10px;width:parent.width - 20px;height:parent.height;vertical-alignment:center;
+            color:Ink.text;font-size:14px;enabled:root.writable && root.literal;
+            accessible-label:"域名或 IPv6 地址和端口";single-line:true;
+            key-pressed(e)=>{
+                if !e.modifiers.control && !e.modifiers.alt {
+                    let edit=AddressParser.parse(e.text,false);
+                    if edit.advance && (edit.literal || edit.parts.length==5) {
+                        root.modified("");
+                        root.pasted(edit);
+                        return accept;
+                    }
+                }
+                return reject;
+            }
+            edited=>{root.modified("");}
+            accepted=>{root.completed();}
+        }
+    }
+    HorizontalLayout {
+        visible:!root.literal;width:parent.width;height:parent.height;
+        one:=Digits {
+            writable:root.writable && !root.literal;label:"IP 地址第 1 段";hint:"IP";
+            next=>{two.edit();}paste(edit)=>{root.pasted(edit);}changed-value(s)=>{root.modified(s);}
+        }
+        Text {width:root.width<270px ? 8px : 12px;text:".";color:Ink.text;font-size:18px;horizontal-alignment:center;vertical-alignment:center;}
+        two:=Digits {
+            writable:root.writable && !root.literal;label:"IP 地址第 2 段";hint:"–";
+            previous=>{one.erase();}next=>{three.edit();}paste(edit)=>{root.pasted(edit);}changed-value(s)=>{root.modified(s);}
+        }
+        Text {width:root.width<270px ? 8px : 12px;text:".";color:Ink.text;font-size:18px;horizontal-alignment:center;vertical-alignment:center;}
+        three:=Digits {
+            writable:root.writable && !root.literal;label:"IP 地址第 3 段";hint:"–";
+            previous=>{two.erase();}next=>{four.edit();}paste(edit)=>{root.pasted(edit);}changed-value(s)=>{root.modified(s);}
+        }
+        Text {width:root.width<270px ? 8px : 12px;text:".";color:Ink.text;font-size:18px;horizontal-alignment:center;vertical-alignment:center;}
+        four:=Digits {
+            writable:root.writable && !root.literal;label:"IP 地址第 4 段";hint:"–";
+            previous=>{three.erase();}next=>{port.edit();}paste(edit)=>{root.pasted(edit);}changed-value(s)=>{root.modified(s);}
+        }
+        Text {width:root.width<270px ? 10px : 14px;text:":";color:Ink.text;font-size:18px;horizontal-alignment:center;vertical-alignment:center;}
+        port:=Digits {
+            width:max(58px,root.width*0.225);
+            writable:root.writable && !root.literal;label:"端口";hint:"端口";port:true;
+            previous=>{four.erase();}next=>{root.completed();}paste(edit)=>{root.pasted(edit);}changed-value(s)=>{root.modified(s);}
+        }
+    }
+}

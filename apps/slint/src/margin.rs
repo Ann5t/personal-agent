@@ -238,17 +238,11 @@ fn learning_question(action: &str, draft: &str) -> Option<&'static str> {
         return None;
     }
     Some(match action {
-        "term" => "这里的词是什么意思？用一句白话和一个贴近原文的例子解释，有歧义先问我。",
-        "step" => {
-            "每个词我都懂。请从已知条件开始，补上中间省略的推导，说明每一步为什么成立、哪里还缺条件。"
-        }
-        "background" => "理解这里需要哪些前置知识？从最少的背景讲起，用一个例子带我回到原文。",
-        "article" => {
-            "请围绕这里写一篇可以独立读懂的自学短文。先说要解决什么，再用例子讲清术语、推理和适用范围，区分原文和推测，最后告诉我怎样自己判断。"
-        }
-        "exercise" => {
-            "换一个情境出一道能检验我是否理解的新题。只给题目，先别给答案，等我说出思路再指出具体哪一步需要调整。"
-        }
+        "term" => "这是什么意思啊？能举个例子吗？",
+        "step" => "这一步怎么推出来的？中间那几步能展开讲讲吗？",
+        "background" => "要看懂这段，我得先弄明白什么？",
+        "article" => "能写篇短文讲讲这个吗？最好不看原文也能懂。",
+        "exercise" => "换道题考考我，先别给答案。等我说完思路再帮我看看。",
         _ => return None,
     })
 }
@@ -413,10 +407,21 @@ fn reply(o: &Value, doc: &str, revision: i32) -> Reply {
         }
         _ => String::new(),
     };
+    let answer = text(&o["answer"]);
+    // Render finished discussions like chat, but keep the actual bytes for copy,
+    // export and edits. A quote cannot grant access to a chat attachment.
+    let mut blocks = Vec::new();
+    if state == "complete" && !o["start"].is_i64() && !answer.is_empty() {
+        blocks = crate::transcript::styled_blocks(answer, false);
+        if blocks.iter().any(|m| m.asset > 0) {
+            blocks.clear();
+        }
+    }
     Reply {
         id: integer(&o["id"]),
         question: text(&o["question"]).into(),
-        answer: text(&o["answer"]).into(),
+        answer: answer.into(),
+        blocks: Rc::new(VecModel::from(blocks)).into(),
         state: state.into(),
         range: range.into(),
         can_apply: action,
@@ -591,14 +596,17 @@ mod tests {
     #[test]
     fn shortcuts_offer_a_draft_only_and_preserve_pending_questions() {
         for (kind, check) in [
-            ("term", "歧义"),
-            ("step", "条件"),
-            ("background", "前置"),
-            ("article", "自学"),
+            ("term", "举个例子"),
+            ("step", "怎么推"),
+            ("background", "先弄明白什么"),
+            ("article", "不看原文"),
             ("exercise", "先别给答案"),
         ] {
-            assert!(learning_question(kind, "").unwrap().contains(check));
+            let question = learning_question(kind, "").unwrap();
+            assert!(question.contains(check));
+            assert!(!question.contains("先问我"));
             assert!(learning_question(kind, "我的想法").is_none());
+            assert!(learning_question(kind, " ").is_none());
         }
         assert!(learning_question("rewrite", "").is_none());
     }
@@ -614,6 +622,26 @@ mod tests {
         let diff = changed("🍵茶🌿", "🍵绿茶🌿");
         assert_eq!(diff.old, "");
         assert_eq!(diff.new_text, "绿");
+    }
+    #[test]
+    fn discussion_formats_examples_but_copies_source_and_never_formats_edits() {
+        let source = "**两次**\n\n- 第一组 `1.0`\n- 第二组 2.0";
+        let mut item = json!({"id":3,"answer":source,"revision":2,"state":"complete"});
+        let post = reply(&item, "", 2);
+        assert_eq!(post.answer, source);
+        assert!(post.blocks.row_count() >= 2);
+        assert_eq!(post.blocks.row_data(0).unwrap().body, "两次");
+        item["start"] = json!(0);
+        item["end"] = json!(3);
+        for rev in [2, 3] {
+            let edit = reply(&item, "旧", rev);
+            assert_eq!(edit.blocks.row_count(), 0);
+            assert_eq!(edit.answer, source);
+            assert_eq!(edit.can_apply, rev == 2);
+        }
+        let quoted = reply(&json!({"state":"complete","answer":"[讲义](pa:12:8)"}), "", 0);
+        assert_eq!(quoted.blocks.row_count(), 0);
+        assert_eq!(quoted.answer, "[讲义](pa:12:8)");
     }
     #[test]
     fn obsolete_or_incomplete_suggestions_are_readable_but_never_applicable() {

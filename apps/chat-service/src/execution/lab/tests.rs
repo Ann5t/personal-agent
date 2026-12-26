@@ -140,6 +140,36 @@ fn changing_a_proposals_actual_input_blocks_even_a_valid_old_start_button() -> R
 }
 
 #[test]
+fn repeated_measurements_report_the_range_without_selecting_a_winner() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut s = Store::open(d.path())?;
+    let mut plan = sample();
+    plan["target"] = Value::Null;
+    let exp = propose_one(&mut s, &plan)?;
+    s.db.execute(
+        "INSERT INTO trials(experiment,step,state,score) VALUES
+        (?1,1,'error',99),(?1,1,'ok',0.954),(?1,2,'ok',0.933)",
+        [exp],
+    )?;
+    s.db.execute(
+        "UPDATE experiments SET best=0.933,best_step=2,completed=2,state='limit' WHERE id=?",
+        [exp],
+    )?;
+    assert!(control::completed(&s.db, 0, exp, false, "limit")?);
+    let text: String = s.db.query_row(
+        "SELECT reply FROM turns ORDER BY seq DESC LIMIT 1",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(
+        text.contains("完成了 2 轮") && text.contains("0.933 到 0.954"),
+        "{text}"
+    );
+    assert!(!text.contains("最佳") && !text.contains("目标"), "{text}");
+    Ok(())
+}
+
+#[test]
 fn deleting_a_lab_withdraws_only_its_linked_result() -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut s = Store::open(d.path())?;
@@ -314,6 +344,30 @@ fn wait(s: &Store, r: &mut Runner, pool: &Pool, exp: i64, foreground: bool) -> R
 }
 
 #[test]
+fn real_trials_accept_both_field_and_dictionary_access() -> Result<()> {
+    if std::env::var_os("PA_TEST_SANDBOX").is_none() {
+        return Ok(());
+    }
+    let d = tempfile::tempdir()?;
+    let mut s = Store::open(d.path())?;
+    let mut p = sample();
+    p["program"] = json!(
+        "seed = 38120 + pa.round
+assert seed == 38120 + pa['round'] and pa.rounds == pa['rounds'] == 8
+assert pa.state == pa['state'] == pa.best == pa['best']
+assert pa.state == (None if pa.round == 1 else 0.1)
+x = (pa.state or 1) * 0.1
+print(json.dumps(dict(score=x, note=str(seed), state=x)))"
+    );
+    let id = propose_one(&mut s, &p)?;
+    assert_eq!(act(&s, id, 1, "start")["page"]["state"], "queued");
+    let result = wait(&s, &mut Runner::default(), &Pool::default(), id, false)?;
+    assert_eq!(result["state"], "target", "{result}");
+    assert_eq!(result["completed"], 2);
+    Ok(())
+}
+
+#[test]
 fn real_offline_trials_checkpoint_reproduce_decline_wrong_files_and_stop() -> Result<()> {
     if std::env::var_os("PA_TEST_SANDBOX").is_none() {
         return Ok(());
@@ -447,7 +501,7 @@ fn only_an_unstarted_proposal_can_generate_a_program_for_preview() -> Result<()>
         proposal["page"]["trial"]["source"]
             .as_str()
             .unwrap()
-            .contains("pa=json.loads")
+            .contains("pa=_Trial(json.loads")
     );
     s.db.execute_batch("INSERT INTO trials(experiment,step,state,score,carry,artifact) VALUES
       (1,1,'ok',5,'[2,10]','earlier'),(1,2,'timeout',NULL,'null',''),(1,2,'ok',3,'[2,4]','best'),(1,3,'ok',4,'[1,8]','later');

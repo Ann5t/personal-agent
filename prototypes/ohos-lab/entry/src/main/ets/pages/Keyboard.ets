@@ -10,21 +10,29 @@ export class Keyboard {
   private readonly code: number = 2;
   private readonly address: number = 3;
   private readonly location: number = 4;
+  private readonly segment: number = 5;
   private busy: boolean = false;
   private changed: () => void;
 
   constructor(changed: () => void) { this.changed = changed; }
 
+  private refresh(): void {
+    if (this.attached === this.address || this.attached === this.segment || this.attached === this.code) {
+      const next = nativeChat.input(11, 0, 0);
+      if (next > 0 && next !== this.attached) { this.show(next); }
+    }
+    this.changed();
+  }
+
   private listen(): void {
-    this.ime.on('insertText', (s: string) => { nativeChat.text(s); this.changed(); });
+    this.ime.on('insertText', (s: string) => { nativeChat.text(s); this.refresh(); });
     this.ime.on('deleteLeft', (length: number) => {
       for (let i = 0; i < length; i++) { nativeChat.text('\b'); }
-      this.changed();
+      this.refresh();
     });
     this.ime.on('sendFunctionKey', () => {
       nativeChat.text('\n');
-      if (this.attached === this.address) { this.show(this.code); }
-      this.changed();
+      this.refresh();
     });
   }
 
@@ -53,8 +61,8 @@ export class Keyboard {
         const mode = inputMethod.TextInputType;
         const enter = inputMethod.EnterKeyType;
         await this.ime.attach(true, { inputAttribute: {
-          textInputType: next === this.code ? mode.NUMBER_PASSWORD : next === this.address ? mode.URL : next === this.location ? mode.NUMBER : mode.MULTILINE,
-          enterKeyType: (next === this.code || next === this.location) ? enter.DONE : next === this.address ? enter.NEXT : enter.NEWLINE
+          textInputType: next === this.code ? mode.NUMBER_PASSWORD : next === this.address ? mode.URL : (next === this.location || next === this.segment) ? mode.NUMBER : mode.MULTILINE,
+          enterKeyType: (next === this.code || next === this.location) ? enter.DONE : (next === this.address || next === this.segment) ? enter.NEXT : enter.NEWLINE
         }});
         this.attached = next;
         this.listen();

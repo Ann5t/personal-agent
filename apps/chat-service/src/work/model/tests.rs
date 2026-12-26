@@ -508,6 +508,92 @@ fn assignment_wire_includes_sent_supplements_from_the_other_device() -> Result<(
 }
 
 #[test]
+fn manual_review_reports_result_files_without_reading_or_resurrecting_them() -> Result<()> {
+    for case in ["available", "incomplete", "removed"] {
+        let tmp = tempfile::tempdir()?;
+        let mut store = Store::open(tmp.path())?;
+        store
+            .db
+            .execute("INSERT INTO devices VALUES('desk','desktop',0,0)", [])?;
+        store.device = "desk".into();
+        let prior = store.begin("main", "先算第一组")?;
+        store.finish(prior, "第一组算完了。", "complete")?;
+        let seq = store.begin("main", "算一下，能给我张表吗")?;
+        let room = store.active;
+        store.finish(seq, "算完了，结果在表里。", "complete")?;
+        for (id, turn) in [(51, seq), (52, prior)] {
+            store.db.execute(
+                "INSERT INTO assets(id,project,room,turn,name,bytes,kind)
+                 VALUES(?,0,?,?,'private-name.csv',12,'text')",
+                params![id, room, turn],
+            )?;
+            store.db.execute(
+                "INSERT INTO parts(asset,data) VALUES(?,CAST('private-data' AS BLOB))",
+                [id],
+            )?;
+        }
+        store.db.execute(
+            "INSERT INTO calculations(turn,request,program,file_name,state,asset)
+             VALUES(?,'req','private-code','private-name.csv','complete',51)",
+            [seq],
+        )?;
+        manual(
+            &store,
+            room,
+            &json!({"action":"assign","source":seq,"revision":0,"key":"one","scope":"核对这张表"}),
+        )?;
+        let mut s = Session::new(store, mpsc::channel().1);
+        let wire = Model::default();
+        s.model = Box::new(wire.clone());
+        s.online = true;
+        s.next_check(tmp.path())?;
+        s.acknowledge(
+            tmp.path(),
+            json!({"id":1,"result":{"thread":{"id":"check","ephemeral":true},"model":MODEL}}),
+        )?;
+        s.acknowledge(tmp.path(), json!({"id":2,"result":{"turn":{"id":"one"}}}))?;
+        let packets = wire.packets();
+        let sent = packets.last().unwrap()["params"]["input"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(sent.contains("结果在表里"));
+        assert!(!sent.contains("private-"));
+        // Another turn's identically named file must never satisfy this check.
+        if case == "removed" {
+            s.db.db.execute("DELETE FROM assets WHERE id=51", [])?;
+        } else if case == "incomplete" {
+            s.db.db.execute("DELETE FROM parts WHERE asset=51", [])?;
+        }
+        s.acknowledge(tmp.path(),json!({"method":"item/agentMessage/delta","params":{"threadId":"check","turnId":"one","delta":"没有列出数值。"}}))?;
+        s.acknowledge(tmp.path(),json!({"method":"turn/completed","params":{"threadId":"check","turn":{"id":"one","status":"completed"}}}))?;
+        if case == "removed" {
+            // Removing the source invalidates the whole pending review.
+            let withdrawn: bool = s.db.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM work_steps WHERE state='interrupted' AND output IS NULL)
+                 AND NOT EXISTS(SELECT 1 FROM turns WHERE prompt='')",
+                [],
+                |r| r.get(0),
+            )?;
+            assert!(withdrawn);
+            continue;
+        }
+        let reply: String =
+            s.db.db
+                .query_row("SELECT reply FROM turns WHERE prompt=''", [], |r| r.get(0))?;
+        assert!(reply.contains("没有列出数值。"));
+        assert!(reply.contains("生成 1 个文件"));
+        assert!(reply.contains(if case == "incomplete" {
+            "0 个可下载"
+        } else {
+            "1 个可下载"
+        }));
+        assert!(reply.contains("未检查文件内容"));
+        assert!(!reply.contains("private-"));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_check_can_read_the_correction_at_the_end_and_discloses_missing_pages() -> Result<()> {
     for continue_reading in [true, false] {
         let tmp = tempfile::tempdir()?;

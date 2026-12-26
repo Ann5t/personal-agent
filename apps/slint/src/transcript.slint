@@ -116,6 +116,7 @@ export component FlowText inherits Rectangle {
 
 export component Piece inherits Rectangle {
     in property <Message> block;
+    in property <bool> selectable:true;
     property <bool> prose: !heading && !speaker && !formula && !code && !table;
     property <bool> heading: block.kind=="heading";
     // One block owns each transition. Keep headings closer to the text they introduce.
@@ -236,6 +237,7 @@ export component Piece inherits Rectangle {
         key-pressed(e)=>{if e.modifiers.control && (e.text=="c" || e.text=="C"){Pick.copy-range();return accept;}return reject;}
     }
     TouchArea {
+        enabled:root.selectable;
         y:root.code && root.block.label!="" ? root.pad + root.before + root.lead + Ink.target : 0px;
         height:max(0px,parent.height - self.y);
         mouse-cursor:text;

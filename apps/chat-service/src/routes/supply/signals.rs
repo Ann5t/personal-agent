@@ -166,6 +166,9 @@ fn condition(p: &Part, s: &str) -> Option<&'static str> {
             ) {
                 continue;
             }
+            // Only trim classifiers when matching a quantity ("我没有一台…").
+            // In "我那台…" the classifier is part of the subject.
+            let subject = before;
             let before = before.trim_end_matches(['台', '个']).trim_end_matches('一');
             let after = after.trim_start_matches(
                 ["目前", "现在", "已经"]
@@ -211,7 +214,7 @@ fn condition(p: &Part, s: &str) -> Option<&'static str> {
                         | "可以用了"
                 ))
                 || (matches!(
-                    before,
+                    subject,
                     "" | "我的"
                         | "我家"
                         | "我"
@@ -234,6 +237,7 @@ fn condition(p: &Part, s: &str) -> Option<&'static str> {
                     "没了",
                     "没有了",
                     "卖掉了",
+                    "卖了",
                     "不在",
                     "送人了",
                     "被卖",
@@ -276,23 +280,42 @@ fn condition(p: &Part, s: &str) -> Option<&'static str> {
 pub(super) struct Status {
     pub state: &'static str,
     pub cause: Option<i64>,
+    pub basis: Option<String>,
     pub stamp: String,
     pub drawing: Option<String>,
 }
 pub(super) fn status(db: &Connection, p: &Part, today: &str) -> Result<Status> {
     let mut failure = None;
     let mut recent = None;
+    let mut basis = None;
     let mut rows = db.prepare_cached(
-        "SELECT i.seq,i.prompt FROM build_mentions m JOIN build_inputs i ON i.seq=m.turn
-        WHERE m.note=? AND i.project=? ORDER BY i.seq DESC",
+        "SELECT i.seq,i.prompt,i.fact FROM build_mentions m JOIN build_conditions i ON i.seq=m.turn
+        WHERE m.note=? AND i.project=? AND (i.project!=0 OR i.room=?)
+        ORDER BY i.seq DESC,i.fact DESC",
     )?;
-    let mut values = rows.query([p.note, p.project])?;
+    let mut values = rows.query([p.note, p.project, p.room])?;
     while let Some(r) = values.next()? {
-        if let Some(fact) = condition(p, &r.get::<_, String>(1)?) {
-            recent = Some(r.get::<_, i64>(0)?);
-            failure = Some(fact);
-            break;
-        }
+        let prompt = r.get::<_, String>(1)?;
+        let Some((line, fact)) = prompt
+            .split_inclusive(['。', '！', '!', '?', '？', '；', ';', '\n'])
+            .filter_map(|line| condition(p, line).map(|fact| (line, fact)))
+            .next_back()
+        else {
+            continue;
+        };
+        let seq = r.get::<_, i64>(0)?;
+        let label = if r.get::<_, i64>(2)? > 0 {
+            "你更新的设备情况"
+        } else {
+            "消息"
+        };
+        basis = Some(format!(
+            "{label} {seq}　{}",
+            line.trim().chars().take(150).collect::<String>()
+        ));
+        recent = Some(seq);
+        failure = Some(fact);
+        break;
     }
     let draw = if let Some(asset) = p.asset {
         drawing(db, p.project, p.room, asset)?
@@ -352,6 +375,7 @@ pub(super) fn status(db: &Connection, p: &Part, today: &str) -> Result<Status> {
     Ok(Status {
         state,
         cause: recent,
+        basis,
         stamp,
         drawing: draw,
     })

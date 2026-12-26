@@ -78,6 +78,26 @@ fn entry(db: &Connection, room: i64, after: i64, skip: i64) -> Result<Value> {
         info["hidden"] = json!(true);
         return Ok(info);
     }
+    if kind == "correction" {
+        if let Some(quote) = db
+            .query_row(
+                "SELECT quote FROM current_corrections WHERE event=? AND project=?",
+                [event, project],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            info["reason"] = json!("你更正过这一步的条件。请核对是否影响当前工作。");
+            info["source_room"] = json!(other);
+            info["source"] = json!(source);
+            info["excerpt"] = json!(quote);
+            info["complete"] = json!(true);
+            info["can_dismiss"] = json!(writable && source != turn);
+        } else {
+            info["hidden"] = json!(true);
+        }
+        return Ok(info);
+    }
     if kind == "supply" {
         info["reason"] = json!("加工条件有变。请在「路线与查证」核对清单，再决定是否继续。");
         info["excerpt"] = json!(

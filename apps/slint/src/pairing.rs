@@ -3,11 +3,79 @@
 use serde_json::{Value, json};
 
 const INVALID_INVITE: &str = "邀请不完整，请重新打开邀请文件或扫码。";
+const MISSING_CODE: &str = "地址填好了，再填单独显示的 11 位连接码。";
 const INVALID_CODE: &str = "连接码应为 11 位数字。";
 use crate::secure_channel::address;
-#[cfg(test)]
-use address::INVALID_PORT;
-use address::{INVALID_ADDRESS, endpoint, normalize};
+use address::{INVALID_ADDRESS, INVALID_PORT, endpoint, normalize};
+
+// A single edit can be one digit, a whole paste, or a hardware keyboard
+// separator. Never infer the boundaries of a run of digits.
+pub(super) fn segment(input: slint::SharedString, port: bool) -> crate::AddressEdit {
+    let raw: String = input.trim().chars().map(normalize).collect();
+    let mut edit = crate::AddressEdit::default();
+    if raw.len() > 259 {
+        edit.error = INVALID_ADDRESS.into();
+        return edit;
+    }
+    if raw.contains(['.', ':'])
+        || raw.starts_with('[')
+        || raw.contains(|c: char| c.is_ascii_alphabetic())
+    {
+        let clean = if let Some((host, port)) = raw.rsplit_once(':') {
+            format!("{}:{}", host.trim_end(), port.trim_start())
+        } else {
+            raw.clone()
+        };
+        let (host, suffix) = clean.rsplit_once(':').unwrap_or((&clean, ""));
+        if let Ok(ip) = host.parse::<std::net::Ipv4Addr>()
+            && suffix.len() <= 5
+            && suffix.bytes().all(|c| c.is_ascii_digit())
+        {
+            let mut parts = ip
+                .octets()
+                .map(|n| slint::SharedString::from(n.to_string()))
+                .to_vec();
+            parts.push(suffix.into());
+            edit.parts = slint::ModelRc::new(slint::VecModel::from(parts));
+            edit.advance = endpoint(&clean).is_ok();
+            return edit;
+        }
+        // Keep domains, IPv6 and malformed pastes intact in the text editor.
+        // The exact same validation is used by the connect action.
+        edit.literal = true;
+        edit.advance = endpoint(&clean).is_ok();
+        edit.value = clean.into();
+        return edit;
+    }
+    if raw.is_empty() {
+        return edit;
+    }
+    if !raw.bytes().all(|d| d.is_ascii_digit())
+        || (raw.starts_with('0') && raw.len() > 1 && !port)
+        || (port && (raw.len() > 5 || raw.parse::<u16>().is_err()))
+        || (!port && raw.parse::<u8>().is_err())
+    {
+        // Keep the invalid number visible for correction. Restoring the last
+        // valid prefix could silently connect to a different address or port.
+        if raw.bytes().all(|d| d.is_ascii_digit()) && raw.len() <= if port { 5 } else { 3 } {
+            edit.value = raw.into();
+        }
+        edit.error = if port {
+            INVALID_PORT
+        } else {
+            "每格填 0 到 255 之间的数字。"
+        }
+        .into();
+        return edit;
+    }
+    edit.advance = if port {
+        raw.len() == 5 && raw != "00000"
+    } else {
+        raw == "0" || raw.len() == 3 || raw.parse::<u8>().is_ok_and(|n| n > 25)
+    };
+    edit.value = raw.into();
+    edit
+}
 
 enum Grant<'a> {
     Code(String),
@@ -26,6 +94,9 @@ fn parse(raw: &str) -> Result<(String, Grant<'_>), &'static str> {
             .filter(|c| !c.is_whitespace() && *c != '-')
             .map(normalize)
             .collect();
+        if digits.is_empty() {
+            return Err(MISSING_CODE);
+        }
         if digits.len() != 11 || !digits.bytes().all(|b| b.is_ascii_digit()) {
             return Err(INVALID_CODE);
         }
@@ -80,10 +151,17 @@ pub(super) fn invite_endpoint(raw: &str) -> Result<String, &'static str> {
 }
 
 #[cfg(not(target_env = "ohos"))]
-pub(super) fn display_host(line:&str)->String{
-    let mut entries=line.split_whitespace().nth(1).unwrap_or_default().split(',');
-    let first=entries.next().unwrap_or_default();
-    match entries.count(){0=>first.to_string(), n=>format!("{} 个入口 · {first}",n+1)}
+pub(super) fn display_host(line: &str) -> String {
+    let mut entries = line
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or_default()
+        .split(',');
+    let first = entries.next().unwrap_or_default();
+    match entries.count() {
+        0 => first.to_string(),
+        n => format!("{} 个入口 · {first}", n + 1),
+    }
 }
 
 pub(super) fn problem(raw: &str) -> &'static str {
@@ -103,9 +181,9 @@ pub(super) fn input(raw: &str) -> anyhow::Result<Value> {
             fingerprint,
             secret,
         } => {
-            let addresses:Vec<_> = address.split(',').collect();
+            let addresses: Vec<_> = address.split(',').collect();
             json!({"address":addresses[0], "addresses":addresses, "token":token, "pin":fingerprint, "invite":secret})
-        },
+        }
     })
 }
 
@@ -193,6 +271,9 @@ mod tests {
     #[test]
     fn incomplete_and_invalid_inputs_never_reach_the_network() {
         for (s, message) in [
+            ("short:10.0.2.2:38126|", MISSING_CODE),
+            ("short:pa:1|  - ", MISSING_CODE),
+            ("short:pa:65536|", INVALID_PORT),
             ("short:pa:1|123", INVALID_CODE),
             ("short:pa:1|1234567890X", INVALID_CODE),
             ("short:pa:65536|12345678901", INVALID_PORT),
@@ -228,6 +309,80 @@ mod layout_tests {
             Ok(self.0.clone())
         }
     }
+    #[test]
+    fn reopening_a_long_discussion_shows_the_latest_answer_from_its_start() {
+        use crate::{Notebook, Reply, flow, transcript};
+        use i_slint_core::{items::StyledTextItem, styled_text::get_raw_text, window::WindowInner};
+        use std::ops::ControlFlow;
+        let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(win.clone()))).unwrap();
+        let ui = crate::platform::open().unwrap();
+        flow::install(&ui);
+        ui.set_pairing(false);
+        ui.set_connected(true);
+        ui.set_ready(true);
+        ui.set_writable(true);
+        ui.set_active(5);
+        let notebook = ui.global::<Notebook>();
+        let long = format!("**START42**\n\n{}END42", "Read on.\n\n".repeat(40));
+        let post = |id, answer: &str| Reply {
+            id,
+            question: format!("Question {id}").into(),
+            answer: answer.into(),
+            blocks: Rc::new(slint::VecModel::from(transcript::styled_blocks(
+                answer, false,
+            )))
+            .into(),
+            state: "complete".into(),
+            ..Default::default()
+        };
+        notebook.set_posts(
+            Rc::new(slint::VecModel::from(vec![
+                post(1, &"Earlier.\n\n".repeat(35)),
+                post(2, "One more question."),
+                post(3, &long),
+            ]))
+            .into(),
+        );
+        notebook.set_quote("Selected passage".into());
+        ui.show().unwrap();
+        for (w, h) in [(360u32, 708u32), (1120, 690)] {
+            win.set_size(slint::PhysicalSize::new(w, h));
+            ui.set_touch_mode(w < 500);
+            notebook.set_tab(1);
+            let mut pixels = vec![slint::Rgb8Pixel::default(); (w * h) as usize];
+            for _ in 0..5 {
+                slint::platform::update_timers_and_animations();
+                win.draw_if_needed(|r| {
+                    r.render(&mut pixels, w as usize);
+                });
+            }
+            let root = WindowInner::from_pub(ui.window()).window_item_rc().unwrap();
+            let mut start = None;
+            let mut end = None;
+            root.visit_descendants::<()>(|node| {
+                if let Some(item) = node.downcast::<StyledTextItem>() {
+                    let text = item.as_pin_ref().text();
+                    let y = node.map_to_window(node.geometry().origin).y;
+                    if get_raw_text(&text).contains("START42") {
+                        start = Some(y);
+                    }
+                    if get_raw_text(&text).contains("END42") {
+                        end = Some(y);
+                    }
+                }
+                ControlFlow::Continue(())
+            });
+            assert!(
+                start.is_some_and(|y| y > 65. && y < h as f32 / 2.),
+                "{w}: {start:?}"
+            );
+            assert!(end.is_some_and(|y| y > h as f32), "{w}: {end:?}");
+            notebook.set_tab(-1);
+            slint::platform::update_timers_and_animations();
+        }
+    }
+
     #[test]
     fn passive_result_opens_without_claiming_the_mobile_delivery() {
         let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -825,6 +980,103 @@ mod layout_tests {
     }
 
     #[test]
+    fn segmented_address_takes_digits_and_paste_without_submitting() {
+        use slint::platform::{Key, WindowEvent};
+        let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(win.clone()))).unwrap();
+        let ui = crate::platform::open().unwrap();
+        ui.set_touch_mode(true);
+        ui.set_pairing(true);
+        ui.set_supports_scan(true);
+        ui.show().unwrap();
+        win.set_size(slint::PhysicalSize::new(360, 630));
+        ui.invoke_enter_manual(true);
+        slint::platform::update_timers_and_animations();
+        let key = |text: slint::SharedString| {
+            win.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            win.dispatch_event(WindowEvent::KeyReleased { text });
+            slint::platform::update_timers_and_animations();
+        };
+        let digits = |s: &str| {
+            for c in s.chars() {
+                key(c.to_string().into());
+            }
+        };
+        assert_eq!(ui.invoke_keyboard_at(-1., -1.), 5);
+        digits("1921681");
+        assert_eq!(ui.get_pairing_address(), "192.168.1.:");
+        key(Key::Return.into());
+        digits("2");
+        key(Key::Return.into());
+        key(Key::Backspace.into());
+        assert_eq!(ui.get_pairing_address(), "192.168.1.:");
+        digits("0");
+        digits("38126");
+        assert_eq!(ui.get_pairing_address(), "192.168.1.0:38126");
+        assert_eq!(ui.invoke_keyboard_at(-1., -1.), 2);
+        assert!(!ui.get_connecting());
+        key(Key::Backspace.into());
+        assert_eq!(ui.invoke_keyboard_at(-1., -1.), 5);
+        digits("65536");
+        assert_eq!(ui.get_pairing_address(), "192.168.1.0:65536");
+        assert_eq!(ui.get_pair_error(), super::INVALID_PORT);
+        ui.set_invitation("12345678901".into());
+        key(Key::Return.into());
+        key(Key::Return.into());
+        assert!(!ui.get_connecting());
+        ui.set_invitation("".into());
+        key(Key::Backspace.into());
+        key("１２７。０。０。１： ３７９３１".into());
+        assert_eq!(ui.get_pairing_address(), "127.0.0.1:37931");
+        assert_eq!(ui.invoke_keyboard_at(-1., -1.), 2);
+        key(Key::Backspace.into());
+        key("chat.example.org:8443".into());
+        assert_eq!(ui.get_pairing_address(), "chat.example.org:8443");
+        assert_eq!(ui.invoke_keyboard_at(-1., -1.), 2);
+        assert!(!ui.get_connecting());
+        key(Key::Backspace.into());
+        key("192.168.1.1:5000".into());
+        ui.invoke_enter_manual(true);
+        digits("1");
+        key("10.0.2.2:38292".into());
+        assert_eq!(ui.get_pairing_address(), "10.0.2.2:38292");
+        assert_eq!(ui.invoke_keyboard_at(-1., -1.), 2);
+        key(Key::Backspace.into());
+        key("192.168.1.1".into());
+        assert_eq!(ui.get_pairing_address(), "192.168.1.1:");
+        digits("1");
+        key("10.0.2.2:38292".into());
+        assert_eq!(ui.get_pairing_address(), "10.0.2.2:38292");
+        assert!(!ui.get_connecting());
+    }
+
+    #[test]
+    fn endpoint_never_guesses_ambiguous_digits_or_accepts_an_invalid_paste() {
+        for s in ["1", "19", "25"] {
+            let edit = super::segment(s.into(), false);
+            assert!(edit.error.is_empty() && !edit.advance);
+        }
+        for s in ["0", "26", "192", "255"] {
+            assert!(super::segment(s.into(), false).advance);
+        }
+        for s in ["01", "256", "192168001001"] {
+            assert!(!super::segment(s.into(), false).error.is_empty());
+        }
+        for s in [
+            "256.2.3.4:55",
+            "192.168.1.1:65536",
+            "10.8.4.7:0",
+            "10.0.0.2:3 8",
+        ] {
+            assert!(!super::segment(s.into(), false).advance);
+        }
+        let ipv6 = super::segment("[2001:db8::1]:443".into(), false);
+        assert!(ipv6.advance && ipv6.literal);
+        assert!(super::segment("65535".into(), true).advance);
+        assert!(!super::segment("65536".into(), true).error.is_empty());
+    }
+
+    #[test]
     fn both_pair_fields_are_reachable_and_separated_with_or_without_the_keyboard() {
         let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Headless(win.clone()))).unwrap();
@@ -875,8 +1127,9 @@ mod layout_tests {
             let mut bounds = [(w, h, 0, 0); 2];
             for y in (0..h).step_by(2) {
                 for x in (0..w).step_by(2) {
-                    if let id @ 2..=3 = at(x, y) {
-                        let b = &mut bounds[(id - 2) as usize];
+                    let id = at(x, y);
+                    if matches!(id, 2 | 5) {
+                        let b = &mut bounds[usize::from(id == 5)];
                         b.0 = b.0.min(x);
                         b.1 = b.1.min(y);
                         b.2 = b.2.max(x);

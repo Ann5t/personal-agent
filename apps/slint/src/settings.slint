@@ -55,6 +55,7 @@ export component Preferences inherits Rectangle {
     in property<bool> supports-files;
     in property<bool> supports-alerts;
     in property<bool> alerts-enabled;
+    in property<string> alert-detail;
     callback toggle-alerts();
     private property<int> page;
     private property<Peer> selected;
@@ -216,7 +217,7 @@ export component Preferences inherits Rectangle {
                             Tool {label:root.alerts-enabled?"关闭":"开启";selected:!root.alerts-enabled;quiet:true;go=>{root.toggle-alerts();}}
                         }
                         if root.supports-alerts && Ink.touch:Text {
-                            text:"锁屏时通知可能延迟。未读消息会保留在应用里。";wrap:word-wrap;font-size:13px;color:Ink.dim;
+                            text:root.alert-detail!="" ? root.alert-detail : "锁屏时通知可能延迟。未读消息会保留在应用里。";wrap:word-wrap;font-size:13px;color:Ink.dim;
                         }
                         if root.online && root.server-version!="" && root.server-version!=root.client-version:Text {
                             text:"客户端和服务端版本不同，部分操作可能不可用。";color:Ink.warning;wrap:word-wrap;font-size:13px;
@@ -309,6 +310,10 @@ export component ServerChoice inherits Rectangle {
                 Text {text:"恢复备份后，请用新邀请连接。原连接的草稿留在本机，不会带到新服务端。";
                     font-size:14px;color:Ink.text;wrap:word-wrap;}
                 Tool {label:"用新邀请连接";wide:true;primary:true;enabled:!root.working;go=>{root.select(0);}}
+                if HostSetup.restore-available && HostSetup.configured && !HostSetup.local:Tool {
+                    label:"打开本机工作区";wide:true;enabled:!root.working;
+                    go=>{root.select(0);HostSetup.start("desktop");}
+                }
                 if root.problem!="":Text {text:root.problem;wrap:word-wrap;color:Ink.warning;font-size:14px;}
                 if root.saved.length>0:Text {height:34px;vertical-alignment:bottom;text:"已保存的连接";color:Ink.dim;font-size:13px;font-weight:600;}
                 for server[i] in root.saved:Tool {

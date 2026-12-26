@@ -437,7 +437,20 @@ impl Session {
             anchor,
             ratio,
         } = self.db.reading_position(resume)?;
+        let (folder, answer_seq, unseen): (String, i64, bool) = if active == 0 {
+            ("inbox".into(), 0, false)
+        } else {
+            self.db.db.query_row(
+                "SELECT folder,last_seq, last_seq > COALESCE((SELECT max(seq) FROM seen WHERE room=?1),0)
+                   FROM rooms WHERE id=?1",
+                [active],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?
+        };
+        let job = self.jobs.values().find(|g| g.room == active);
+        let unread = unseen && job.is_none() && folder == "inbox";
         let view = self.views.get_mut(&self.current).unwrap();
+        let first = view.through.is_none() && view.result.is_none() && view.jump.is_none();
         if view.through.is_none() {
             let anchor_turn = anchor
                 .split('/')
@@ -454,14 +467,27 @@ impl Session {
                 },
             );
         }
-        let through = view.through.unwrap_or_default();
+        let mut through = view.through.unwrap_or_default();
         let depth = view.depth;
         let jump = view.jump.take();
         let mut turns = self.db.read_window(depth + 1, through)?;
+        // Separate follow-ups don't advance last_seq. If they fill the entire
+        // page, keep the unread answer and offer the usual path to newer rows.
+        // A saved position, search hit or explicit jump always wins.
+        if first
+            && unread
+            && offset < 0.
+            && !reading::following_tail(resume, active, answer_seq)
+            && turns.len() > depth as usize
+            && turns[0]["seq"].as_i64().is_some_and(|n| n >= answer_seq)
+        {
+            through = answer_seq;
+            view.through = Some(through);
+            turns = self.db.read_window(depth + 1, through)?;
+        }
         documents::decorate(&self.db.db, active, &mut turns)?;
         methods::decorate(&self.db.db, active, &mut turns)?;
         methods::impact::decorate(&self.db.db, active, &mut turns)?;
-        let job = self.jobs.values().find(|g| g.room == active);
         if let Some(g) = job
             && let Some(row) = turns.iter_mut().find(|row| row["seq"] == g.seq)
         {
@@ -476,15 +502,6 @@ impl Session {
             [active],
             |r| r.get::<_, i64>(0),
         )?;
-        let (folder, answer_seq): (String, i64) = if active == 0 {
-            ("inbox".into(), 0)
-        } else {
-            self.db.db.query_row(
-                "SELECT folder,last_seq FROM rooms WHERE id=?",
-                [active],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?
-        };
         let stage = job
             .map(|g| progress::summary(&self.db.db, g.seq, "running"))
             .transpose()?
@@ -497,6 +514,7 @@ impl Session {
         let starting = self.advance.contains(&active) || (job.is_none() && self.reserved(active));
         let lab_link = routes::notice_link(&self.db.db, active)?;
         self.notify(json!({"event":"history","lab_link":lab_link,"history_graph":1,"answer_seq":answer_seq,"answer_at_edge":through>0 && through==answer_seq,"result_detail":detail,"margins":margin::list(&self.db.db,active)?,"stage":stage,"activation":activation,"folder":folder,"project":self.db.project,"stopping":job.is_some_and(|g|g.stop.is_some()),"turns":turns,"jump":jump,
+      "answer_unread":unread,
       "active":active,"more":more,"newer":through>0,"writable":folder=="inbox","bookmark":offset,"anchor":anchor,"ratio":ratio,"depth":depth,"queued":queued,"queue_stamp":queue::stamp(&self.db.db,active)?,"queue_paused":queued>0 && !starting && job.is_none_or(|g|!self.chain.contains(&g.seq)),
       "generation":job.map(|g|g.seq),"refresh":!ready}))?;
         if self.views.contains_key(&self.current) {
@@ -993,8 +1011,7 @@ impl Session {
             return self.history_for(true, None, resume);
         }
         ensure!(!self.db.device.is_empty(), "attach first");
-        // The wire format has a single untagged destination per view. Never
-        // interleave a second stream or an upload terminal with that file.
+        // One transfer per view, including the final download verification.
         if self.views[&client].download.is_some()
             && matches!(
                 op,
@@ -1070,6 +1087,7 @@ impl Session {
                 }
             }
             "document_save" | "download" | "archive_save" => self.start_download(v)?,
+            "cancel_download" | "download_verified" => self.finish_download(v)?,
             "routes" => {
                 let active = self.db.active;
                 let mut result = routes::command(

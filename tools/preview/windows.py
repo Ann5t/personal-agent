@@ -10,7 +10,7 @@ from check import ROOT, VERSION
 # Only the host jobs that run on Windows. Linux isolation tools and desktop
 # capture backends have system requirements that Windows does not meet.
 HOST_FILES = (
-    "preview-version", "discovery_job.py", "history_terms.py", "private_model.py",
+    "preview-version", "pa_maintenance.py", "discovery_job.py", "history_terms.py", "private_model.py",
     "project_review.py", "method_exam.py", "method_compare.py",
     "explore.py", "memory_discovery.py", "notification_review.py", "notification-cases.json",
 )

@@ -8,6 +8,8 @@ mod limits;
 mod notices;
 pub(super) use notices::decorate;
 pub(crate) use notices::refresh;
+mod reschedule;
+pub(crate) use reschedule::{bind_date, date_context, reschedule};
 mod runner;
 mod schedule;
 mod sheet;
@@ -63,6 +65,9 @@ pub(super) fn reference_only(prompt: &str) -> bool {
             "请据此",
         ],
     );
+    if !explicit && reschedule::mentions_date(s) && !asks(s, s, "use") {
+        return true;
+    }
     if s.ends_with(['?', '？'])
         && (!explicit
             || any(
@@ -300,9 +305,10 @@ pub(super) fn register(db: &Connection, a: &Access, turn: i64, v: &Value) -> Res
     // A still missing recording cannot revive this assignment after the
     // exam. Registering wait and use in either order has the same bound.
     db.execute(
-        "UPDATE document_tasks AS w SET deadline=(SELECT deadline FROM document_tasks
+        "UPDATE document_tasks AS w SET (deadline,schedule_source,occasion)=(SELECT deadline,schedule_source,occasion FROM document_tasks
        WHERE doc=w.doc AND kind='use' AND state IN ('open','running','check'))
-       WHERE w.doc=? AND w.kind='wait' AND w.state='open' AND w.deadline IS NULL",
+       WHERE w.doc=? AND w.kind='wait' AND w.state='open' AND w.deadline IS NULL AND EXISTS(
+         SELECT 1 FROM document_tasks WHERE doc=w.doc AND kind='use' AND state IN ('open','running','check'))",
         [a.doc],
     )?;
     link(

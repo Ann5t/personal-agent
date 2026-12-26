@@ -110,6 +110,42 @@ fn stream(capacity: usize) -> Result<(tempfile::TempDir, Session, Receiver<Strin
 }
 
 #[test]
+fn reconnect_requests_only_the_missing_suffix() -> Result<()> {
+    let (_dir, mut s, lines) = stream(8)?;
+    let digest = store::sha256_hex(&vec![1; 192 * 1024]);
+    s.db.db
+        .execute("INSERT INTO uploads VALUES(1,'phone',?)", [&digest])?;
+    let mut request = json!({"op":"download","id":1,"download_id":"test","room":0,"project":0});
+    s.start_download(&request)?;
+    s.pump_downloads();
+    let prefix = read(&lines, "part")?;
+    let kept = contents(&prefix)?.len();
+    assert_eq!(kept, 48 * 1024);
+    // The receiving socket disappears before the second slice.
+    drop(lines);
+    s.pump_downloads();
+    let (out, resumed) = mpsc::sync_channel(8);
+    s.views.get_mut(&1).unwrap().out = Some(out);
+    request["offset"] = json!(kept);
+    request["stamp"] = prefix[0]["stamp"].clone();
+    request["cursor"] = prefix[0]["cursor"].clone();
+    s.start_download(&request)?;
+    for _ in 0..8 {
+        s.pump_downloads();
+    }
+    let tail = read(&resumed, "download_check")?;
+    assert_eq!(contents(&tail)?.len(), 192 * 1024 - kept);
+    assert_eq!(tail[0]["offset"], kept);
+    assert_eq!(tail.last().unwrap()["sha256"], digest);
+    assert!(s.pump_downloads().is_none() && resumed.try_recv().is_err());
+    request["op"] = json!("download_verified");
+    request["sha256"] = json!(digest);
+    s.finish_download(&request)?;
+    assert_eq!(read(&resumed, "transferred")?[0]["failed"], false);
+    Ok(())
+}
+
+#[test]
 fn queued_slice_is_rechecked_after_deletion_and_cannot_leak_to_another_device() -> Result<()> {
     let (_dir, mut s, lines) = stream(1)?;
     let request = json!({"op":"download","id":1});
@@ -140,6 +176,96 @@ fn queued_slice_is_rechecked_after_deletion_and_cannot_leak_to_another_device() 
 }
 
 #[test]
+fn last_byte_is_not_a_receipt_and_cannot_outlive_the_original() -> Result<()> {
+    for change in ["delete", "cancel", "digest", "disabled", "none"] {
+        let (_dir, mut s, lines) = stream(8)?;
+        let request = json!({"op":"download","id":1,"download_id":"first","room":0,"project":0});
+        s.start_download(&request)?;
+        for _ in 0..6 {
+            s.pump_downloads();
+        }
+        let frames = read(&lines, "download_check")?;
+        let mut check = frames.last().unwrap().clone();
+        assert_eq!(check["sha256"], store::sha256_hex(&contents(&frames)?));
+        assert!(s.pump_downloads().is_none() && lines.try_recv().is_err());
+        check["op"] = json!("download_verified");
+        match change {
+            "delete" => s.db.discard(1)?,
+            "cancel" => {
+                s.finish_download(&json!({"op":"cancel_download","download_id":"first"}))?
+            }
+            "digest" => check["sha256"] = json!("0".repeat(64)),
+            "disabled" => {
+                s.db.db
+                    .execute("DELETE FROM devices WHERE id='phone'", [])?;
+            }
+            _ => {}
+        }
+        if change == "cancel" {
+            assert!(s.finish_download(&check).is_err() && lines.try_recv().is_err());
+            continue;
+        }
+        s.finish_download(&check)?;
+        assert_eq!(
+            read(&lines, "transferred")?[0]["failed"],
+            change != "none",
+            "{change}"
+        );
+        assert!(s.finish_download(&check).is_err());
+        assert!(s.views[&1].download.is_none() && lines.try_recv().is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn resume_without_stored_digest_rehashes_prefix_and_checks_context() -> Result<()> {
+    let (_dir, mut s, lines) = stream(8)?;
+    let mut request = json!({"op":"download","id":1,"download_id":"first","room":0,"project":0});
+    s.start_download(&request)?;
+    s.pump_downloads();
+    let first = read(&lines, "part")?.remove(0);
+    let cancel = json!({"op":"cancel_download","download_id":"first"});
+    s.finish_download(&cancel)?;
+    assert!(s.pump_downloads().is_none() && lines.try_recv().is_err());
+    request["offset"] = json!(48 * 1024);
+    request["stamp"] = first["stamp"].clone();
+    request["download_id"] = json!("second");
+    s.start_download(&request)?;
+    s.finish_download(&cancel)?; // stale cancellation
+    for _ in 0..6 {
+        s.pump_downloads();
+    }
+    let frames = read(&lines, "download_check")?;
+    assert_eq!(contents(&frames)?.len(), 144 * 1024);
+    assert_eq!(
+        frames.last().unwrap()["sha256"],
+        store::sha256_hex(&vec![1; 192 * 1024])
+    );
+    s.finish_download(&json!({"op":"cancel_download","download_id":"second"}))?;
+    s.db.db
+        .execute("DELETE FROM drafts_owner WHERE asset=1", [])?;
+    for change in ["device", "version", "project", "room", "length"] {
+        let mut wrong = request.clone();
+        match change {
+            "device" => s.views.get_mut(&1).unwrap().device = "desk".into(),
+            "version" => wrong["stamp"] = json!("f".repeat(64)),
+            "project" => wrong["project"] = json!(2),
+            "room" => wrong["room"] = json!(7),
+            _ => wrong["offset"] = json!(999999),
+        }
+        s.select(1);
+        s.start_download(&wrong)?;
+        s.pump_downloads();
+        s.pump_downloads();
+        let rejected = read(&lines, "transferred")?;
+        assert_eq!(rejected[0]["event"], "upload_failed", "{change}");
+        assert_eq!(rejected[1]["failed"], true);
+        s.views.get_mut(&1).unwrap().device = "phone".into();
+    }
+    Ok(())
+}
+
+#[test]
 fn schedule_never_reads_staging_bytes_or_crosses_project_or_room() -> Result<()> {
     let (_dir, mut s, lines) = stream(2)?;
     for change in ["project=1", "project=0,room=7", "room=0,kind='loading'"] {
@@ -154,6 +280,42 @@ fn schedule_never_reads_staging_bytes_or_crosses_project_or_room() -> Result<()>
         assert_eq!(events[1]["failed"], true);
     }
     Ok(())
+}
+
+fn resume_edition(
+    s: &mut Session,
+    lines: &Receiver<String>,
+    mut request: Value,
+    expected: &[u8],
+) -> Result<()> {
+    request["room"] = json!(s.db.active);
+    request["project"] = json!(s.db.project);
+    request["download_id"] = json!("before");
+    s.start_download(&request)?;
+    s.pump_downloads();
+    let first = read(lines, "part")?;
+    let mut body = contents(&first)?;
+    s.finish_download(&json!({"op":"cancel_download","download_id":"before"}))?;
+    request["download_id"] = json!("after");
+    request["offset"] = json!(body.len());
+    request["cursor"] = first[0]["cursor"].clone();
+    request["stamp"] = first[0]["stamp"].clone();
+    s.start_download(&request)?;
+    for _ in 0..=expected.len() / (48 * 1024) + 1 {
+        s.pump_downloads();
+        let v: Value = serde_json::from_str(&lines.recv_timeout(Duration::from_secs(1))?)?;
+        if v["event"] == "download_check" {
+            ensure!(body == expected && v["sha256"] == store::sha256_hex(expected));
+            request["op"] = json!("download_verified");
+            request["sha256"] = v["sha256"].clone();
+            s.finish_download(&request)?;
+            ensure!(read(lines, "transferred")?[0]["failed"] == false);
+            return Ok(());
+        }
+        ensure!(v["event"] == "part" && v["offset"] == body.len());
+        body.extend(contents(&[v])?);
+    }
+    bail!("missing receipt")
 }
 
 #[test]
@@ -178,6 +340,7 @@ fn archive_download_uses_current_revision_and_cancels_on_removal() -> Result<()>
         s.pump_downloads();
     }
     assert_eq!(contents(&read(&lines, "transferred")?)?, data);
+    resume_edition(&mut s, &lines, request.clone(), &data)?;
     s.start_download(&request)?;
     s.pump_downloads();
     s.db.db.execute("DELETE FROM old_heads WHERE id=1", [])?;
@@ -228,6 +391,7 @@ fn printable_edition_keeps_its_hash_and_access_until_the_terminal() -> Result<()
     }
     let bytes = contents(&read(&lines, "transferred")?)?;
     assert_eq!(store::sha256_hex(&bytes), sha);
+    resume_edition(&mut s, &lines, request.clone(), &bytes)?;
     s.start_download(&request)?;
     s.pump_downloads();
     s.db.db

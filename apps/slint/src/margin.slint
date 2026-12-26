@@ -1,11 +1,11 @@
 import {ScrollView} from "std-widgets.slint";
-import {Ink, Pick} from "transcript.slint";
+import {Ink, Pick, Message, Piece} from "transcript.slint";
 import {Tool} from "chrome.slint";
 import {Compose} from "compose.slint";
 import {Manuscript} from "documents.slint";
 
 export struct MarginCard {id:int,anchor:string,document:bool,label:string,count:int,busy:bool}
-export struct Reply {id:int,question:string,answer:string,state:string,range:string,can-apply:bool,status:string}
+export struct Reply {id:int,question:string,answer:string,blocks:[Message],state:string,range:string,can-apply:bool,status:string}
 export struct Change {old:string,new-text:string}
 export global Notebook {
     in-out property<int> tab:-1; // closed, list, discussion, document, history
@@ -71,6 +71,38 @@ component Source inherits Rectangle {
     background:tinted ? Ink.wash : Ink.soft;border-radius:9px;
     height:label.preferred-height + 20px;
     label:=CopyText {width:parent.width - 24px;x:12px;y:10px;text:root.content;}
+}
+
+// The newest post has a stable position even on the first layout pass.
+// A repeated item's change callback need not run for an initial value.
+component DiscussionPost inherits VerticalLayout {
+    in property<Reply> post;
+    in property<bool> online;
+    in property<bool> writeable;
+    in property<bool> editable;
+    in property<bool> can-export;
+    out property<length> question-height:question.height;
+    spacing:7px;
+    question:=Source {content:post.question;}
+    if post.range!="":CopyText {text:post.range;muted:true;}
+    if post.status!="" && post.can-apply:CopyText {text:post.status;muted:true;}
+    if post.answer!="" && post.can-apply:Source {content:post.answer;tinted:true;}
+    if post.answer!="" && !post.can-apply && post.blocks.length==0:CopyText {text:post.answer;}
+    if post.blocks.length>0:VerticalLayout {
+        spacing:0px;
+        for row[j] in post.blocks:Piece {block:row;selectable:false;skip:j==0 || row.bullet;}
+    }
+    if post.status!="" && !post.can-apply:CopyText {text:post.status;muted:true;}
+    HorizontalLayout {
+        if post.answer!="":Tool {label:"复制";muted:true;go=>{Pick.copy-code(post.answer);Notebook.notice="已复制";}}
+        if root.can-export && post.state=="complete" && post.answer!="" && !post.can-apply:Tool {
+            label:"导出回答";muted:true;go=>{Notebook.action("export-answer",post.id);}
+        }
+        if post.state=="failed" || post.state=="interrupted":Tool {label:"填回问题";enabled:Notebook.question=="";go=>{Notebook.question=post.question;Notebook.edited();}}
+        Rectangle {horizontal-stretch:1;}
+        if post.can-apply && root.writeable:Tool {label:"采用这处改写";primary:true;enabled:root.editable && !Notebook.dirty;
+            go=>{Notebook.action("adopt",post.id);}}
+    }
 }
 
 export component MarginPanel inherits Rectangle {
@@ -195,31 +227,31 @@ export component MarginPanel inherits Rectangle {
             }
             TouchArea {clicked=>{Notebook.expand-quote=!Notebook.expand-quote;}}
         }
-        if root.discussing:ScrollView {
+        if root.discussing:discussion:=ScrollView {
             min-height:0px;vertical-stretch:1;horizontal-scrollbar-policy:always-off;content-width:self.visible-width;
-            changed content-height=>{if Notebook.before==0 {self.content-y=min(0px,self.visible-height - self.content-height);}}
+            // Show the question and the beginning of a long answer. If the
+            // reader scrolls back while waiting, leave that position alone.
+            property<bool> follow:true;
+            property<int> last-id:Notebook.posts.length>0 ? latest.post.id : 0;
+            property<length> top:latest.y + max(0px,latest.question-height - self.visible-height/3);
+            property<length> target:clamp(-self.top,min(0px,self.visible-height - self.content-height),0px);
+            function place(){
+                if self.follow && Notebook.before==0 && self.last-id>0 {self.content-y=self.target;}
+            }
+            init=>{self.place();}
+            changed last-id=>{self.follow=true;self.place();}
+            changed target=>{self.place();}
+            scrolled=>{self.follow=false;}
             VerticalLayout {
                 width:parent.content-width;spacing:9px;alignment:start;padding-top:6px;
                 if Notebook.posts.length==0:CopyText {muted:true;text:Notebook.base==0 ? "只讨论选文，不带入主对话。点「短文」可整理成自学文章。" : root.rewrite ? "说明希望怎样写。看过建议后再决定是否采用。" : "这里只讨论，文档内容保持不变。";}
                 if Notebook.next>0:Tool {label:"更早的讨论";enabled:root.online;go=>{Notebook.action("page",Notebook.next);}}
-                for post in Notebook.posts:VerticalLayout {
-                    spacing:7px;
-                    Source {content:post.question;}
-                    if post.range!="":CopyText {text:post.range;muted:true;}
-                    if post.status!="" && post.can-apply:CopyText {text:post.status;muted:true;}
-                    if post.answer!="" && post.can-apply:Source {content:post.answer;tinted:true;}
-                    if post.answer!="" && !post.can-apply:CopyText {text:post.answer;}
-                    if post.status!="" && !post.can-apply:CopyText {text:post.status;muted:true;}
-                    HorizontalLayout {
-                        if post.answer!="":Tool {label:"复制";muted:true;go=>{Pick.copy-code(post.answer);Notebook.notice="已复制";}}
-                        if root.can-export && post.state=="complete" && post.answer!="" && !post.can-apply:Tool {
-                            label:"导出回答";muted:true;go=>{Notebook.action("export-answer",post.id);}
-                        }
-                        if post.state=="failed" || post.state=="interrupted":Tool {label:"填回问题";enabled:Notebook.question=="";go=>{Notebook.question=post.question;Notebook.edited();}}
-                        Rectangle {horizontal-stretch:1;}
-                        if post.can-apply && root.writeable:Tool {label:"采用这处改写";primary:true;enabled:root.editable && !Notebook.dirty;
-                            go=>{Notebook.action("adopt",post.id);}}
-                    }
+                for older[i] in max(0,Notebook.posts.length - 1):DiscussionPost {
+                    post:Notebook.posts[i];online:root.online;writeable:root.writeable;editable:root.editable;can-export:root.can-export;
+                }
+                latest:=DiscussionPost {
+                    visible:Notebook.posts.length>0;
+                    post:Notebook.posts[max(0,Notebook.posts.length - 1)];online:root.online;writeable:root.writeable;editable:root.editable;can-export:root.can-export;
                 }
                 if Notebook.before>0:Tool {label:"最新讨论";enabled:root.online;go=>{Notebook.action("page",0);}}
             }

@@ -1,6 +1,5 @@
 """Offline maintenance of the standalone service. Only accept trusted local backups."""
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
@@ -37,7 +36,17 @@ def digest(path):
 @contextlib.contextmanager
 def stopped(base):
     with require_current_folder(base / "data" / DB).open("r+b") as guard:
-        fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.name == "nt":
+            import msvcrt
+            # Overlap the service's whole-file LockFileEx, including when
+            # this marker is empty. Closing this same handle releases it.
+            try:
+                msvcrt.locking(guard.fileno(), msvcrt.LK_NBLCK, 1)
+            except PermissionError as exc:
+                raise BlockingIOError("请先暂停主服务，再试一次。") from exc
+        else:
+            import fcntl
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield guard
 
 
@@ -123,7 +132,7 @@ def verify(folder):
     require(meta.get("preview") == VERSION, "仅可恢复同版预览备份")
     path = folder / DB
     require(set(folder.iterdir()) == {path, folder / "manifest.json"} and not path.is_symlink()
-            and path.is_file() and digest(path) == meta["sha256"], "backup checksum failed")
+            and path.is_file() and digest(path) == meta["sha256"], "备份校验失败，请选择完整、未改动的备份文件夹。")
     with database(path, True) as db:
         require(db.execute("SELECT restore_review FROM runtime WHERE id=1").fetchone() == (BACKUP,),
                 "请选择本版服务生成的备份")
@@ -174,7 +183,7 @@ def prepare_copy(db, *, restored=False):
         db.execute("update build_log set device=null")
         # The two archival markers cannot be paired device identifiers.
         # A second copy must not revive a previously revoked source.
-        for table in ("turn_senders", "build_steps"):
+        for table in ("turn_senders", "accepted_guides", "build_steps"):
             db.execute(f"""update {table} set device=case when device='' or
                         device in (select id from devices where not revoked)
                         then '' else 'withdrawn' end""")
@@ -226,7 +235,7 @@ def pause_background_work(db):
 
 
 def backup(base, destination):
-    require(not destination.is_symlink() and not destination.exists(), "choose a new backup directory")
+    require(not destination.is_symlink() and not destination.exists(), "请指定尚不存在的新备份目录。")
     with stopped(base), tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         root = Path(tmp)
         with database(base / "data" / DB) as src, contextlib.closing(sqlite3.connect(root / DB)) as dst:
@@ -241,7 +250,7 @@ def backup(base, destination):
 
 
 def restore(source, target):
-    require(not target.is_symlink() and not target.exists(), "restore requires a new directory")
+    require(not target.is_symlink() and not target.exists(), "请恢复到尚不存在的新目录。")
     checksum = verify(source)
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         root = Path(tmp)
@@ -249,7 +258,7 @@ def restore(source, target):
         dest.parent.mkdir()
         (dest.parent / LOCK).touch(mode=0o600)
         shutil.copyfile(source / DB, dest)
-        require(digest(dest) == checksum, "backup changed during restore")
+        require(digest(dest) == checksum, "备份在恢复过程中发生变化，请重新校验。")
         with contextlib.closing(sqlite3.connect(dest)) as db:
             prepare_copy(db, restored=True)
         with database(dest):
@@ -265,8 +274,11 @@ def pending(db):
 # comparison itself so a reused sequence or similarly named file is not equal.
 _REVIEW = {
     "projects": "id name", "rooms": "id remote title folder project",
-    "turns": "seq room prompt reply state", "assets": "id room turn name bytes kind content",
-    "uploads": "asset digest", "personal": "id quote retired", "stale_personal": "turn",
+    "turns": "seq room prompt reply state", "assets": "id project room turn name bytes kind content",
+    "version_groups": "project name stamp selected version high", "version_members": "asset number",
+    "version_history": "project name version asset", "material_pins": "room project family asset",
+    "material_choices": "project digest muted revision", "material_spans": "turn asset first last kind",
+    "uploads": "asset digest", "personal": "id topic kind quote retired", "stale_personal": "turn",
     "old_removed": "source kind uid", "old_data": "id source uid revision state digest",
     "history_reviews": "id node prior adopted split correction undoable", "work_steps": "id state output",
     "waiting": "id room body", "reply_files": "asset message",
@@ -286,7 +298,12 @@ _REVIEW = {
     "document_links": "doc turn version reason", "document_prints": "doc version sha pages bytes",
     "printed_copies": "doc version", "document_withdrawals": "doc version asset notice",
     "document_citations": "turn doc version", "prior_reads": "turn source",
-    "document_tasks": "id doc origin kind request needs cue deadline state",
+    "cited_requests": "turn source chars",
+    "project_guides": "turn project room first_char",
+    "document_tasks": "id doc origin project room kind request needs cue deadline occasion first_file state reason schedule_source",
+    "request_files": "turn exam_task",
+    # Use the service's effective quote, even when the rest of that reply is stale.
+    "current_corrections": "seq id project room topic kind quote event",
     "document_runs": "id task fingerprint state version companion",
     "document_bases": "run asset turn digest part quote",
     "build_steps": "note part tool spec drawing due mode",
@@ -300,10 +317,23 @@ def review_rows(db, table, legal):
     if db is None:
         return {}
     fields = legal.split()
+    if table == "cited_requests":
+        # Revoking the source can hide a citation without changing its length.
+        fields.append("""EXISTS(SELECT 1 FROM visible_prior_reads v
+            WHERE v.turn=cited_requests.turn AND v.source=cited_requests.source)""")
     found = {}
-    for row in db.execute(f"SELECT {','.join(fields)} FROM {table}"):
+    sql = f"SELECT {','.join(fields)} FROM {table}"
+    if table == "request_files":
+        # Zero means several exams matched. Ordinary messages have no binding.
+        sql += " WHERE exam_task IS NOT NULL"
+    for row in db.execute(sql):
         value = hashlib.sha256(repr(row).encode()).digest()
-        found[value] = row[0] if type(row[0]) is int else None
+        # Project/room ID and the chosen original only. Neither file names
+        # nor the family fingerprint should appear in the difference report.
+        if table in ("version_groups", "version_history", "material_pins"):
+            found[value] = (row[0], row[3])
+        else:
+            found[value] = row[0] if type(row[0]) is int else None
     return found
 
 
@@ -333,20 +363,25 @@ def review_restore(base, target, acceptance=None):
             changeset = incoming.keys() - existing.keys()
             missing = existing.keys() - incoming.keys()
             if incoming or existing:
-                changes[table] = dict(recovered=len(incoming), recovered_only=len(changeset),
-                    current_only=len(missing), recovered_ids=sorted({incoming[k] for k in changeset
-                                                                   if incoming[k] is not None})[:20])
+                item = changes[table] = dict(recovered=len(incoming), recovered_only=len(changeset),
+                                             current_only=len(missing))
+                for side, rows, keys in (("recovered", incoming, changeset), ("current", existing, missing)):
+                    values = [rows[k] for k in keys if rows[k] is not None]
+                    if table in ("version_groups", "version_history", "material_pins"):
+                        item[side + "_references"] = sorted(values, key=lambda v: (v[0], v[1] or 0))[:20]
+                        values = [v[0] for v in values]
+                    item[side + "_ids"] = sorted(set(values))[:20]
         state = (str(new.resolve()), snapshot_digest(new),
                  snapshot_digest(old) if current is not None else "no-original")
         token = hashlib.sha256(json.dumps(state).encode()).hexdigest()[:20]
         if acceptance is not None:
-            require(token == acceptance, "review has changed. Run review-restore again")
+            require(token == acceptance, "数据有变化，请重新核对差异。")
             with contextlib.closing(sqlite3.connect(new)) as writer, writer:
                 writer.execute("pragma trusted_schema=off")
                 writer.execute("BEGIN IMMEDIATE")
                 require(snapshot_digest(new) == state[1] and
                         (not old.exists() if current is None else snapshot_digest(old) == state[2]),
-                        "database changed. Review again")
+                        "数据有变化，请重新核对差异。")
                 writer.execute("UPDATE runtime SET restore_review=NULL WHERE id=1")
             guard.write(approval(new))
             guard.truncate()
@@ -382,8 +417,18 @@ def main(args):
         return
     if command == "doctor":
         doctor(base)
-    elif command == "review-restore" and len(params) == 1:
-        print(json.dumps(review_restore(base, Path(params[0])), ensure_ascii=False, indent=2))
+    elif command in ("review-restore", "inspect-restore") and len(params) == 1:
+        target = Path(params[0])
+        if command == "inspect-restore":
+            # A previous setup may have stopped between accepting the copy
+            # and creating its new, local installation identity.
+            with stopped(target), database(target / "data" / DB) as db:
+                accepted = not pending(db)
+            if accepted:
+                check_home(target)
+                print(json.dumps({"accepted": True}))
+                return
+        print(json.dumps(review_restore(base, target), ensure_ascii=False, indent=2))
         return
     elif command == "accept-restore" and len(params) == 2:
         review_restore(base, Path(params[0]), params[1])

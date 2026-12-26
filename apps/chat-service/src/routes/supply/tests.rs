@@ -49,6 +49,84 @@ fn prepare(s: &mut Store, name: &str, day: &str, now: bool) -> Result<i64> {
     s.finish(t, "已准备", "complete")?;
     Ok(out["id"].as_i64().unwrap())
 }
+fn equipment_fact(s: &mut Store, line: &str, previous: i64) -> Result<i64> {
+    s.active = 0;
+    let turn = s.begin(
+        &uuid::Uuid::new_v4().to_string(),
+        &format!("{line}这个项目的私人细节。"),
+    )?;
+    let mut ep = crate::personal::Episode::new(line);
+    if previous > 0 {
+        ep.call(
+            &s.db,
+            s.active,
+            turn,
+            &json!({"action":"search","query":"打印机","cursor":0}),
+        )?;
+    }
+    ep.call(&s.db,s.active,turn,&json!({"action":"remember","quote":line,"topic":"打印机","kind":"fact","replaces":previous}))?;
+    let tx = s.db.unchecked_transaction()?;
+    s.finish(turn, "旧回答不可沿用", "complete")?;
+    ep.commit(&tx, turn)?;
+    tx.commit()?;
+    Ok(turn)
+}
+
+#[test]
+fn daily_personal_correction_updates_a_running_build() -> Result<()> {
+    let (_tmp, mut s) = fixture()?;
+    let today = now(&s.db)?;
+    let due = date(&s.db, today + 60 * 86400)?;
+    equipment_fact(&mut s, "我有一台3D打印机。", 0)?;
+    let active = prepare(&mut s, "支架甲", &due, true)?;
+    let later = prepare(&mut s, "支架乙", &due, false)?;
+    let corrected = equipment_fact(&mut s, "我那台打印机卖了。", 1)?;
+    tick(&s.db, today)?;
+    let state = |id| {
+        s.db.query_row(
+            "SELECT state,source FROM build_steps WHERE note=?",
+            [id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)),
+        )
+    };
+    assert_eq!(state(active)?, ("source".into(), Some(corrected)));
+    assert_eq!(state(later)?, ("later".into(), Some(corrected)));
+    assert!(s.db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM stale_personal WHERE turn=?)",
+        [corrected],
+        |r| r.get::<_, bool>(0)
+    )?);
+    assert_eq!(related(&s.db, s.active)?.len(), 2);
+    let why = shown(&s, active)?;
+    assert!(why["basis"].as_str().unwrap().contains("我那台打印机卖了"));
+    assert!(!why.to_string().contains("私人细节"));
+    assert!(!why.to_string().contains("旧回答"));
+    assert!(!s.db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM build_inputs WHERE seq=?)",
+        [corrected],
+        |r| r.get::<_, bool>(0)
+    )?);
+    let future = prepare(&mut s, "后续支架", &due, true)?;
+    assert_eq!(shown(&s, future)?["change"], corrected);
+    assert!(!s.db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM public_checks WHERE state!='pending' OR sent IS NOT NULL)",
+        [],
+        |r| r.get::<_, bool>(0)
+    )?);
+    s.project_select(-1, "无关课程")?;
+    let elsewhere = equipment_fact(&mut s, "我现在有打印机了。", 2)?;
+    tick(&s.db, today)?;
+    assert_ne!(shown(&s, active)?["change"], elsewhere);
+    assert_eq!(shown(&s, active)?["state"], "planned");
+    assert!(related(&s.db, s.active)?.is_empty());
+    assert!(!s.db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM build_steps WHERE source IS NOT NULL)",
+        [],
+        |r| r.get::<_, bool>(0)
+    )?);
+    Ok(())
+}
+
 #[test]
 fn planned_and_active_dependencies_follow_their_own_clocks() -> Result<()> {
     let (_tmp, mut s) = fixture()?;
@@ -231,6 +309,9 @@ fn missing_tools_must_be_first_person_facts_not_examples_or_incidental_mentions(
     for prompt in [
         "如果我没有打印机了呢？",
         "我同学没有打印机了",
+        "要是我那台打印机卖了呢？",
+        "同学那台打印机卖了。",
+        "我那台打印机的耗材卖了。",
         "我没有打印机的耗材",
         "我没有激光打印机",
         "我没说我没有打印机",

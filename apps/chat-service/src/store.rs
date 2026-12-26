@@ -267,6 +267,7 @@ impl Store {
                 "INSERT INTO turn_senders VALUES(?,?)",
                 params![id, self.device],
             )?;
+            crate::documents::tracking::bind_date(t, room, id, prompt)?;
         }
         if let Some(target) = target {
             target.attach(t, id)?;
@@ -315,6 +316,9 @@ impl Store {
                 )? == 1,
             "stale completion"
         );
+        if status == "complete" {
+            crate::documents::tracking::reschedule(&self.db, id)?;
+        }
         Ok(())
     }
     pub fn manage(&mut self, op: &str, id: i64, arg: &str) -> Result<()> {
@@ -495,9 +499,7 @@ impl Store {
             "SELECT prompt,CASE WHEN seq=(SELECT d.initial FROM discoveries d JOIN source_news n
                   ON d.room=n.room WHERE d.room=?1 AND n.retired=1)
                   THEN '这条提醒已更新或来源已移除。请到助手查看最新消息。' ELSE reply END,
-             state,seq,EXISTS(SELECT 1 FROM prior_reads p JOIN turns src ON src.seq=p.source WHERE p.turn=turns.seq
-                 AND (src.room=?1 OR NOT EXISTS(SELECT 1 FROM local_context WHERE room IN(src.room,?1)))
-                 AND NOT EXISTS(SELECT 1 FROM stale_personal WHERE turn=p.source)),
+             state,seq,EXISTS(SELECT 1 FROM visible_prior_reads p WHERE p.turn=turns.seq AND p.room=?1),
              (SELECT tag FROM turn_trace WHERE turn=turns.seq)
              FROM turns WHERE room=?1 AND seq<=?3 ORDER BY seq DESC LIMIT ?2",
         )?;

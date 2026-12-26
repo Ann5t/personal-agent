@@ -69,7 +69,21 @@ pub(super) fn pages(raw: &str) -> Option<i64> {
     {
         return Some(0);
     }
-    let both = any(&s, &["双面", "正反面", "正反两面", "两面打印"]);
+    if unresolved_sides(&s) {
+        return Some(0);
+    }
+    let both = any(&s, &["双面", "正反面", "正反两面", "两面打印"])
+        || ["正反都", "两面都"].iter().any(|prefix| {
+            s.match_indices(prefix).any(|(i, _)| {
+                let tail = &s[i + prefix.len()..];
+                let allowed = tail
+                    .strip_prefix("可以")
+                    .or_else(|| tail.strip_prefix("能"))
+                    .or_else(|| tail.strip_prefix('可'))
+                    .unwrap_or(tail);
+                allowed.starts_with('印') || allowed.starts_with("打印")
+            })
+        });
     let one = any(
         &s,
         &[
@@ -88,6 +102,74 @@ pub(super) fn pages(raw: &str) -> Option<i64> {
         _ => 0,
     })
 }
+
+fn unresolved_sides(s: &str) -> bool {
+    // A mention of "双面" in a refusal or a question is not permission to
+    // print on both sides. Do not infer permission for the reverse rule
+    // either. Keep unrelated clauses (e.g. no calculators) independent.
+    let mut after_side = false;
+    for clause in s
+        .split(['，', ',', '。', '；', ';', '！', '!'])
+        .filter(|s| !s.is_empty())
+    {
+        let mentions_side = any(
+            clause,
+            &["双面", "单面", "正反", "两面", "一面", "正面", "反面"],
+        );
+        if mentions_side
+            && (clause.ends_with(['么', '吧', '呢'])
+                || any(
+                    clause,
+                    &[
+                        "不",
+                        "没",
+                        "别印",
+                        "未定",
+                        "待定",
+                        "能否",
+                        "是否",
+                        "可否",
+                        "吗",
+                        "？",
+                        "?",
+                        "还得问",
+                        "还要问",
+                        "再问问",
+                    ],
+                ))
+        {
+            return true;
+        }
+        // A pause can come before the qualification ("双面这事，老师还没定").
+        // Only carry it over to a continuation, not to a new subject.
+        if after_side {
+            let mut rest = clause;
+            for prefix in ["不过", "但是", "这个", "这事", "老师", "我", "说", "还"] {
+                rest = rest.strip_prefix(prefix).unwrap_or(rest);
+            }
+            if [
+                "没定",
+                "没说",
+                "没确认",
+                "待定",
+                "不行",
+                "不让",
+                "不清楚",
+                "得问",
+                "要问",
+                "再问问",
+            ]
+            .iter()
+            .any(|v| rest.starts_with(v))
+            {
+                return true;
+            }
+        }
+        after_side = mentions_side;
+    }
+    false
+}
+
 pub(super) fn for_exam(request: &str) -> bool {
     let s = plain(request);
     any(

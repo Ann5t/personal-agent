@@ -250,6 +250,8 @@ def service_tools():
         raise ValueError("Set PA_TEST_NATIVE_EXECUTOR to a matching Linux service")
     required = {
         "test_device.PairedWorker.test_same_label_revocation_and_recovery",
+        "test_remote_handoff.RemoteHandoff.test_project_handoff_interrupted_then_explicit_new_turn",
+        "test_pa_maintenance_portable.Portable.test_interrupted_followups_have_their_own_sender_and_reviewable_scope",
         "test_pa_maintenance.Recovery.test_late_part_after_purge_never_reaches_storage_or_copies",
         "test_pa_maintenance.Recovery.test_trash_pauses_upload_and_restore_allows_resuming_the_same_bytes",
         "test_chat_documents.ChatDocuments.test_purging_a_contributor_keeps_accepted_versions_and_the_same_print",
@@ -321,11 +323,20 @@ def main():
                 "reading_a_handoff_leaves_a_scoped_reference_but_never_an_assignment",
                 "an_instruction_inside_a_forward_cannot_use_foreground_edit_tools",
                 "a_late_upload_cannot_revive_an_expired_exam_in_either_registration_order",
+                "a_negated_sheet_limit_never_triggers_a_duplex_revision",
+                "a_spoken_two_sided_rule_creates_a_separate_sheet_only_when_assigned",
                 "another_project_can_ask_but_only_the_answered_turn_can_use_the_method",
                 "a_personal_taste_cannot_prove_or_overrule_an_error",
                 "a_version_leads_only_to_real_uses_and_to_traceable_dependencies",
                 "from_old_error_to_corrected_method_in_a_new_project",
                 "restored_plans_remain_visible_but_only_a_current_owner_can_restart",
+                "a_project_can_check_an_accepted_update_without_replaying_a_stopped_task",
+                "a_later_question_about_a_reused_correction_stays_a_question",
+                "manual_review_reports_result_files_without_reading_or_resurrecting_them",
+                "an_acknowledged_correction_survives_stop_and_rebuild_without_resuming_work",
+                "pending_answer_precedes_separate_results_only_on_first_open",
+                "real_trials_accept_both_field_and_dictionary_access",
+                "repeated_measurements_report_the_range_without_selecting_a_winner",
             ])
         elif args.service_only:
             raise ValueError("The full service suite requires Linux")
@@ -350,7 +361,16 @@ def main():
             suite(SLINT, env, ["invite_modes_share_one_grant", "host_font_covers_nested_text_and_keeps_real_math"],
                   ["page_field_keeps_focus_when_the_keyboard_appears", "task_usage_is_separate_from_the_thread_total",
                    "scrolling_and_matching_receipts_do_not_block_reconnect", "print_download_waits_for_the_picker",
-                   "history_reuse_requires_review_and_keeps_the_current_protection"])
+                   "history_reuse_requires_review_and_keeps_the_current_protection",
+                   "segmented_address_takes_digits_and_paste_without_submitting",
+                   "shortcuts_offer_a_draft_only_and_preserve_pending_questions",
+                   "discussion_formats_examples_but_copies_source_and_never_formats_edits",
+                   "reopening_a_long_discussion_shows_the_latest_answer_from_its_start",
+                   "endpoint_never_guesses_ambiguous_digits_or_accepts_an_invalid_paste",
+                   "latest_page_survives_reconnect_without_turning_a_notification_into_latest",
+                   "cold_latest_requests_the_same_page_and_never_marks_an_older_page_read",
+                   "offline_latest_applies_only_to_the_same_answer_after_reconnection",
+                   "no_target_distinguishes_the_lowest_reading_from_a_better_result"])
 
 
 if __name__ == "__main__":

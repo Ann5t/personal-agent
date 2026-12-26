@@ -50,6 +50,21 @@ impl Ui {
     fn read(&self) -> Result<String> {
         self.input.recv().context("已取消。")?
     }
+    #[cfg(windows)]
+    pub fn folder(&mut self, title: &str) -> Result<Option<PathBuf>> {
+        let value = if self.graphical {
+            self.event(json!({"kind":"folder","title":title}))?;
+            self.read()?
+        } else {
+            self.input(title, "请输入已有文件夹的完整路径。")?
+        };
+        if value.is_empty() || value == "0" {
+            return Ok(None);
+        }
+        let dir = PathBuf::from(value.trim_matches('"'));
+        ensure!(dir.is_absolute() && dir.is_dir(), "请选择已有的文件夹。");
+        Ok(Some(dir))
+    }
     pub fn cancelled(&self) -> bool {
         !matches!(self.input.try_recv(), Err(TryRecvError::Empty))
     }

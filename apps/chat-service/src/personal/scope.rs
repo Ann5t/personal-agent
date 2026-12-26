@@ -1,6 +1,24 @@
 //! A project-specific statement stays in the original conversation. The model
 //! cannot make it portable by quoting a different sentence from the same turn.
 
+// A retraction discards earlier candidates without opting out of a replacement.
+pub(super) fn withdraws(text: &str) -> bool {
+    let text = text.trim_start();
+    [
+        "撤回刚才",
+        "撤回上一",
+        "刚才那句作废",
+        "上一句作废",
+        "刚才说错了",
+        "我刚才说错了",
+        "取消刚才的更正",
+        "刚才的更正作废",
+        "算了不改了",
+    ]
+    .iter()
+    .any(|prefix| text.starts_with(prefix))
+}
+
 pub(super) fn restricted(text: &str) -> bool {
     let text = text
         .chars()

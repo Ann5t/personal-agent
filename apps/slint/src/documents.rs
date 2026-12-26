@@ -135,7 +135,7 @@ pub fn print_saved(ui: &Chat, request: i32, status: i32) {
     }
 }
 #[cfg(all(test, not(pa_mobile)))]
-fn document_window() -> (Chat, Rc<slint::platform::software_renderer::MinimalSoftwareWindow>) {
+pub(crate) fn document_window() -> (Chat, Rc<slint::platform::software_renderer::MinimalSoftwareWindow>) {
     use slint::platform::{
         Platform, WindowAdapter,
         software_renderer::{MinimalSoftwareWindow, RepaintBufferType},

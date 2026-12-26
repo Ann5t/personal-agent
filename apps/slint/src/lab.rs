@@ -72,6 +72,16 @@ fn test_name(plan: &Value) -> String {
     }
 }
 
+fn record_label(p: &Value) -> &'static str {
+    if p["target"].is_number() {
+        "最佳"
+    } else if p["direction"] == "min" {
+        "最低"
+    } else {
+        "最高"
+    }
+}
+
 fn conditions(p: &Value) -> String {
     if p["bench"].is_object() {
         return match s(&p["bench"]["tool"]) {
@@ -96,15 +106,16 @@ fn conditions(p: &Value) -> String {
             crate::measurement::exact(target)
         )
     } else {
-        format!(
-            "{}{}，未设目标值",
-            clean(&p["metric"]),
-            if p["direction"] == "min" {
-                "越小越好"
-            } else {
-                "越大越好"
-            }
-        )
+        let metric = clean(&p["metric"]);
+        let rounds = num(&p["rounds"]);
+        let patience = num(&p["patience"]);
+        let seconds = num(&p["seconds"]);
+        let stop = if patience < rounds - 1 {
+            format!("连续 {patience} 轮没有刷新{}值就停。", record_label(p))
+        } else {
+            String::new()
+        };
+        return format!("记录{metric}，未设目标值。最多 {rounds} 轮。{stop}每轮限时 {seconds} 秒。");
     };
     format!(
         "{goal}。最多 {} 轮，连续 {} 轮没有改善就停。每轮限时 {} 秒。",
@@ -137,6 +148,17 @@ fn summary(v: &Value) -> String {
     }
     format!("{}\n{}", scope, observation(v))
 }
+fn progress_label(v: &Value) -> String {
+    let p = &v["plan"];
+    format!(
+        "第 {} 轮{}，{} {}",
+        v["best_step"],
+        record_label(p),
+        clean(&p["metric"]),
+        score(&v["best"])
+    )
+}
+
 fn observation(v: &Value) -> String {
     let p = &v["plan"];
     let r = &v["trial"];
@@ -160,12 +182,7 @@ fn observation(v: &Value) -> String {
         v["completed"]
     );
     if v["best"].is_number() {
-        text += &format!(
-            "\n第 {} 轮最佳，{} {}",
-            v["best_step"],
-            clean(&p["metric"]),
-            score(&v["best"])
-        )
+        text += &format!("\n{}", progress_label(v))
     }
     if r["id"].is_number() {
         text += &format!(
@@ -194,7 +211,7 @@ fn render_list(ui: &Chat, state: &mut State) {
         .map(|(i, item)| {
             let tool = item["instrument"].is_string();
             let extra = if item["best"].is_number() {
-                format!("最佳 {}", score(&item["best"]))
+                format!("{} {}", record_label(item), score(&item["best"]))
             } else if item["background"] == true {
                 "主动实验".into()
             } else {
@@ -349,12 +366,7 @@ fn render_detail(ui: &Chat, state: &State) {
         .into(),
     );
     let progress = if v["best"].is_number() {
-        format!(
-            "第 {} 轮最佳，{} {}",
-            v["best_step"],
-            clean(&p["metric"]),
-            score(&v["best"])
-        )
+        progress_label(v)
     } else {
         "还没有已确认的观测值".into()
     };
@@ -429,6 +441,7 @@ fn render_detail(ui: &Chat, state: &State) {
     a.set_earlier(t["earlier"] == true);
     a.set_later(t["later"] == true);
     a.set_best(v["best"].is_number() && v["best_step"] != t["step"]);
+    a.set_record_label(format!("看{}", record_label(p)).into());
     a.set_fixed_trial(state.trial > 0);
     a.set_artifact(t["artifact"] == true);
     a.set_preview(s(&t["preview"]).into());
@@ -829,6 +842,18 @@ mod tests {
         v["plan"]["bench"]["tool"] = json!("serial");
         assert!(test_name(&v["plan"]).contains("温度计"));
         assert!(conditions(&v["plan"]).contains("复位"));
+    }
+
+    #[test]
+    fn no_target_distinguishes_the_lowest_reading_from_a_better_result() {
+        let mut v = json!({"state":"limit","completed":5,"best":0.933,"best_step":5,
+            "plan":{"metric":"两均值的差","direction":"min","target":null,"rounds":5,"patience":5,"seconds":5}});
+        let text = summary(&v);
+        assert!(text.contains("第 5 轮最低") && !text.contains("最佳"));
+        assert!(!text.contains("越小越好") && !text.contains("刷新"));
+        v["plan"]["direction"] = json!("max");
+        v["plan"]["patience"] = json!(2);
+        assert!(summary(&v).contains("连续 2 轮没有刷新最高值就停"));
     }
 
     #[test]

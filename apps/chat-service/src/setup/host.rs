@@ -10,7 +10,7 @@ pub struct Home {
     pub cache: PathBuf,
     pub bundle: PathBuf,
 }
-fn user_base() -> Result<PathBuf> {
+pub(super) fn user_base() -> Result<PathBuf> {
     if let Some(base) = env::var_os("PA_SERVER_HOME") {
         return Ok(base.into());
     }
@@ -45,7 +45,7 @@ pub fn private(dir: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn atomic(path: &Path, value: &[u8]) -> Result<()> {
+pub(super) fn atomic(path: &Path, value: &[u8]) -> Result<()> {
     ensure!(!path.is_symlink(), "设置文件位置已经被占用。");
     let mut file = tempfile::NamedTempFile::new_in(path.parent().context("无效目录")?)?;
     file.write_all(value)?;
@@ -74,6 +74,8 @@ impl Home {
             .to_str()
             .context("路径无效。")?;
         let cache = base.with_file_name(format!(".{leaf}-support-{VERSION}"));
+        #[cfg(windows)]
+        let base = active::selected(&base)?;
         let bundle = env::current_exe()?
             .parent()
             .context("缺少安装目录。")?
@@ -285,6 +287,22 @@ impl Home {
         );
         Ok(cmd)
     }
+    #[cfg(windows)]
+    fn store_idle(&self) -> bool {
+        fs::File::open(self.data().join(format!("chat-{VERSION}.lock")))
+            .is_ok_and(|guard| guard.try_lock().is_ok())
+    }
+    fn endpoint_closed(error: &anyhow::Error) -> bool {
+        match error.downcast_ref::<io::Error>().map(io::Error::kind) {
+            Some(io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => true,
+            // Windows may time out connecting to the old port after a clean stop.
+            #[cfg(windows)]
+            Some(io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
+                error.is::<crate::transport::ConnectingOwner>()
+            }
+            _ => false,
+        }
+    }
     // A missing endpoint or a closed listener is distinct from an owner that
     // accepted the probe but hasn't replied. Never start a second owner on timeout.
     pub fn probe(&self) -> Result<Option<Value>> {
@@ -294,8 +312,15 @@ impl Home {
         }
         match crate::transport::inspect(&dir) {
             Ok(state) => Ok(Some(state)),
+            Err(e) if Self::endpoint_closed(&e) => {
+                #[cfg(windows)]
+                ensure!(
+                    self.store_idle(),
+                    "主服务尚未释放数据目录，请稍后重新检查。"
+                );
+                Ok(None)
+            }
             Err(e) => match e.downcast_ref::<io::Error>().map(io::Error::kind) {
-                Some(io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => Ok(None),
                 Some(io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
                     Err(e.context("主服务暂未响应，无法确认运行状态。请稍后重新检查。"))
                 }
@@ -344,14 +369,39 @@ impl Home {
         conn.set_read_timeout(Some(Duration::from_secs(10)))?;
         writeln!(conn, "{}", json!({"op":"--stop-owner"}))?;
         let mut line = String::new();
-        BufReader::new(conn).read_line(&mut line)?;
-        let ack: Value = serde_json::from_str(&line)?;
-        ensure!(
-            ack["event"] == "stopping",
-            "工作还在运行。请稍后再试，或先在对话中停止。"
-        );
-        for _ in 0..50 {
-            if crate::transport::dial(&self.data()).is_err() {
+        // The Windows owner may exit before its writer delivers the final
+        // line. A lost receipt alone is never evidence of a successful stop.
+        match BufReader::new(conn).read_line(&mut line) {
+            #[cfg(windows)]
+            Ok(0) => (),
+            #[cfg(windows)]
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::BrokenPipe
+                ) =>
+            {
+                // Fall through to both the store and endpoint checks below.
+            }
+            Err(e) => return Err(e.into()),
+            Ok(_) => {
+                let ack: Value = serde_json::from_str(&line)?;
+                ensure!(
+                    ack["event"] == "stopping",
+                    "工作还在运行。请稍后再试，或先在对话中停止。"
+                );
+            }
+        }
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until {
+            #[cfg(windows)]
+            if !self.store_idle() {
+                thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            if crate::transport::dial(&self.data()).is_err_and(|e| Self::endpoint_closed(&e)) {
                 thread::sleep(Duration::from_millis(200));
                 return Ok(());
             }

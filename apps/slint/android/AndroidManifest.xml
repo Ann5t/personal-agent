@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.ann5t.personalagent.preview" android:versionCode="60" android:versionName="0.21.0-preview.2">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.ann5t.personalagent.preview" android:versionCode="61" android:versionName="0.22.0-preview.1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
     <uses-permission android:name="android.permission.CAMERA"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>

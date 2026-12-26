@@ -50,6 +50,7 @@ export global LabDesk {
     in-out property<bool> earlier;
     in-out property<bool> later;
     in-out property<bool> best;
+    in-out property<string> record-label;
     in-out property<bool> fixed-trial;
     in-out property<bool> artifact;
     in-out property<float> fraction;
@@ -171,9 +172,9 @@ export component LabPanel inherits Rectangle {
                     spacing:4px;
                     if LabDesk.rows.length==0:VerticalLayout {
                         spacing:12px;padding-top:22px;padding-bottom:20px;
-                        Line {text:"把要验证的问题发给助手";font-weight:600;font-size:18px;}
-                        Line {text:"例如「请做个实验，用二分法估算 √2，看看几轮能把平方误差降到 0.01 以内。」";}
-                        Line {text:"助手提出计划后，在这里检查程序和停止条件。你确认后才开始。";muted:true;}
+                        Line {text:"想试试哪个办法更好？";font-weight:600;font-size:18px;}
+                        Line {text:"在对话里问助手，比如「这实验非得测十遍吗？测三遍取平均能差多少，帮我模拟几轮看看」";}
+                        Line {text:"有了计划，再回这里看它准备怎么算、什么时候停。你确认后才开始。";muted:true;}
                     }
                     for row in LabDesk.rows:Experiment {item:row;}
                     if LabDesk.more || LabDesk.previous:HorizontalLayout {
@@ -229,7 +230,7 @@ export component LabPanel inherits Rectangle {
                         if (LabDesk.artifact && !(LabDesk.tool && LabDesk.raw-ready)) || LabDesk.best || LabDesk.fixed-trial:HorizontalLayout {
                             height:Ink.target;
                             if LabDesk.artifact && !(LabDesk.tool && LabDesk.raw-ready):Tool {label:LabDesk.tool ? "完整输出" : "查看产物";selected:true;enabled:root.active;go=>{root.view("artifact");}}
-                            if LabDesk.best:Tool {label:"看最佳";enabled:root.active;go=>{LabDesk.action("best",0);}}
+                            if LabDesk.best:Tool {label:LabDesk.record-label;enabled:root.active;go=>{LabDesk.action("best",0);}}
                             if LabDesk.fixed-trial:Tool {label:"看最新";enabled:root.active;go=>{LabDesk.action("current",0);}}
                             Rectangle {horizontal-stretch:1;}
                         }

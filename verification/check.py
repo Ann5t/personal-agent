@@ -28,6 +28,8 @@ RETENTION_PROOFS = "saved editorsAfter oldRoles lastEditor isolated discardExact
 RETENTION_EXAMPLES = """
 contributor dissolved transferred privateCopy blocked refused confirmed rewindV1 widerAccess
 """.split()
+DISPATCH_PROOFS = "once sealedTurn commitGuard needsReceipt".split()
+DISPATCH_EXAMPLES = "noRetry withoutReceipt replay differentJob freshTurn".split()
 LEAN_FLAGS = ("-j2", "-t0", "-DwarningAsError=true")
 
 
@@ -84,14 +86,23 @@ def prove(lean, root):
     return len(names)
 
 
-def prove_retention(lean, root):
-    names = ["Retention." + n for n in RETENTION_PROOFS + RETENTION_EXAMPLES]
-    require(len(RETENTION_PROOFS) == 6 and len(RETENTION_EXAMPLES) == 9 and len(set(names)) == 15,
-            "Incomplete manuscript manifest")
-    check_declarations(lean, root, "Retention.lean", names)
-    print(f"Lean {LEAN}: manuscript retention, {len(RETENTION_PROOFS)} proofs and "
-          f"{len(RETENTION_EXAMPLES)} examples checked", flush=True)
+def prove_module(lean, root, module, label, proofs, examples, counts):
+    names = [f"{module}.{n}" for n in proofs + examples]
+    require((len(proofs), len(examples)) == counts and len(set(names)) == sum(counts),
+            f"Incomplete {label} manifest")
+    check_declarations(lean, root, module + ".lean", names)
+    print(f"Lean {LEAN}: {label}, {len(proofs)} proofs and {len(examples)} examples checked", flush=True)
     return len(names)
+
+
+def prove_retention(lean, root):
+    return prove_module(lean, root, "Retention", "manuscript retention",
+                        RETENTION_PROOFS, RETENTION_EXAMPLES, (6, 9))
+
+
+def prove_dispatch(lean, root):
+    return prove_module(lean, root, "Dispatch", "remote dispatch",
+                        DISPATCH_PROOFS, DISPATCH_EXAMPLES, (4, 5))
 
 
 @dataclass(frozen=True)
@@ -238,6 +249,7 @@ def main():
         print(f"Verified Lean {LEAN} and TLC {TLC} release digests", flush=True)
         require(prove(lean, root) == 31, "Incomplete Lean run")
         require(prove_retention(lean, root) == 15, "Incomplete manuscript run")
+        require(prove_dispatch(lean, root) == 9, "Incomplete remote dispatch run")
         done = {check_model(case, java, root, args.traces) for case in CASES}
         require(done == {case.name for case in CASES} and len(done) == 11, "Incomplete TLC run")
     print("PASS: proofs, examples, 8 counterexamples and 3 exhaustive models")

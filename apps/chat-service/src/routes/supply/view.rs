@@ -34,19 +34,7 @@ fn detail(db: &Connection, p: &Part, day: &str) -> Result<Value> {
     let mut items = Vec::new();
     if let Some(seq) = status.cause {
         response["change"] = json!(seq);
-        let raw: String =
-            db.query_row("SELECT prompt FROM build_inputs WHERE seq=?", [seq], |r| {
-                r.get(0)
-            })?;
-        let source = raw
-            .split(['。', '；', '\n'])
-            .rev()
-            .find(|s| s.to_lowercase().contains(&p.word))
-            .unwrap_or(&raw);
-        response["basis"] = json!(format!(
-            "消息 {seq}　{}",
-            source.chars().take(150).collect::<String>()
-        ));
+        response["basis"] = json!(status.basis);
     }
     let drawing = status.drawing.as_deref().unwrap_or("未确认可用版本");
     let material = p.spec["material"].as_str().unwrap_or("待确认");
@@ -168,7 +156,7 @@ pub(in crate::routes) fn related(db: &Connection, room: i64) -> Result<Vec<Value
         "SELECT DISTINCT b.note FROM rooms r JOIN build_visible b ON b.project=r.project
         WHERE r.id=?1 AND r.folder='inbox' AND b.mode='active' AND b.folder='inbox'
         AND NOT EXISTS(SELECT 1 FROM local_context WHERE room=?1)
-        AND (b.room=?1 OR EXISTS(SELECT 1 FROM build_mentions m JOIN build_inputs t ON t.seq=m.turn
+        AND (b.room=?1 OR EXISTS(SELECT 1 FROM build_mentions m JOIN build_conditions t ON t.seq=m.turn
            WHERE m.note=b.note AND t.room=?1)) ORDER BY b.note DESC LIMIT 16",
     )?;
     let ids = q
@@ -182,7 +170,7 @@ pub(in crate::routes) fn related(db: &Connection, room: i64) -> Result<Vec<Value
         if p.room != room
             && (!matches!(s.state, "source" | "later" | "drawing")
                 || !db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM build_inputs WHERE seq=? AND room=?)",
+                    "SELECT EXISTS(SELECT 1 FROM build_conditions WHERE seq=? AND room=?)",
                     params![s.cause, room],
                     |r| r.get::<_, bool>(0),
                 )?)
@@ -230,8 +218,9 @@ fn archive(db: &Connection, p: &Part) -> Result<Vec<String>> {
         if let Some(t) = source
             && let Some(fact) = db
                 .query_row(
-                    "SELECT substr(prompt,1,160) FROM build_inputs WHERE seq=? AND project=?",
-                    [t, p.project],
+                    "SELECT substr(prompt,1,160) FROM build_conditions WHERE seq=? AND project=?
+                     AND instr(lower(prompt),?)>0 ORDER BY fact DESC LIMIT 1",
+                    params![t, p.project, p.word],
                     |r| r.get::<_, String>(0),
                 )
                 .optional()?

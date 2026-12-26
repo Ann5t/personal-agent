@@ -13,6 +13,8 @@ export {Notebook, MarginCard, Reply, Change}
 import {ScreenEdge} from "regions.slint";
 export {ScreenEdge}
 import {Preferences,Peer,ServerChoice} from "settings.slint";
+import {EndpointField, AddressEdit, AddressParser} from "endpoint.slint";
+export {AddressEdit, AddressParser}
 import {HostSetup,SetupPanel} from "setup.slint";
 export {HostSetup}
 export {Peer}
@@ -111,6 +113,7 @@ export component Chat inherits Window {
  callback device-action(string,string,string);
  callback theme(int);
  in property<bool> alerts-enabled;
+ in property<string> alert-detail;
  callback toggle-alerts();
  in-out property<int> alert-room;
  in property<string> alert-seq;
@@ -120,11 +123,17 @@ export component Chat inherits Window {
  in property<string> answer-anchor;
  private property<string> measured-answer;
  private property<length> answer-bottom;
- public pure function tail-visible()->bool {
+ pure function reply-visible()->bool {
     return !Manuscript.opened && !root.route-page.opened && !root.origin-page.opened && root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && root.viewing-task==0 && !root.disabled-device && !root.pairing && !root.show-assistant && !root.library && !root.previewing
       && !computers.opened && !prefs.opened && !root.options && (!root.sidebar || root.split) && !target-dialog.opened
-      && (!root.newer || root.answer-anchor!="") && !root.busy && root.writable && root.mode==0 && !root.reflow && view.visible-height>10px
-      && (root.answer-anchor=="" ? view.content-height + view.content-y<=view.visible-height + 5px :
+      && !project-dialog.opened && !queue-dialog.opened && !root.editing-project && !root.opening-reply
+      && (!root.newer || root.answer-anchor!="") && !root.busy && root.writable && root.mode==0 && !root.reflow && view.visible-height>10px;
+ }
+ public pure function notification-anchor()->string {
+    return root.reply-visible() && root.seek=="" && !root.follow ? root.read-anchor : "";
+ }
+ public pure function tail-visible()->bool {
+    return root.reply-visible() && (root.answer-anchor=="" ? view.content-height + view.content-y<=view.visible-height + 5px :
           root.measured-answer==root.answer-anchor && root.answer-bottom + view.content-y>=10px
           && root.answer-bottom + view.content-y<=view.visible-height + 5px);
  }
@@ -230,11 +239,18 @@ export component Chat inherits Window {
     if x*1px>=code-box.absolute-position.x && x*1px<code-box.absolute-position.x+code-box.width
         && y*1px>=code-box.absolute-position.y && y*1px<code-box.absolute-position.y+code-box.height {return 2;}
     if x*1px>=address-box.absolute-position.x && x*1px<address-box.absolute-position.x+address-box.width
-        && y*1px>=address-box.absolute-position.y && y*1px<address-box.absolute-position.y+address-box.height {return 3;}
+        && y*1px>=address-box.absolute-position.y && y*1px<address-box.absolute-position.y+address-box.height {return address-box.literal ? 3 : 5;}
     return 0;
  }
  public function keyboard-at(x:float,y:float)->int {
     if root.blocked || project-dialog.opened || root.storage-error!="" {return 0;}
+    if x<0 && y<0 {
+        if root.pairing && fields.visible && !root.connecting && !root.choosing-server {
+            if invite.has-focus {return 2;}
+            if address-box.active {return address-box.literal ? 3 : 5;}
+        }
+        return 0;
+    }
     if prefs.opened {return prefs.input-at(x,y) ? 1 : 0;}
     if Manuscript.opened {return document-pane.input-at(x,y) ? 1 : 0;}
     if root.work-sheet.item>0 {return finding-pane.input-at(x,y) ? 1 : 0;}
@@ -248,7 +264,7 @@ export component Chat inherits Window {
     // Ask for the newly focused field once, then use ordinary hit testing.
     if root.request-input {
         root.request-input=false;
-        if root.pairing && root.manual-pair && address-field.has-focus {return 3;}
+        if root.pairing && root.manual-pair && address-box.active {return address-box.literal ? 3 : 5;}
         if root.sidebar && root.mode!=0 && (query.has-focus || new-name.has-focus) {return 1;}
         if root.editing-project && rename-box.has-focus {return 1;}
         if root.has-editor && editor.writable && editor.typing {return 1;}
@@ -383,6 +399,9 @@ export component Chat inherits Window {
  in-out property <string> receipt-note;
  callback confirm-review();
  in property <bool> ready;
+ in property <string> download-message;
+ in property <bool> download-running;
+ callback download-action();
  in property <bool> writable;
  in property <bool> more;
  in property <bool> busy;
@@ -701,8 +720,14 @@ export component Chat inherits Window {
  }
  private property <string> seek;
  private property <float> portion;
+ private property <bool> opening-answer;
  public function seek-to(tag:string,ratio:float){
+    root.opening-answer=false;
     root.seek=tag;root.portion=ratio;root.scan+=1;
+ }
+ public function open-answer(tag:string){
+    root.opening-answer=true;
+    root.seek=tag;root.portion=0;root.scan+=1;
  }
  callback send(string);
  callback stop();
@@ -734,7 +759,7 @@ export component Chat inherits Window {
  private property<bool> switching;
  private property<bool> blocked:root.disabled-device && !root.pairing;
  function clear-form(){
-    root.invitation="";root.invited-host="";root.pairing-address="";
+    root.invitation="";root.invited-host="";address-box.clear();
     root.manual-pair=false;root.request-input=false;root.pair-error="";root.connecting=false;
  }
  function begin-switch(){
@@ -768,7 +793,7 @@ export component Chat inherits Window {
  callback scan-invite();
  in property<image> pairing-image;
  in property<string> pairing-code;
- in-out property<string> pairing-address;
+ out property<string> pairing-address:address-box.address;
  private property<bool> manual-pair;
  private property<bool> request-input;
  private property<bool> choosing-method:!root.manual-pair && root.invited-host=="" && !root.blocked
@@ -776,7 +801,7 @@ export component Chat inherits Window {
  private property<bool> local-start:HostSetup.available && !root.switching && !HostSetup.remote && root.choosing-method;
  public function enter-manual(focus:bool) {
     root.manual-pair=true;root.pair-error="";
-    if focus {root.request-input=true;address-field.focus();}
+    if focus {root.request-input=true;address-box.begin();}
  }
  public function pair-failed(message:string, replace:bool) {
     root.connecting=false;
@@ -1298,9 +1323,12 @@ export component Chat inherits Window {
           if root.seek!="" {
             if msg.anchor==root.seek && self.visible {
               root.read-anchor=msg.anchor;root.read-ratio=root.portion;
-              let context=root.highlight==msg.anchor ? min(view.visible-height*0.3,130px) : 0px;
+              let context=root.opening-answer ? min(view.visible-height*0.15,48px) : root.highlight==msg.anchor ? min(view.visible-height*0.3,130px) : 0px;
               root.restore(max(0,(self.y + root.portion*self.height - context)/1px));root.seek="";
-              if context>0px {root.remember(root.active,root.reading(),msg.anchor,root.portion);}
+              if root.opening-answer {
+                root.opening-answer=false;
+                root.follow=!root.newer && view.content-height+view.content-y<=view.visible-height + 2px;
+              } else if context>0px {root.remember(root.active,root.reading(),msg.anchor,root.portion);}
             }
           } else if !root.follow && self.visible && self.y+view.content-y<=5px && self.y+self.height+view.content-y> -3px {
             root.read-anchor=msg.anchor;
@@ -1844,6 +1872,7 @@ export component Chat inherits Window {
     client-version:root.client-version;server-version:root.server-version;
     supports-files:root.supports-files;supports-alerts:root.supports-alerts;
     alerts-enabled:root.alerts-enabled;toggle-alerts=>{root.toggle-alerts();}
+    alert-detail:root.alert-detail;
     width:root.width;height:root.height;cap:root.under-top;foot:root.under-bottom;left:root.safe-left*1px;right:root.safe-right*1px;
     server:root.current-server;unsaved:root.draft-unsaved;change-server=>{root.begin-switch();}
     qr:root.pairing-image;digits:root.pairing-code;devices:root.peers;endpoint:root.endpoint;ticket-addresses:root.ticket-addresses;online:root.connected;feedback<=>root.peer-feedback;
@@ -1900,6 +1929,18 @@ export component Chat inherits Window {
               Text {text:root.result-body;font-size:Ink.size * 1px;color:Ink.text;wrap:word-wrap;}
            }
        }
+    }
+ }
+ if root.download-message!="" && !root.pairing && !root.disabled-device:Rectangle {
+    x:(parent.width - self.width)/2;y:root.under-top + 6px;
+    width:min(parent.width - 12px,430px);height:max(54px,progress-text.preferred-height + 12px);
+    background:Ink.paper;border-radius:10px;border-width:1px;border-color:Ink.accent;
+    TouchArea {}
+    HorizontalLayout {
+       padding:6px;padding-left:12px;spacing:6px;
+       progress-text:=Text {text:root.download-message;vertical-alignment:center;horizontal-stretch:1;
+                            font-size:14px;color:Ink.text;wrap:word-wrap;}
+       Tool {label:root.download-running ? "取消" : "关闭";go=>{root.download-action();}}
     }
  }
  if root.opening-reply && (root.connected || root.status=="") && !root.pairing && !root.disabled-device:Rectangle {
@@ -1967,6 +2008,7 @@ export component Chat inherits Window {
         }
         Tool {wide:true;primary:true;enabled:!root.connecting;label:root.connecting?"正在连接…":HostSetup.configured?"打开本机工作区":"在这台电脑开始";go=>{root.pair-error="";HostSetup.start("desktop");}}
         Tool {wide:true;forward:true;enabled:!root.connecting;label:"连接已有主服务";go=>{root.pair-error="";HostSetup.remote=true;}}
+        if HostSetup.restore-available && !HostSetup.configured:Tool {wide:true;muted:true;enabled:!root.connecting;label:"从同版备份恢复";go=>{HostSetup.start("restore");}}
         if HostSetup.configured && root.pane-height>320px:Tool {wide:true;muted:true;label:"管理本机主服务";go=>{HostSetup.start("settings");}}
     }
     if root.choosing-method && !root.local-start:VerticalLayout {
@@ -1996,7 +2038,7 @@ export component Chat inherits Window {
         if HostSetup.remote && !root.switching:Tool {wide:true;label:"返回";muted:true;enabled:!root.connecting;go=>{HostSetup.remote=false;root.pair-error="";}}
     }
     if fields.visible && root.pane-height>336px:Text {
-        text:"在已连接设备的「设置 → 连接聊天设备」中查看地址和连接码。Linux 主机也可用管理菜单。";
+        text:"在已连接设备的「设置 → 连接聊天设备」里找地址和连接码。Linux 主机也可用管理菜单。";
         wrap:word-wrap;color:Ink.dim;font-size:14px;
     }
     if root.invited-host!="" && !root.blocked:HorizontalLayout {
@@ -2014,16 +2056,12 @@ export component Chat inherits Window {
         property<length> field-height:root.touch-mode ? 48px : 40px;
         property<length> gap:10px;
         height:!self.visible ? 0px : root.flat-pair ? field-height : 2*field-height + gap;
-        address-box:=Rectangle {
+        address-box:=EndpointField {
             x:0px;y:0px;
-            width:root.flat-pair ? (parent.width - fields.gap)*0.54 : parent.width;height:fields.field-height;
-            border-width:1px;border-color:address-field.has-focus ? Ink.accent : Ink.rule;border-radius:10px;
-            if root.pairing-address=="":Text {x:12px;text:"服务端地址和端口";font-size:14px;color:Ink.dim;}
-            address-field:=TextInput {
-                x:12px;width:parent.width - 24px;height:parent.height;vertical-alignment:center;color:Ink.text;font-size:14px;
-                accessible-label:"服务端地址和端口";single-line:true;text<=>root.pairing-address;enabled:!root.connecting;
-                edited=>{root.pair-error="";}accepted=>{invite.focus();}
-            }
+            width:root.flat-pair ? (parent.width - fields.gap)*0.59 : parent.width;height:fields.field-height;
+            writable:fields.visible && !root.connecting;
+            modified(problem)=>{root.pair-error=problem;}
+            completed=>{invite.focus();}
         }
         code-box:=Rectangle {
             x:root.flat-pair ? address-box.width + fields.gap : 0px;
@@ -2034,17 +2072,26 @@ export component Chat inherits Window {
             invite:=TextInput {
                 x:12px;width:parent.width - 24px;height:parent.height;vertical-alignment:center;color:Ink.text;font-size:14px;
                 accessible-label:"11 位连接码";single-line:true;text<=>root.invitation;input-type:password;enabled:!root.connecting;
+                key-pressed(e)=>{
+                    if e.text==Key.Backspace && self.text=="" && root.pairing-address!="" {address-box.last();return accept;}
+                    return reject;
+                }
                 edited=>{root.pair-error="";}accepted=>{root.submit-invite();}
             }
         }
     }
     if !root.blocked && (root.pair-error!="" || (fields.visible && (root.pane-height>200px || root.pair-help!=""))):Text {
-        text:root.pair-error!="" ? root.pair-error : root.pair-help;
+        text:root.pair-error!="" ? root.pair-error : root.pair-help!="" ? root.pair-help :
+            address-box.literal ? "例如 chat.example.com:38126" : "只填数字，短的那段填完点下一格。也可以粘贴整个地址。";
         min-height:18px;color:root.pair-error!="" ? Ink.warning : Ink.dim;wrap:word-wrap;font-size:13px;
     }
     if !root.blocked && !root.choosing-method:HorizontalLayout {
        spacing:8px;
        if root.manual-pair && root.invited-host=="" && !root.connecting:Tool {label:"返回";go=>{root.leave-manual();}}
+       if fields.visible && !root.connecting:Tool {
+          label:address-box.literal ? "填 IP" : "域名 / IPv6";muted:true;
+          go=>{address-box.switch-mode();root.request-input=true;}
+       }
        Tool {wide:true;primary:true;enabled:root.pair-problem=="" && !root.connecting;label:root.connecting?"连接中…":"连接";go=>{root.submit-invite();}}
     }
     if fields.visible && root.touch-mode && root.supports-files && root.pane-height>420px && !root.connecting:Tool {
@@ -2059,7 +2106,7 @@ export component Chat inherits Window {
     cancel=>{root.finish-pairing();}
     select(i)=>{
         root.pair-error="";
-        if i==0 {root.choosing-server=false;if !root.touch-mode {address-field.focus();}}
+        if i==0 {root.choosing-server=false;if !root.touch-mode {address-box.begin();}}
         else {root.connecting=true;root.choose-server(i);}
     }
  }

@@ -1,11 +1,11 @@
-use crate::platform::{Native,Publication,Services};
+use crate::platform::{Native,Services};
 use super::{Asset, Chat, write};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use slint::{ComponentHandle, VecModel};
 use std::sync::mpsc;
-use std::{cell::RefCell, io::Write, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 
 pub type Upload = Rc<RefCell<Option<mpsc::Sender<u64>>>>;
 
@@ -156,27 +156,8 @@ fn upload(
     Ok(())
 }
 
-pub struct Download {
-    file: tempfile::NamedTempFile,
-    target: std::path::PathBuf,
-    remaining: u64,
-    pub print_request: i32,
-}
-impl Download {
-    pub fn chunk(&mut self, s: &str) -> Option<()> {
-        let data = STANDARD.decode(s).ok()?;
-        self.remaining = self.remaining.checked_sub(data.len() as u64)?;
-        self.file.write_all(&data).ok()
-    }
-    pub fn complete(mut self) -> Publication {
-        if self.remaining != 0 || self.file.flush().is_err() {
-            return Publication::Failed;
-        }
-        Native::publish_download(self.target, self.file, self.print_request)
-    }
-}
-pub fn install(ui: &Chat, sending: Upload) -> Rc<RefCell<Option<Download>>> {
-    let transfer = Rc::new(RefCell::new(None));
+pub fn install(ui: &Chat, sending: Upload) -> crate::download::Active {
+    let transfer = crate::download::install(ui);
     let dest = transfer.clone();
     let weak = ui.as_weak();
     ui.on_file(move |op, id| {
@@ -185,7 +166,7 @@ pub fn install(ui: &Chat, sending: Upload) -> Rc<RefCell<Option<Download>>> {
             write(json!({"op":"mineru","id":id,"project":ui.get_project()}));
             return;
         }
-        if !ui.get_ready() || ui.get_busy() {
+        if !ui.get_ready() || ui.get_busy() || dest.borrow().is_some() {
             return;
         }
         if op=="document_save" {
@@ -202,14 +183,8 @@ pub fn install(ui: &Chat, sending: Upload) -> Rc<RefCell<Option<Download>>> {
                 return;
             };
             let print_request = crate::documents::begin_download(&ui);
-            *dest.borrow_mut()=Some(Download{target:path,file,remaining:p.size.parse().unwrap_or(u64::MAX),print_request});
-            ui.set_ready(false);
-            if !write(json!({"op":"document_save","room":ui.get_active(),"doc":id,"version":p.version,"sha":p.sha.as_str()})){
-                n.set_save_request(0);
-                dest.borrow_mut().take();
-                ui.set_ready(true);
-                n.set_notice("连接已断开，请重试。".into());
-            }
+            crate::download::begin(&ui, &dest, (path, file), p.size.as_str(), print_request,
+                json!({"op":"document_save","doc":id,"version":p.version,"sha":p.sha.as_str()}));
             return;
         }
         if matches!(op.as_str(),"pick"|"share"){
@@ -220,26 +195,24 @@ pub fn install(ui: &Chat, sending: Upload) -> Rc<RefCell<Option<Download>>> {
             let a=ui.global::<crate::ArchiveDesk>();
             if !a.get_opened() || a.get_current()!=id || a.get_filename().is_empty(){return}
             let Some((path,file))=Native::destination(&ui,a.get_filename().as_str()) else{return};
-            *dest.borrow_mut()=Some(Download{target:path,file,remaining:a.get_filesize().parse().unwrap_or(u64::MAX),print_request:0});
-            a.set_transfer("正在取回原件…".into());
+            crate::download::begin(&ui, &dest, (path, file), a.get_filesize().as_str(), 0,
+                json!({"op":"archive_save","id":id}));
+            return;
         }
         if op == "download" {
             use slint::Model;
             let Some(item) = ui.get_assets().iter().find(|a| a.id == id) else {
+                ui.set_download_message("找不到原件，请刷新后重试。".into());
                 return;
             };
             let Some((path,file))=Native::destination(&ui,item.name.as_str()) else{return};
-            *dest.borrow_mut() = Some(Download {
-                target: path,
-                file,
-                remaining: item.size.parse().unwrap_or(u64::MAX),
-                print_request: 0,
-            });
+            crate::download::begin(&ui, &dest, (path, file), item.size.as_str(), 0,
+                json!({"op":"download","id":id}));
+            return;
         }
         ui.set_status("正在处理…".into());
         ui.set_ready(false);
         if !write(json!({"op":op.as_str(),"id":id})){
-            dest.borrow_mut().take();
             ui.set_ready(true);
             ui.set_status("连接已断开，请重试".into());
         }
@@ -468,29 +441,6 @@ mod tests {
         assert!(!comparison.obsolete(&library));
         library["files"][0]["version"]["stamp"]=5.into();
         assert!(comparison.obsolete(&library));
-    }
-    #[test]
-    fn publish_complete_download_only() -> std::io::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let target = dir.path().join("output");
-        let download = || Download {
-            file: tempfile::NamedTempFile::new_in(dir.path()).unwrap(),
-            target: target.clone(),
-            remaining: 3,
-            print_request: 0,
-        };
-        let mut partial = download();
-        partial.chunk("YQ==").unwrap();
-        assert_eq!(partial.complete(), Publication::Failed);
-        assert!(!target.exists());
-        let mut valid = download();
-        valid.chunk("YWJj").unwrap();
-        assert_eq!(valid.complete(), Publication::Saved);
-        let mut conflict = download();
-        conflict.chunk("MTIz").unwrap();
-        assert_eq!(conflict.complete(), Publication::Failed);
-        assert_eq!(std::fs::read(target)?, b"abc");
-        Ok(())
     }
 }
 

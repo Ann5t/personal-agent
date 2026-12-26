@@ -157,7 +157,10 @@ impl Store {
             "invalid digest"
         );
         let digest = digest.to_ascii_lowercase();
-        let tx = self.db.unchecked_transaction()?;
+        // A previous attachment may still be committing its index on another
+        // connection. Reserve the write before checking the destination so we
+        // wait for the indexer instead of trying to upgrade a stale WAL snapshot.
+        let tx = crate::store::immediate(&self.db)?;
         self.check_destination(shared)?;
         let found=tx.query_row(
             "SELECT a.id FROM uploads u JOIN assets a ON a.id=u.asset
@@ -982,6 +985,28 @@ mod tests {
             "",
         )?;
         assert_eq!(s.bytes(separate)?, b"abc");
+        Ok(())
+    }
+
+    #[test]
+    fn next_upload_waits_for_the_previous_index_commit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path())?;
+        s.device = "reader".into();
+        s.project_select(-1, "资料")?;
+        let worker = rusqlite::Connection::open(dir.path().join("chat.sqlite3"))?;
+        worker.execute_batch("BEGIN IMMEDIATE")?;
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            worker.execute_batch("COMMIT")
+        });
+        let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let upload = s.resume("下一份.md", true, digest);
+        release.join().unwrap()?;
+        let (file, start) = upload?;
+        assert_eq!(start, 0);
+        s.append_upload(file, b"ab")?;
+        assert_eq!(s.resume("下一份.md", true, digest)?, (file, 2));
         Ok(())
     }
 

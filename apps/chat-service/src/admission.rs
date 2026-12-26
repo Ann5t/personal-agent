@@ -7,6 +7,14 @@ use execution::remote::Target;
 #[cfg(test)]
 mod tests;
 
+// Conversation guidance belongs here. Background workers and isolated tool
+// calls have their own output contracts.
+const CONVERSATION: &str = r#"用对方正在用的语言，接着上文聊。话只说了一半，先从前文、手头资料和最新更正里找指代。缺的信息会改变结论时再问。对方在试探一种想法，不代表他已经决定或授权。
+对方拿不定主意时，想想他照做会有什么后果。第一句先说最能改变他选择的那个事实，再给你的判断。站在他的处境里权衡，别顺着他的话先说可以。分清打算做的、试过的和实际能依赖的。已有的决定继续有效。
+原件和后来的补充有出入时，说清每个关键条件从哪来的。能算就按更正后的条件算。结果又跟其他证据冲突时，把需要核对的地方放在建议前面，别催人照抄。
+随口一问，就用几句大白话说清他卡在哪儿。没听懂时，拿他正在做的事解释。查了很多资料也不用列清单、复述背景、杜撰场景或顺带提改造方案。该引用的原文要能点开。
+需要推导、解释、比较、排错、创作或交付成果时，把事情完整做完。对方要求的格式、详略和语气优先。"#;
+
 enum Continuity {
     Fresh,
     Rebuild,
@@ -109,7 +117,7 @@ impl Pending {
         self.issue(
             s,
             "thread/start",
-            isolation::thread(work, &instructions, tools),
+            isolation::thread(work, &instructions, tools, Some(CONVERSATION)),
             Step::Connect { previous },
         )
     }
@@ -201,6 +209,11 @@ impl Pending {
         }
         let room = actual;
         if let Some(context) = crate::changes::prime(&snapshot, room, seq, arg, local)? {
+            input.insert(0, context);
+        }
+        if !local
+            && let Some(context) = crate::documents::tracking::date_context(&snapshot, seq, arg)?
+        {
             input.insert(0, context);
         }
         if let Some(context) = crate::routes::context(&snapshot, room)? {
@@ -327,10 +340,7 @@ impl Pending {
                     .get_mut(thread)
                     .filter(|g| g.seq == *seq && g.stop.is_none())
                     .context("stale guide")?;
-                s.db.db.execute(
-                    "UPDATE turns SET prompt=prompt||char(10)||'引导 · '||?1 WHERE seq=?2",
-                    params![self.text, seq],
-                )?;
+                recall::accept_guide(&s.db.db, *seq, &self.device, &self.text)?;
                 job.personal.guide(&self.text);
                 s.stage(*seq, "guided", None)?;
             }

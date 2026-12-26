@@ -56,7 +56,15 @@ fn write(mut v: Value) -> bool {
     };
     if matches!(v["op"].as_str(), Some("send" | "queue" | "steer")) {
         v["key"] = json!(uuid::Uuid::new_v4().simple().to_string());
-        if persist("pending", &json!({"key":v["key"],"room":v["id"],"project":v["project"],"text":v["text"],"executor":v["executor"],"local_context":v["local_context"]})).is_err() {
+        let pending = json!({"key":v["key"],"room":v["id"],"project":v["project"],"text":v["text"],"executor":v["executor"],"local_context":v["local_context"]});
+        // Mark this exact edition before sending. Any edit, including an
+        // identical retype, replaces it with a fresh, unsubmitted draft.
+        let name = format!("draft-{}-{}", v["project"], v["id"]);
+        let draft = json!([v["text"], v["executor"], v["local_context"], v["key"]]);
+        if persist(&name, &draft)
+            .and_then(|_| persist("pending", &pending))
+            .is_err()
+        {
             return false;
         }
     }
@@ -210,10 +218,32 @@ fn offline_file(ui: &Chat) -> PathBuf {
 }
 // One atomic record keeps the exact text, executor and scope together.
 fn encode_draft(text: &str, target: &str, only_here: bool) -> String {
-    json!([text, target, only_here]).to_string()
+    json!([text, target, only_here, null]).to_string()
 }
+type LocalDraft = (String, String, bool, Option<String>);
 fn read_draft(file: &std::path::Path) -> io::Result<(String, String, bool)> {
-    Ok(serde_json::from_slice(&std::fs::read(file)?)?)
+    let (text, target, only_here, _): LocalDraft = serde_json::from_slice(&std::fs::read(file)?)?;
+    Ok((text, target, only_here))
+}
+
+// Under LINK, retire the submitted edition before forgetting its receipt.
+// If cleanup fails, keep pending so a later attach can query the same key.
+fn retire_draft(root: &std::path::Path, submitted: &Value) -> io::Result<()> {
+    let file = root.join(format!(
+        "draft-{}-{}",
+        submitted["project"], submitted["room"]
+    ));
+    let bytes = match std::fs::read(&file) {
+        Ok(data) => data,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let (_, _, _, key): LocalDraft = serde_json::from_slice(&bytes)?;
+    if key.is_some() && key.as_deref() == submitted["key"].as_str() {
+        std::fs::remove_file(&file)?;
+        caret::clear(&file);
+    }
+    Ok(())
 }
 // A receipt belongs to the editor that submitted the message. A later draft
 // can differ from the file on disk if the device ran out of space.
@@ -237,15 +267,15 @@ fn acknowledge_draft(
     let file = root.join(format!("draft-{scope}-{source}"));
     let original = submitted["executor"].as_str().unwrap_or("");
     let scoped = submitted["local_context"] == true;
-    if read_draft(&file).is_ok_and(|(local, device, restricted)| {
-        local == sent && device == original && scoped == restricted
-    }) && std::fs::remove_file(&file).is_ok()
-    {
-        caret::clear(&file);
-    }
-    current && draft == sent && original == target && scoped == only_here
+    // The UI may have saved a new edition after the transport queued this event.
+    current
+        && draft == sent
+        && original == target
+        && scoped == only_here
+        && matches!(file.try_exists(), Ok(false))
 }
 fn save_offline(ui: &Chat, text: &str) {
+    let _guard = LINK.lock().unwrap();
     let path = offline_file(ui);
     let tmp = path.with_extension("tmp");
     let failed = std::fs::write(
@@ -494,7 +524,12 @@ async fn run_connection(
                 if let Some(local)=local_setup::loopback_address(&profile){
                     profile["address"]=json!(local);
                 }
-                connect_pair(&mut profile).await
+                // A stale socket can still be waiting for the first handshake
+                // byte. Only retry an existing grant, never a one-use invite.
+                tokio::select! {
+                    _ = wake.changed() => continue,
+                    result = connect_pair(&mut profile) => result,
+                }
             },
         };
         match socket {
@@ -560,7 +595,7 @@ async fn connect_pair(info: &mut Value) -> Result<Secure> {
     secure_channel::connect(info, false).await
 }
 async fn exchange(
-    socket: Secure,
+    socket: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     events: &mpsc::SyncSender<Value>,
     view: &mut paused_view::PausedView,
     mut wake: tokio::sync::watch::Receiver<()>,
@@ -609,9 +644,14 @@ async fn exchange(
                 if v["op"] == "presence" && v["foreground"] == true {
                     view.flush(events)?;
                 }
-                tokio::time::timeout(Duration::from_secs(20),async{
-                    out.write_all(format!("{v}\n").as_bytes()).await?;out.flush().await
-                }).await??;
+                // Abandon a partial frame with the old connection. A submit
+                // remains pending and the next attach only asks for its receipt.
+                tokio::select! {
+                    _ = wake.changed() => break,
+                    result = tokio::time::timeout(Duration::from_secs(20),async{
+                        out.write_all(format!("{v}\n").as_bytes()).await?;out.flush().await
+                    }) => result??,
+                }
             }
             line=lines.next_line()=>{
                 let Some(line)=line? else {break};
@@ -673,9 +713,14 @@ async fn exchange(
                             if let Some(pos) = READER.lock().unwrap().accepted(&p["room"]) {
                                 store_snapshot("position", pos);
                             }
-                            receipts::clear(&profiles::home(), &p);
-                            v["submitted"]=p;
-                            let _=std::fs::remove_file(snapshot("pending"));
+                            if retire_draft(&profile, &p).is_ok()
+                                && std::fs::remove_file(profile.join("pending")).is_ok() {
+                                receipts::clear(&profile, &p);
+                                v["submitted"]=p;
+                            } else {
+                                v["preserve"]=json!(true);
+                                v["cleanup_failed"]=json!(true);
+                            }
                         }else{v["preserve"]=json!(true)}
                     }
                     Some("history")=>{
@@ -690,6 +735,7 @@ async fn exchange(
                         {
                             let mut reader = READER.lock().unwrap();
                             ensure!(!reader.changed_during_attach(&resume, &v), "reading position changed during attach");
+                            reader.prepare(&mut v);
                             if let Some(pos) = reader.received(&v) {
                                 store_snapshot("position", pos);
                             }
@@ -750,12 +796,16 @@ async fn exchange(
     Ok(false)
 }
 
+#[cfg(test)]
+mod recovery_tests;
+
 #[test]
 fn changing_draft_scope_survives_a_late_receipt() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let file = root.path().join("draft-3-0");
-    let mut sent = json!({"room":0,"project":3,"text":"续写","executor":"desk"});
+    let mut sent = json!({"room":0,"project":3,"text":"续写","executor":"desk","key":"old"});
     std::fs::write(&file, encode_draft("续写", "desk", true))?;
+    retire_draft(root.path(), &sent)?;
     assert!(!acknowledge_draft(
         root.path(),
         &sent,
@@ -767,6 +817,13 @@ fn changing_draft_scope_survives_a_late_receipt() -> io::Result<()> {
     ));
     assert_eq!(read_draft(&file)?, ("续写".into(), "desk".into(), true));
     sent["local_context"] = json!(true);
+    sent["key"] = json!("new");
+    profiles::save(
+        root.path(),
+        "draft-3-0",
+        &json!(["续写", "desk", true, "new"]),
+    )?;
+    retire_draft(root.path(), &sent)?;
     assert!(acknowledge_draft(
         root.path(),
         &sent,
@@ -783,18 +840,22 @@ fn changing_draft_scope_survives_a_late_receipt() -> io::Result<()> {
 fn late_receipt_only_clears_its_own_unchanged_draft() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let home = dir.path();
-    let sent = json!({"room":7,"project":2,"text":"第一条"});
+    let sent = json!({"room":7,"project":2,"text":"第一条","key":"sent"});
     let file = home.join("draft-2-7");
     std::fs::write(&file, encode_draft("第二条", "", false))?;
+    retire_draft(home, &sent)?;
     assert!(!acknowledge_draft(home, &sent, 2, 7, "第二条", "", false));
     assert_eq!(read_draft(&file)?.0, "第二条");
-    std::fs::write(&file, encode_draft("第一条", "", false))?;
+    profiles::save(home, "draft-2-7", &json!(["第一条", "", false, "sent"]))?;
+    retire_draft(home, &sent)?;
     assert!(!acknowledge_draft(home, &sent, 2, 7, "尚未存盘", "", false));
     assert!(!file.exists());
     assert!(!acknowledge_draft(home, &sent, 2, 8, "第一条", "", false));
-    std::fs::write(&file, encode_draft("第一条", "", false))?;
     assert!(acknowledge_draft(home, &sent, 2, 7, "第一条", "", false));
     assert!(!file.exists());
+    std::fs::write(&file, encode_draft("第一条", "", false))?;
+    assert!(!acknowledge_draft(home, &sent, 2, 7, "第一条", "", false));
+    assert!(file.exists(), "identical edit between transport and UI");
     let new_chat = json!({"room":0,"project":2,"text":"第一条"});
     std::fs::write(home.join("draft-3-0"), encode_draft("第一条", "", false))?;
     assert!(!acknowledge_draft(
@@ -828,7 +889,9 @@ fn late_receipt_only_clears_its_own_unchanged_draft() -> io::Result<()> {
         false
     ));
     assert_eq!(read_draft(&file)?, ("第一条".into(), "desk".into(), false));
-    let routed = json!({"room":7,"project":2,"text":"第一条","executor":"desk"});
+    let routed = json!({"room":7,"project":2,"text":"第一条","executor":"desk","key":"new"});
+    profiles::save(home, "draft-2-7", &json!(["第一条", "desk", false, "new"]))?;
+    retire_draft(home, &routed)?;
     assert!(acknowledge_draft(
         home,
         &routed,
@@ -1032,6 +1095,21 @@ mod pair_roundtrip {
                 assert!(input["short"].is_null() && input.get("invite").is_none());
                 assert!(input["pin"] == qr["pin"]);
                 drop(connect_pair(&mut input).await?);
+                // An accepted TCP connection without a handshake must not
+                // monopolize reconnect while another paired address works.
+                let stalled = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+                let mut alternate = input.clone();
+                alternate["address"] = json!(stalled.local_addr()?.to_string());
+                alternate["addresses"] = json!([address]);
+                let connected =
+                    tokio::time::timeout(Duration::from_secs(4), connect_pair(&mut alternate))
+                        .await??;
+                assert_eq!(alternate["address"], address);
+                assert_eq!(alternate["token"], input["token"]);
+                assert_eq!(alternate["pin"], input["pin"]);
+                drop(connected);
+                #[cfg(not(pa_mobile))]
+                crate::download::tests::loopback(&mut input).await?;
                 assert!(connect_pair(&mut replay).await.is_err());
                 assert!(connect_pair(&mut qr).await.is_err());
                 let denial = authenticate(issued["value"].as_str().unwrap())

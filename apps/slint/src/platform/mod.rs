@@ -75,11 +75,18 @@ pub fn system_theme(dark: bool) {
 }
 
 pub fn open() -> Result<Chat, slint::PlatformError> {
+    use slint::ComponentHandle;
     #[cfg(any(pa_mobile, test))]
     if let Some(dark) = HOST_DARK.get() {
         system_theme(dark);
     }
     let ui = Chat::new()?;
+    ui.global::<crate::AddressParser>().on_parse(crate::pairing::segment);
+    ui.global::<crate::AddressParser>().on_shorter(|s| {
+        let mut digits = s.to_string();
+        digits.pop();
+        digits.into()
+    });
     ui.set_client_version(env!("CARGO_PKG_VERSION").into());
     ui.on_local_endpoint(|address| crate::pairing::local_endpoint(address.as_str()));
     ui.on_check_pair(|input| crate::pairing::problem(input.as_str()).into());

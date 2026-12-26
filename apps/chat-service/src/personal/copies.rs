@@ -4,7 +4,7 @@
 use anyhow::Result;
 use rusqlite::Connection;
 
-// Same optional sentence endings as standalone(). Keep numbers, case,
+// Same optional sentence endings as Episode::stage(). Keep numbers, case,
 // internal spacing, negation and all other punctuation significant.
 pub(super) fn key(text: &str) -> &str {
     text.trim_end_matches(['。', '！', '!'])

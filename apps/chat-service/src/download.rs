@@ -2,6 +2,7 @@
 //! owner's connection, releasing all SQL statements before yielding to requests.
 use super::*;
 use rusqlite::Connection;
+use sha2::{Digest, Sha256};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -28,6 +29,13 @@ enum Source {
 }
 
 pub(super) struct Transfer {
+    key: String,
+    device: String,
+    stamp: String,
+    digest: Option<String>,
+    hash: Sha256,
+    skip: usize,
+    awaiting: bool,
     source: Source,
     project: i64,
     room: i64,
@@ -39,8 +47,16 @@ pub(super) struct Transfer {
 }
 
 impl Transfer {
-    fn failed() -> Self {
+    fn failed(key: String) -> Self {
         Self {
+            pending: Some(json!({"event":"upload_failed","download_id":key}).to_string()),
+            key,
+            device: String::new(),
+            stamp: String::new(),
+            digest: None,
+            hash: Sha256::new(),
+            skip: 0,
+            awaiting: false,
             source: Source::Failed,
             room: 0,
             project: 0,
@@ -48,20 +64,30 @@ impl Transfer {
             sent: 0,
             row: 0,
             offset: 0,
-            pending: Some(json!({"event":"upload_failed"}).to_string()),
         }
     }
 
-    fn open(store: &Store, request: &Value) -> Result<Self> {
+    fn open(store: &Store, request: &Value, key: String) -> Result<Self> {
         let id = request["id"].as_i64().unwrap_or_default();
-        let (source, size) = match request["op"].as_str() {
+        if !key.is_empty() {
+            ensure!(
+                request["project"] == store.project && request["room"] == store.active,
+                "download context changed"
+            );
+        }
+        let (source, size, digest) = match request["op"].as_str() {
             Some("download") => {
-                let size = asset_size(&store.db, id, store.project, store.active, &store.device)?;
-                (Source::Asset(id), size)
+                let (size, digest) =
+                    asset_info(&store.db, id, store.project, store.active, &store.device)?;
+                (Source::Asset(id), size, digest)
             }
             Some("archive_save") => {
                 let (digest, size) = archive_file(&store.db, id)?;
-                (Source::Archive(id, digest), usize::try_from(size)?)
+                (
+                    Source::Archive(id, digest.clone()),
+                    usize::try_from(size)?,
+                    Some(digest),
+                )
             }
             Some("document_save") => {
                 // Render enforces the existing 8 MiB print limit and edition hash.
@@ -74,15 +100,48 @@ impl Transfer {
                     Source::Paper {
                         doc,
                         version,
-                        sha,
+                        sha: sha.clone(),
                         body,
                     },
                     size,
+                    Some(sha),
                 )
             }
             _ => bail!("unknown download"),
         };
-        Ok(Self {
+        // Never combine ranges from different grants, editions or scopes.
+        // Recheck access independently of the content identity on every turn.
+        let stamp = store::sha256_text(
+            &json!([
+                env!("CARGO_PKG_VERSION"),
+                store.device,
+                store.project,
+                store.active,
+                request["op"],
+                id,
+                request["doc"],
+                request["version"],
+                size,
+                digest
+            ])
+            .to_string(),
+        );
+        let skip = match request.get("offset") {
+            None => 0,
+            Some(n) => usize::try_from(n.as_u64().context("invalid offset")?)?,
+        };
+        ensure!(
+            skip <= size && (skip == 0 || (!key.is_empty() && request["stamp"] == stamp)),
+            "download changed"
+        );
+        let mut stream = Self {
+            key,
+            device: store.device.clone(),
+            stamp,
+            digest,
+            hash: Sha256::new(),
+            skip,
+            awaiting: false,
             source,
             size,
             room: store.active,
@@ -91,17 +150,31 @@ impl Transfer {
             row: 0,
             offset: 0,
             pending: None,
-        })
+        };
+        // The cursor is only a seek hint. The final digest still covers the
+        // whole file. Sources without a stored digest hash one slice per turn.
+        if skip != 0 && stream.digest.is_some() {
+            let (row, offset): (i64, usize) = serde_json::from_value(request["cursor"].clone())?;
+            ensure!(row >= 0 && offset <= skip, "invalid cursor");
+            stream.row = row;
+            stream.offset = offset;
+            stream.sent = skip;
+        }
+        Ok(stream)
     }
 
     fn check(&self, store: &Store, device: &str) -> Result<()> {
         if matches!(self.source, Source::Failed) {
             return Ok(());
         }
-        ensure!(store::device_ok(&store.db, device)?, "device disabled");
+        ensure!(
+            device == self.device && store::device_ok(&store.db, device)?,
+            "device disabled"
+        );
         match &self.source {
             Source::Asset(id) => ensure!(
-                asset_size(&store.db, *id, self.project, self.room, device)? == self.size,
+                asset_info(&store.db, *id, self.project, self.room, device)?
+                    == (self.size, self.digest.clone()),
                 "attachment changed"
             ),
             Source::Archive(id, digest) => {
@@ -152,6 +225,9 @@ impl Transfer {
             return Ok(None);
         }
         self.sent += bytes.len();
+        if self.digest.is_none() {
+            self.hash.update(&bytes);
+        }
         Ok(Some(bytes))
     }
 
@@ -186,36 +262,59 @@ impl Transfer {
 
     // Only this terminal closes the client's temporary destination. The
     // failure marker must precede it, including failures after the last byte.
-    fn frame(&mut self, store: &Store, device: &str) -> Result<(String, bool)> {
+    fn frame(&mut self, store: &Store, device: &str) -> Result<Option<(String, bool)>> {
         self.check(store, device)?;
         if let Some(line) = self.pending.take() {
-            return Ok((line, false));
+            return Ok(Some((line, false)));
         }
+        let offset = self.sent;
         if let Some(bytes) = self.next(&store.db)? {
-            return Ok((
-                json!({"event":"part","data":STANDARD.encode(bytes)}).to_string(),
+            if offset < self.skip {
+                ensure!(self.sent <= self.skip, "unaligned prefix");
+                return Ok(None);
+            }
+            return Ok(Some((
+                json!({"event":"part","download_id":self.key,"offset":offset,"size":self.size,
+                    "stamp":self.stamp,"cursor":[self.row,self.offset],"data":STANDARD.encode(bytes)}).to_string(),
                 false,
-            ));
+            )));
         }
-        Ok((
-            json!({"event":"transferred","failed":matches!(self.source,Source::Failed)})
-                .to_string(),
-            true,
-        ))
+        let failed = matches!(self.source, Source::Failed);
+        self.awaiting = !failed && !self.key.is_empty();
+        let digest = self.checksum();
+        Ok(Some((json!({"event":if self.awaiting {"download_check"} else {"transferred"},
+            "download_id":self.key,"size":self.size,"stamp":self.stamp,"sha256":digest,"failed":failed}).to_string(),true)))
+    }
+
+    fn checksum(&self) -> String {
+        self.digest.clone().unwrap_or_else(|| {
+            self.hash
+                .clone()
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        })
     }
 }
 
 // Match Store::chunks' project, room and private draft rules, but never
 // publish staging bytes. Use the original request's scope on every turn.
-fn asset_size(db: &Connection, id: i64, project: i64, room: i64, device: &str) -> Result<usize> {
-    let size: i64 = db
+fn asset_info(
+    db: &Connection,
+    id: i64,
+    project: i64,
+    room: i64,
+    device: &str,
+) -> Result<(usize, Option<String>)> {
+    let (size, digest): (i64, Option<String>) = db
         .prepare_cached(
-            "SELECT bytes FROM assets WHERE id=?1 AND kind!='loading' AND project=?2
+            "SELECT bytes,(SELECT digest FROM uploads WHERE asset=assets.id) FROM assets WHERE id=?1 AND kind!='loading' AND project=?2
          AND (room IS NULL OR room=?3) AND (turn IS NOT NULL OR NOT EXISTS(
              SELECT 1 FROM drafts_owner WHERE asset=assets.id AND device!=?4))",
         )?
-        .query_row(params![id, project, room, device], |r| r.get(0))?;
-    Ok(usize::try_from(size)?)
+        .query_row(params![id, project, room, device], |r| Ok((r.get(0)?,r.get(1)?)))?;
+    Ok((usize::try_from(size)?, digest))
 }
 
 fn archive_file(db: &Connection, id: i64) -> Result<(String, i64)> {
@@ -233,15 +332,48 @@ impl Session {
             view.out.is_some() && view.download.is_none() && view.upload.is_none(),
             "transfer busy"
         );
-        view.download = Some(match Transfer::open(&self.db, request) {
+        let key = request["download_id"].as_str().unwrap_or_default();
+        ensure!(key.len() <= 64, "invalid transfer id");
+        view.download = Some(match Transfer::open(&self.db, request, key.to_owned()) {
             Ok(stream) => stream,
             // Document errors have a dedicated notice that closes the dialog's
             // destination. Other downloads need a terminal even before byte 1.
-            Err(error) if request["op"] == "document_save" => return Err(error),
-            Err(_) => Transfer::failed(),
+            Err(error) if request["op"] == "document_save" && key.is_empty() => return Err(error),
+            Err(_) => Transfer::failed(key.to_owned()),
         });
         self.downloads.push_back(self.current);
         Ok(())
+    }
+
+    // No queue slot or timer while the receiving device verifies its temporary
+    // file. Recheck the original grant after that read, even for an empty file.
+    pub(super) fn finish_download(&mut self, request: &Value) -> Result<()> {
+        let Some(view) = self.views.get_mut(&self.current) else {
+            return Ok(());
+        };
+        if !view
+            .download
+            .as_ref()
+            .is_some_and(|t| !t.key.is_empty() && request["download_id"] == t.key)
+        {
+            // A late verification receives a correlated notice, never a
+            // second terminal or a receipt for a newer transfer.
+            ensure!(request["op"] != "download_verified", "download closed");
+            return Ok(());
+        }
+        let t = view.download.take().unwrap();
+        self.downloads.retain(|id| *id != self.current);
+        if request["op"] == "cancel_download" {
+            return Ok(());
+        }
+        let valid = t.awaiting
+            && request["stamp"] == t.stamp
+            && request["sha256"] == t.checksum()
+            && t.check(&self.db, &view.device).is_ok();
+        self.notify(
+            json!({"event":"transferred","download_id":t.key,"stamp":t.stamp,
+            "size":t.size,"sha256":t.checksum(),"failed":!valid}),
+        )
     }
 
     pub(super) fn pump_downloads(&mut self) -> Option<Duration> {
@@ -260,15 +392,34 @@ impl Session {
                 .as_ref()
                 .is_some_and(|w| w.swap(true, Ordering::AcqRel))
             {
-                let (line, last) = transfer.frame(&self.db, &view.device).unwrap_or_else(|_| {
+                let frame = transfer.frame(&self.db, &view.device).unwrap_or_else(|_| {
                     transfer.source = Source::Failed;
+                    transfer.awaiting = false;
                     transfer.pending = None;
-                    (json!({"event":"upload_failed"}).to_string(), false)
+                    Some((
+                        json!({"event":"upload_failed","download_id":transfer.key}).to_string(),
+                        false,
+                    ))
                 });
+                let Some((line, last)) = frame else {
+                    if let Some(w) = &view.window {
+                        w.store(false, Ordering::Release);
+                    }
+                    view.download = Some(transfer);
+                    self.downloads.push_back(id);
+                    progress = true;
+                    continue;
+                };
                 match out.try_send(line) {
                     Ok(()) => {
                         progress = true;
                         if last {
+                            if transfer.awaiting {
+                                if let Source::Paper { body, .. } = &mut transfer.source {
+                                    *body = String::new();
+                                }
+                                view.download = Some(transfer);
+                            }
                             continue;
                         }
                     }

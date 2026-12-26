@@ -43,9 +43,20 @@ public final class ChatActivity extends Reader {
     private native void bind(String dir,boolean camera);
     private native void manualPair();
     private native int editing(float x,float y);
-    private static final int CODE = 2, ADDRESS = 3, LOCATION = 4;
+    private static final int CODE = 2, ADDRESS = 3, LOCATION = 4, SEGMENT = 5;
     private int keyboard = 1;
     private native void typeText(String text);
+    // Slint can move focus on a digit, paste, Next or Backspace. Keep the
+    // numeric IME open between segments and mask only the actual code.
+    private void forwardText(String text){
+        typeText(text);
+        if(keyboard!=ADDRESS && keyboard!=SEGMENT && keyboard!=CODE)return;
+        int next=editing(-1,-1);
+        View view=getCurrentFocus();
+        if(view!=null && next!=0 && next!=keyboard){
+            showEditor(view,getSystemService(InputMethodManager.class),next);
+        }
+    }
     private native boolean composeDraft(String text,boolean commit,boolean continuing);
     private BaseInputConnection currentInput;
     private long createdInput, firstValidInput;
@@ -76,8 +87,10 @@ public final class ChatActivity extends Reader {
     private final android.net.ConnectivityManager.NetworkCallback route=new android.net.ConnectivityManager.NetworkCallback(){
         private android.net.Network network;
         @Override public void onAvailable(android.net.Network next){
-            if(network!=null&&!network.equals(next))routeChanged();
+            // A null previous route also means connectivity just returned.
+            if(next.equals(network))return;
             network=next;
+            routeChanged();
         }
         @Override public void onLost(android.net.Network old){
             if(old.equals(network)){network=null;routeChanged();}
@@ -170,7 +183,7 @@ public final class ChatActivity extends Reader {
             return false;
         }
         finishWord(true);
-        typeText(data.getItemAt(0).getText().toString());
+        forwardText(data.getItemAt(0).getText().toString());
         getWindow().getDecorView().invalidate();
         return true;
     }
@@ -241,18 +254,18 @@ public final class ChatActivity extends Reader {
                     return moveCursor(e.getKeyCode());
             }
         }
-        if(e.getKeyCode()==KeyEvent.KEYCODE_DEL)typeText("\b");
-        else if(e.getKeyCode()==KeyEvent.KEYCODE_ENTER)typeText("\n");
-        else if(e.getUnicodeChar()>0)typeText(new String(Character.toChars(e.getUnicodeChar())));
+        if(e.getKeyCode()==KeyEvent.KEYCODE_DEL)forwardText("\b");
+        else if(e.getKeyCode()==KeyEvent.KEYCODE_ENTER)forwardText("\n");
+        else if(e.getUnicodeChar()>0)forwardText(new String(Character.toChars(e.getUnicodeChar())));
         else return false;
         return true;
     }
     @Override protected InputConnection connection(View view,EditorInfo info){
         info.inputType=keyboard==CODE ? InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD
-            : keyboard==LOCATION ? InputType.TYPE_CLASS_NUMBER
+            : keyboard==LOCATION || keyboard==SEGMENT ? InputType.TYPE_CLASS_NUMBER
             : keyboard==ADDRESS ? InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI
             : InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE;
-        info.imeOptions=EditorInfo.IME_FLAG_NO_EXTRACT_UI | (keyboard==ADDRESS ? EditorInfo.IME_ACTION_NEXT
+        info.imeOptions=EditorInfo.IME_FLAG_NO_EXTRACT_UI | (keyboard==ADDRESS || keyboard==SEGMENT ? EditorInfo.IME_ACTION_NEXT
             : (keyboard==CODE || keyboard==LOCATION) ? EditorInfo.IME_ACTION_DONE : EditorInfo.IME_ACTION_NONE);
         if(keyboard==CODE)info.imeOptions|=EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
         // A keyboard switch can create a spare connection *after* the one
@@ -285,7 +298,7 @@ public final class ChatActivity extends Reader {
                 BaseInputConnection.removeComposingSpans(getEditable());
                 getEditable().clear();
                 if(inDraft)composeDraft(word,true,true);
-                else if(!word.isEmpty())typeText(word);
+                else if(!word.isEmpty())forwardText(word);
                 view.invalidate();
             }
             @Override public boolean setComposingText(CharSequence text,int cursor){
@@ -300,9 +313,8 @@ public final class ChatActivity extends Reader {
             @Override public boolean performEditorAction(int action){
                 if(!activate())return false;
                 finishComposingText();
-                if(keyboard==ADDRESS && action==EditorInfo.IME_ACTION_NEXT){
-                    typeText("\n");
-                    showEditor(view,getSystemService(InputMethodManager.class),CODE);
+                if((keyboard==ADDRESS || keyboard==SEGMENT) && action==EditorInfo.IME_ACTION_NEXT){
+                    forwardText("\n");
                     return true;
                 }
                 if((keyboard==CODE || keyboard==LOCATION) && action==EditorInfo.IME_ACTION_DONE){
@@ -329,7 +341,7 @@ public final class ChatActivity extends Reader {
                     preview();
                     return result;
                 }
-                for(int i=0;i<before;i++)typeText("\b");
+                for(int i=0;i<before;i++)forwardText("\b");
                 return after==0;
             }
         };
