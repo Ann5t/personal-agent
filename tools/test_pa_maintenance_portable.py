@@ -53,6 +53,62 @@ class Portable(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.path)) as db:
             db.executescript(sql)
 
+    def test_changed_notice_and_effective_correction_without_any_new_text(self):
+        self.seed("""
+            INSERT INTO devices VALUES('synthetic-desk','desktop',0,0);
+            INSERT INTO turns(seq,room,prompt,reply,state) VALUES
+             (1,8,'准备光学资料','初稿','running'),
+             (2,8,'考试延期到后天。','','running'),
+             (3,8,'考试改到后天。','','running'),
+             (4,8,'我的打印机能用。','','running'),
+             (5,8,'我的打印机坏了。顺带解释私人图纸。','旧答沿用旧条件','running');
+            INSERT INTO turn_senders SELECT seq,'synthetic-desk' FROM turns;
+            UPDATE turns SET state='complete';
+            INSERT INTO personal VALUES(1,'打印机','fact','我的打印机能用。',0);
+            INSERT INTO personal_sources VALUES(1,4);
+            INSERT INTO personal_reads VALUES(5,1);
+            UPDATE personal SET retired=1 WHERE id=1;
+            INSERT INTO personal VALUES(2,'打印机','fact','我的打印机坏了。',0);
+            INSERT INTO personal_sources VALUES(2,5);
+            INSERT INTO documents(id,project,source,goal,version,high) VALUES(1,7,1,'光学资料',1,1);
+            INSERT INTO document_versions(doc,version,author,detail,pages) VALUES(1,1,1,'首版',1);
+            INSERT INTO document_edits VALUES(1,1,1,0,'text','手改正文',1,1);
+            INSERT INTO document_tasks(doc,origin,device,project,room,kind,request,needs,cue,deadline,occasion,state)
+             VALUES(1,1,'synthetic-desk',7,8,'use','跟进','[]','',2000000000,'改期后','closed'),
+                   (1,1,'synthetic-desk',7,8,'wait','等附件','[]','',2000000000,'改期后','open');
+        """)
+        with pa.database(self.path) as db:
+            rescheduled = "schedule_source" in {r[1] for r in db.execute("pragma table_info(document_tasks)")}
+        if rescheduled:
+            self.seed("UPDATE document_tasks SET schedule_source=2")
+        before = pa.snapshot_digest(self.path)
+        pa.backup(self.base, self.snap)
+        pa.restore(self.snap, self.target)
+        self.assertEqual(pa.snapshot_digest(self.path), before)
+        if rescheduled:
+            self.seed("UPDATE document_tasks SET schedule_source=3 WHERE kind='use';"
+                      "UPDATE change_steps SET late=1 WHERE turn=5;")
+        else:
+            self.seed("UPDATE document_tasks SET occasion='另一次通知' WHERE kind='use';")
+        review = pa.review_restore(self.base, self.target)
+        self.assertEqual(review["changes"]["document_tasks"]["recovered_ids"], [1, 2])
+        if rescheduled:
+            self.assertEqual(review["changes"]["current_corrections"]["recovered_ids"], [5])
+        self.assertNotIn("打印机", json.dumps(review, ensure_ascii=False))
+        pa.review_restore(self.base, self.target, review["code"])
+        for _ in range(2):
+            subprocess.run([self.exe, "--check-store", self.target / "data"], check=True, capture_output=True)
+            with pa.database(self.target / "data" / pa.DB) as db:
+                self.assertEqual(db.execute("SELECT body,owner FROM document_edits").fetchone(), ("手改正文", 1))
+                self.assertEqual(db.execute("SELECT deadline,occasion,state FROM document_tasks").fetchall(),
+                                 [(2000000000, "改期后", "closed")] * 2)
+                self.assertFalse(db.execute("SELECT 1 FROM runnable_documents").fetchone())
+                self.assertEqual(db.execute("SELECT stale FROM history_turns WHERE seq=5").fetchone(), (1,))
+                if rescheduled:
+                    self.assertEqual(db.execute("SELECT schedule_source FROM document_tasks").fetchall(), [(2,), (2,)])
+                    self.assertEqual(db.execute("SELECT seq,quote FROM current_corrections").fetchall(),
+                                     [(5, "我的打印机坏了。")])
+
     def test_live_owner_excludes_maintenance_both_ways(self):
         data = self.path.parent
         with pa.stopped(self.base):

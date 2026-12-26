@@ -287,6 +287,11 @@ impl Home {
         );
         Ok(cmd)
     }
+    #[cfg(windows)]
+    fn store_idle(&self) -> bool {
+        fs::File::open(self.data().join(format!("chat-{VERSION}.lock")))
+            .is_ok_and(|guard| guard.try_lock().is_ok())
+    }
     // A missing endpoint or a closed listener is distinct from an owner that
     // accepted the probe but hasn't replied. Never start a second owner on timeout.
     pub fn probe(&self) -> Result<Option<Value>> {
@@ -303,9 +308,7 @@ impl Home {
                     // after a clean stop. Only a free, same-version store
                     // lock distinguishes that case from an unresponsive owner.
                     #[cfg(windows)]
-                    if fs::File::open(dir.join(format!("chat-{VERSION}.lock")))
-                        .is_ok_and(|guard| guard.try_lock().is_ok())
-                    {
+                    if self.store_idle() {
                         return Ok(None);
                     }
                     Err(e.context("主服务暂未响应，无法确认运行状态。请稍后重新检查。"))
@@ -355,13 +358,37 @@ impl Home {
         conn.set_read_timeout(Some(Duration::from_secs(10)))?;
         writeln!(conn, "{}", json!({"op":"--stop-owner"}))?;
         let mut line = String::new();
-        BufReader::new(conn).read_line(&mut line)?;
-        let ack: Value = serde_json::from_str(&line)?;
-        ensure!(
-            ack["event"] == "stopping",
-            "工作还在运行。请稍后再试，或先在对话中停止。"
-        );
+        // The Windows owner may exit before its writer delivers the final
+        // line. A lost receipt alone is never evidence of a successful stop.
+        match BufReader::new(conn).read_line(&mut line) {
+            #[cfg(windows)]
+            Ok(0) => (),
+            #[cfg(windows)]
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::BrokenPipe
+                ) =>
+            {
+                ()
+            }
+            Err(e) => return Err(e.into()),
+            Ok(_) => {
+                let ack: Value = serde_json::from_str(&line)?;
+                ensure!(
+                    ack["event"] == "stopping",
+                    "工作还在运行。请稍后再试，或先在对话中停止。"
+                );
+            }
+        }
         for _ in 0..50 {
+            #[cfg(windows)]
+            if !self.store_idle() {
+                thread::sleep(Duration::from_millis(100));
+                continue;
+            }
             if crate::transport::dial(&self.data()).is_err() {
                 thread::sleep(Duration::from_millis(200));
                 return Ok(());

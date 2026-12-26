@@ -278,7 +278,7 @@ _REVIEW = {
     "version_groups": "project name stamp selected version high", "version_members": "asset number",
     "version_history": "project name version asset", "material_pins": "room project family asset",
     "material_choices": "project digest muted revision", "material_spans": "turn asset first last kind",
-    "uploads": "asset digest", "personal": "id quote retired", "stale_personal": "turn",
+    "uploads": "asset digest", "personal": "id topic kind quote retired", "stale_personal": "turn",
     "old_removed": "source kind uid", "old_data": "id source uid revision state digest",
     "history_reviews": "id node prior adopted split correction undoable", "work_steps": "id state output",
     "waiting": "id room body", "reply_files": "asset message",
@@ -298,7 +298,7 @@ _REVIEW = {
     "document_links": "doc turn version reason", "document_prints": "doc version sha pages bytes",
     "printed_copies": "doc version", "document_withdrawals": "doc version asset notice",
     "document_citations": "turn doc version", "prior_reads": "turn source",
-    "document_tasks": "id doc origin kind request needs cue deadline state",
+    "document_tasks": "id doc origin project room kind request needs cue deadline occasion first_file state reason",
     "document_runs": "id task fingerprint state version companion",
     "document_bases": "run asset turn digest part quote",
     "build_steps": "note part tool spec drawing due mode",
@@ -306,6 +306,16 @@ _REVIEW = {
     "trial_receipts": "trial program_digest output_digest success",
     "experiments": "id plan state", "trials": "id state", "public_checks": "id state",
 }
+
+
+def review_fields(db):
+    # Use the service's own visibility rules. Never infer a live correction
+    # from a stale answer or from the raw text of the whole source turn.
+    fields = _REVIEW.copy()
+    if db.execute("SELECT 1 FROM pragma_table_info('document_tasks') WHERE name='schedule_source'").fetchone():
+        fields["document_tasks"] += " schedule_source"
+        fields["current_corrections"] = "seq id project room topic kind quote event"
+    return fields
 
 
 def review_rows(db, table, legal):
@@ -344,7 +354,9 @@ def review_restore(base, target, acceptance=None):
         marker, = db.execute("SELECT restore_review FROM runtime WHERE id=1").fetchone()
         require(marker and marker != BACKUP, "this directory is not awaiting review")
         changes = {}
-        for table, columns in _REVIEW.items():
+        fields = review_fields(db)
+        require(current is None or fields == review_fields(current), "请使用与当前工作区同一版的备份。")
+        for table, columns in fields.items():
             incoming = review_rows(db, table, columns)
             existing = review_rows(current, table, columns)
             changeset = incoming.keys() - existing.keys()
