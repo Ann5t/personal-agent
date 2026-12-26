@@ -47,14 +47,19 @@ public final class Alerts extends JobService {
         timer.postDelayed(retry,4000);
     }
     private static native void received(long seq,String scope);
-    private static native void open(long room,long seq);
+    private static native boolean open(String home,String profile,long room,long seq);
     private static native String profile(String home);
     private static native String check(String home,String scope,long received,long room,long seq);
     private static native void restoreRoute(String profile,long resultRoom,long seq);
+    private static boolean recovered;
     static synchronized void restore(Context c){
         SharedPreferences p=prefs(c);
-        if(!p.contains("nonce"))return;
         String scope=current(c);
+        if(!recovered){
+            recovered=true;
+            open(home(c),scope,0,0);
+        }
+        if(!p.contains("nonce"))return;
         if(!sameConnection(c,scope)){clear(c);return;}
         restoreRoute(scope,p.getBoolean("result",false)?p.getLong("room",0):0,p.getLong("seq",0));
     }
@@ -63,16 +68,19 @@ public final class Alerts extends JobService {
         boolean result=sameConnection(c,scope) && p.getBoolean("result",false);
         return check(home,scope,received,result?p.getLong("room",0):0,result?p.getLong("seq",0):0);
     }
+    private static String home(Context c){
+        return new File(c.getFilesDir(),"direct").getAbsolutePath();
+    }
     private static String current(Context c){
-        return profile(new File(c.getFilesDir(),"direct").getAbsolutePath());
+        return profile(home(c));
     }
     private static boolean sameConnection(Context c,String scope){
         return !scope.isEmpty() && scope.equals(prefs(c).getString("profile",""));
     }
-    private static native void state(boolean active,boolean enabled);
+    private static native void state(boolean active,boolean enabled,String detail);
     private static final String CHANNEL="work";
     private static final int CARD=301, JOB=302, ASK=526;
-    private static boolean listening;
+    private static boolean listening,offerOnResume;
     private static volatile boolean foreground;
     private static SharedPreferences prefs(Context c){
         return c.getSharedPreferences(SETTINGS,Context.MODE_PRIVATE);
@@ -84,6 +92,18 @@ public final class Alerts extends JobService {
         if(!prefs(c).getBoolean("enabled",false))return false;
         NotificationChannel ch=notices(c).getNotificationChannel(CHANNEL);
         return notices(c).areNotificationsEnabled() && ch!=null && ch.getImportance()!=NotificationManager.IMPORTANCE_NONE;
+    }
+    private static String detail(Context c,boolean enabled,boolean scheduled){
+        if(!prefs(c).getBoolean("enabled",false))return "关闭时，仍可在应用里查看未读消息。";
+        if(!enabled)return notices(c).areNotificationsEnabled()
+            ?"通知类别已关闭。点“开启”，在系统中允许“助手消息与任务结果”。"
+            :"系统未允许通知。点“开启”可重新授权。";
+        if(!scheduled)return "系统没能安排后台检查。请重新打开应用查看未读消息。";
+        android.os.PowerManager power=c.getSystemService(android.os.PowerManager.class);
+        if((Build.VERSION.SDK_INT>=28 && c.getSystemService(ActivityManager.class).isBackgroundRestricted())
+            || power.isPowerSaveMode() || power.isDeviceIdleMode())
+            return "系统正在限制后台活动，通知可能延迟。打开应用后可查看未读消息。";
+        return "锁屏或休眠时通知可能延迟。收到通知后，看到对应消息才会标为已读。";
     }
     private static void clear(Context c){
         notices(c).cancel(CARD);
@@ -117,14 +137,20 @@ public final class Alerts extends JobService {
                 clear(c);
                 return 0;
             }
-            if(!op.equals("attention") || !ok(c))return 0;
+            if(!op.equals("attention") || foreground || !ok(c))return 0;
             long room=v.getLong("target"),seq=v.getLong("sequence");
-            if(seq==prefs(c).getLong("seq",0))return seq;
+            SharedPreferences p=prefs(c);
+            // The live socket and a delayed job may offer the same card even
+            // after its tap has cleared the notification while offline.
+            if(seq<=0 || room<=0)return 0;
+            if(seq==p.getLong("seq",0) || (scope.equals(p.getString("tappedProfile",""))
+                && seq==p.getLong("tappedSeq",0)))return seq;
             String label="discovery".equals(v.optString("kind"))?"助手有新消息":
                 "result".equals(v.optString("kind"))?"跟进有新结果":
                 "failed".equals(v.optString("kind"))?"回复未完成":"回复已完成";
             String nonce=UUID.randomUUID().toString();
             Intent intent=new Intent(c,ChatActivity.class)
+                .setAction("lab.pa.OPEN."+nonce)
                 .setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra("notice",nonce);
             PendingIntent start=PendingIntent.getActivity(c,CARD,intent,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
@@ -132,24 +158,48 @@ public final class Alerts extends JobService {
                 .setSmallIcon(R.drawable.pa_mark).setContentTitle(label)
                 .setContentText("点按返回对话").setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setContentIntent(start).setAutoCancel(true).setOnlyAlertOnce(true).build();
-            notices(c).notify(CARD,notice);
-            trace("notification submitted");
             boolean result="result".equals(v.optString("kind"));
-            prefs(c).edit().putString("profile",scope).putLong("room",room).putLong("seq",seq)
-                .putBoolean("result",result).putString("nonce",nonce).apply();
+            // An immediate process death must not leave a card with no route.
+            if(!p.edit().putString("profile",scope).putLong("room",room).putLong("seq",seq)
+                .putBoolean("result",result).putString("nonce",nonce).commit()){
+                clear(c);
+                return 0;
+            }
+            try{notices(c).notify(CARD,notice);}
+            catch(RuntimeException denied){clear(c);throw denied;}
+            trace("notification submitted");
             restoreRoute(scope,result?room:0,seq);
             return seq;
         }catch(Exception denied){trace("display failed "+denied.getClass().getSimpleName());return 0;}
     }
     static synchronized void route(Context c,Intent intent){
+        if(intent==null || !intent.hasExtra("notice"))return;
         SharedPreferences p=prefs(c);
         String nonce=p.getString("nonce",null);
-        if(nonce!=null && !sameConnection(c,current(c))){clear(c);return;}
-        if(nonce!=null && intent!=null && nonce.equals(intent.getStringExtra("notice"))){
-            open(p.getLong("room",0),p.getLong("seq",0));
-            intent.removeExtra("notice");
-            clear(c);
+        String tapped=intent.getStringExtra("notice");
+        intent.removeExtra("notice");
+        if(nonce==null || !nonce.equals(tapped) || !sameConnection(c,current(c))){
+            if(nonce!=null && nonce.equals(tapped))clear(c);
+            if((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)==0)
+                android.widget.Toast.makeText(c,"这条通知已失效，请在原连接中查看。",android.widget.Toast.LENGTH_SHORT).show();
+            return;
         }
+        String profile=p.getString("profile","");
+        long seq=p.getLong("seq",0);
+        if(!open(home(c),profile,p.getLong("room",0),seq)){
+            android.widget.Toast.makeText(c,"无法保存跳转位置，请保持应用打开。",android.widget.Toast.LENGTH_SHORT).show();
+        }else if(!liveConnection()){
+            // A settings page can cover the editor's offline hint. Leave
+            // that page intact until the server confirms the destination.
+            Context app=c.getApplicationContext();
+            timer.postDelayed(()->{
+                if(foreground && !liveConnection() && seq==p.getLong("tappedSeq",0)
+                    && profile.equals(current(app)))
+                    android.widget.Toast.makeText(app,"重连后将打开通知中的消息。",android.widget.Toast.LENGTH_SHORT).show();
+            },1200);
+        }
+        p.edit().putString("tappedProfile",profile).putLong("tappedSeq",seq).apply();
+        clear(c);
     }
     static synchronized void visibility(Context ctx,boolean active){
         Context c=ctx.getApplicationContext();
@@ -158,7 +208,6 @@ public final class Alerts extends JobService {
         boolean yes=ok(c);
         monitor(c,yes && !active);
         if(prefs(c).contains("nonce") && !sameConnection(c,current(c)))clear(c);
-        state(active,yes);
         if(!listening && yes){
             listening=true;
             Thread thread=new Thread(()->{
@@ -166,7 +215,7 @@ public final class Alerts extends JobService {
                     String message=next();
                     synchronized(Alerts.class){
                         long seq=display(c,message);
-                        if(seq>0)received(seq,prefs(c).getString("profile",""));
+                        if(seq>0)received(seq,prefs(c).getString("profile",prefs(c).getString("tappedProfile","")));
                     }
                 }
             },"pa-notifications");
@@ -174,12 +223,13 @@ public final class Alerts extends JobService {
             thread.start();
         }
         JobScheduler jobs=c.getSystemService(JobScheduler.class);
+        boolean scheduled=true;
         if(active || !yes)jobs.cancel(JOB+1);
         else if(jobs.getPendingJob(JOB+1)==null){
             JobInfo wake=new JobInfo.Builder(JOB+1,new ComponentName(c,Alerts.class))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setMinimumLatency(12000).setOverrideDeadline(45000).build();
-            schedule(jobs,wake);
+            scheduled=schedule(jobs,wake);
         }
         if(!yes){
             if(jobs.getPendingJob(JOB)!=null)jobs.cancel(JOB);
@@ -188,11 +238,13 @@ public final class Alerts extends JobService {
             JobInfo job=new JobInfo.Builder(JOB,new ComponentName(c,Alerts.class))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setPeriodic(JobInfo.getMinPeriodMillis()).build();
-            schedule(jobs,job);
+            scheduled=schedule(jobs,job) && scheduled;
         }
+        state(active,yes,detail(c,yes,scheduled));
     }
     static void refresh(Activity a){
         visibility(a,true);
+        if(offerOnResume)firstConnection(a);
         // Some Android containers publish notification permission after the callback.
         a.getWindow().getDecorView().postDelayed(()->{
             if(!a.isDestroyed() && foreground){
@@ -204,7 +256,12 @@ public final class Alerts extends JobService {
     // Only an authenticated session needs notifications. Never re-prompt on
     // reconnect or overwrite a previous decision, including an explicit opt-out.
     static void firstConnection(Activity a){
-        if(!foreground || a.isFinishing() || a.isDestroyed() || prefs(a).contains("enabled"))return;
+        offerOnResume=false;
+        if(prefs(a).contains("enabled"))return;
+        if(!foreground || a.isFinishing() || a.isDestroyed()){
+            offerOnResume=true;
+            return;
+        }
         enable(a,false);
     }
     static void toggle(Activity a){
@@ -251,7 +308,7 @@ public final class Alerts extends JobService {
             visibility(a,foreground);
             a.getWindow().getDecorView().invalidate();
             if(foreground && !granted && !ok(a))
-                android.widget.Toast.makeText(a,"仍可在应用里查看未读消息。",android.widget.Toast.LENGTH_SHORT).show();
+                android.widget.Toast.makeText(a,"通知未开启，可在应用设置中重新开启。",android.widget.Toast.LENGTH_SHORT).show();
         },800);
     }
     // The delayed and periodic jobs can overlap. Finish each on the main
@@ -261,11 +318,14 @@ public final class Alerts extends JobService {
     private static void trace(String event){
         android.util.Log.i("PAAlerts",event);
     }
-    private static void schedule(JobScheduler jobs,JobInfo job){
+    private static boolean schedule(JobScheduler jobs,JobInfo job){
         try{
-            trace("schedule "+job.getId()+" result "+jobs.schedule(job));
+            int result=jobs.schedule(job);
+            trace("schedule "+job.getId()+" result "+result);
+            return result==JobScheduler.RESULT_SUCCESS;
         }catch(RuntimeException failure){
             trace("schedule failed "+failure.getClass().getSimpleName());
+            return false;
         }
     }
     @Override public boolean onStartJob(JobParameters job){
@@ -290,8 +350,8 @@ public final class Alerts extends JobService {
         return true;
     }
     @Override public boolean onStopJob(JobParameters job){
-        live.remove(job.getJobId(),job);
+        boolean interrupted=live.remove(job.getJobId(),job);
         trace("stopped "+job.getJobId());
-        return false;
+        return interrupted && job.getJobId()==JOB+1 && !foreground && ok(this);
     }
 }

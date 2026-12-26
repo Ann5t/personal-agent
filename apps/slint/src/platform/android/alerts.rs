@@ -2,7 +2,7 @@
 //! wakes the Android bridge only on a real change. A scheduled job in a fresh
 //! process uses a metadata-only connection and never creates a Slint window.
 use super::chars;
-use crate::attention::{allow, enabled, focus, tap};
+use crate::attention::{allow, enabled, focus};
 use jni_sys::{JNIEnv, jobject, jstring};
 use serde_json::{Value, json};
 use std::sync::{
@@ -41,6 +41,7 @@ pub fn enqueue(v: &Value) {
     let _ = OUT.0.send(tagged);
 }
 pub fn cancel() {
+    crate::attention::clear_pending();
     *POSTED.lock().unwrap() = None;
     let _ = OUT
         .0
@@ -72,7 +73,14 @@ fn java_string(env: *mut JNIEnv, value: &str) -> jstring {
     unsafe { ((**env).NewString.unwrap())(env, s.as_ptr(), s.len() as i32) }
 }
 #[unsafe(no_mangle)]
-extern "system" fn Java_lab_pa_Alerts_state(_: *mut JNIEnv, _: jobject, active: u8, yes: u8) {
+extern "system" fn Java_lab_pa_Alerts_state(
+    env: *mut JNIEnv,
+    _: jobject,
+    active: u8,
+    yes: u8,
+    detail: jstring,
+) {
+    *crate::attention::ALERT_DETAIL.lock().unwrap() = Some(chars(env, detail));
     allow(yes != 0);
     focus(active != 0);
 }
@@ -109,10 +117,17 @@ extern "system" fn Java_lab_pa_Alerts_received(
     }
 }
 #[unsafe(no_mangle)]
-extern "system" fn Java_lab_pa_Alerts_open(_: *mut JNIEnv, _: jobject, room: i64, id: i64) {
-    if room > 0 && id > 0 {
-        tap(room, id);
-    }
+extern "system" fn Java_lab_pa_Alerts_open(
+    env: *mut JNIEnv,
+    _: jobject,
+    path: jstring,
+    scope: jstring,
+    room: i64,
+    id: i64,
+) -> u8 {
+    let base = crate::profiles::preview(chars(env, path));
+    let profile = chars(env, scope);
+    crate::attention::android_tap(&base, &profile, room, id) as u8
 }
 async fn check(
     base: &std::path::Path,

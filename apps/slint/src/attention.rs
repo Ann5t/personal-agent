@@ -4,13 +4,17 @@ use serde_json::{Value, json};
 use slint::ComponentHandle;
 use std::sync::{
     Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
 
 static FRONT: AtomicBool = AtomicBool::new(false);
 static ENABLED: AtomicBool = AtomicBool::new(false);
-static OPEN: Mutex<Option<Value>> = Mutex::new(None);
+mod target;
+static OPEN: Mutex<target::Target> = Mutex::new(target::Target::new());
+static FOCUS_EPOCH: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_os = "android")]
+pub(crate) static ALERT_DETAIL: Mutex<Option<String>> = Mutex::new(None);
 static NOTICE: Mutex<Option<(String, i64, i64)>> = Mutex::new(None);
 
 #[cfg(any(target_os = "android", test))]
@@ -43,9 +47,19 @@ fn notice_for(profile: &str) -> Option<Value> {
         .map(|(_, room, seq)| json!({"room":room,"seq":seq}))
 }
 
-#[cfg(any(pa_mobile, test))]
+#[cfg(any(target_env = "ohos", test))]
 pub(crate) fn tap(room: i64, seq: i64) {
-    *OPEN.lock().unwrap() = Some(json!({"id":room,"sequence":seq}));
+    OPEN.lock().unwrap().request = Some(json!({"id":room,"sequence":seq}));
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn android_tap(root: &std::path::Path, profile: &str, room: i64, seq: i64) -> bool {
+    let mut open = OPEN.lock().unwrap();
+    if room == 0 && seq == 0 {
+        open.restore(root, profile);
+        return true;
+    }
+    open.open(root, profile, room, seq).is_ok()
 }
 
 #[cfg(any(target_env = "ohos", test))]
@@ -53,17 +67,31 @@ pub(crate) fn push_tapped(ticket: &str) -> bool {
     if ticket.len() != 32 || !ticket.bytes().all(|c| c.is_ascii_hexdigit()) {
         return false;
     }
-    *OPEN.lock().unwrap() = Some(json!({"ticket":ticket}));
+    OPEN.lock().unwrap().request = Some(json!({"ticket":ticket}));
     true
 }
 
 pub fn clear_pending() {
     *NOTICE.lock().unwrap() = None;
-    *OPEN.lock().unwrap() = None;
+    OPEN.lock()
+        .unwrap()
+        .clear(crate::HOME.get().map(|p| p.as_path()));
 }
 
 pub fn pending() -> Option<Value> {
-    OPEN.lock().unwrap().clone()
+    let open = OPEN.lock().unwrap();
+    open.request.as_ref()?;
+    open.current(&crate::profiles::current())
+}
+
+// The target was rendered locally or the server confirms it was retired.
+fn finish_target(room: i32, seq: i64) {
+    OPEN.lock().unwrap().visible(
+        crate::HOME.get().map(|p| p.as_path()),
+        &crate::profiles::current(),
+        room.into(),
+        seq,
+    );
 }
 
 pub fn front() -> bool {
@@ -74,6 +102,7 @@ pub fn enabled() -> bool {
 }
 pub fn focus(front: bool) {
     if FRONT.swap(front, Ordering::Relaxed) != front && direct_mode() {
+        FOCUS_EPOCH.fetch_add(1, Ordering::Relaxed);
         if front {
             crate::resume_connection();
             Native::resume();
@@ -125,7 +154,7 @@ pub struct Inbox {
     // A tail may have been loaded to cache while the user was on another page.
     tail: Option<(i32, i64)>,
     tail_tag: Option<String>,
-    visible_since: Option<Instant>,
+    visible_since: Option<(usize, i32, i64, Instant)>,
     sent: Option<Instant>,
     result_unread: bool,
     // A read receipt is only valid on the connection that delivered the detail.
@@ -218,6 +247,7 @@ impl Inbox {
         }
     }
     pub fn disconnected(&mut self) {
+        OPEN.lock().unwrap().retry();
         self.reconnecting = true;
         self.restoring = None;
         self.sent = None;
@@ -225,17 +255,22 @@ impl Inbox {
         self.activating = None;
     }
     pub fn loaded(&mut self, v: &Value) {
+        self.visible_since = None;
+        self.sent = None;
         if v["activation"].is_object() {
-            let mut pending = OPEN.lock().unwrap();
-            if pending.as_ref() == Some(&v["activation"]) {
-                *pending = None;
-            }
             if self.activating.as_ref() == Some(&v["activation"]) {
                 self.activating = None;
             }
+            if OPEN
+                .lock()
+                .unwrap()
+                .expired(crate::HOME.get().map(|p| p.as_path()), v)
+            {
+                self.tail = None;
+                self.tail_tag = None;
+                return;
+            }
         }
-        self.visible_since = None;
-        self.sent = None;
         let ordinary = v["turns"]
             .as_array()
             .and_then(|rows| match v.get("answer_seq") {
@@ -285,6 +320,7 @@ impl Inbox {
             let open = &v["open_result"];
             let confirmed = open["room"] == room && open["seq"] == seq;
             if (confirmed && open["available"] == false) || (!paged && !result(room, seq, false)) {
+                finish_target(room, seq);
                 self.dismiss(ui, room, seq);
                 self.reconnecting = false;
             } else if self.reconnecting && !confirmed && pending().is_none() {
@@ -298,6 +334,9 @@ impl Inbox {
                 } else {
                     result(room, seq, true)
                 };
+                if !self.result_unread {
+                    finish_target(room, seq);
+                }
                 self.reconnecting = false;
             }
         } else {
@@ -331,7 +370,12 @@ impl Inbox {
             self.last_hint = seq;
             self.offer(ui, &v["passive"]);
         }
-        if self.tail.is_some_and(|(r, s)| !current(r, s)) {
+        if let Some((room, seq)) = self.tail
+            && !current(room, seq)
+        {
+            if v["rooms"].is_array() {
+                finish_target(room, seq);
+            }
             self.tail = None;
             self.visible_since = None;
         }
@@ -376,12 +420,48 @@ impl Inbox {
             let _ = write(json!({"op":"received","id":seq}));
         }
     }
+    fn readable(&mut self, epoch: usize, room: i32, seq: i64, now: Instant) -> bool {
+        // Pausing can stop every frame. Neither time spent locked nor time
+        // spent reading an overlay counts toward the page underneath.
+        if let Some((focus, r, s, since)) = self.visible_since
+            && (epoch, room, seq) == (focus, r, s)
+        {
+            return now.duration_since(since) >= Duration::from_millis(420);
+        }
+        self.visible_since = Some((epoch, room, seq, now));
+        false
+    }
+    fn observe(&mut self, room: i32, seq: i64) -> bool {
+        if self.readable(
+            FOCUS_EPOCH.load(Ordering::Relaxed),
+            room,
+            seq,
+            Instant::now(),
+        ) && self
+            .sent
+            .is_none_or(|when| when.elapsed() >= Duration::from_secs(4))
+            && front()
+            && write(json!({"op":"presence","foreground":true,"background":enabled()}))
+            && write(json!({"op":"observed","id":room,"sequence":seq}))
+        {
+            finish_target(room, seq);
+            // Sending on a socket doesn't mean the server committed the
+            // receipt. The next authoritative index retires our retry.
+            self.sent = Some(Instant::now());
+            return true;
+        }
+        false
+    }
     pub fn tick(&mut self, ui: &Chat, stable: bool) {
         if ui.get_disabled_device() {
             self.tail = None;
             self.activating = None;
-            *OPEN.lock().unwrap() = None;
+            OPEN.lock().unwrap().clear(None);
             return;
+        }
+        #[cfg(target_os = "android")]
+        if let Some(detail) = ALERT_DETAIL.lock().unwrap().take() {
+            ui.set_alert_detail(detail.into());
         }
         if ui.get_alerts_enabled() != enabled() {
             ui.set_alerts_enabled(enabled());
@@ -423,21 +503,9 @@ impl Inbox {
                 && self.restoring.is_none()
                 && stable
                 && ui.invoke_result_visible()
+                && let Ok(seq) = ui.get_result_id().parse::<i64>()
             {
-                if self
-                    .visible_since
-                    .get_or_insert_with(Instant::now)
-                    .elapsed()
-                    >= Duration::from_millis(420)
-                    && self
-                        .sent
-                        .is_none_or(|s| s.elapsed() >= Duration::from_secs(4))
-                    && let Ok(seq) = ui.get_result_id().parse::<i64>()
-                    && write(json!({"op":"presence","foreground":true,"background":enabled()}))
-                    && write(json!({"op":"observed","id":ui.get_result_room(),"sequence":seq}))
-                {
-                    self.sent = Some(Instant::now());
-                }
+                self.observe(ui.get_result_room(), seq);
             } else {
                 self.visible_since = None;
             }
@@ -448,19 +516,7 @@ impl Inbox {
             && stable
             && ui.invoke_tail_visible()
         {
-            if self
-                .visible_since
-                .get_or_insert_with(Instant::now)
-                .elapsed()
-                >= Duration::from_millis(420)
-                && self
-                    .sent
-                    .is_none_or(|when| when.elapsed() >= Duration::from_secs(4))
-                && write(json!({"op":"presence","foreground":true,"background":enabled()}))
-                && write(json!({"op":"observed","id":room,"sequence":seq}))
-            {
-                // Sending on a socket doesn't mean the server committed the
-                // receipt. The next authoritative index retires our retry.
+            if self.observe(room, seq) {
                 crate::diagnostics::tagged(
                     "result_visible",
                     self.tail_tag.as_deref(),
@@ -468,7 +524,6 @@ impl Inbox {
                     None,
                     None,
                 );
-                self.sent = Some(Instant::now());
             }
         } else {
             self.visible_since = None;
@@ -479,6 +534,22 @@ impl Inbox {
 #[cfg(test)]
 mod route_tests {
     use super::*;
+
+    #[test]
+    fn locked_intervals_and_another_reply_do_not_count_as_reading() {
+        let mut inbox = Inbox::default();
+        let start = Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        assert!(!inbox.readable(0, 5, 27, start));
+        assert!(!inbox.readable(2, 5, 27, after(5000)));
+        assert!(!inbox.readable(2, 5, 27, after(5419)));
+        assert!(inbox.readable(2, 5, 27, after(5420)));
+        assert!(!inbox.readable(2, 5, 28, after(5500)));
+        assert!(!inbox.readable(2, 6, 28, after(5999)));
+        inbox.disconnected();
+        assert!(!inbox.readable(2, 6, 28, after(6500)));
+        assert!(inbox.readable(2, 6, 28, after(6920)));
+    }
 
     #[test]
     fn cold_notification_only_goes_to_its_original_connection() {

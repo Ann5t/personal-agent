@@ -111,6 +111,7 @@ export component Chat inherits Window {
  callback device-action(string,string,string);
  callback theme(int);
  in property<bool> alerts-enabled;
+ in property<string> alert-detail;
  callback toggle-alerts();
  in-out property<int> alert-room;
  in property<string> alert-seq;
@@ -123,6 +124,7 @@ export component Chat inherits Window {
  public pure function tail-visible()->bool {
     return !Manuscript.opened && !root.route-page.opened && !root.origin-page.opened && root.work-sheet.item==0 && !PageClip.opened && !WindowDesk.opened && !LabDesk.opened && !ArchiveDesk.opened && !Notebook.opened && root.viewing-task==0 && !root.disabled-device && !root.pairing && !root.show-assistant && !root.library && !root.previewing
       && !computers.opened && !prefs.opened && !root.options && (!root.sidebar || root.split) && !target-dialog.opened
+      && !project-dialog.opened && !queue-dialog.opened && !root.editing-project && !root.opening-reply
       && (!root.newer || root.answer-anchor!="") && !root.busy && root.writable && root.mode==0 && !root.reflow && view.visible-height>10px
       && (root.answer-anchor=="" ? view.content-height + view.content-y<=view.visible-height + 5px :
           root.measured-answer==root.answer-anchor && root.answer-bottom + view.content-y>=10px
@@ -1844,6 +1846,7 @@ export component Chat inherits Window {
     client-version:root.client-version;server-version:root.server-version;
     supports-files:root.supports-files;supports-alerts:root.supports-alerts;
     alerts-enabled:root.alerts-enabled;toggle-alerts=>{root.toggle-alerts();}
+    alert-detail:root.alert-detail;
     width:root.width;height:root.height;cap:root.under-top;foot:root.under-bottom;left:root.safe-left*1px;right:root.safe-right*1px;
     server:root.current-server;unsaved:root.draft-unsaved;change-server=>{root.begin-switch();}
     qr:root.pairing-image;digits:root.pairing-code;devices:root.peers;endpoint:root.endpoint;ticket-addresses:root.ticket-addresses;online:root.connected;feedback<=>root.peer-feedback;
