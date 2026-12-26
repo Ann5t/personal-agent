@@ -98,16 +98,13 @@ case "${1:-}" in
     if { [ -e "$service" ] || [ -L "$service" ]; } && ! own_unit; then
         echo "服务名 $unit 已被其他安装占用，未替换。请先从原来的管理菜单停用它。" >&2; exit 1
     fi
-    if ! own_unit && [ -n "$(systemctl --user show -p FragmentPath --value "$unit.service" 2>/dev/null || :)" ]; then
-        echo "同名服务已存在，未替换。" >&2; exit 1
-    fi
     # Store paths only. Do not copy the login shell environment into the unit.
     for value in "$base" "$CODEX_HOME" "$cli" "$addr"; do
         case "$value" in *'"'*|*'\\'*|*'%'*|*'$'*|*'
 '*) echo "Unsupported unit path or address" >&2; exit 1;; esac
     done
-    tmp=$(mktemp "$service.XXXXXX")
-    cat > "$tmp" <<EOF
+    # The setup process snapshots the previous unit before replacing it.
+    "$app" --setup unit-enable "$unit" <<EOF
 # Personal Agent managed unit
 [Unit]
 Description=Personal Agent chat
@@ -122,24 +119,10 @@ UMask=0077
 [Install]
 WantedBy=default.target
 EOF
-    mv "$tmp" "$service"
-    systemctl --user daemon-reload
-    if [ "$managed" = 1 ]; then
-        "$app" --setup unit-enable "$unit"
-    else
-        systemctl --user enable "$unit.service"
-        systemctl --user restart "$unit.service"
-    fi
     ;;
  disable)
     own_unit || { echo "没有找到属于这次安装的后台服务。" >&2; exit 1; }
-    if [ "$managed" = 1 ]; then
-        "$app" --setup unit-disable "$unit"
-    else
-        systemctl --user disable --now "$unit.service"
-    fi
-    rm -- "$service"
-    systemctl --user daemon-reload ;;
+    "$app" --setup unit-disable "$unit" ;;
  status)
     result=0
     "$app" --status "$db" || result=$?

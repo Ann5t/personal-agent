@@ -320,57 +320,11 @@ fn repair(home: &Home, ui: &mut Ui) -> Result<()> {
     )?;
     Ok(())
 }
-// The shell verifies ownership of the unit file before we hand a running
-// server to systemd. A busy server must get the same veto as in the menu.
 #[cfg(unix)]
-pub fn change_service(home: &Home, enable: bool) -> Result<()> {
-    let unit = env::args().nth(3).context("缺少服务名称。")?;
-    ensure!(
-        unit.starts_with(|c: char| c.is_ascii_alphanumeric())
-            && unit
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'),
-        "服务名称无效。"
-    );
-    let name = format!("{unit}.service");
-    let previous = config(home)?;
-    let live = home.running().is_some();
-    if live {
-        home.stop()?;
-    }
-    let mut next = previous.clone();
-    next.automatic = enable;
-    let change = (|| -> Result<()> {
-        home.save(&next)?;
-        let run = |args: &[&str]| -> Result<()> {
-            ensure!(
-                Command::new("systemctl")
-                    .arg("--user")
-                    .args(args)
-                    .arg(&name)
-                    .status()?
-                    .success(),
-                "设置后台服务失败，请检查 systemd 用户服务。"
-            );
-            Ok(())
-        };
-        if enable {
-            run(&["enable"])?;
-            run(&["restart"])?;
-        } else {
-            run(&["disable", "--now"])?;
-        }
-        Ok(())
-    })();
-    if let Err(e) = change {
-        home.save(&previous)?;
-        if live {
-            home.start(&previous)?;
-        }
-        return Err(e);
-    }
-    Ok(())
-}
+mod service;
+#[cfg(unix)]
+pub(super) use service::change_service;
+
 pub fn managed(home: &Home) -> Result<()> {
     let c = config(home)?;
     if env::var_os("PA_LOGIN_START").is_some() && !c.automatic {
