@@ -12,13 +12,10 @@ fn held_out_positions_can_disprove_a_successful_fit() -> Result<()> {
     let mut s = Store::open(tmp.path())?;
     s.project_select(-1, "位移标定")?;
     let pid = s.project;
-    let file = s.upload("标定点.csv", true)?;
+    s.device = "linear".into();
     let training = "0,0.25\n2,1.25\n4,2.25\n";
-    s.db.execute(
-        "INSERT INTO uploads VALUES(?,'linear',?)",
-        params![file, key(training)],
-    )?;
-    s.append(file, training.as_bytes())?;
+    let (file, _) = s.resume("标定点.csv", true, &key(training))?;
+    s.append_upload(file, training.as_bytes())?;
     s.finish_upload(file, training.len() as i64)?;
     let mut plan = sample();
     plan["title"] = json!("线性位移标定");
