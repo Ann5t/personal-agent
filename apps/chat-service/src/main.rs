@@ -8,6 +8,9 @@ mod changes;
 mod diagnostics;
 mod discovery;
 mod documents;
+mod download;
+#[cfg(test)]
+mod download_tests;
 mod execution;
 mod find;
 mod history_graph;
@@ -66,6 +69,7 @@ enum Event {
     Model(Value),
     ModelClosed,
     Join(usize, SyncSender<String>),
+    Writable(usize, download::Window),
     Ui(usize, Value),
     Leave(usize),
 }
@@ -92,6 +96,8 @@ struct View {
     active: i64,
     project: i64,
     upload: Option<(i64, i64)>,
+    download: Option<download::Transfer>,
+    window: Option<download::Window>,
     depth: i64,
     search: find::Search,
     comparison: Option<std::thread::JoinHandle<()>>,
@@ -129,6 +135,7 @@ struct Session {
     db: Store,
     seq: u64,
     views: HashMap<usize, View>,
+    downloads: VecDeque<usize>,
     current: usize,
     deferred: VecDeque<Event>,
     // The last acknowledged model turn can differ from the newest local receipt.
@@ -179,6 +186,7 @@ impl Session {
             jobs: HashMap::new(),
             seq: 0,
             views: HashMap::new(),
+            downloads: VecDeque::new(),
             current: 0,
             deferred: VecDeque::new(),
             live: HashMap::new(),
@@ -679,21 +687,22 @@ impl Session {
                 }
                 continue;
             }
+            let download_wait = self.pump_downloads();
             let event = if let Some(e) = self.deferred.pop_front() {
                 e
             } else {
-                match self.rx.recv_timeout(
-                    if self.runs.busy()
-                        || self.lab.busy()
-                        || self.workroom.busy()
-                        || !self.archive_readers.is_empty()
-                        || self.archive_job.is_some()
-                    {
-                        Duration::from_millis(60)
-                    } else {
-                        Duration::from_secs(1)
-                    },
-                ) {
+                match self.rx.recv_timeout(if let Some(wait) = download_wait {
+                    wait
+                } else if self.runs.busy()
+                    || self.lab.busy()
+                    || self.workroom.busy()
+                    || !self.archive_readers.is_empty()
+                    || self.archive_job.is_some()
+                {
+                    Duration::from_millis(60)
+                } else {
+                    Duration::from_secs(1)
+                }) {
                     Ok(e) => e,
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(_) => return Ok(()),
@@ -710,6 +719,8 @@ impl Session {
                             active: 0,
                             depth: 30,
                             upload: None,
+                            download: None,
+                            window: None,
                             search: find::Search::default(),
                             comparison: None,
                             paired: false,
@@ -722,6 +733,11 @@ impl Session {
                             through: None,
                         },
                     );
+                }
+                Event::Writable(id, window) => {
+                    if let Some(view) = self.views.get_mut(&id) {
+                        view.window = Some(window);
+                    }
                 }
                 Event::Leave(id) => {
                     if self.views.remove(&id).is_some_and(|v| v.paired) {
@@ -960,6 +976,24 @@ impl Session {
             return self.history_for(true, None, resume);
         }
         ensure!(!self.db.device.is_empty(), "attach first");
+        // The wire format has a single untagged destination per view. Never
+        // interleave a second stream or an upload terminal with that file.
+        if self.views[&client].download.is_some()
+            && matches!(
+                op,
+                "download"
+                    | "document_save"
+                    | "archive_save"
+                    | "upload"
+                    | "archive_begin"
+                    | "part"
+                    | "commit"
+                    | "abort"
+                    | "discard"
+            )
+        {
+            anyhow::bail!("transfer busy");
+        }
         if matches!(
             op,
             "upload"
@@ -1018,18 +1052,7 @@ impl Session {
                     self.document_changed(v["doc"].as_i64().context("document")?, Some(client))?;
                 }
             }
-            "document_save" => {
-                let paper = documents::download(&self.db.db, self.db.active, &self.db.device, v)?;
-                let ui = self.views[&client]
-                    .out
-                    .as_ref()
-                    .context("client disconnected")?;
-                for part in paper.as_bytes().chunks(49152) {
-                    ui.send(json!({"event":"part","data":STANDARD.encode(part)}).to_string())
-                        .context("download")?;
-                }
-                self.notify(json!({"event":"transferred"}))?;
-            }
+            "document_save" | "download" | "archive_save" => self.start_download(v)?,
             "routes" => {
                 let active = self.db.active;
                 let mut result = routes::command(
@@ -1873,28 +1896,6 @@ impl Session {
                     let _ =
                         out.send(json!({"event":"clip","request":token,"data":data}).to_string());
                 });
-            }
-            "archive_save" => {
-                archive::download(
-                    &self.db.db,
-                    id,
-                    self.views[&client]
-                        .out
-                        .as_ref()
-                        .context("client disconnected")?
-                        .clone(),
-                )?;
-            }
-            "download" => {
-                let ui = self.views[&client]
-                    .out
-                    .as_ref()
-                    .context("client disconnected")?;
-                self.db.chunks(id, |b| {
-                    ui.send(json!({"event":"part","data":STANDARD.encode(b)}).to_string())
-                        .context("download")
-                })?;
-                self.notify(json!({"event":"transferred"}))?;
             }
             _ => bail!("operation"),
         }

@@ -285,11 +285,29 @@ impl Home {
         );
         Ok(cmd)
     }
+    // A missing endpoint or a closed listener is distinct from an owner that
+    // accepted the probe but hasn't replied. Never start a second owner on timeout.
+    pub fn probe(&self) -> Result<Option<Value>> {
+        let dir = self.data();
+        if !dir.try_exists()? || !crate::store::current_directory(&dir)? {
+            return Ok(None);
+        }
+        match crate::transport::inspect(&dir) {
+            Ok(state) => Ok(Some(state)),
+            Err(e) => match e.downcast_ref::<io::Error>().map(io::Error::kind) {
+                Some(io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => Ok(None),
+                Some(io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
+                    Err(e.context("主服务暂未响应，无法确认运行状态。请稍后重新检查。"))
+                }
+                _ => Err(e.context("无法确认主服务状态。请检查本版服务目录和连接后重试。")),
+            },
+        }
+    }
     pub fn running(&self) -> Option<Value> {
-        crate::transport::inspect(&self.data()).ok()
+        self.probe().ok().flatten()
     }
     pub fn start(&self, c: &Config) -> Result<Value> {
-        if let Some(state) = self.running() {
+        if let Some(state) = self.probe()? {
             return Ok(state);
         }
         // Fail early with the specific address if any port is occupied.
@@ -319,7 +337,7 @@ impl Home {
         bail!("暂时无法连接本机主服务。请在管理菜单检查状态、登录与地址。")
     }
     pub fn stop(&self) -> Result<()> {
-        if self.running().is_none() {
+        if self.probe()?.is_none() {
             return Ok(());
         }
         let mut conn = crate::transport::dial(&self.data())?;

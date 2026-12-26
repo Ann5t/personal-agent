@@ -2,7 +2,7 @@ use super::*;
 use network::Network;
 
 fn apply(home: &Home, ui: &mut Ui, previous: Config, mut c: Config) -> Result<bool> {
-    let live = home.running().is_some();
+    let live = home.probe()?.is_some();
     if live {
         if ui.choose(
             "重启主服务？",
@@ -113,7 +113,7 @@ pub fn sharing(home: &Home, ui: &mut Ui) -> Result<()> {
             return Ok(());
         }
     }
-    if let Some(state) = home.running() {
+    if let Some(state) = home.probe()? {
         if !host::address(&state)?.ip().is_loopback() {
             if !ui.graphical {
                 crate::terminal_invite::show(&home.data(), std::iter::empty())?;
@@ -216,7 +216,7 @@ fn terminal(host: &Home, ui: &mut Ui) -> Result<()> {
             cmd.arg(if action == 1 { "enable" } else { "disable" });
         }
         4 => {
-            if host.running().is_some() {
+            if host.probe()?.is_some() {
                 ui.note("请先从管理菜单暂停主服务，再进行备份。")?;
                 return Ok(());
             }
@@ -247,11 +247,24 @@ fn terminal(host: &Home, ui: &mut Ui) -> Result<()> {
 pub fn menu(home: &Home, ui: &mut Ui) -> Result<()> {
     loop {
         let c = config(home)?;
-        let state = home.running();
+        let state = match home.probe() {
+            Ok(state) => state,
+            Err(error) => {
+                if ui.choose("主服务管理", &error.to_string(), &["重新检查"])? == 1 {
+                    continue;
+                }
+                return Ok(());
+            }
+        };
         let info = state.as_ref().map_or_else(
             || {
                 format!(
-                    "已暂停 · 启动后使用 {}",
+                    "{} · 启动后使用 {}",
+                    if c.automatic {
+                        "主服务未运行"
+                    } else {
+                        "已暂停"
+                    },
                     c.access.addresses().replace(',', "、")
                 )
             },
@@ -302,12 +315,12 @@ fn repair(home: &Home, ui: &mut Ui) -> Result<()> {
         || previous.python != next.python
         || previous.network != next.network
         || home
-            .running()
+            .probe()?
             .is_some_and(|s| matches!(s["model"].as_str(), Some("closed" | "isolation")));
     if restart && !apply(home, ui, previous, next)? {
         return Ok(());
     }
-    if let Some(state) = home.running()
+    if let Some(state) = home.probe()?
         && matches!(state["model"].as_str(), Some("closed" | "isolation"))
     {
         ui.choose("主服务仍未连上模型", &host::brief(&state), &["返回管理"])?;

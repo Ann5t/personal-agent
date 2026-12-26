@@ -433,32 +433,3 @@ impl Session {
         self.archive_result(ticket, result)
     }
 }
-
-pub(super) fn download(
-    db: &Connection,
-    id: i64,
-    out: std::sync::mpsc::SyncSender<String>,
-) -> Result<()> {
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    let path = Path::new(db.path().context("database")?).to_owned();
-    std::thread::spawn(move || {
-        let stream = || -> Result<()> {
-            let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            let mut q=db.prepare("SELECT b.data FROM old_bytes b JOIN old_current c ON b.digest=c.digest WHERE c.id=? AND c.kind='file' ORDER BY b.pos")?;
-            let mut rows = q.query([id])?;
-            let mut any = false;
-            while let Some(r) = rows.next()? {
-                let chunk = STANDARD.encode(r.get_ref(0)?.as_blob()?);
-                out.send(json!({"event":"part","data":chunk}).to_string())?;
-                any = true;
-            }
-            ensure!(any, "absent");
-            Ok(())
-        };
-        if stream().is_err() {
-            let _ = out.send(json!({"event":"upload_failed"}).to_string());
-        }
-        let _ = out.send(json!({"event":"transferred"}).to_string());
-    });
-    Ok(())
-}

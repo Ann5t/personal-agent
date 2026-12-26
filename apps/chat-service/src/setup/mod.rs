@@ -43,7 +43,7 @@ fn login(home: &Home, ui: &mut Ui, c: &Config, force: bool) -> Result<bool> {
     if !force && auth::signed_in(home, c) {
         return Ok(true);
     }
-    let live = home.running().is_some();
+    let live = home.probe()?.is_some();
     let web = ["打开浏览器登录", "用手机或另一台电脑登录", "稍后登录"];
     let ssh = ["用手机或另一台电脑登录", "在本机浏览器登录", "稍后登录"];
     let all: &[&str] = if ui.graphical { &web } else { &ssh };
@@ -70,7 +70,7 @@ fn login(home: &Home, ui: &mut Ui, c: &Config, force: bool) -> Result<bool> {
             continue;
         };
         if success {
-            if live && home.running().is_some() {
+            if live && home.probe()?.is_some() {
                 ui.note("已登录，正在重新连接…")?;
                 home.stop()
                     .context("登录已保存，主服务仍在工作。结束后请在管理中暂停，再启动。")?;
@@ -229,7 +229,7 @@ fn initial(home: &Home, ui: &mut Ui, share: bool) -> Result<Option<Config>> {
     };
     let access = if let Some(c) = &old {
         c.access.clone()
-    } else if let Some(state) = home.running() {
+    } else if let Some(state) = home.probe()? {
         Access::single(host::address(&state)?)?
     } else if share {
         let Some(access) = sharing::choose(ui, None, 38126)? else {
@@ -282,7 +282,7 @@ fn entry(home: &Home, ui: &mut Ui, role: &str) -> Result<()> {
         !matches!(role, "share" | "activate" | "signin"),
         "找不到本机主服务。请先在本机完成设置。"
     );
-    let config = if existing.is_some() && role == "desktop" && home.running().is_some() {
+    let config = if existing.is_some() && role == "desktop" && home.probe()?.is_some() {
         existing
     } else {
         initial(home, ui, role == "server")?
@@ -291,7 +291,7 @@ fn entry(home: &Home, ui: &mut Ui, role: &str) -> Result<()> {
         return Ok(());
     };
     if !home
-        .running()
+        .probe()?
         .is_some_and(|state| state["model"] == "online")
         && !login(home, ui, &config, false)?
     {
@@ -332,7 +332,7 @@ fn resume(home: &Home) -> Result<()> {
         return Ok(());
     }
     let Some(c) = home.read()? else { return Ok(()) };
-    if !c.automatic || home.running().is_some() {
+    if !c.automatic || home.probe()?.is_some() {
         return Ok(());
     }
     let _lock = home.lock()?;
