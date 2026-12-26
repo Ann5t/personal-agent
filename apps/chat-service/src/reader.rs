@@ -281,6 +281,7 @@ impl Store {
             serde_json::to_string(&excluded)?
         ])?;
         let mut out = Vec::new();
+        let mut spans = Vec::new();
         let mut source = None;
         let mut skip = if asset == 0 { start } else { 0 };
         while let Some(row) = rows.next()? {
@@ -317,25 +318,13 @@ impl Store {
                 )));
                 break;
             }
-            if let Some(seq) = turn
-                && let Err(error) = crate::changes::check_input(&self.db, seq, id)
-            {
-                if asset != 0 || !error.is::<crate::changes::SelectionChanged>() {
-                    return Err(error);
-                }
-                // Keep the hit's slot so the next offset still counts the same matches.
-                out.push(text(&format!(
-                    "Asset {id} was not read because the selected version changed. Use check_changes to find the current version."
-                )));
-                continue;
-            }
             let crossing = origin.filter(|(p, _)| *p < part);
             let (excerpt, line) = if hits > 1 || crossing.is_some() {
                 (body.to_owned(), base)
             } else {
                 snippet(body, &query, base)
             };
-            if let Some(seq) = turn {
+            if turn.is_some() {
                 let (first, last) = if page > 0 {
                     (page, page)
                 } else {
@@ -344,10 +333,7 @@ impl Store {
                         line + excerpt.lines().count().saturating_sub(1) as i64,
                     )
                 };
-                self.db.execute(
-                    "INSERT OR IGNORE INTO material_spans(turn,asset,first,last) VALUES(?1,?2,?3,?4)",
-                    params![seq, id, first, last],
-                )?;
+                spans.push((out.len(), id, first, last));
             }
             let excerpt = if page == 0 {
                 numbered(&excerpt, line)
@@ -397,6 +383,32 @@ impl Store {
                 }
             }
             out.push(text(&result.to_string()));
+        }
+        // Finish the potentially long scan without blocking the indexer. Only
+        // the hits on this page need a write lock. Recheck their selection and
+        // record the exact spans together before returning any text.
+        drop(rows);
+        if let Some(seq) = turn
+            && !spans.is_empty()
+        {
+            let tx = crate::store::immediate(&self.db)?;
+            for (slot, id, first, last) in spans {
+                if let Err(error) = crate::changes::check_input(&tx, seq, id) {
+                    if asset != 0 || !error.is::<crate::changes::SelectionChanged>() {
+                        return Err(error);
+                    }
+                    // Preserve the search offset without returning the superseded text.
+                    out[slot] = text(&format!(
+                        "Asset {id} was not read because the selected version changed. Use check_changes to find the current version."
+                    ));
+                    continue;
+                }
+                tx.execute(
+                    "INSERT OR IGNORE INTO material_spans(turn,asset,first,last) VALUES(?1,?2,?3,?4)",
+                    params![seq, id, first, last],
+                )?;
+            }
+            tx.commit()?;
         }
         if out.is_empty() {
             out.push(text(

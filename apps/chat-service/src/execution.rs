@@ -569,9 +569,9 @@ fn persist(db: &Connection, job: &Task, mut input: impl Read) -> Result<(u64, St
     let mut carried = 0;
     let mut part = 0;
     let mut total = 0;
+    let mut pages = Vec::with_capacity(64);
     loop {
-        let tx = db.unchecked_transaction()?;
-        job.check(&tx)?;
+        job.check(db)?;
         let mut end = false;
         for _ in 0..64 {
             let count = input.read(&mut buffer[carried..])?;
@@ -597,10 +597,7 @@ fn persist(db: &Connection, job: &Task, mut input: impl Read) -> Result<(u64, St
             ensure!(!body.contains('\0'), "binary stream");
             if !body.is_empty() || end {
                 part += 1;
-                tx.execute(
-                    "INSERT INTO calculation_output(run,part,body) VALUES(?,?,?)",
-                    params![job.id, part, body],
-                )?;
+                pages.push((part, body.to_owned()));
             }
             if end {
                 break;
@@ -608,6 +605,16 @@ fn persist(db: &Connection, job: &Task, mut input: impl Read) -> Result<(u64, St
             let len = body.len();
             carried = bytes.len() - len;
             buffer.copy_within(len..len + carried, 0);
+        }
+        // Don't hold the writer during file I/O. Recheck the task under the
+        // same lock used to save this batch (at most 64 × 8 KiB).
+        let tx = crate::store::immediate(db)?;
+        job.check(&tx)?;
+        for (number, body) in pages.drain(..) {
+            tx.execute(
+                "INSERT INTO calculation_output(run,part,body) VALUES(?,?,?)",
+                params![job.id, number, body],
+            )?;
         }
         tx.commit()?;
         if end {
@@ -650,14 +657,24 @@ fn run_task(path: &str, job: &Task) -> Result<bool> {
         Destination::Selected(seat) => seat.calculate(job, copies)?,
         Destination::Unavailable | Destination::Waiting(_) => anyhow::bail!("executor unavailable"),
     };
-    let (bytes, digest) = persist(&db, job, result.stream)?;
-    let tx = db.unchecked_transaction()?;
+    let output = persist(&db, job, result.stream)?;
+    publish(&db, job, result.ok, output, start)
+}
+
+fn publish(
+    db: &Connection,
+    job: &Task,
+    ok: bool,
+    (bytes, digest): (u64, String),
+    start: Instant,
+) -> Result<bool> {
+    let tx = crate::store::immediate(db)?;
     job.check(&tx)?;
     for asset in &job.inputs {
         input_len(&tx, job.room, *asset)?;
     }
     let mut file = None;
-    if result.ok && !job.file_name.is_empty() && bytes > 0 {
+    if ok && !job.file_name.is_empty() && bytes > 0 {
         tx.execute("INSERT INTO material_ids DEFAULT VALUES", [])?;
         let id = tx.last_insert_rowid();
         ensure!(
@@ -683,14 +700,14 @@ fn run_task(path: &str, job: &Task) -> Result<bool> {
     tx.execute(
         "UPDATE calculations SET state=?,asset=?,elapsed_ms=? WHERE id=?",
         params![
-            if result.ok { "complete" } else { "error" },
+            if ok { "complete" } else { "error" },
             file,
             start.elapsed().as_millis() as i64,
             job.id
         ],
     )?;
     tx.commit()?;
-    Ok(result.ok)
+    Ok(ok)
 }
 
 pub fn summary(db: &Connection, turn: i64, row: &mut Value) -> Result<()> {
@@ -814,6 +831,34 @@ mod tests {
         s.append(id, data)?;
         s.finish_upload(id, data.len() as i64)?;
         Ok(id)
+    }
+    #[test]
+    fn concurrent_indexer_does_not_drop_calculated_output() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path())?;
+        let turn = s.begin("thread", "合计一下")?;
+        s.db.execute("INSERT INTO calculations(turn,request,program,file_name,state) VALUES(?,'sum','print(454)','合计.csv','running')",[turn])?;
+        let job = Task {
+            id: s.db.last_insert_rowid(),
+            turn,
+            room: s.active,
+            code: "print(454)".into(),
+            inputs: vec![],
+            file_name: "合计.csv".into(),
+            cancelled: Default::default(),
+            destination: Destination::Server,
+            instrument: None,
+        };
+        let start = Instant::now();
+        crate::store::competing_writer(&mut s.db)?;
+        let output = persist(&s.db, &job, &b"454\n"[..])?;
+        crate::store::competing_writer(&mut s.db)?;
+        assert!(publish(&s.db, &job, true, output, start)?);
+        let data = s.db.query_row(
+            "SELECT p.data FROM calculations c JOIN parts p ON p.asset=c.asset WHERE c.id=? AND c.state='complete'",
+            [job.id], |r| r.get::<_, Vec<u8>>(0))?;
+        assert_eq!(data, b"454\n");
+        Ok(())
     }
     #[test]
     fn destination_and_recovery() -> Result<()> {

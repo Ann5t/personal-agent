@@ -10,6 +10,18 @@ pub(crate) fn immediate(db: &Connection) -> Result<rusqlite::Transaction<'_>> {
     )?)
 }
 
+// Release the other connection's lock only when SQLite can wait safely.
+// Upgrading a pinned WAL read skips this handler entirely.
+#[cfg(test)]
+pub(crate) fn competing_writer(db: &mut Connection) -> Result<()> {
+    let peer = Connection::open(db.path().unwrap())?;
+    peer.execute_batch("BEGIN IMMEDIATE")?;
+    db.busy_handler(Some(move |count| {
+        count == 0 && peer.execute_batch("ROLLBACK").is_ok()
+    }))?;
+    Ok(())
+}
+
 pub(crate) fn device_ok(db: &Connection, device: &str) -> Result<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM devices WHERE id=? AND revoked=0)",

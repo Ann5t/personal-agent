@@ -2346,7 +2346,10 @@ impl Session {
                     _ => "failed",
                 };
                 self.runs.cancel(g.seq);
-                let tx = self.db.db.unchecked_transaction()?;
+                // An exported file may be indexed as the reply arrives. Reserve
+                // the write before reading changes, so a WAL snapshot upgrade
+                // cannot abort the session between validation and completion.
+                let tx = store::immediate(&self.db.db)?;
                 if state == "failed"
                     && let Some(reason) = progress::reason(&p["turn"]["error"]["codexErrorInfo"])
                 {
@@ -2416,6 +2419,64 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_indexer_does_not_disconnect_a_completing_turn() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Session::new(Store::open(dir.path())?, mpsc::channel().1);
+        let seq = s.db.begin("thread", "再算一下")?;
+        s.jobs.insert(
+            "thread".into(),
+            Generation {
+                personal: Default::default(),
+                room: s.db.active,
+                seq,
+                turn: "turn".into(),
+                started: Instant::now(),
+                writing: false,
+                saved: None,
+                body: "合计 454".into(),
+                stop: None,
+            },
+        );
+        store::competing_writer(&mut s.db.db)?;
+        s.progress(json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn","status":"completed"}}}))?;
+        assert!(s.jobs.is_empty());
+        let reply = &s.db.recent(1)?[0];
+        assert_eq!(reply["state"], "complete");
+        assert_eq!(reply["reply"], "合计 454");
+        assert_eq!(
+            s.db.db.query_row(
+                "SELECT count(*) FROM task_steps WHERE turn=? AND kind='complete'",
+                [seq],
+                |row| row.get::<_, i64>(0)
+            )?,
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_indexer_does_not_hide_material_or_lose_its_source() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = Store::open(dir.path())?;
+        s.project_select(-1, "里程")?;
+        let file = s.upload("里程.csv", true)?;
+        let data = b"173\n281\n";
+        s.append(file, data)?;
+        s.finish_upload(file, data.len() as i64)?;
+        ingest::build(&s.db, file)?;
+        let seq = s.begin("thread", "合计一下")?;
+        store::competing_writer(&mut s.db)?;
+        let items = s.read_for_turn(s.active, &json!({"asset":file,"part":1}), Some(seq))?;
+        let text = items[0]["text"].as_str().unwrap();
+        assert!(text.contains("173") && text.contains("281"));
+        assert_eq!(s.db.query_row(
+            "SELECT count(*) FROM material_spans WHERE turn=? AND asset=? AND first=1 AND last=2",
+            [seq, file], |row| row.get::<_, i64>(0))?, 1);
+        Ok(())
+    }
+
     #[test]
     fn no_model_rejects_only_the_new_request_without_rpc_or_dequeue() -> Result<()> {
         let dir = tempfile::tempdir()?;
